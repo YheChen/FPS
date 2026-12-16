@@ -1280,3 +1280,22 @@ malformed protocol 16 packets.
 
 **Done when** prediction and authority use the same post-shot view and the
 server alone can trigger an online hit marker.
+
+## M62 — Armor and arena pickups
+
+**Objective.** Give a wounded or low-ammo player a reason to leave cover
+between fights, with the server deciding every collection and respawn.
+
+**Visible result.** Both arenas have eight mirrored spawners. Small and
+large kits restore 25 and 50 health, vests add 50 armor and ammo boxes
+refill each non-melee magazine. Armor absorbs half the damage, or one
+quarter on a headshot, up to the remaining armor. Health and armor cap at
+100. Small kits return after 10 seconds, ammo after 12, and large kits and
+armor after 20. Rotating items, charging pads and countdowns show what is
+available. Bots can detour for supplies while the flag carrier stays on task.
+
+**Tests.** 405 cases. Absorption and depletion, pickup caps and timers, multi-slot
+refills, bot choices, server touch rules and protocol 17 snapshots.
+
+**Done when** an ineligible touch leaves the item in play and every client
+can reconstruct availability and vitals from the next full snapshot.

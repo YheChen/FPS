@@ -165,6 +165,48 @@ TEST_CASE("snapshot round-trips", "[protocol]") {
     CHECK(m->players[0].flags == 1);
 }
 
+TEST_CASE("snapshots carry health, armor and every pickup's remaining ticks",
+          "[protocol][pickup]") {
+    game::Snapshot snapshot;
+    snapshot.objectives.mode = game::MatchMode::Domination;
+    snapshot.players.resize(2);
+    snapshot.players[0].health = 0;
+    snapshot.players[0].armor = 100;
+    snapshot.players[1].player_id = 1;
+    snapshot.players[1].tech.mantle_ticks = 1;
+    snapshot.players[1].health = 37;
+    snapshot.players[1].armor = 84;
+    snapshot.pickup_ticks = {0, 1800, 1, 273, 631, 1024, 255, 256};
+    const auto bytes = encode(snapshot);
+    const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(packet);
+    REQUIRE(packet->players.size() == 2);
+    CHECK(packet->players[0].health == 0);
+    CHECK(packet->players[0].armor == 100);
+    CHECK(packet->players[1].health == 37);
+    CHECK(packet->players[1].armor == 84);
+    CHECK(packet->pickup_ticks == snapshot.pickup_ticks);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+}
+
+TEST_CASE("snapshots reject invalid health, armor and respawn timers", "[protocol][pickup]") {
+    game::Snapshot snapshot;
+    auto& player = snapshot.players.emplace_back();
+    SECTION("health") {
+        player.health = 101;
+    }
+    SECTION("armor") {
+        player.armor = 101;
+    }
+    SECTION("first timer") {
+        snapshot.pickup_ticks.front() = 1801;
+    }
+    SECTION("last timer") {
+        snapshot.pickup_ticks.back() = 65535;
+    }
+    CHECK_FALSE(decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot));
+}
+
 TEST_CASE("movement snapshots preserve slide timers and the active mantle target",
           "[protocol][movement]") {
     game::Snapshot snapshot;

@@ -35,6 +35,9 @@ server, the build and the deployment pipeline are the project.
 - **Weapon feedback** — learn each gun's recoil pattern, steady it with
   crouch and aim, and shoot through thin cover at reduced damage. The server
   confirms body hits, headshots and kills with distinct markers and sounds.
+- **Armor and supplies** — both arenas have health kits, armor and ammo
+  boxes. Walk over a spinning item to take it. A timer shows when it returns.
+  Armor absorbs half of incoming damage and a quarter of headshot damage.
 - **Client-side prediction and reconciliation** —
   [`game/shared/prediction.cpp`](game/shared/prediction.cpp): the client
   simulates locally with the *same* `advance_player` the server runs, then
@@ -51,7 +54,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 26 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 16.
+  Currently protocol 17.
 - **Three interchangeable transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -351,7 +354,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            395 Catch2 test cases + a shell test suite
+tests/            405 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -436,7 +439,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**395 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**405 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,

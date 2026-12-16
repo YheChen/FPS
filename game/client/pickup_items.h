@@ -1,0 +1,150 @@
+#pragma once
+
+#include <imgui.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <format>
+#include <initializer_list>
+#include <string>
+#include <string_view>
+
+#include "engine/rendering/camera.h"
+#include "game/client/match_hud.h"
+#include "game/client/net_client.h"
+#include "game/shared/health.h"
+#include "game/shared/pickups.h"
+
+namespace game {
+
+namespace pickup_ui {
+
+struct Style {
+    std::string_view name;
+    glm::vec3 tint;
+};
+
+inline Style style(PickupKind kind) {
+    switch (kind) {
+        case PickupKind::SmallHealth:
+            return {"Small health", {0.12f, 0.95f, 0.46f}};
+        case PickupKind::LargeHealth:
+            return {"Large health", {0.12f, 0.95f, 0.46f}};
+        case PickupKind::Armor:
+            return {"Armor", {0.18f, 0.58f, 1.0f}};
+        case PickupKind::Ammo:
+            return {"Ammo", {1.0f, 0.68f, 0.12f}};
+    }
+    return {};
+}
+
+inline void draw_armor(const NetClient& net) {
+    if (!net.self_alive() || net.self_armor() == 0) {
+        return;
+    }
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float scale = std::min(display.x / 1280.0f, display.y / 720.0f);
+    const float s = std::min(std::clamp(scale, 0.75f, 1.75f), display.x / 480.0f);
+    if (s <= 0.0f || display.y <= 0.0f) {
+        return;
+    }
+    // Keep the strip clear of the weapon list on narrow displays.
+    const float y = display.y - (display.x < 656 * s ? 147.0f : 114.0f) * s;
+    auto* draw = ImGui::GetBackgroundDrawList();
+    constexpr ImU32 blue = IM_COL32(113, 204, 255, 255);
+    draw->AddRectFilled({22 * s, y}, {238 * s, y + 22 * s}, IM_COL32(11, 16, 23, 225));
+    const auto label = std::format("ARMOR {}", net.self_armor());
+    draw->AddText(nullptr, 15 * s, {32 * s, y + 3 * s}, blue, label.c_str());
+    draw->AddRectFilled({120 * s, y + 8 * s}, {224 * s, y + 14 * s}, IM_COL32(228, 238, 255, 50));
+    const float fraction = static_cast<float>(net.self_armor()) / kMaxArmor;
+    draw->AddRectFilled({120 * s, y + 8 * s}, {(120 + 104 * fraction) * s, y + 14 * s}, blue);
+}
+
+}  // namespace pickup_ui
+
+// Submit unit-cube parts to the same lit and shadow passes as the arena.
+// Render time affects only the hover and spin. Both visibility and cooldown
+// come directly from the latest snapshot.
+template <class Cube>
+void submit_pickups(const NetClient& net, float seconds, Cube cube) {
+    if (!net.has_pickup_state()) {
+        return;
+    }
+    const auto layout = pickup_layout(net.server_map());
+    constexpr glm::vec3 dark{0.04f, 0.06f, 0.10f};
+    constexpr glm::vec3 light{0.90f, 0.94f, 1.0f};
+    for (std::size_t i = 0; i < layout.size(); ++i) {
+        const auto& item = layout[i];
+        const auto tint = pickup_ui::style(item.kind).tint;
+        const auto base = glm::translate(glm::mat4{1.0f}, item.position);
+        const auto ticks = net.pickup_ticks()[i];
+        // A pad remains when the item is gone. Its stripe fills as the
+        // server counts down, visible even outside the label distance.
+        cube(glm::scale(base, {0.76f, 0.06f, 0.76f}), dark);
+        const float fill =
+            1.0f - static_cast<float>(ticks) / static_cast<float>(item.respawn_ticks);
+        if (fill > 0.0f) {
+            auto strip = glm::translate(base, {0.0f, 0.035f, 0.0f});
+            cube(glm::scale(strip, {0.70f * fill, 0.01f, 0.16f}), tint);
+        }
+        if (ticks != 0) {
+            continue;
+        }
+        const float phase = seconds * 1.7f + static_cast<float>(i);
+        const float height = 0.62f + 0.08f * std::sin(phase * 1.5f);
+        const auto pivot =
+            glm::rotate(glm::translate(base, {0.0f, height, 0.0f}), phase, {0.0f, 1.0f, 0.0f});
+        const auto part = [&](glm::vec3 offset, glm::vec3 size, glm::vec3 color) {
+            cube(glm::scale(glm::translate(pivot, offset), size), color);
+        };
+        switch (item.kind) {
+            case PickupKind::SmallHealth:
+            case PickupKind::LargeHealth: {
+                const float size = item.kind == PickupKind::LargeHealth ? 0.62f : 0.42f;
+                // Pale case with a raised cross on both faces.
+                part({}, {size, size * 0.78f, 0.19f}, light);
+                part({}, {size * 0.18f, size * 0.60f, 0.21f}, tint);
+                part({}, {size * 0.60f, size * 0.18f, 0.22f}, tint);
+                break;
+            }
+            case PickupKind::Armor:
+                part({}, {0.52f, 0.45f, 0.22f}, tint);
+                part({0.0f, -0.07f, 0.0f}, {0.53f, 0.09f, 0.24f}, dark);
+                for (float side : {-0.16f, 0.16f}) {
+                    part({side, 0.23f, 0.0f}, {0.12f, 0.18f, 0.20f}, tint);
+                }
+                break;
+            case PickupKind::Ammo:
+                part({}, {0.60f, 0.36f, 0.32f}, dark);
+                part({0.0f, 0.15f, 0.0f}, {0.64f, 0.08f, 0.36f}, tint);
+                for (float x : {-0.12f, 0.0f, 0.12f}) {
+                    part({x, -0.04f, 0.0f}, {0.06f, 0.16f, 0.34f}, tint);
+                }
+                break;
+        }
+    }
+}
+
+inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera) {
+    if (!net.has_pickup_state() || net.match_phase() != MatchPhase::Playing) {
+        return;
+    }
+    const auto layout = pickup_layout(net.server_map());
+    for (std::size_t i = 0; i < layout.size(); ++i) {
+        const auto& item = layout[i];
+        const auto ticks = net.pickup_ticks()[i];
+        if (glm::distance(item.position, camera.position) > (ticks == 0 ? 5.0f : 12.0f)) {
+            continue;
+        }
+        const auto style = pickup_ui::style(item.kind);
+        const auto label = ticks == 0 ? std::string(style.name)
+                                      : std::format("{}  {}s", style.name, (ticks + 59) / 60);
+        draw_world_label(camera, item.position + glm::vec3{0.0f, 1.16f, 0.0f}, label, style.tint);
+    }
+    pickup_ui::draw_armor(net);
+}
+
+}  // namespace game

@@ -197,8 +197,13 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
         if (p.tech.mantle_ticks > 0) {
             write_position(w, p.tech.mantle_target);
         }
+        w.u8(p.health);
+        w.u8(p.armor);
     }
     write_objectives(w, m.objectives);
+    for (const auto ticks : m.pickup_ticks) {
+        w.u16(ticks);
+    }
 }
 
 void write(eng::ByteWriter& w, const ObjectiveEventMsg& m) {
@@ -533,9 +538,26 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
             }
             p.tech.mantle_target = *target;
         }
+        const auto health = r.u8();
+        const auto armor = r.u8();
+        if (!health || *health > 100 || !armor || *armor > 100) {
+            return std::nullopt;
+        }
+        p.health = *health;
+        p.armor = *armor;
         m.players.push_back(p);
     }
-    if (!read_objectives(r, m.objectives) || !r.finished()) {
+    if (!read_objectives(r, m.objectives)) {
+        return std::nullopt;
+    }
+    for (auto& timer : m.pickup_ticks) {
+        const auto ticks = r.u16();
+        if (!ticks || *ticks > 1800) {
+            return std::nullopt;
+        }
+        timer = *ticks;
+    }
+    if (!r.finished()) {
         return std::nullopt;
     }
     return m;

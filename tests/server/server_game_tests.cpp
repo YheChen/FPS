@@ -2293,3 +2293,52 @@ TEST_CASE("rewound shots lose damage through thin cover and stop in thick cover"
         CHECK(std::abs(hits[0].amount - 13.75f) < 0.01f);
     }
 }
+
+TEST_CASE("server awards armor once per spawn and replicates its exact respawn tick",
+          "[server][pickup]") {
+    Harness h(25, {{-12, 0.1f, -6}});
+    REQUIRE(h.join(1, "collector"));
+    h.tick(3);
+    const auto initial = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(initial.empty());
+    CHECK(initial.back().pickup_ticks[0] == 1198);
+    REQUIRE(initial.back().players.front().armor == 50);
+    h.tick_until(1200);
+    auto ready = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    CHECK(ready.back().pickup_ticks[0] == 1);
+    CHECK(ready.back().players.front().armor == 50);
+    h.tick(3);
+    const auto next = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    CHECK(next.back().pickup_ticks[0] == 1198);
+    CHECK(next.back().players.front().armor == 100);
+}
+
+TEST_CASE("a full health player leaves the item until they take a hit", "[server][pickup]") {
+    Harness h(25, {{-14, 0.1f, 8}, {-6, 0.1f, 8}});
+    REQUIRE(h.join(1, "patient"));
+    REQUIRE(h.join(2, "opponent"));
+    h.tick(30);
+    const auto initial = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(initial.empty());
+    CHECK(initial.back().pickup_ticks[2] == 0);
+    h.drive_tick(2, aim_at({-6, 0, 8}, {-14, 0, 8}, true));
+    h.tick(2);
+    const auto healed = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    CHECK(healed.back().pickup_ticks[2] == 598);
+    CHECK(healed.back().players.front().health == 100);
+}
+
+TEST_CASE("an ammo pickup immediately corrects the owner's predicted magazine",
+          "[server][pickup]") {
+    Harness h(25, {{-7, 0.1f, 4}});
+    REQUIRE(h.join(1, "shooter"));
+    h.tick(12);
+    game::InputCommand fire;
+    game::set_button(fire, game::Button::Fire, true);
+    h.drive_tick(1, fire);
+    const auto status = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(status.size() >= 3);
+    CHECK(status[status.size() - 2].ammo == 29);
+    CHECK(status.back().ammo == 30);
+    CHECK(status.back().input_sequence == 1);
+}

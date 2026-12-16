@@ -79,6 +79,7 @@ ServerGame::ServerGame(std::vector<std::pair<eng::MeshData, glm::mat4>> map_mesh
     world_.optimize();
     nav_ = build_nav(map_meshes, map_name_);
     objectives_.reset(mode, map_name_);
+    pickups_ = pickup_layout(map_name_);
     if (spawns_.empty()) {
         spawns_.push_back({0.0f, 1.0f, 0.0f});
     }
@@ -344,6 +345,14 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
     }
     senses.objective = objective_goal(objectives_.state, objectives_.layout.bases, senses.position,
                                       bot.team, bot_id, earlier_bots == 1);
+    const auto& enemy_flag =
+        objectives_.state.flags[static_cast<std::size_t>(other_team(bot.team))];
+    if (enemy_flag.carrier != bot_id) {
+        if (const auto supply = pickup_goal(senses.position, bot.health, bot.loadout, arsenal_,
+                                            pickups_, pickup_ticks_)) {
+            senses.objective = supply;
+        }
+    }
     senses.yaw = bot.view_yaw;
     senses.on_ground = bot.state.on_ground;
     senses.sliding = bot.state.tech.slide_ticks > 0;
@@ -537,6 +546,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
 
     if (phase_ == MatchPhase::Playing) {
         step_grenades(net);
+        step_pickups(net);
         if (mode() == MatchMode::Ctf || mode() == MatchMode::Domination) {
             Contestants active{};
             for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
@@ -567,6 +577,27 @@ void ServerGame::tick(eng::IServerTransport& net) {
 
     if (tick_ % kSnapshotDivisor == 0) {
         send_snapshots(net);
+    }
+}
+
+void ServerGame::step_pickups(eng::IServerTransport& net) {
+    // Resolve all touches after combat. A full player does not consume an
+    // item, so another player touching it on this tick can still use it.
+    for (std::size_t i = 0; i < pickups_.size(); ++i) {
+        auto& timer = pickup_ticks_[i];
+        if (timer > 0 && --timer > 0)
+            continue;
+        const auto& item = pickups_[i];
+        for (auto& slot : players_) {
+            if (!slot || !slot->alive || glm::distance(slot->state.position, item.position) > 1.1f)
+                continue;
+            if (collect_pickup(item.kind, slot->health, slot->loadout, arsenal_)) {
+                timer = item.respawn_ticks;
+                if (item.kind == PickupKind::Ammo)
+                    send_weapon_status(*slot, net);
+                break;
+            }
+        }
     }
 }
 
@@ -606,6 +637,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         sp.position = p.state.position;
         sp.velocity = p.state.velocity;
         sp.tech = p.state.tech;
+        sp.health = static_cast<std::uint8_t>(std::ceil(p.health.current));
+        sp.armor = static_cast<std::uint8_t>(std::ceil(p.health.armor));
         sp.yaw = p.view_yaw;
         sp.pitch = p.view_pitch;
         sp.flags = (p.state.on_ground ? kFlagOnGround : 0u) | (p.alive ? kFlagAlive : 0u) |
@@ -624,6 +657,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         snapshot.last_processed_input = slot->last_processed_input;
         snapshot.players = everyone;
         snapshot.objectives = objectives_.state;
+        snapshot.pickup_ticks = pickup_ticks_;
         net.send(slot->peer, encode(snapshot), eng::NetChannel::Sequenced, false);
     }
 }
@@ -1060,7 +1094,9 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
 void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount,
                                HitZone zone, eng::IServerTransport& net) {
     auto& victim = *players_[victim_id];
-    const bool died = apply_damage(victim.health, amount);
+    const float absorbed = absorbed_damage(victim.health, amount, zone);
+    const bool died = apply_damage(victim.health, amount, zone);
+    amount -= absorbed;
     broadcast_reliable(
         encode(PlayerDamagedMsg{victim_id, attacker, victim.health.current, amount, zone}), net);
     if (attacker < kMaxPlayers && attacker != victim_id && players_[attacker] &&
@@ -1226,6 +1262,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
         spawns_.push_back({0.0f, 1.0f, 0.0f});
     }
     map_name_ = next.name;
+    pickups_ = pickup_layout(map_name_);
     objectives_.reset(next.mode, map_name_);
     next_spawn_ = 0;
 
@@ -1278,6 +1315,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Rotate first: advance_map re-seats every controller in the new world,
     // and respawn_player below steps a controller.
     grenades_.clear();
+    pickup_ticks_ = {};
     if (!advance_map(net))
         objectives_.reset(mode(), map_name_);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {

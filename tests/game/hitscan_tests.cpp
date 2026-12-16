@@ -3,8 +3,12 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <cstdint>
+
 #include "game/shared/health.h"
 #include "game/shared/penetration.h"
+#include "game/shared/pickups.h"
 #include "tests/game/boxes.h"
 
 namespace {
@@ -79,6 +83,111 @@ TEST_CASE("damage and death transitions", "[health]") {
     game::reset_health(health);
     CHECK(health.alive());
     CHECK(health.current == 50.0f);
+}
+
+TEST_CASE("armor splits body damage, partially protects the head and cannot overdraw",
+          "[health][armor]") {
+    game::Health health{100, 100, 40};
+    CHECK_FALSE(game::apply_damage(health, 40));
+    CHECK(health.current == 80.0f);
+    CHECK(health.armor == 20.0f);
+    CHECK_FALSE(game::apply_damage(health, 40, game::HitZone::Head));
+    CHECK(health.current == 50.0f);
+    CHECK(health.armor == 10.0f);
+    CHECK_FALSE(game::apply_damage(health, 35, game::HitZone::Leg));
+    CHECK(health.current == 25.0f);
+    CHECK(health.armor == 0.0f);
+    CHECK(game::apply_damage(health, 25));
+    game::reset_health(health);
+    CHECK(health.current == 100.0f);
+    CHECK(health.armor == 0.0f);
+}
+
+TEST_CASE("a lethal hit discards leftover armor for the next life", "[health][armor]") {
+    game::Health health{5, 100, 100};
+    REQUIRE(game::apply_damage(health, 10));
+    CHECK(health.armor == 0.0f);
+    health.armor = 20;
+    game::reset_health(health);
+    CHECK(health.armor == 0.0f);
+}
+
+TEST_CASE("health and armor pickups leave a full or dead player alone", "[health][pickup]") {
+    game::Health health;
+    game::Loadout loadout;
+    const auto take = [&](game::PickupKind kind) {
+        return game::collect_pickup(kind, health, loadout, {});
+    };
+    CHECK_FALSE(take(game::PickupKind::SmallHealth));
+    CHECK_FALSE(take(game::PickupKind::LargeHealth));
+    health.current = 10;
+    CHECK(take(game::PickupKind::SmallHealth));
+    CHECK(health.current == 35.0f);
+    CHECK(take(game::PickupKind::LargeHealth));
+    CHECK(health.current == 85.0f);
+    CHECK(take(game::PickupKind::SmallHealth));
+    CHECK(health.current == health.max);
+    CHECK(take(game::PickupKind::Armor));
+    CHECK(health.armor == 50.0f);
+    health.armor = 90;
+    CHECK(take(game::PickupKind::Armor));
+    CHECK(health.armor == game::kMaxArmor);
+    CHECK_FALSE(take(game::PickupKind::Armor));
+    health = {0, 100, 0};
+    CHECK_FALSE(take(game::PickupKind::LargeHealth));
+    CHECK_FALSE(take(game::PickupKind::Armor));
+    CHECK_FALSE(health.alive());
+}
+
+TEST_CASE("one ammo pickup tops up every magazine without canceling a cooldown",
+          "[weapon][pickup]") {
+    game::WeaponConfig rifle;
+    game::WeaponConfig shotgun;
+    shotgun.magazine_size = 6;
+    game::WeaponConfig knife;
+    knife.melee = true;
+    const game::Arsenal arsenal{{rifle, shotgun, knife}};
+    game::Loadout loadout;
+    loadout.slot = 1;
+    loadout.weapons[0].ammo = 8;
+    loadout.weapons[0].cooldown_seconds = 0.25f;
+    loadout.weapons[1].reload_remaining_seconds = 0.5f;
+    game::Health health;
+    CHECK(game::collect_pickup(game::PickupKind::Ammo, health, loadout, arsenal));
+    CHECK(loadout.weapons[0].ammo == rifle.magazine_size);
+    CHECK(loadout.weapons[0].cooldown_seconds == 0.25f);
+    CHECK(loadout.weapons[1].ammo == shotgun.magazine_size);
+    CHECK_FALSE(loadout.weapons[1].reloading());
+    CHECK(loadout.weapons[2].ammo == 0);
+    CHECK(loadout.slot == 1);
+    CHECK_FALSE(game::collect_pickup(game::PickupKind::Ammo, health, loadout, arsenal));
+}
+
+TEST_CASE("bots route to available supplies they can use on each arena", "[bot][pickup]") {
+    for (const auto* map : {"maps/arena01.glb", "maps/arena02.glb"}) {
+        const auto spawns = game::pickup_layout(map);
+        std::array<std::uint16_t, game::kPickupCount> timers{};
+        const game::Arsenal arsenal{{game::WeaponConfig{}}};
+        game::Health health;
+        game::Loadout loadout;
+        game::reset_loadout(loadout, arsenal);
+        const auto goal = [&](glm::vec3 position) {
+            return game::pickup_goal(position, health, loadout, arsenal, spawns, timers);
+        };
+        CHECK_FALSE(goal(spawns[0].position));
+        health.current = 30;
+        CHECK(goal(spawns[2].position) == spawns[2].position);
+        timers[2] = spawns[2].respawn_ticks;
+        const auto alternative = goal(spawns[2].position);
+        REQUIRE(alternative);
+        CHECK(*alternative != spawns[2].position);
+        health.current = health.max;
+        loadout.weapons[0].ammo = 1;
+        CHECK(goal(spawns[6].position) == spawns[6].position);
+        timers[6] = spawns[6].respawn_ticks;
+        timers[7] = spawns[7].respawn_ticks;
+        CHECK_FALSE(goal(spawns[6].position));
+    }
 }
 
 // The standing player the zone tests shoot at: the character controller's

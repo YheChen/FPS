@@ -21,6 +21,7 @@
 #include "game/shared/lag_comp.h"
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
+#include "game/shared/pickups.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
@@ -215,6 +216,7 @@ private:
     // Grenades: the button edge, the flight, and the blast.
     void update_grenade_button(std::uint8_t player_id, const InputCommand& command,
                                eng::IServerTransport& net);
+    void step_pickups(eng::IServerTransport& net);
     void step_grenades(eng::IServerTransport& net);
     void detonate(const GrenadeState& grenade, eng::IServerTransport& net);
     LeaderboardMsg leaderboard() const;
@@ -246,6 +248,8 @@ private:
     std::vector<GrenadeState> grenades_;
     std::uint8_t next_grenade_id_ = 1;
 
+    std::array<PickupSpawn, kPickupCount> pickups_;
+    std::array<std::uint16_t, kPickupCount> pickup_ticks_{};
     Objectives objectives_;
     MatchPhase phase_ = MatchPhase::Playing;
     float match_remaining_ = kMatchSeconds;

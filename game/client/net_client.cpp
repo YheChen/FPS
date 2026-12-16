@@ -132,6 +132,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 pending_map_change_ = change->map;
                 objectives_ = {};
                 objective_events_.clear();
+                has_pickup_state_ = false;
             }
             break;
         }
@@ -211,6 +212,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             latest_server_tick_ = snapshot->server_tick;
             objectives_ = snapshot->objectives;
+            pickup_ticks_ = snapshot->pickup_ticks;
+            has_pickup_state_ = true;
             last_processed_input_ = snapshot->last_processed_input;
             for (auto& [id, player] : players_) {
                 player.seen_in_snapshot = false;
@@ -223,9 +226,19 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 player.pitch = sp.pitch;
                 player.on_ground = (sp.flags & kFlagOnGround) != 0;
                 player.crouching = (sp.flags & kFlagCrouching) != 0;
+                player.alive = (sp.flags & kFlagAlive) != 0;
+                player.health = sp.health;
+                player.armor = sp.armor;
                 player.team = (sp.flags & kFlagTeamB) != 0 ? Team::B : Team::A;
                 player.seen_in_snapshot = true;
                 if (sp.player_id == my_id_) {
+                    // Pickups can restore health without a damage event.
+                    // Death and respawn use the reliable channel, so a late
+                    // snapshot from the previous life must not undo either.
+                    if (self_alive_ && player.alive) {
+                        self_health_ = sp.health;
+                        self_armor_ = sp.armor;
+                    }
                     // The welcome is not the last word on which side you are
                     // on: rebalance_teams can move you between matches, and no
                     // second welcome is ever sent. Tracking it here is what
@@ -274,6 +287,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (m->victim == my_id_) {
                     self_alive_ = false;
                     self_health_ = 0.0f;
+                    self_armor_ = 0;
                 }
                 death_events_.push_back(*m);
             }
@@ -284,6 +298,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (m->player == my_id_) {
                     self_alive_ = true;
                     self_health_ = 100.0f;
+                    self_armor_ = 0;
                     kill_cam_.clear();
                     kill_cam_killer_ = kNoPlayer;
                     loadout_reset_pending_ = true;

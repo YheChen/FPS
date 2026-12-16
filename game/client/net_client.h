@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -31,6 +32,9 @@ struct NetPlayer {
     bool on_ground = false;
     bool crouching = false;
     bool seen_in_snapshot = false;
+    bool alive = false;
+    std::uint8_t health = 100;
+    std::uint8_t armor = 0;
     // Taken from the snapshot flag rather than only from PlayerJoined, so a
     // client that missed a join -- or whose teams were rebalanced between
     // matches -- is never shooting at the wrong colour.
@@ -118,6 +122,9 @@ public:
     // that shows these says so.
     const std::vector<LeaderboardEntry>& leaderboard() const { return leaderboard_; }
     float self_health() const { return self_health_; }
+    std::uint8_t self_armor() const { return self_armor_; }
+    bool has_pickup_state() const { return has_pickup_state_; }
+    const std::array<std::uint16_t, kPickupCount>& pickup_ticks() const { return pickup_ticks_; }
     std::uint8_t self_ammo() const { return self_ammo_; }
     bool self_reloading() const { return self_reloading_; }
     std::uint8_t self_weapon_slot() const { return self_slot_; }
@@ -205,6 +212,9 @@ private:
 
     std::map<std::uint8_t, Scores> scores_;
     float self_health_ = 100.0f;
+    std::uint8_t self_armor_ = 0;
+    bool has_pickup_state_ = false;
+    std::array<std::uint16_t, kPickupCount> pickup_ticks_{};
     std::optional<WeaponStatusMsg> pending_weapon_status_;
     bool loadout_reset_pending_ = false;
     std::uint8_t self_ammo_ = 0;

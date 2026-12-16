@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 16, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 17, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,7 +30,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 47 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 11 + 38·players + 12·mantles + objectives B | full state |
+| 7  | Snapshot        | S→C | U | 20/s | 27 + 40·players + 12·mantles + objectives B | full state |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 3 B | victim, killer |
@@ -107,12 +107,19 @@ Ten malformed messages (`kMaxBadMessages`) also kick.
 | · mantle_ticks            | u8   | 0–12 ticks remaining |
 | · jump_held               | u8   | 0 or 1, preserves jump edges through reconciliation |
 | · mantle_target           | 3×f32 | finite target feet position, present only when mantle_ticks > 0 |
+| · health                  | u8   | 0–100 |
+| · armor                   | u8   | 0–100 |
 | mode                      | u8   | follows all players, determines the next fields |
 | objectives                | varies | 0 B in deathmatch, 32 B in CTF, 51 B in Domination |
+| pickup_ticks              | 8×u16 | 0 available, 1–1800 ticks until respawn, in map layout order |
 
 Protocol 15 (M60) adds the movement timers and sprint state to the server's
 snapshot so prediction can resume partway through a slide or mantle.
 Players trigger these moves with existing crouch, sprint and jump inputs.
+
+Protocol 17 (M62) adds health, armor and pickup timers. The server resolves
+touches and updates each timer. Both peers use the arena layout for item
+types and positions, so the eight timers take 16 bytes in every mode.
 
 ### Match modes and objectives (M59, protocol 14)
 

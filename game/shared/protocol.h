@@ -22,8 +22,9 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 16;
+inline constexpr std::uint16_t kProtocolVersion = 17;
 inline constexpr std::uint8_t kMaxPlayers = 8;
+inline constexpr std::size_t kPickupCount = 8;
 inline constexpr std::size_t kMaxNameLength = 16;
 inline constexpr int kSnapshotDivisor = 3;  // 60 Hz ticks -> 20 Hz snapshots
 inline constexpr std::size_t kInputRedundancy = 3;
@@ -322,6 +323,8 @@ struct SnapshotPlayer {
     float pitch = 0.0f;
     std::uint8_t flags = 0;
     MovementTech tech{};
+    std::uint8_t health = 100;
+    std::uint8_t armor = 0;
 };
 
 struct Snapshot {
@@ -329,6 +332,8 @@ struct Snapshot {
     std::uint32_t last_processed_input = 0;  // per recipient
     std::vector<SnapshotPlayer> players;     // <= kMaxPlayers
     ObjectiveState objectives{};
+    // One timer per map spawner in layout order. Zero means available.
+    std::array<std::uint16_t, kPickupCount> pickup_ticks{};
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or

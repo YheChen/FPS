@@ -55,6 +55,7 @@
 #include "game/client/hit_feedback.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
+#include "game/client/pickup_items.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
@@ -3551,6 +3552,10 @@ int main(int argc, char** argv) {
         // so is everything in it, and at 12 cm it is the SILHOUETTE against a
         // pale floor that has to read, not the shape.
         if (online) {
+            game::submit_pickups(*net, static_cast<float>(clock.elapsed()),
+                                 [&](const glm::mat4& model, const glm::vec3& tint) {
+                                     draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
+                                 });
             for (const game::GrenadeStateMsg::Live& g : net->grenades()) {
                 glm::mat4 model = glm::translate(glm::mat4{1.0f}, g.position);
                 model = glm::scale(model, glm::vec3{game::kGrenadeRadius * 2.0f});
@@ -4145,6 +4150,7 @@ int main(int argc, char** argv) {
             const ImVec2 display_size = ImGui::GetIO().DisplaySize;
 
             game::draw_match_hud(*net, camera, remote_render_tick);
+            game::draw_pickup_hud(*net, camera);
 
             // Kill feed, top right.
             if (!kill_feed.empty()) {

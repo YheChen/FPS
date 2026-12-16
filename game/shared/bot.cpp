@@ -68,6 +68,41 @@ std::optional<std::size_t> nearest_enemy(const glm::vec3& from, Team team,
     return best;
 }
 
+std::optional<glm::vec3> objective_goal(const ObjectiveState& objectives,
+                                        const std::array<glm::vec3, 2>& bases, glm::vec3 position,
+                                        Team team, std::uint8_t id, bool defend) {
+    if (objectives.mode == MatchMode::Ctf) {
+        const auto side = static_cast<std::size_t>(team);
+        const FlagState& ours = objectives.flags[side];
+        const FlagState& theirs = objectives.flags[static_cast<std::size_t>(other_team(team))];
+        // Even the carrier can return a dropped flag. Chasing the thief
+        // also breaks a 1v1 stalemate when both flags are away.
+        if (ours.status != FlagStatus::Home) {
+            return ours.position;
+        }
+        if (theirs.carrier == id || defend) {
+            return bases[side];
+        }
+        // Escort a teammate carrying the flag, or go pick it up ourselves.
+        return theirs.position;
+    }
+    std::optional<glm::vec3> best;
+    if (objectives.mode == MatchMode::Domination) {
+        float nearest = std::numeric_limits<float>::max();
+        for (const PointState& point : objectives.points) {
+            if (point.owner == static_cast<std::uint8_t>(team)) {
+                continue;
+            }
+            const float distance = glm::distance(position, point.position);
+            if (distance < nearest) {
+                nearest = distance;
+                best = point.position;
+            }
+        }
+    }
+    return best;
+}
+
 BotConfig bot_config_for(BotSkill skill) {
     BotConfig config;  // the Normal defaults
     switch (skill) {
@@ -164,13 +199,20 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
 
     const float distance =
         senses.has_target ? glm::length(senses.target_position - senses.position) : 0.0f;
-    const bool engaging = senses.has_target && distance <= config.sight_range;
+    const bool engaging = senses.has_target && distance <= config.sight_range &&
+                          (!senses.objective || senses.target_visible);
+    // Finish the last half-cell to the actual flag even after the route
+    // runs out. Without a grid the same rule steers straight at it.
+    const glm::vec3 destination =
+        senses.has_waypoint ? senses.waypoint : senses.objective.value_or(senses.position);
+    const bool holding =
+        senses.objective && horizontal_distance(senses.position, *senses.objective) <= 0.5f;
 
     // A route with nothing to shoot at is walked facing where it goes. The
     // timer is topped up so the idle heading change below never fires over
     // it: a bot does not glance at a random wall mid-route.
-    if (!engaging && senses.has_waypoint) {
-        state.wander_yaw = yaw_towards(senses.position, senses.waypoint);
+    if (!engaging && !holding && (senses.has_waypoint || senses.objective)) {
+        state.wander_yaw = yaw_towards(senses.position, destination);
         state.wander_timer = config.wander_seconds;
     }
 
@@ -246,16 +288,19 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         state.strafe_sign = unit_random(seed, 0x51ed270bu) < 0.5f ? -1.0f : 1.0f;
     }
 
-    // Holding a working range on a visible target is the fight itself, and
-    // the route has no say in it. The route is for everything else: getting
-    // to an enemy it cannot see, closing on one it can but is too far from,
-    // and having somewhere to be when there is no enemy at all.
+    // An objective takes precedence over circle-strafing. The gaze, trigger
+    // and grenade decisions still follow the enemy throughout the approach.
     const bool fighting =
         senses.has_target && senses.target_visible && distance <= config.engage_range;
-    const glm::vec2 to_waypoint{senses.waypoint.x - senses.position.x,
-                                senses.waypoint.z - senses.position.z};
-    const bool following = senses.has_waypoint && glm::dot(to_waypoint, to_waypoint) > 1e-6f;
-    if (fighting) {
+    const glm::vec2 to_waypoint{destination.x - senses.position.x,
+                                destination.z - senses.position.z};
+    const bool following = glm::dot(to_waypoint, to_waypoint) > 1e-6f;
+    if (senses.objective) {
+        if (following && !holding) {
+            press_toward(command, glm::normalize(to_waypoint), command.yaw);
+            set_button(command, Button::Sprint, has_button(command, Button::Forward));
+        }
+    } else if (fighting) {
         // Circle-strafe, backing off to hold a working range.
         set_button(command, state.strafe_sign > 0.0f ? Button::Right : Button::Left, true);
         if (distance < config.preferred_range) {
@@ -309,7 +354,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     // are, and backing away from one it is walking beside -- which the ray
     // sees whenever the gaze crosses it -- would undo the route a tick at a
     // time. A route that really is wrong is caught by navigate()'s stuck rule.
-    if (!following && senses.forward_clearance < config.wall_avoid_distance) {
+    if (!holding && !senses.has_waypoint && senses.forward_clearance < config.wall_avoid_distance) {
         set_button(command, Button::Forward, false);
         set_button(command, Button::Back, true);
         state.wander_yaw = state.aim_yaw + (state.strafe_sign > 0.0f ? 1.2f : -1.2f);

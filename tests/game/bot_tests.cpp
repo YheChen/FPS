@@ -846,4 +846,90 @@ TEST_CASE("navigate on an empty grid has nothing to say", "[bot][route]") {
     CHECK(state.route.points.empty());
 }
 
+TEST_CASE("flag runners, escorts and defenders react to both flags", "[bot][ctf]") {
+    game::ObjectiveState objectives;
+    const std::array<glm::vec3, 2> bases{{{-8.0f, 0.0f, 0.0f}, {8.0f, 0.0f, 0.0f}}};
+    const auto goal = [&](game::Team team, std::uint8_t id, bool defend = false) {
+        return game::objective_goal(objectives, bases, glm::vec3{0.0f}, team, id, defend);
+    };
+    CHECK_FALSE(goal(game::Team::A, 0));
+    objectives.mode = game::MatchMode::Ctf;
+    auto& a = objectives.flags[0];
+    auto& b = objectives.flags[1];
+    a.position = bases[0];
+    b.position = bases[1];
+    CHECK(goal(game::Team::A, 0) == bases[1]);
+    CHECK(goal(game::Team::B, 1) == bases[0]);
+    CHECK(goal(game::Team::B, 3, true) == bases[1]);
+
+    b.status = game::FlagStatus::Carried;
+    b.position = {1.0f, 0.0f, 2.0f};
+    b.carrier = 0;
+    CHECK(goal(game::Team::A, 0) == bases[0]);
+    CHECK(goal(game::Team::A, 2) == b.position);
+    CHECK(goal(game::Team::B, 3, true) == b.position);
+
+    a.status = game::FlagStatus::Dropped;
+    a.position = {-1.0f, 0.0f, 3.0f};
+    CHECK(goal(game::Team::A, 0) == a.position);
+    CHECK(goal(game::Team::A, 2, true) == a.position);
+}
+
+TEST_CASE("domination routes to the nearest non-owned point, ties by map order", "[bot][dom]") {
+    game::ObjectiveState objectives;
+    objectives.mode = game::MatchMode::Domination;
+    const auto goal = [&] {
+        return game::objective_goal(objectives, {}, glm::vec3{0.0f}, game::Team::B, 1, false);
+    };
+    auto& points = objectives.points;
+    points[0].position = {4.0f, 0.0f, 0.0f};
+    points[1].position = {-4.0f, 0.0f, 0.0f};
+    points[2].position = {1.0f, 0.0f, 0.0f};
+    points[2].owner = static_cast<std::uint8_t>(game::Team::A);
+    CHECK(goal() == points[2].position);
+    points[2].owner = static_cast<std::uint8_t>(game::Team::B);
+    CHECK(goal() == points[0].position);
+    points[0].owner = points[2].owner;
+    CHECK(goal() == points[1].position);
+    points[1].owner = points[2].owner;
+    CHECK_FALSE(goal());
+}
+
+TEST_CASE("an objective route rounds cover and holds ground under fire", "[bot][route]") {
+    const game::BotConfig config = game::bot_config_for(game::BotSkill::Deadly);
+    game::BotState state;
+    game::BotSenses senses = looking_at_enemy(12.0f);
+    senses.position.x = -5.0f;
+    senses.target_position.x = senses.position.x;
+    senses.objective = glm::vec3{5.0f, 0.0f, 0.0f};
+    const auto waypoint =
+        game::navigate(state, walled_grid(), senses.position, senses.objective, config, kDt, 1);
+    REQUIRE(waypoint);
+    REQUIRE(std::abs(waypoint->z) > 7.5f);
+    senses.has_waypoint = true;
+    senses.waypoint = *waypoint;
+    const auto walking = run(state, senses, config, 10);
+    CHECK(game::has_button(walking, game::Button::Fire));
+    CHECK(
+        game::has_button(walking, waypoint->z < 0.0f ? game::Button::Forward : game::Button::Back));
+
+    senses.has_waypoint = false;
+    senses.position = *senses.objective;
+    // navigate() finishes within 0.7 m of the last cell centre. The
+    // objective is still further than our 0.5 m stopping distance.
+    senses.position.x -= 0.6f;
+    senses.target_position.x = senses.position.x;
+    const auto arriving = run(state, senses, config, 1);
+    CHECK(game::has_button(arriving, game::Button::Right));
+
+    senses.position = *senses.objective;
+    senses.target_position.x = senses.position.x;
+    const auto holding = run(state, senses, config, 60);
+    CHECK(game::has_button(holding, game::Button::Fire));
+    for (auto direction :
+         {game::Button::Forward, game::Button::Back, game::Button::Left, game::Button::Right}) {
+        CHECK_FALSE(game::has_button(holding, direction));
+    }
+}
+
 }  // namespace

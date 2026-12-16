@@ -106,6 +106,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 my_team_ = welcome->team;
                 state_ = State::InGame;
                 players_[my_id_].name = player_name_;
+                players_[my_id_].team = my_team_;
                 eng::log::info("Welcome: player {} on '{}' (tick {}, {} Hz / {} Hz snapshots)",
                                welcome->player_id, welcome->map, welcome->server_tick,
                                welcome->tick_rate, welcome->snapshot_rate);
@@ -129,6 +130,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // frame using the map named in a welcome from ago.
                 server_map_ = change->map;
                 pending_map_change_ = change->map;
+                objectives_ = {};
+                objective_events_.clear();
+            }
+            break;
+        }
+        case MessageType::ObjectiveEvent: {
+            if (const auto event = read_objective_event(reader)) {
+                objective_events_.push_back(*event);
             }
             break;
         }
@@ -180,12 +189,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (const auto joined = read_player_joined(reader)) {
                 players_[joined->player_id].name = joined->name;
                 players_[joined->player_id].team = joined->team;
+                scores_.try_emplace(joined->player_id);
                 eng::log::info("Player {} '{}' joined", joined->player_id, joined->name);
             }
             break;
         }
         case MessageType::PlayerLeft: {
             if (const auto left = read_player_left(reader)) {
+                scores_.erase(left->player_id);
                 if (const auto it = players_.find(left->player_id); it != players_.end()) {
                     eng::log::info("Player {} '{}' left", left->player_id, it->second.name);
                     players_.erase(it);
@@ -199,6 +210,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 return;  // stale, duplicate, or malformed
             }
             latest_server_tick_ = snapshot->server_tick;
+            objectives_ = snapshot->objectives;
             last_processed_input_ = snapshot->last_processed_input;
             for (auto& [id, player] : players_) {
                 player.seen_in_snapshot = false;
@@ -279,6 +291,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::MatchState: {
             if (const auto m = read_match_state(reader)) {
+                match_mode_ = m->mode;
                 match_phase_ = m->phase;
                 match_seconds_ = m->seconds_remaining;
                 team_score_a_ = m->score_a;

@@ -69,13 +69,15 @@ NavGrid build_nav(const std::vector<std::pair<eng::MeshData, glm::mat4>>& meshes
 }  // namespace
 
 ServerGame::ServerGame(std::vector<std::pair<eng::MeshData, glm::mat4>> map_meshes,
-                       std::vector<glm::vec3> spawns, std::string map_name, Arsenal arsenal)
+                       std::vector<glm::vec3> spawns, std::string map_name, Arsenal arsenal,
+                       MatchMode mode)
     : spawns_(std::move(spawns)), map_name_(std::move(map_name)), arsenal_(std::move(arsenal)) {
     for (const auto& [mesh, transform] : map_meshes) {
         world_.add_static_mesh(mesh, transform);
     }
     world_.optimize();
     nav_ = build_nav(map_meshes, map_name_);
+    objectives_.reset(mode, map_name_);
     if (spawns_.empty()) {
         spawns_.push_back({0.0f, 1.0f, 0.0f});
     }
@@ -334,6 +336,13 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
     const Player& bot = *players_[bot_id];
     BotSenses senses;
     senses.position = bot.state.position;
+    int earlier_bots = 0;
+    for (std::uint8_t id = 0; id < bot_id; ++id) {
+        if (players_[id] && players_[id]->is_bot && players_[id]->team == bot.team)
+            ++earlier_bots;
+    }
+    senses.objective = objective_goal(objectives_.state, objectives_.layout.bases, senses.position,
+                                      bot.team, bot_id, earlier_bots == 1);
     senses.yaw = bot.view_yaw;
     senses.on_ground = bot.state.on_ground;
     // Without this a bot pulls a pin it does not have: decide() would commit
@@ -351,7 +360,9 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
             continue;
         }
         candidates[id] =
-            BotTarget{players_[id]->state.position, players_[id]->team, players_[id]->alive};
+            BotTarget{players_[id]->state.position,
+                      mode() == MatchMode::Ffa ? other_team(bot.team) : players_[id]->team,
+                      players_[id]->alive};
     }
     if (const auto target_index = nearest_enemy(bot.state.position, bot.team, candidates)) {
         senses.has_target = true;
@@ -396,6 +407,9 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     if (stats_enabled_ && players_[player_id] && !players_[player_id]->is_bot) {
         save_stats();
     }
+    if (auto dropped = objectives_.drop(player_id, players_[player_id]->state.position)) {
+        broadcast_reliable(encode(*dropped), net);
+    }
     players_[player_id].reset();
     const auto left = encode(PlayerLeft{player_id});
     for (const auto& player : players_) {
@@ -427,8 +441,9 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // where its body lies would only be dropped on respawn.
             if (player.alive) {
                 const std::optional<glm::vec3> chase =
-                    senses.has_target ? std::optional<glm::vec3>{senses.target_position}
-                                      : std::nullopt;
+                    senses.objective    ? senses.objective
+                    : senses.has_target ? std::optional<glm::vec3>{senses.target_position}
+                                        : std::nullopt;
                 if (const auto waypoint =
                         navigate(player.bot_state, nav_, player.state.position, chase, bot_config_,
                                  kTickSeconds, hash_combine(tick_, id))) {
@@ -515,7 +530,26 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
     }
 
-    step_grenades(net);
+    if (phase_ == MatchPhase::Playing) {
+        step_grenades(net);
+        if (mode() == MatchMode::Ctf || mode() == MatchMode::Domination) {
+            Contestants active{};
+            for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+                if (players_[id]) {
+                    const auto& p = *players_[id];
+                    active[id] = {p.team, p.state.position, p.alive};
+                }
+            }
+            const auto previous = objectives_.scores;
+            for (const auto& event : objectives_.advance(active)) {
+                broadcast_reliable(encode(event), net);
+            }
+            if (objectives_.won())
+                end_match(net);
+            else if (previous != objectives_.scores)
+                broadcast_reliable(encode(match_state()), net);
+        }
+    }
 
     // Reset per-second rate counters.
     if (tick_ % 60 == 0) {
@@ -582,6 +616,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         snapshot.server_tick = tick_;
         snapshot.last_processed_input = slot->last_processed_input;
         snapshot.players = everyone;
+        snapshot.objectives = objectives_.state;
         net.send(slot->peer, encode(snapshot), eng::NetChannel::Sequenced, false);
     }
 }
@@ -640,10 +675,12 @@ void ServerGame::send_leaderboard(std::uint32_t peer, eng::IServerTransport& net
 MatchStateMsg ServerGame::match_state() const {
     MatchStateMsg m;
     m.phase = phase_;
+    m.mode = mode();
     m.seconds_remaining = static_cast<std::uint16_t>(
         std::max(0.0f, phase_ == MatchPhase::Playing ? match_remaining_ : restart_remaining_));
-    m.score_a = team_kills_[static_cast<std::size_t>(Team::A)];
-    m.score_b = team_kills_[static_cast<std::size_t>(Team::B)];
+    const auto& scores = mode() == MatchMode::Tdm ? team_kills_ : objectives_.scores;
+    m.score_a = scores[0];
+    m.score_b = scores[1];
     return m;
 }
 
@@ -660,6 +697,29 @@ Team ServerGame::assign_team() const {
 }
 
 glm::vec3 ServerGame::pick_spawn(Team team) {
+    // Objective modes use the side's own end of the arena. Prefer an empty
+    // spawn near home, then fall back to the ordinary rule on custom maps.
+    if (mode() == MatchMode::Ctf || mode() == MatchMode::Domination) {
+        const auto home = objectives_.layout.bases[static_cast<std::size_t>(team)];
+        const auto away = objectives_.layout.bases[static_cast<std::size_t>(other_team(team))];
+        const glm::vec3* choice = nullptr;
+        float best_distance = std::numeric_limits<float>::max();
+        for (const auto& spawn : spawns_) {
+            float distance = glm::distance(home, spawn);
+            if (distance > glm::distance(away, spawn))
+                continue;
+            for (const auto& p : players_) {
+                if (p && p->alive && glm::distance(spawn, p->state.position) < 1.5f)
+                    distance += 50.0f;
+            }
+            if (distance < best_distance) {
+                best_distance = distance;
+                choice = &spawn;
+            }
+        }
+        if (choice)
+            return *choice;
+    }
     // Furthest from the nearest LIVING ENEMY. Not "furthest from everyone":
     // spawning next to a teammate is fine and often what you want, and
     // measuring against your own side would scatter a team across the map.
@@ -668,7 +728,7 @@ glm::vec3 ServerGame::pick_spawn(Team team) {
     for (const glm::vec3& candidate : spawns_) {
         float nearest_enemy = std::numeric_limits<float>::max();
         for (const auto& slot : players_) {
-            if (!slot || !slot->alive || slot->team == team) {
+            if (!slot || !slot->alive || (mode() != MatchMode::Ffa && slot->team == team)) {
                 continue;
             }
             nearest_enemy = std::min(nearest_enemy, glm::distance(candidate, slot->state.position));
@@ -849,7 +909,8 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
             continue;
         }
         Player& victim = *players_[id];
-        if (!blast_can_damage(grenade.thrower, grenade.team, id, victim.team)) {
+        if (mode() != MatchMode::Ffa &&
+            !blast_can_damage(grenade.thrower, grenade.team, id, victim.team)) {
             continue;
         }
         // Measured to the CHEST, not the feet: a blast at head height beside a
@@ -941,7 +1002,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             // would spend the match blocking each other's shots and calling
             // it lag. A pellet passes through a teammate and can still hit
             // the enemy behind them.
-            if (players_[id]->team == shooter.team) {
+            if (mode() != MatchMode::Ffa && players_[id]->team == shooter.team) {
                 continue;
             }
             const glm::vec3 victim_position =
@@ -1079,14 +1140,18 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     send_weapon_status(player, net);
 }
 
+void ServerGame::end_match(eng::IServerTransport& net) {
+    phase_ = MatchPhase::Ended;
+    restart_remaining_ = kMatchRestartSeconds;
+    broadcast_reliable(encode(match_state()), net);
+    eng::log::info("Match ended");
+}
+
 void ServerGame::update_match(eng::IServerTransport& net) {
     if (phase_ == MatchPhase::Playing) {
         match_remaining_ -= kTickSeconds;
         if (match_remaining_ <= 0.0f) {
-            phase_ = MatchPhase::Ended;
-            restart_remaining_ = kMatchRestartSeconds;
-            broadcast_reliable(encode(match_state()), net);
-            eng::log::info("Match ended");
+            end_match(net);
         }
     } else {
         restart_remaining_ -= kTickSeconds;
@@ -1112,6 +1177,8 @@ void ServerGame::set_map_rotation(std::vector<MapGeometry> rotation) {
             break;
         }
     }
+    if (!rotation_.empty())
+        objectives_.reset(rotation_[rotation_index_].mode, map_name_);
     rotation_nav_.clear();
     for (const MapGeometry& geometry : rotation_) {
         // The current map's grid already exists; the rest are built now, so
@@ -1146,6 +1213,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
         spawns_.push_back({0.0f, 1.0f, 0.0f});
     }
     map_name_ = next.name;
+    objectives_.reset(next.mode, map_name_);
     next_spawn_ = 0;
 
     // EVERY controller referenced the old world and is now pointing at freed
@@ -1196,7 +1264,9 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     rebalance_teams();
     // Rotate first: advance_map re-seats every controller in the new world,
     // and respawn_player below steps a controller.
-    advance_map(net);
+    grenades_.clear();
+    if (!advance_map(net))
+        objectives_.reset(mode(), map_name_);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id]) {
             continue;

@@ -132,6 +132,11 @@ public:
     // respawn so a later death cannot replay an older one.
     const std::vector<ViewSample>& kill_cam() const { return kill_cam_; }
     std::uint8_t kill_cam_killer() const { return kill_cam_killer_; }
+    MatchMode match_mode() const { return match_mode_; }
+    const ObjectiveState& objectives() const { return objectives_; }
+    std::vector<ObjectiveEventMsg> take_objective_events() {
+        return std::exchange(objective_events_, {});
+    }
     MatchPhase match_phase() const { return match_phase_; }
     std::uint16_t match_seconds() const { return match_seconds_; }
     // Team scores come off the wire rather than being summed from scores():
@@ -152,7 +157,7 @@ public:
     // answers "is that one of mine" for a specific id.
     bool same_team(std::uint8_t id) const {
         const auto it = players_.find(id);
-        return it != players_.end() && it->second.team == my_team_;
+        return match_mode_ != MatchMode::Ffa && it != players_.end() && it->second.team == my_team_;
     }
 
     // One line of chat as the client will show it. The NAME is resolved at
@@ -208,6 +213,9 @@ private:
     std::uint8_t self_magazine_ = 0;
     bool self_switching_ = false;
     bool self_alive_ = true;
+    MatchMode match_mode_ = MatchMode::Tdm;
+    ObjectiveState objectives_;
+    std::vector<ObjectiveEventMsg> objective_events_;
     MatchPhase match_phase_ = MatchPhase::Playing;
     std::uint16_t match_seconds_ = 0;
     std::uint16_t team_score_a_ = 0;

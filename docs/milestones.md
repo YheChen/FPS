@@ -1219,3 +1219,25 @@ walkways (these maps have none); no jumping across gaps or onto the 1.2 m
 cover, whose tops are regions of their own; and a visible enemy in range is
 still circle-strafed with no regard to the grid, so a fight can carry a bot
 into a wall the way it always could. No protocol change.
+
+## M59 — Capture the Flag and Domination
+
+**Objective.** Let the server choose a win condition for each arena in a rotation.
+Keep TDM as the default and support free-for-all with individual scores.
+
+**Visible result.** Both arenas have two flag bases and three control points.
+Players see the score, carrier, distance, contests and captures. Bots route to
+the objective while tracking enemies. A second bot on each side guards home.
+CTF requires the home flag to score. Three captures win. Friendly touches
+return dropped flags immediately, otherwise they return after 1,200 ticks.
+Domination needs 180 attacker-ticks within 3 m. A contest freezes progress,
+leaving resets it and each owned point scores once per full second held.
+The target is 200. Both modes retain the five-minute timer.
+
+**Tests.** 369 cases. Shared rules cover simultaneous steals, returns, death, capture,
+contests and scoring. The server tests exercise carrier death, bot routing,
+the score limit and mode rotation. The suite also checks arena navigation,
+FFA targeting and protocol 14 round trips and rejections.
+
+**Done when** an ordinary input can win an objective match and the next map
+starts with fresh objectives, routes and scores.

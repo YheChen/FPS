@@ -1,5 +1,7 @@
 #include "game/shared/protocol.h"
 
+#include <limits>
+#include <span>
 #include <string_view>
 
 #include <catch2/catch_approx.hpp>
@@ -12,6 +14,27 @@ std::vector<std::uint8_t> encode(const Message& message) {
     eng::ByteWriter writer;
     game::write(writer, message);
     return {writer.data().begin(), writer.data().end()};
+}
+
+template <typename Decoder>
+auto decode(std::span<const std::uint8_t> bytes, game::MessageType type, Decoder read) {
+    eng::ByteReader r{bytes};
+    if (game::read_message_type(r) != type) {
+        return decltype(read(r)){};
+    }
+    return read(r);
+}
+
+template <typename Message, typename Decoder>
+void check_framing(const Message& message, game::MessageType type, Decoder read) {
+    auto bytes = encode(message);
+    REQUIRE(decode(bytes, type, read).has_value());
+    for (std::size_t cut = 1; cut < bytes.size(); ++cut) {
+        CAPTURE(cut);
+        CHECK_FALSE(decode(std::span{bytes}.first(cut), type, read).has_value());
+    }
+    bytes.push_back(0xff);
+    CHECK_FALSE(decode(bytes, type, read).has_value());
 }
 
 // The reason byte used to go nowhere: the client logged it as an integer and
@@ -140,6 +163,137 @@ TEST_CASE("snapshot round-trips", "[protocol]") {
     REQUIRE(m->players.size() == 1);
     CHECK(m->players[0].position.y == 2.0f);
     CHECK(m->players[0].flags == 1);
+}
+
+TEST_CASE("match and snapshot carry the same bounded game mode", "[protocol][objectives]") {
+    for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
+                            game::MatchMode::Domination, static_cast<game::MatchMode>(200)}) {
+        game::MatchStateMsg match;
+        match.mode = mode;
+        game::Snapshot snapshot;
+        snapshot.objectives.mode = mode;
+        const auto state =
+            decode(encode(match), game::MessageType::MatchState, game::read_match_state);
+        const auto snap =
+            decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+        if (mode == static_cast<game::MatchMode>(200)) {
+            CHECK_FALSE(state);
+            CHECK_FALSE(snap);
+        } else {
+            REQUIRE(state);
+            REQUIRE(snap);
+            CHECK(state->mode == mode);
+            CHECK(snap->objectives.mode == mode);
+        }
+    }
+}
+
+TEST_CASE("flag snapshots validate carrier and countdown against status",
+          "[protocol][objectives]") {
+    game::Snapshot snapshot;
+    auto& state = snapshot.objectives;
+    state.mode = game::MatchMode::Ctf;
+    state.flags[0] = {game::FlagStatus::Carried, 7, {1.5f, 0.0f, -4.0f}, 0};
+    state.flags[1] = {game::FlagStatus::Dropped, game::kNoPlayer, {3.0f, 0.2f, 1.0f}, 1025};
+    const auto read = [&] {
+        return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    };
+    const auto packet = read();
+    REQUIRE(packet);
+    CHECK(packet->objectives.flags[0].carrier == 7);
+    CHECK(packet->objectives.flags[0].status == game::FlagStatus::Carried);
+    CHECK(packet->objectives.flags[0].position.z == -4.0f);
+    CHECK(packet->objectives.flags[1].return_ticks == 1025);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    SECTION("out of range") {
+        state.flags[0].carrier = game::kMaxPlayers;
+    }
+    SECTION("missing carrier") {
+        state.flags[0].carrier = game::kNoPlayer;
+    }
+    SECTION("dropped and carried") {
+        state.flags[1].carrier = 1;
+    }
+    SECTION("timer while carried") {
+        state.flags[0].return_ticks = 4;
+    }
+    SECTION("excess timer") {
+        state.flags[1].return_ticks = game::kFlagReturnTicks + 1;
+    }
+    SECTION("unknown flag state") {
+        state.flags[0].status = static_cast<game::FlagStatus>(3);
+    }
+    SECTION("nonfinite") {
+        state.flags[1].position.x = std::numeric_limits<float>::infinity();
+    }
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("domination snapshots validate progress, teams and positions", "[protocol][objectives]") {
+    game::Snapshot snapshot;
+    snapshot.objectives.mode = game::MatchMode::Domination;
+    auto& point = snapshot.objectives.points[2];
+    point = {{3.0f, 1.0f, -2.0f}, 1, 0, 117, true};
+    const auto read = [&] {
+        return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    };
+    const auto packet = read();
+    REQUIRE(packet);
+    const auto& decoded = packet->objectives.points[2];
+    CHECK(decoded.owner == 1);
+    CHECK(decoded.capturing == 0);
+    CHECK(decoded.contested);
+    CHECK(decoded.progress == 117);
+    CHECK(decoded.position.z == -2.0f);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    SECTION("bad owner") {
+        point.owner = 2;
+    }
+    SECTION("bad attacker") {
+        point.capturing = 9;
+    }
+    SECTION("excess progress") {
+        point.progress = game::kPointCaptureTicks + 1;
+    }
+    SECTION("nonfinite") {
+        point.position.y = std::numeric_limits<float>::quiet_NaN();
+    }
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("reliable objective feed validates the index for each kind", "[protocol][objectives]") {
+    using Kind = game::ObjectiveKind;
+    for (const auto kind :
+         {Kind::Taken, Kind::Dropped, Kind::Returned, Kind::Captured, Kind::PointCaptured}) {
+        game::ObjectiveEventMsg event{kind, 1, 6, game::Team::B};
+        if (kind == Kind::PointCaptured) {
+            event.index = 2;
+        } else if (kind == Kind::Returned) {
+            event.player = game::kNoPlayer;
+        }
+        const auto read = [&] {
+            return decode(encode(event), game::MessageType::ObjectiveEvent,
+                          game::read_objective_event);
+        };
+        const auto packet = read();
+        REQUIRE(packet);
+        CHECK(packet->kind == kind);
+        CHECK(packet->index == event.index);
+        CHECK(packet->team == game::Team::B);
+        CHECK(packet->player == event.player);
+        check_framing(event, game::MessageType::ObjectiveEvent, game::read_objective_event);
+        ++event.index;
+        CHECK_FALSE(read());
+        --event.index;
+        event.team = static_cast<game::Team>(2);
+        CHECK_FALSE(read());
+        event.team = game::Team::A;
+        event.player = game::kMaxPlayers;
+        CHECK_FALSE(read());
+        event.player = 0;
+        event.kind = static_cast<Kind>(200);
+        CHECK_FALSE(read());
+    }
 }
 
 TEST_CASE("combat messages round-trip", "[protocol]") {

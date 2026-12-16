@@ -25,6 +25,7 @@
 #include "game/server/server_game.h"
 #include "game/server/signalling_router.h"
 #include "game/shared/bot.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/replay.h"
 #include "game/shared/weapon.h"
@@ -46,7 +47,12 @@ struct ServerArgs {
     std::string map = "maps/arena01.glb";    // --map: which arena to host
     // --maps a.glb,b.glb: rotate at match end. The first entry is where the
     // server starts; --map is ignored when this is given.
-    std::vector<std::string> map_rotation;
+    game::MatchMode mode = game::MatchMode::Tdm;
+    struct Entry {
+        std::string path;
+        std::optional<game::MatchMode> mode;
+    };
+    std::vector<Entry> map_rotation;
     game::BotSkill bot_skill = game::BotSkill::Normal;  // --bot-skill
     // --bot-weapon N: which gun bots carry, 1-based like the client's --weapon
     // and like the keys. Verification hook, not a difficulty knob -- bots were
@@ -113,6 +119,13 @@ ServerArgs parse_args(int argc, char** argv) {
                     args.bots = std::clamp(count, 0, static_cast<int>(game::kMaxPlayers));
                 }
             }
+        } else if (arg == "--mode") {
+            if (const auto value = next_value()) {
+                if (const auto mode = game::match_mode_from_name(*value))
+                    args.mode = *mode;
+                else
+                    eng::log::warn("Unknown --mode '{}'", *value);
+            }
         } else if (arg == "--map") {
             if (const auto value = next_value()) {
                 args.map = std::string{*value};
@@ -124,13 +137,17 @@ ServerArgs parse_args(int argc, char** argv) {
                     const std::size_t comma = rest.find(',');
                     const std::string_view entry = rest.substr(0, comma);
                     if (!entry.empty()) {
-                        args.map_rotation.emplace_back(entry);
+                        const auto sep = entry.rfind(':');
+                        std::optional<game::MatchMode> mode;
+                        if (sep != std::string_view::npos) {
+                            mode = game::match_mode_from_name(entry.substr(sep + 1));
+                            if (!mode)
+                                eng::log::warn("Unknown mode in '{}', using --mode", entry);
+                        }
+                        args.map_rotation.push_back({std::string{entry.substr(0, sep)}, mode});
                     }
                     rest = (comma == std::string_view::npos) ? std::string_view{}
                                                              : rest.substr(comma + 1);
-                }
-                if (!args.map_rotation.empty()) {
-                    args.map = args.map_rotation.front();
                 }
             }
         } else if (arg == "--stats") {
@@ -166,6 +183,8 @@ ServerArgs parse_args(int argc, char** argv) {
             eng::log::warn("Unknown argument '{}'", arg);
         }
     }
+    if (!args.map_rotation.empty())
+        args.map = args.map_rotation.front().path;
     return args;
 }
 
@@ -393,7 +412,9 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    game::ServerGame server{std::move(collision), std::move(spawns), map_path, std::move(arsenal)};
+    game::ServerGame server{
+        std::move(collision), std::move(spawns), map_path, std::move(arsenal),
+        args.map_rotation.empty() ? args.mode : args.map_rotation.front().mode.value_or(args.mode)};
     game::BotConfig bot_config = game::bot_config_for(args.bot_skill);
     bot_config.weapon_slot = args.bot_weapon_slot;
     server.set_bot_config(bot_config);
@@ -403,7 +424,8 @@ int main(int argc, char** argv) {
     // geometry rather than as paths it would have to go and read mid-match.
     if (args.map_rotation.size() > 1) {
         std::vector<game::MapGeometry> rotation;
-        for (const std::string& entry : args.map_rotation) {
+        for (const auto& item : args.map_rotation) {
+            const auto& entry = item.path;
             const std::string path = eng::normalize_asset_path(entry);
             if (path.empty() || eng::asset_path_escapes_root(path)) {
                 eng::log::error("--maps entry '{}' is not a path inside assets/", entry);
@@ -416,6 +438,7 @@ int main(int argc, char** argv) {
             }
             game::MapGeometry geometry;
             geometry.name = path;
+            geometry.mode = item.mode.value_or(args.mode);
             for (const eng::GltfNode& node : model->nodes) {
                 if (node.name.starts_with("spawn_")) {
                     geometry.spawns.emplace_back(node.transform[3]);

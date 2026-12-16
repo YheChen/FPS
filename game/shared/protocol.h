@@ -21,7 +21,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 13;
+inline constexpr std::uint16_t kProtocolVersion = 14;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxNameLength = 16;
 inline constexpr int kSnapshotDivisor = 3;  // 60 Hz ticks -> 20 Hz snapshots
@@ -87,6 +87,7 @@ enum class MessageType : std::uint8_t {
     // silence next to a player who suddenly died.
     GrenadeState = 23,
     GrenadeExploded = 24,
+    ObjectiveEvent = 25,
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -101,7 +102,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::GrenadeExploded;
+inline constexpr MessageType kLastMessageType = MessageType::ObjectiveEvent;
 
 // An SDP session description runs to a couple of kilobytes -- by far the
 // largest thing on this wire, and the reason long_str exists. A candidate
@@ -169,6 +170,44 @@ struct MapChangeMsg {
 // what "team deathmatch" means. A third team would be a different mode with a
 // different scoreboard, not a bigger enum.
 enum class Team : std::uint8_t { A = 0, B = 1 };
+
+enum class MatchMode : std::uint8_t { Ffa, Tdm, Ctf, Domination };
+enum class FlagStatus : std::uint8_t { Home, Carried, Dropped };
+
+inline constexpr std::uint16_t kFlagReturnTicks = 20 * 60;
+inline constexpr std::uint16_t kPointCaptureTicks = 3 * 60;
+
+struct FlagState {
+    FlagStatus status = FlagStatus::Home;
+    std::uint8_t carrier = kNoPlayer;
+    glm::vec3 position{0.0f};
+    std::uint16_t return_ticks = 0;
+};
+
+struct PointState {
+    glm::vec3 position{0.0f};
+    // Team A/B or kNoPlayer for an unowned point or idle capture.
+    std::uint8_t owner = kNoPlayer;
+    std::uint8_t capturing = kNoPlayer;
+    std::uint16_t progress = 0;
+    bool contested = false;
+};
+
+// The snapshot carries only the array used by its mode.
+struct ObjectiveState {
+    MatchMode mode = MatchMode::Tdm;
+    std::array<FlagState, 2> flags{};
+    std::array<PointState, 3> points{};
+};
+
+enum class ObjectiveKind : std::uint8_t { Taken, Dropped, Returned, Captured, PointCaptured };
+
+struct ObjectiveEventMsg {
+    ObjectiveKind kind = ObjectiveKind::Taken;
+    std::uint8_t index = 0;  // flag's team or point index
+    std::uint8_t player = kNoPlayer;
+    Team team = Team::A;
+};
 
 constexpr Team other_team(Team team) {
     return team == Team::A ? Team::B : Team::A;
@@ -285,6 +324,7 @@ struct Snapshot {
     std::uint32_t server_tick = 0;
     std::uint32_t last_processed_input = 0;  // per recipient
     std::vector<SnapshotPlayer> players;     // <= kMaxPlayers
+    ObjectiveState objectives{};
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or
@@ -350,12 +390,13 @@ enum class MatchPhase : std::uint8_t {
 struct MatchStateMsg {
     MatchPhase phase = MatchPhase::Playing;
     std::uint16_t seconds_remaining = 0;
-    // Team kills. The per-player ScoreUpdate stays exactly as it was: these
+    // Team kills, flags or points. The per-player ScoreUpdate stays as it was: these
     // are not a sum the client could compute for itself, because it only
     // knows about players currently connected and a team keeps the kills of
     // players who have since left.
     std::uint16_t score_a = 0;
     std::uint16_t score_b = 0;
+    MatchMode mode = MatchMode::Tdm;
 };
 
 // One weapon's state machine exactly as the server holds it (M57): every
@@ -419,6 +460,7 @@ void write(eng::ByteWriter& w, const PlayerJoined& m);
 void write(eng::ByteWriter& w, const PlayerLeft& m);
 void write(eng::ByteWriter& w, const InputPacket& m);
 void write(eng::ByteWriter& w, const Snapshot& m);
+void write(eng::ByteWriter& w, const ObjectiveEventMsg& m);
 void write(eng::ByteWriter& w, const FireEventMsg& m);
 void write(eng::ByteWriter& w, const PlayerDamagedMsg& m);
 void write(eng::ByteWriter& w, const PlayerDiedMsg& m);
@@ -445,6 +487,7 @@ std::optional<PlayerJoined> read_player_joined(eng::ByteReader& r);
 std::optional<PlayerLeft> read_player_left(eng::ByteReader& r);
 std::optional<InputPacket> read_input_packet(eng::ByteReader& r);
 std::optional<Snapshot> read_snapshot(eng::ByteReader& r);
+std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r);
 std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r);
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r);
 std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r);

@@ -11,6 +11,91 @@ namespace {
 constexpr float kMaxPitch = 1.5533f;  // ~89 degrees
 constexpr float kPi = std::numbers::pi_v<float>;
 
+void write_position(eng::ByteWriter& w, const glm::vec3& position) {
+    w.f32(position.x);
+    w.f32(position.y);
+    w.f32(position.z);
+}
+
+std::optional<glm::vec3> read_position(eng::ByteReader& r) {
+    const auto x = r.f32();
+    const auto y = r.f32();
+    const auto z = r.f32();
+    if (!x || !y || !z) {
+        return std::nullopt;
+    }
+    return glm::vec3{*x, *y, *z};
+}
+
+std::optional<MatchMode> read_mode(eng::ByteReader& r) {
+    const auto mode = r.u8();
+    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Domination)) {
+        return std::nullopt;
+    }
+    return static_cast<MatchMode>(*mode);
+}
+
+void write_objectives(eng::ByteWriter& w, const ObjectiveState& state) {
+    w.u8(static_cast<std::uint8_t>(state.mode));
+    if (state.mode == MatchMode::Ctf) {
+        for (const FlagState& flag : state.flags) {
+            w.u8(static_cast<std::uint8_t>(flag.status));
+            w.u8(flag.carrier);
+            write_position(w, flag.position);
+            w.u16(flag.return_ticks);
+        }
+    } else if (state.mode == MatchMode::Domination) {
+        for (const PointState& point : state.points) {
+            write_position(w, point.position);
+            w.u8(point.owner);
+            w.u8(point.capturing);
+            w.u16(point.progress);
+            w.u8(point.contested ? 1u : 0u);
+        }
+    }
+}
+
+bool read_objectives(eng::ByteReader& r, ObjectiveState& state) {
+    const auto mode = read_mode(r);
+    if (!mode) {
+        return false;
+    }
+    state.mode = *mode;
+    if (*mode == MatchMode::Ctf) {
+        for (FlagState& flag : state.flags) {
+            const auto status = r.u8();
+            const auto carrier = r.u8();
+            const auto position = read_position(r);
+            const auto ticks = r.u16();
+            if (!status || *status > static_cast<std::uint8_t>(FlagStatus::Dropped) || !carrier ||
+                !position || !ticks || *ticks > kFlagReturnTicks) {
+                return false;
+            }
+            const auto value = static_cast<FlagStatus>(*status);
+            if ((value == FlagStatus::Carried ? *carrier >= kMaxPlayers : *carrier != kNoPlayer) ||
+                (value == FlagStatus::Dropped) != (*ticks > 0)) {
+                return false;
+            }
+            flag = {value, *carrier, *position, *ticks};
+        }
+    } else if (*mode == MatchMode::Domination) {
+        for (PointState& point : state.points) {
+            const auto position = read_position(r);
+            const auto owner = r.u8();
+            const auto capturing = r.u8();
+            const auto progress = r.u16();
+            const auto contested = r.u8();
+            if (!position || !owner || (*owner > 1 && *owner != kNoPlayer) || !capturing ||
+                (*capturing > 1 && *capturing != kNoPlayer) || !progress ||
+                *progress > kPointCaptureTicks || !contested || *contested > 1) {
+                return false;
+            }
+            point = {*position, *owner, *capturing, *progress, *contested == 1};
+        }
+    }
+    return true;
+}
+
 void write_command_body(eng::ByteWriter& w, const InputCommand& c) {
     w.f32(c.yaw);
     w.f32(c.pitch);
@@ -106,6 +191,15 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
         w.f32(p.pitch);
         w.u8(p.flags);
     }
+    write_objectives(w, m.objectives);
+}
+
+void write(eng::ByteWriter& w, const ObjectiveEventMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ObjectiveEvent));
+    w.u8(static_cast<std::uint8_t>(m.kind));
+    w.u8(m.index);
+    w.u8(m.player);
+    w.u8(static_cast<std::uint8_t>(m.team));
 }
 
 void write(eng::ByteWriter& w, const FireEventMsg& m) {
@@ -189,6 +283,7 @@ void write(eng::ByteWriter& w, const MatchStateMsg& m) {
     w.u16(m.seconds_remaining);
     w.u16(m.score_a);
     w.u16(m.score_b);
+    w.u8(static_cast<std::uint8_t>(m.mode));
 }
 
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m) {
@@ -404,7 +499,7 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
         p.flags = *flags;
         m.players.push_back(p);
     }
-    if (!r.finished()) {
+    if (!read_objectives(r, m.objectives) || !r.finished()) {
         return std::nullopt;
     }
     return m;
@@ -417,6 +512,22 @@ bool valid_player_or_none(std::uint8_t id) {
 }
 
 }  // namespace
+
+std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r) {
+    const auto kind = r.u8();
+    const auto index = r.u8();
+    const auto player = r.u8();
+    const auto team = r.u8();
+    if (!kind || *kind > static_cast<std::uint8_t>(ObjectiveKind::PointCaptured) || !index ||
+        !player || !valid_player_or_none(*player) || !team || *team > 1 || !r.finished()) {
+        return std::nullopt;
+    }
+    const auto event = static_cast<ObjectiveKind>(*kind);
+    if (*index >= (event == ObjectiveKind::PointCaptured ? 3 : 2)) {
+        return std::nullopt;
+    }
+    return ObjectiveEventMsg{event, *index, *player, static_cast<Team>(*team)};
+}
 
 std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r) {
     FireEventMsg m;
@@ -555,10 +666,12 @@ std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r) {
     const auto seconds = r.u16();
     const auto score_a = r.u16();
     const auto score_b = r.u16();
-    if (!phase || *phase < 1 || *phase > 2 || !seconds || !score_a || !score_b || !r.finished()) {
+    const auto mode = read_mode(r);
+    if (!phase || *phase < 1 || *phase > 2 || !seconds || !score_a || !score_b || !mode ||
+        !r.finished()) {
         return std::nullopt;
     }
-    return MatchStateMsg{static_cast<MatchPhase>(*phase), *seconds, *score_a, *score_b};
+    return MatchStateMsg{static_cast<MatchPhase>(*phase), *seconds, *score_a, *score_b, *mode};
 }
 
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {

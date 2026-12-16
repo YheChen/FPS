@@ -52,6 +52,7 @@
 #include "engine/scene/scene.h"
 
 #include "game/client/fly_camera.h"
+#include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -1354,6 +1355,7 @@ struct KillFeedEntry {
     std::string victim_name;
     float ttl;
     bool headshot = false;
+    std::string objective{};
 };
 
 // Draws a player's identity colour as a chip in front of their name, and
@@ -2234,18 +2236,9 @@ int main(int argc, char** argv) {
         const auto it = net->players().find(id);
         return it != net->players().end() ? it->second.name : "world";
     };
-    // What colour a body is drawn.
-    //
-    // Online this answers "do I shoot", and that question has exactly two
-    // answers -- see team_color in player_color.h. Offline there are no teams:
-    // the practice mannequin and a replay's actors keep the M41 per-player
-    // palette, because there identity IS the useful read.
-    //
-    // A player seen in a snapshot before their PlayerJoined arrives falls back
-    // to their identity colour for a frame rather than guessing a side. Team A
-    // is 0, so guessing would silently paint every stranger red.
+    // Team colours in team modes, individual colours in FFA and offline.
     const auto body_color = [&](std::uint8_t id) -> glm::vec3 {
-        if (!online) {
+        if (!online || net->match_mode() == game::MatchMode::Ffa) {
             return game::player_color(id);
         }
         const auto it = net->players().find(id);
@@ -3143,6 +3136,18 @@ int main(int argc, char** argv) {
                 // whole inference has, and not worth a message to fix.
                 if (respawn.player < game::kMaxPlayers) {
                     remote_weapon_slots[respawn.player] = 0;
+                }
+            }
+            for (const auto& event : net->take_objective_events()) {
+                kill_feed.push_back({game::kNoPlayer,
+                                     game::kNoPlayer,
+                                     {},
+                                     {},
+                                     5.0f,
+                                     false,
+                                     game::objective_event_text(event, player_name(event.player))});
+                if (kill_feed.size() > 5) {
+                    kill_feed.pop_front();
                 }
             }
             for (KillFeedEntry& entry : kill_feed) {
@@ -4130,26 +4135,7 @@ int main(int argc, char** argv) {
         if (online) {
             const ImVec2 display_size = ImGui::GetIO().DisplaySize;
 
-            // Match timer, top center.
-            ImGui::SetNextWindowPos({display_size.x * 0.5f, 8.0f}, ImGuiCond_Always, {0.5f, 0.0f});
-            ImGui::Begin("##timer", nullptr,
-                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
-            ImGui::SetWindowFontScale(1.5f);
-            // A - TIME - B, with your own side's number in your own colour, so
-            // "are we winning" is answerable without working out which letter
-            // you are. The A/B labels stay because the colours alone would not
-            // survive a screenshot in a bug report.
-            const auto team_rgba = [](game::Team t) {
-                const glm::vec3 c = game::team_color(t);
-                return ImVec4{c.r, c.g, c.b, 1.0f};
-            };
-            ImGui::TextColored(team_rgba(game::Team::A), "A %u", net->team_score(game::Team::A));
-            ImGui::SameLine();
-            ImGui::Text("  %02u:%02u  ", net->match_seconds() / 60, net->match_seconds() % 60);
-            ImGui::SameLine();
-            ImGui::TextColored(team_rgba(game::Team::B), "B %u", net->team_score(game::Team::B));
-            ImGui::End();
+            game::draw_match_hud(*net, camera, remote_render_tick);
 
             // Kill feed, top right.
             if (!kill_feed.empty()) {
@@ -4161,6 +4147,11 @@ int main(int argc, char** argv) {
                 for (const KillFeedEntry& entry : kill_feed) {
                     const float alpha = std::min(1.0f, entry.ttl);
                     const ImVec4 text_color{1.0f, 0.85f, 0.4f, alpha};
+                    if (!entry.objective.empty()) {
+                        ImGui::TextColored({1.0f, 1.0f, 1.0f, alpha}, "%s",
+                                           entry.objective.c_str());
+                        continue;
+                    }
                     player_chip(body_color(entry.killer), alpha);
                     ImGui::TextColored(text_color, "%s killed", entry.killer_name.c_str());
                     ImGui::SameLine();
@@ -4188,13 +4179,7 @@ int main(int argc, char** argv) {
                     ImGui::SetWindowFontScale(1.0f);
                     ImGui::Separator();
                 }
-                // Grouped by team, then by kills within it. One flat list
-                // sorted by kills reads as a free-for-all ladder and hides the
-                // only number that decides a team match -- and it puts your
-                // teammates and the people shooting at you in the same column.
-                //
-                // YOUR team first, whichever letter it is, because the first
-                // thing you look for on a scoreboard is yourself.
+                const bool ffa = net->match_mode() == game::MatchMode::Ffa;
                 std::vector<std::pair<std::uint8_t, game::NetClient::Scores>> rows(
                     net->scores().begin(), net->scores().end());
                 std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
@@ -4205,16 +4190,20 @@ int main(int argc, char** argv) {
                     return it != net->players().end() ? it->second.team : game::Team::A;
                 };
                 for (const game::Team team : {net->my_team(), game::other_team(net->my_team())}) {
-                    const glm::vec3 c = game::team_color(team);
-                    ImGui::TextColored({c.r, c.g, c.b, 1.0f}, "TEAM %s - %u", game::team_name(team),
-                                       net->team_score(team));
+                    if (ffa) {
+                        ImGui::TextUnformatted("FREE FOR ALL");
+                    } else {
+                        const glm::vec3 c = game::team_color(team);
+                        ImGui::TextColored({c.r, c.g, c.b, 1.0f}, "TEAM %s - %u",
+                                           game::team_name(team), net->team_score(team));
+                    }
                     if (ImGui::BeginTable(game::team_name(team), 3, ImGuiTableFlags_Borders)) {
                         ImGui::TableSetupColumn("player");
                         ImGui::TableSetupColumn("kills");
                         ImGui::TableSetupColumn("deaths");
                         ImGui::TableHeadersRow();
                         for (const auto& [id, score] : rows) {
-                            if (team_of(id) != team) {
+                            if (!ffa && team_of(id) != team) {
                                 continue;
                             }
                             ImGui::TableNextRow();
@@ -4228,6 +4217,9 @@ int main(int argc, char** argv) {
                             ImGui::Text("%u", score.deaths);
                         }
                         ImGui::EndTable();
+                    }
+                    if (ffa) {
+                        break;
                     }
                 }
 

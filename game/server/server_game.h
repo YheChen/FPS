@@ -20,6 +20,7 @@
 #include "game/shared/kill_cam.h"
 #include "game/shared/lag_comp.h"
 #include "game/shared/nav.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
@@ -49,6 +50,7 @@ struct MapGeometry {
     std::string name;  // asset path, e.g. "maps/arena02.glb"
     std::vector<std::pair<eng::MeshData, glm::mat4>> meshes;
     std::vector<glm::vec3> spawns;
+    MatchMode mode = MatchMode::Tdm;
 };
 
 class ServerGame {
@@ -56,7 +58,9 @@ public:
     // `map_meshes` are (mesh, world transform) pairs for static collision;
     // `spawns` are the map's spawn points.
     ServerGame(std::vector<std::pair<eng::MeshData, glm::mat4>> map_meshes,
-               std::vector<glm::vec3> spawns, std::string map_name, Arsenal arsenal);
+               std::vector<glm::vec3> spawns, std::string map_name, Arsenal arsenal,
+               MatchMode mode = MatchMode::Tdm);
+    MatchMode mode() const { return objectives_.state.mode; }
 
     // The maps to cycle through at match end, in order. The FIRST entry must
     // be the map this was constructed with -- the rotation advances from
@@ -188,6 +192,7 @@ private:
                       eng::IServerTransport& net);
     void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net);
     void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
+    void end_match(eng::IServerTransport& net);
     void update_match(eng::IServerTransport& net);
     void restart_match(eng::IServerTransport& net);
     void broadcast_reliable(const std::vector<std::uint8_t>& data, eng::IServerTransport& net);
@@ -239,6 +244,7 @@ private:
     std::vector<GrenadeState> grenades_;
     std::uint8_t next_grenade_id_ = 1;
 
+    Objectives objectives_;
     MatchPhase phase_ = MatchPhase::Playing;
     float match_remaining_ = kMatchSeconds;
     float restart_remaining_ = 0.0f;

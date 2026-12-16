@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -152,6 +153,12 @@ struct BotTarget {
 std::optional<std::size_t> nearest_enemy(const glm::vec3& from, Team team,
                                          std::span<const BotTarget> candidates);
 
+// Where the bot should move, independently of whom it aims at. The server
+// assigns defenders so a lone bot on either side can always attack.
+std::optional<glm::vec3> objective_goal(const ObjectiveState& objectives,
+                                        const std::array<glm::vec3, 2>& bases, glm::vec3 position,
+                                        Team team, std::uint8_t id, bool defend);
+
 BotConfig bot_config_for(BotSkill skill);
 const char* bot_skill_name(BotSkill skill);
 std::optional<BotSkill> bot_skill_from_name(std::string_view name);
@@ -183,6 +190,10 @@ struct BotSenses {
     // nearest wall.
     bool has_waypoint = false;
     glm::vec3 waypoint{0.0f};
+
+    // Exact destination, retained after navigate() exhausts the waypoints.
+    // A bot capturing a point must stay there while fighting.
+    std::optional<glm::vec3> objective;
 };
 
 // Where a bot is going and how far along it is. Owned by BotState and
@@ -241,7 +252,7 @@ struct BotState {
 // it the bot roams, picking somewhere reachable and far enough away to be a
 // walk. Pure, like decide(): the grid is immutable data, the randomness is a
 // hash of `seed`, and the only thing written is `state.route`. Gathering
-// `chase` -- the nearest living enemy -- is still the server's job.
+// `chase` -- the objective or nearest living enemy -- is the server's job.
 std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const glm::vec3& position,
                                   const std::optional<glm::vec3>& chase, const BotConfig& config,
                                   float dt, std::uint32_t seed);

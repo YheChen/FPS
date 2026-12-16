@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 13, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 14, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,13 +30,13 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 47 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 10 + 34·players B | full state |
+| 7  | Snapshot        | S→C | U | 20/s | 11 + 34·players + objectives B | full state |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 3 B | victim, killer |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
-| 13 | MatchState      | S→C | R | on change + join | 8 B | phase, time remaining, both team scores |
+| 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
 | 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 66 B | unicast: nobody else needs your magazine. Since M57 the whole weapon state machine plus the input sequence it is current to — see below |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 29·rows B, ≤ 10 rows | career kills/deaths/matches |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
@@ -48,6 +48,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 22 | MapChange       | S→C | R | at match end, with rotation (M51) | 66 B | rebuild the world before the next snapshot describes it |
 | 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 14·grenades B, ≤ 8 | id, thrower, position of every grenade in the air |
 | 24 | GrenadeExploded | S→C | R | on blast (M55) | 15 B | id, thrower, where it went off; the one frame that matters, so reliable |
+| 25 | ObjectiveEvent  | S→C | R | on transition (M59) | 5 B | event kind, flag or point index, player, team |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -80,7 +81,7 @@ Carries the newest command plus the previous 2 (loss redundancy):
 | per command (wire order): |  | |
 | · yaw                | f32  | finite and \|yaw\| ≤ 8 rad — a wrapped angle plus slack; the reader rejects, it does not re-wrap |
 | · pitch              | f32  | finite and within ±89° (`kMaxPitch`) plus 0.01 rad of slack |
-| · buttons            | u16  | bitfield: fwd, back, left, right, jump, fire, reload, sprint, crouch, aim |
+| · buttons            | u16  | bitfield: fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, grenade |
 | · weapon_slot        | u8   | desired weapon, < `kMaxWeapons` (5); sent as state every tick so a lost packet cannot drop a switch |
 
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
@@ -100,11 +101,27 @@ Ten malformed messages (`kMaxBadMessages`) also kick.
 | · velocity                | 3×f32| lets the client extrapolate and keeps reconciliation exact |
 | · yaw, pitch              | 2×f32| |
 | · state flags             | u8   | bit0 on_ground, bit1 alive, bit2 crouching, bit3 team B (M52) |
+| mode                      | u8   | follows all players, determines the next fields |
+| objectives                | varies | 0 B in deathmatch, 32 B in CTF, 51 B in Domination |
 
-Header is 10 B (type, server_tick, last_processed_input, player_count) and
-each player is 34 B, so a full 8-player snapshot is 282 B. Full-state (no
-deltas) until profiling shows bandwidth pressure: 282 B × 20/s ≈ 5.6 kB/s per
-client on the wire.
+### Match modes and objectives (M59, protocol 14)
+
+`MatchState` ends with a mode byte after the two u16 scores. Every snapshot
+also includes its own mode so the receiver can parse it even when packets on
+the two channels arrive in a different order. Modes are 0 FFA, 1 team
+deathmatch, 2 capture the flag, 3 domination. Other values are invalid.
+
+* **CTF** sends two flags in team order. Each carries status (u8, 0 home,
+  1 carried, 2 dropped), carrier (u8, player 0–7 if carried, 255 otherwise),
+  position (3×f32) and return timer (u16, 1–1200 ticks if dropped, 0 otherwise).
+* **Domination** sends three points in A/B/C order. Each carries position
+  (3×f32), owner and capturing team (two u8, each 0/1 or 255 for none),
+  capture progress (u16, 0–180 player-ticks) and contested (u8, 0 or 1).
+* **ObjectiveEvent** carries four u8 fields. Kind is 0 taken, 1 dropped,
+  2 returned, 3 captured or 4 point captured. Index is 0–1 for flags or
+  0–2 for points. Player is 0–7 or 255 for no individual actor. Team is
+  0 or 1. The reliable event preserves the feed even if a capture and a
+  later pickup happen between snapshots.
 
 ## Versioning
 

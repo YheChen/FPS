@@ -26,6 +26,9 @@ server, the build and the deployment pipeline are the project.
   state (positions, health, weapons, hits, deaths, scores, team assignment,
   match timer), consumes one validated input per player per tick, broadcasts
   20 Hz snapshots. Clients never send positions or hit claims.
+- **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
+  (three captures) and Domination (200 points). Bots use arena routes to
+  attack, defend and escort. Markers and the event feed track each objective.
 - **Client-side prediction and reconciliation** —
   [`game/shared/prediction.cpp`](game/shared/prediction.cpp): the client
   simulates locally with the *same* `advance_player` the server runs, then
@@ -39,10 +42,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 22 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 25 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 11.
+  Currently protocol 14.
 - **Three interchangeable transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -342,7 +345,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            352 Catch2 test cases (~10.2k lines) + a shell test suite
+tests/            369 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -378,6 +381,10 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ./build/debug/game/fps_client                    # menu: Connect / Practice offline
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
+
+Select a ruleset with `--mode tdm|ffa|ctf|domination`. A rotation entry can
+override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
+The client starts on the first map and follows subsequent map changes.
 
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
@@ -423,7 +430,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**352 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**369 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -514,8 +521,7 @@ the code most:
 
 ## Scope
 
-A personal project, and sized like one: 8 players, one match mode (two-team
-deathmatch, sides auto-balanced on join), two arenas, no accounts, no
+A personal project, and sized like one: 8 players, four match modes, two arenas, no accounts, no
 matchmaking, no production anti-cheat. It is not an attempt at a general-purpose engine — every system in
 `engine/` exists because this game needed it. The milestone-by-milestone
 roadmap, including what each one actually delivered and what it broke on the

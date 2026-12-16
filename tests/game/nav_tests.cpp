@@ -15,6 +15,7 @@
 #include "engine/assets/gltf_loader.h"
 #include "engine/assets/paths.h"
 #include "engine/rendering/mesh_data.h"
+#include "game/shared/objectives.h"
 #include "tests/game/boxes.h"
 
 // The navigation grid and the search over it, on maps built here out of a
@@ -397,6 +398,32 @@ std::optional<std::pair<Meshes, std::vector<glm::vec3>>> load_arena(const std::s
         }
     }
     return std::pair{std::move(meshes), std::move(spawns)};
+}
+
+TEST_CASE("both shipped arenas have walkable routes to all flags and points",
+          "[nav][assets][ctf][dom]") {
+    for (const std::string name : {"arena01.glb", "arena02.glb"}) {
+        INFO(name);
+        const auto arena = load_arena(name);
+        REQUIRE(arena);
+        const auto& [meshes, spawns] = *arena;
+        REQUIRE_FALSE(spawns.empty());
+        const game::NavGrid grid = game::build_nav_grid(meshes);
+        const auto layout = game::objective_layout(name);
+        const auto check_goal = [&](const glm::vec3& goal) {
+            INFO("goal " << goal.x << ", " << goal.y << ", " << goal.z);
+            const auto route = game::find_path(grid, spawns.front(), goal);
+            REQUIRE_FALSE(route.empty());
+            require_legs_walkable(grid, spawns.front(), route);
+            CHECK(glm::distance(route.back(), goal) <= grid.cell_size());
+        };
+        for (const auto& base : layout.bases) {
+            check_goal(base);
+        }
+        for (const auto& point : layout.points) {
+            check_goal(point);
+        }
+    }
 }
 
 TEST_CASE("every spawn of every shipped arena can reach every other", "[nav][assets]") {

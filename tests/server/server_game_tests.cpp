@@ -2096,3 +2096,100 @@ TEST_CASE("a respawn's status is current to the input it respawned on",
     CHECK(statuses[1].weapons[0].ammo == 29);
     require_replays_to(statuses[0], statuses[1], sent);
 }
+
+TEST_CASE("server drops a stolen flag on death and reports the carrier reliably",
+          "[server][objectives]") {
+    Harness h(25, {{18, 0.1f, 0}, {9, 0.1f, 0}});
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Ctf;
+    h.game.set_map_rotation({map});
+    REQUIRE(h.join(1, "runner"));
+    REQUIRE(h.join(2, "guard"));
+    h.tick(20);
+    const auto snapshots = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snapshots.empty());
+    CHECK(snapshots.back().objectives.flags[1].carrier == 0);
+    h.drive(2, aim_at({9, 0, 0}, {18, 0, 0}, true), 30);
+    const auto events =
+        decode_to(h.net.sent, 1, MsgType::ObjectiveEvent, game::read_objective_event);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == game::ObjectiveKind::Taken);
+    CHECK(events[1].kind == game::ObjectiveKind::Dropped);
+    CHECK(events[1].player == 0);
+}
+
+TEST_CASE("Domination ends at 200, then rotation starts a fresh CTF game", "[server][objectives]") {
+    Harness h(25, {{-12, 0.1f, -10}});
+    auto first = rotation_entry(kMapName, 25);
+    auto second = rotation_entry("maps/arena02.glb", 25);
+    first.mode = game::MatchMode::Domination;
+    second.mode = game::MatchMode::Ctf;
+    h.game.set_map_rotation({first, second});
+    REQUIRE(h.join(1, "holder"));
+    h.tick(180 + 200 * 60);
+    const auto scores = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(scores.empty());
+    REQUIRE(scores.back().phase == game::MatchPhase::Ended);
+    CHECK(scores.back().score_a == 200);
+    h.tick(485);
+    const auto states = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE(states.back().phase == game::MatchPhase::Playing);
+    CHECK(states.back().mode == game::MatchMode::Ctf);
+    CHECK(states.back().score_a == 0);
+}
+
+TEST_CASE("a lone bot can run flags in a full server tick loop", "[server][objectives]") {
+    Harness h(25, {{-16, 0.1f, 0}, {16, 0.1f, 0}});
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Ctf;
+    h.game.set_map_rotation({map});
+    REQUIRE(h.game.add_bot("runner"));
+    // Join a stationary opponent so the bot needs to travel both ways.
+    REQUIRE(h.join(5, "watcher"));
+    h.tick(60 * 25);
+    const auto events =
+        decode_to(h.net.sent, 5, MsgType::ObjectiveEvent, game::read_objective_event);
+    CHECK(std::any_of(events.begin(), events.end(), [](const auto& event) {
+        return event.kind == game::ObjectiveKind::Captured && event.player == 0;
+    }));
+}
+
+TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]") {
+    Harness h(25, {{0, 0.1f, 0}, {15, 0.1f, 0}, {7, 0.1f, 0}});
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Ffa;
+    h.game.set_map_rotation({map});
+    REQUIRE(h.join(1, "first"));
+    REQUIRE(h.join(2, "second"));
+    REQUIRE(h.join(3, "third"));
+    h.tick(10);
+    h.drive(1, aim_at({0, 0, 0}, {7, 0, 0}, true), 1);
+    const auto hits = decode_to(h.net.sent, 1, MsgType::PlayerDamaged, game::read_player_damaged);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().victim == 2);
+}
+
+TEST_CASE("a disconnected carrier cannot hand the flag to a reused slot", "[server][objectives]") {
+    Harness h(25, {{18, 0.1f, 0}, {9, 0.1f, 0}});
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Ctf;
+    h.game.set_map_rotation({map});
+    REQUIRE(h.join(1, "carrier"));
+    REQUIRE(h.join(2, "viewer"));
+    h.tick(6);
+    h.net.queue_disconnect(1);
+    h.pump();
+    h.tick(3);
+    const auto snapshots = decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snapshots.empty());
+    const auto& flag = snapshots.back().objectives.flags[1];
+    CHECK(flag.status == game::FlagStatus::Dropped);
+    CHECK(flag.carrier == game::kNoPlayer);
+    for (const auto& sent : h.net.sent) {
+        if (!sent.data.empty() &&
+            sent.data.front() == static_cast<std::uint8_t>(MsgType::ObjectiveEvent)) {
+            CHECK(sent.reliable);
+            CHECK(sent.channel == eng::NetChannel::Reliable);
+        }
+    }
+}

@@ -14,6 +14,8 @@ add_library(game_shared STATIC
     shared/interpolation.h
     shared/nav.cpp
     shared/nav.h
+    shared/objectives.cpp
+    shared/objectives.h
     shared/player_color.h
     shared/player_movement.cpp
     shared/player_movement.h
@@ -38,6 +40,8 @@ fps_enable_sanitizers(game_shared)
 if(FPS_BUILD_CLIENT)
 add_executable(fps_client
     client/main.cpp
+    client/match_hud.cpp
+    client/match_hud.h
     client/net_client.cpp
     client/net_client.h
     # Browser-only, and guarded by #if __EMSCRIPTEN__ so a native build

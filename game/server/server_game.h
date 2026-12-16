@@ -25,6 +25,7 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
+#include "game/shared/search.h"
 #include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
 
@@ -135,6 +136,10 @@ private:
         // Combat (authoritative).
         Health health;
         StreakState streak;
+        Wallet wallet{};
+        bool damaged = false;
+        bool observing = false;  // joined after the buy phase
+        std::uint32_t last_input_tick = 0;
         Loadout loadout;
         // The newest input sequence whose weapon tick `loadout` includes
         // (M57). WeaponStatus carries it so the owner's client can resume
@@ -198,6 +203,9 @@ private:
     void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net,
                      KillSource source = KillSource::Weapon);
     void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
+    void prepare_search_player(Player& player, bool survived);
+    void purchase(Player& player, BuyItem item, eng::IServerTransport& net);
+    void step_search(eng::IServerTransport& net);
     void end_match(eng::IServerTransport& net);
     void update_match(eng::IServerTransport& net);
     void restart_match(eng::IServerTransport& net);
@@ -260,6 +268,7 @@ private:
     std::array<std::uint16_t, kPickupCount> pickup_ticks_{};
     std::array<std::optional<StrikeView>, kMaxPlayers> strikes_{};
     std::array<std::optional<Sentry>, kMaxPlayers> sentries_{};
+    RoundView round_{};
     Objectives objectives_;
     MatchPhase phase_ = MatchPhase::Playing;
     float match_remaining_ = kMatchSeconds;

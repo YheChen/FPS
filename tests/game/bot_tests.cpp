@@ -1081,3 +1081,24 @@ TEST_CASE("a sentry can be hit only while alive and deployed", "[streak][sentry]
     eng::PhysicsWorld world;
     CHECK_FALSE(game::step_sentry(sentry, players, game::MatchMode::Tdm, world));
 }
+
+TEST_CASE("bot purchases and bomb holds take priority over marking a strike", "[bot][search]") {
+    game::BotState bot;
+    auto senses = looking_at_enemy(15);
+    senses.use_reward = true;
+    senses.mark_strike = true;
+    senses.equipped = 4;
+    senses.purchase = game::BuyItem::Rifle;
+    const auto purchase = run(bot, senses, {}, 1);
+    CHECK(game::buy_item(purchase) == game::BuyItem::Rifle);
+    CHECK_FALSE(game::has_button(purchase, game::Button::Streak));
+    senses.purchase = game::BuyItem::None;
+    senses.interact = true;
+    senses.equipped = 0;
+    const auto plant = run(bot, senses, {}, 1);
+    CHECK(plant.buttons == static_cast<std::uint16_t>(game::Button::Use));
+    senses.interact = false;
+    const auto mark = run(bot, senses, {}, 1);
+    CHECK(mark.buttons == static_cast<std::uint16_t>(game::Button::Streak));
+    CHECK(mark.pitch == Approx(std::atan2(-game::kMove.eye_height, 15.0f)));
+}

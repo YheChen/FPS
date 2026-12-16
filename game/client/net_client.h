@@ -123,7 +123,7 @@ public:
     const std::vector<LeaderboardEntry>& leaderboard() const { return leaderboard_; }
     float self_health() const { return self_health_; }
     std::uint8_t self_armor() const { return self_armor_; }
-    bool has_pickup_state() const { return has_pickup_state_; }
+    bool has_pickup_state() const { return has_pickup_state_ && match_mode_ != MatchMode::Search; }
     const std::array<std::uint16_t, kPickupCount>& pickup_ticks() const { return pickup_ticks_; }
     std::uint8_t streak() const { return streak_; }
     std::uint8_t rewards() const { return rewards_; }
@@ -144,6 +144,17 @@ public:
     const std::vector<ViewSample>& kill_cam() const { return kill_cam_; }
     std::uint8_t kill_cam_killer() const { return kill_cam_killer_; }
     MatchMode match_mode() const { return match_mode_; }
+    const RoundView& round() const { return round_; }
+    std::uint16_t money() const { return money_; }
+    std::uint8_t owned() const { return owned_; }
+    bool owns_slot(std::uint8_t slot) const {
+        return slot < kMaxWeapons &&
+               (match_mode_ != MatchMode::Search || (owned_ & (1u << slot)) != 0);
+    }
+    bool search_frozen() const {
+        return match_mode_ == MatchMode::Search &&
+               (round_.phase == RoundPhase::Buy || round_.phase == RoundPhase::Result);
+    }
     const ObjectiveState& objectives() const { return objectives_; }
     std::vector<ObjectiveEventMsg> take_objective_events() {
         return std::exchange(objective_events_, {});
@@ -233,7 +244,11 @@ private:
     std::uint8_t self_magazine_ = 0;
     bool self_switching_ = false;
     bool self_alive_ = true;
+    bool life_known_ = false;
     MatchMode match_mode_ = MatchMode::Tdm;
+    RoundView round_;
+    std::uint16_t money_ = 0;
+    std::uint8_t owned_ = 0;
     ObjectiveState objectives_;
     std::vector<ObjectiveEventMsg> objective_events_;
     MatchPhase match_phase_ = MatchPhase::Playing;

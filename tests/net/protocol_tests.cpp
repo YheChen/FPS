@@ -7,6 +7,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "game/shared/replay.h"
+
 namespace {
 
 template <typename Message>
@@ -140,7 +142,7 @@ TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]")
     CHECK(m->commands[0].yaw == Catch::Approx(0.5f));
 }
 
-TEST_CASE("streak input round-trips while unassigned button bits are rejected",
+TEST_CASE("streak input round-trips while reserved purchase codes are rejected",
           "[protocol][streak]") {
     game::InputPacket packet;
     packet.newest_sequence = 1;
@@ -153,7 +155,162 @@ TEST_CASE("streak input round-trips while unassigned button bits are rejected",
     REQUIRE(received);
     REQUIRE(received->commands.size() == 1);
     CHECK(game::has_button(received->commands.front(), game::Button::Streak));
-    command.buttons |= 0x8000u;
+    command.buttons |= 0xe000u;
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("buy requests preserve use and movement in packets and replays", "[protocol][search]") {
+    using Item = game::BuyItem;
+    game::InputPacket packet;
+    packet.newest_sequence = 1;
+    auto& command = packet.commands.emplace_back();
+    game::set_button(command, game::Button::Forward, true);
+    game::set_button(command, game::Button::Use, true);
+    game::set_button(command, game::Button::Streak, true);
+    const auto actions = command.buttons;
+    for (const auto item : {Item::Rifle, Item::Smg, Item::Shotgun, Item::Sniper, Item::Armor,
+                            Item::Grenade, Item::None, static_cast<Item>(7)}) {
+        game::set_buy_item(command, item);
+        const auto decoded =
+            decode(encode(packet), game::MessageType::Input, game::read_input_packet);
+        game::ReplayRecorder recorder;
+        recorder.begin("maps/arena01.glb", 60);
+        recorder.add_player(0, "alice", {});
+        recorder.record(1, 0, command);
+        const auto replay = game::decode_replay(game::encode_replay(recorder.replay()));
+        if (item == static_cast<Item>(7)) {
+            CHECK_FALSE(decoded);
+            CHECK_FALSE(replay);
+            continue;
+        }
+        REQUIRE(decoded);
+        REQUIRE(decoded->commands.size() == 1);
+        REQUIRE(replay);
+        REQUIRE(replay->frames.size() == 1);
+        REQUIRE(replay->frames[0].commands.size() == 1);
+        const auto& received = decoded->commands.front();
+        CHECK(game::buy_item(received) == item);
+        CHECK((received.buttons & game::kButtonMask) == actions);
+        CHECK(received.buttons == replay->frames[0].commands[0].command.buttons);
+    }
+}
+
+TEST_CASE("search snapshots append public round state and private funds only in Search",
+          "[protocol][search]") {
+    game::Snapshot snapshot;
+    snapshot.round = {game::RoundPhase::Planted,
+                      game::RoundReason::None,
+                      game::Team::B,
+                      game::Team::A,
+                      13,
+                      2194,
+                      game::kNoPlayer,
+                      {-4.5f, 1.5f, 9.0f},
+                      1,
+                      6,
+                      419};
+    snapshot.money = 16000;
+    snapshot.owned = 31;
+    const auto normal = encode(snapshot);
+    const auto plain = decode(normal, game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(plain);
+    CHECK(plain->money == 0);
+    CHECK(plain->owned == 0);
+    snapshot.objectives.mode = game::MatchMode::Search;
+    const auto bytes = encode(snapshot);
+    CHECK(bytes.size() == normal.size() + 27);
+    const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(packet);
+    CHECK(packet->round.phase == game::RoundPhase::Planted);
+    CHECK(packet->round.attackers == game::Team::B);
+    CHECK(packet->round.number == 13);
+    CHECK(packet->round.ticks == 2194);
+    CHECK(packet->round.carrier == game::kNoPlayer);
+    CHECK(packet->round.bomb == snapshot.round.bomb);
+    CHECK(packet->round.site == 1);
+    CHECK(packet->round.actor == 6);
+    CHECK(packet->round.progress == 419);
+    CHECK(packet->money == 16000);
+    CHECK(packet->owned == 31);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    snapshot.round.phase = game::RoundPhase::Result;
+    snapshot.round.reason = game::RoundReason::Detonated;
+    snapshot.round.winner = game::Team::B;
+    snapshot.round.ticks = 180;
+    snapshot.round.actor = game::kNoPlayer;
+    snapshot.round.progress = 0;
+    const auto result = decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(result);
+    CHECK(result->round.reason == game::RoundReason::Detonated);
+    CHECK(result->round.winner == game::Team::B);
+}
+
+TEST_CASE("search snapshots validate phase-specific timers and round fields",
+          "[protocol][search]") {
+    game::Snapshot snapshot;
+    snapshot.objectives.mode = game::MatchMode::Search;
+    auto& round = snapshot.round;
+    const auto read = [&] {
+        return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    };
+    REQUIRE(read());
+    SECTION("invalid phase") {
+        round.phase = static_cast<game::RoundPhase>(4);
+    }
+    SECTION("invalid reason") {
+        round.reason = static_cast<game::RoundReason>(5);
+    }
+    SECTION("invalid attacking side") {
+        round.attackers = static_cast<game::Team>(2);
+    }
+    SECTION("invalid winner") {
+        round.winner = static_cast<game::Team>(2);
+    }
+    SECTION("zero round") {
+        round.number = 0;
+    }
+    SECTION("extra round") {
+        round.number = 14;
+    }
+    SECTION("buy timer") {
+        round.ticks = 601;
+    }
+    SECTION("live timer") {
+        round.phase = game::RoundPhase::Live;
+        round.ticks = 6900;
+        round.carrier = 7;
+        REQUIRE(read());
+        ++round.ticks;
+    }
+    SECTION("planted timer") {
+        round.phase = game::RoundPhase::Planted;
+        round.ticks = 2401;
+    }
+    SECTION("result timer") {
+        round.phase = game::RoundPhase::Result;
+        round.ticks = 181;
+    }
+    SECTION("carrier") {
+        round.carrier = game::kMaxPlayers;
+    }
+    SECTION("position") {
+        round.bomb.y = std::numeric_limits<float>::infinity();
+    }
+    SECTION("invalid site") {
+        round.site = 2;
+    }
+    SECTION("actor") {
+        round.actor = game::kMaxPlayers;
+    }
+    SECTION("progress") {
+        round.progress = 421;
+    }
+    SECTION("money") {
+        snapshot.money = 16001;
+    }
+    SECTION("ownership") {
+        snapshot.owned = 32;
+    }
     CHECK_FALSE(read());
 }
 
@@ -392,7 +549,8 @@ TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[proto
 
 TEST_CASE("match and snapshot carry the same bounded game mode", "[protocol][objectives]") {
     for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
-                            game::MatchMode::Domination, static_cast<game::MatchMode>(200)}) {
+                            game::MatchMode::Domination, game::MatchMode::Search,
+                            static_cast<game::MatchMode>(200)}) {
         game::MatchStateMsg match;
         match.mode = mode;
         game::Snapshot snapshot;

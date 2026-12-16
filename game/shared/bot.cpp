@@ -1,4 +1,5 @@
 #include "game/shared/bot.h"
+#include "game/shared/player_movement.h"
 
 #include <algorithm>
 #include <cmath>
@@ -195,8 +196,23 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     state.aim_time += dt;
 
     InputCommand command;
-    command.weapon_slot = config.weapon_slot;
+    command.weapon_slot = senses.equipped.value_or(config.weapon_slot);
+    if (senses.purchase != BuyItem::None || senses.interact) {
+        command.yaw = senses.yaw;
+        set_buy_item(command, senses.purchase);
+        set_button(command, Button::Use, senses.interact);
+        return command;
+    }
     set_button(command, Button::Streak, senses.use_reward);
+    if (senses.mark_strike && senses.target_visible) {
+        // Mark the floor at the target, before any weapon or throw aim.
+        const auto offset = senses.target_position - senses.position;
+        command.yaw = yaw_towards(senses.position, senses.target_position);
+        command.pitch = std::clamp(
+            std::atan2(offset.y - kMove.eye_height, glm::length(glm::vec2{offset.x, offset.z})),
+            -1.55f, 1.55f);
+        return command;
+    }
 
     const float distance =
         senses.has_target ? glm::length(senses.target_position - senses.position) : 0.0f;

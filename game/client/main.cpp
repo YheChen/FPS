@@ -56,6 +56,7 @@
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/client/pickup_items.h"
+#include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -1553,6 +1554,7 @@ game::InputCommand make_command(const eng::InputState& input, float yaw, float p
     // as the throw, so holding G is what cooks it.
     game::set_button(command, game::Button::Grenade, input.is_down(eng::Key::G));
     game::set_button(command, game::Button::Streak, input.is_down(eng::Key::K));
+    game::set_button(command, game::Button::Use, input.is_down(eng::Key::E));
     return command;
 }
 
@@ -2063,6 +2065,7 @@ int main(int argc, char** argv) {
     // seeding it here is all --weapon needs to work in BOTH offline and
     // online runs. There is no other way to put a chosen gun in front of an
     // automated screenshot: the keys 1-5 need a keyboard.
+    game::BuyItem pending_buy = game::BuyItem::None;
     std::uint8_t desired_slot = args.weapon ? arsenal.clamp_slot(*args.weapon) : 0;
 
     // The bang for a weapon slot, straight out of its config. Deliberately not
@@ -2368,7 +2371,9 @@ int main(int argc, char** argv) {
         if (input.was_pressed(eng::Key::Escape) && !chat_open && mode != Mode::Menu) {
             window->set_relative_mouse(!window->relative_mouse());
         }
-        if (input.was_pressed(eng::Key::F1)) {
+        if (online && net->match_mode() == game::MatchMode::Search) {
+            fly_mode = false;
+        } else if (input.was_pressed(eng::Key::F1)) {
             fly_mode = !fly_mode;
             eng::log::debug("fly mode: {}", fly_mode);
         }
@@ -2380,10 +2385,20 @@ int main(int argc, char** argv) {
         if (mode != Mode::Menu && !chat_open) {
             const std::array<eng::Key, 5> slot_keys = {
                 eng::Key::Num1, eng::Key::Num2, eng::Key::Num3, eng::Key::Num4, eng::Key::Num5};
+            const bool buying = online && net->match_mode() == game::MatchMode::Search &&
+                                net->round().phase == game::RoundPhase::Buy && net->self_alive();
             for (std::uint8_t i = 0; i < slot_keys.size(); ++i) {
-                if (input.was_pressed(slot_keys[i]) && i < arsenal.size()) {
+                if (!input.was_pressed(slot_keys[i])) {
+                    continue;
+                }
+                if (buying) {
+                    pending_buy = static_cast<game::BuyItem>(i + 1u);
+                } else if (i < arsenal.size() && (!online || net->owns_slot(i))) {
                     desired_slot = i;
                 }
+            }
+            if (buying && input.was_pressed(eng::Key::G)) {
+                pending_buy = game::BuyItem::Grenade;
             }
         }
 
@@ -2449,6 +2464,9 @@ int main(int argc, char** argv) {
             }
             if (const auto status = net->take_weapon_status()) {
                 const std::uint8_t slot = arsenal.clamp_slot(status->slot);
+                if (net->search_frozen() || !net->owns_slot(desired_slot)) {
+                    desired_slot = slot;
+                }
                 if (shot_prediction_enabled && status->magazine != 0 &&
                     status->magazine != arsenal.at(slot).magazine_size) {
                     eng::log::warn(
@@ -2569,6 +2587,24 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Apply reliable round spawns after a map rebuild and before
+        // predicting the first input at the new position.
+        if (online) {
+            for (const auto& respawn : net->take_respawn_events()) {
+                if (respawn.player == net->my_id()) {
+                    prediction->reset(respawn.position);
+                    player = prediction->state();
+                    previous_player = player;
+                }
+                // Remote slots are inferred from fire events. Search
+                // survivors can retain a weapon between rounds.
+                if (respawn.player < game::kMaxPlayers &&
+                    net->match_mode() != game::MatchMode::Search) {
+                    remote_weapon_slots[respawn.player] = 0;
+                }
+            }
+        }
+
         step.advance(dt);
         while (step.consume_tick()) {
             sim_time += game::kTickSeconds;
@@ -2663,6 +2699,18 @@ int main(int argc, char** argv) {
                 if (args.auto_walk) {
                     game::set_button(command, game::Button::Forward, true);
                 }
+                // Queue the key edge until a simulation tick, then include
+                // it in the usual redundant input history for packet loss.
+                if (net->search_frozen()) {
+                    command.buttons = 0;
+                    command.weapon_slot = loadout.slot;
+                    if (!chat_open && net->round().phase == game::RoundPhase::Buy) {
+                        game::set_buy_item(command, pending_buy);
+                    }
+                } else if (!net->owns_slot(command.weapon_slot)) {
+                    command.weapon_slot = loadout.slot;
+                }
+                pending_buy = game::BuyItem::None;
                 if (net->self_alive()) {
                     prediction->tick(command);
                 }
@@ -2707,9 +2755,11 @@ int main(int argc, char** argv) {
                     game::has_button(command, game::Button::Reload),
                     aim_held,
                     player.crouching};
-                weapon_history.record(weapon_input);
-                const bool tick_weapon =
-                    net->self_alive() && net->match_phase() == game::MatchPhase::Playing;
+                if (!net->search_frozen()) {
+                    weapon_history.record(weapon_input);
+                }
+                const bool tick_weapon = net->self_alive() && !net->search_frozen() &&
+                                         net->match_phase() == game::MatchPhase::Playing;
                 if (!tick_weapon) {
                     // Frozen, as on the server -- except the sights, which are
                     // a picture rather than a rule and must still settle.
@@ -3138,23 +3188,6 @@ int main(int argc, char** argv) {
                     sound("death.wav", 0.9f);
                 }
             }
-            for (const auto& respawn : net->take_respawn_events()) {
-                if (respawn.player == net->my_id()) {
-                    prediction->reset(respawn.position);
-                    player = prediction->state();
-                    previous_player = player;
-                }
-                // Not a guess: the server calls reset_loadout on respawn, so
-                // everyone genuinely does come back on slot 0 until their next
-                // command asks for something else. A JOIN resets the loadout
-                // the same way but announces no event, so a recycled player id
-                // can arm a newcomer with the previous occupant's weapon until
-                // they fire or die once -- the same class of staleness the
-                // whole inference has, and not worth a message to fix.
-                if (respawn.player < game::kMaxPlayers) {
-                    remote_weapon_slots[respawn.player] = 0;
-                }
-            }
             for (const auto& event : net->take_objective_events()) {
                 kill_feed.push_back({game::kNoPlayer,
                                      game::kNoPlayer,
@@ -3225,7 +3258,8 @@ int main(int argc, char** argv) {
         // Drives both the camera below and whether the local player's body is
         // drawn: the two have to agree, because the body is only safe to draw
         // when the view is somewhere other than inside its head.
-        const bool kill_cam_active = online && !net->self_alive() && !net->kill_cam().empty();
+        const bool kill_cam_active = online && net->match_mode() != game::MatchMode::Search &&
+                                     !net->self_alive() && !net->kill_cam().empty();
 
         if (const auto cue = hit_feedback.update(static_cast<float>(dt))) {
             sound(cue->file, 0.8f, cue->pitch);
@@ -3298,6 +3332,8 @@ int main(int argc, char** argv) {
                 std::clamp(view_pitch + loadout.recoil.pitch, -eng::Camera::kMaxPitchRadians,
                            eng::Camera::kMaxPitchRadians);
         }
+        const std::uint8_t watching =
+            online ? game::spectate_teammate(*net, remote_render_tick, camera) : game::kNoPlayer;
         camera.aspect = window->aspect();
         // Sights narrow the FOV. Driven by the SAME ads_fraction the server
         // uses for the cone, so the zoom and the accuracy it implies arrive
@@ -3486,7 +3522,7 @@ int main(int argc, char** argv) {
         // Remote players (online): interpolated ~100 ms in the past.
         if (online) {
             for (const auto& [id, remote] : net->players()) {
-                if (id == net->my_id() || remote.history.empty()) {
+                if (id == net->my_id() || id == watching || remote.history.empty()) {
                     continue;
                 }
                 const auto pose = remote.history.sample(remote_render_tick);
@@ -4170,8 +4206,12 @@ int main(int argc, char** argv) {
         if (online) {
             const ImVec2 display_size = ImGui::GetIO().DisplaySize;
 
-            game::draw_match_hud(*net, camera, remote_render_tick);
-            game::draw_pickup_hud(*net, camera);
+            if (net->match_mode() == game::MatchMode::Search) {
+                game::draw_search_hud(*net, camera, watching);
+            } else {
+                game::draw_match_hud(*net, camera, remote_render_tick);
+                game::draw_pickup_hud(*net, camera);
+            }
             game::draw_streak_hud(*net, camera);
 
             // Kill feed, top right.
@@ -4297,7 +4337,7 @@ int main(int argc, char** argv) {
             }
 
             // Death overlay.
-            if (!net->self_alive() && !match_over) {
+            if (!net->self_alive() && !match_over && net->match_mode() != game::MatchMode::Search) {
                 ImGui::SetNextWindowPos({display_size.x * 0.5f, display_size.y * 0.5f},
                                         ImGuiCond_Always, {0.5f, 0.5f});
                 ImGui::Begin("##dead", nullptr,
@@ -4318,10 +4358,18 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (!fly_mode && mode != Mode::Menu && mode != Mode::Replay &&
+            (!online || net->self_alive())) {
+            const auto size = ImGui::GetIO().DisplaySize;
+            hit_feedback.draw(*ImGui::GetBackgroundDrawList(), {size.x * 0.5f, size.y * 0.5f});
+        }
+
         // --- HUD ---------------------------------------------------------
         // Nothing here applies to a replay: there is no local player whose
         // health, ammo or score any of it could describe.
-        if (!fly_mode && mode != Mode::Menu && mode != Mode::Replay) {
+        if (!fly_mode && mode != Mode::Menu && mode != Mode::Replay &&
+            !(online && net->match_mode() == game::MatchMode::Search &&
+              (net->search_frozen() || !net->self_alive()))) {
             ImDrawList* overlay = ImGui::GetForegroundDrawList();
             const ImVec2 center{ImGui::GetIO().DisplaySize.x * 0.5f,
                                 ImGui::GetIO().DisplaySize.y * 0.5f};
@@ -4387,8 +4435,6 @@ int main(int argc, char** argv) {
                 overlay->AddCircleFilled(center, 1.6f, IM_COL32(230, 40, 40, reticle_alpha(scope)),
                                          12);
             }
-
-            hit_feedback.draw(*overlay, center);
 
             // Floating damage numbers, projected from world space.
             const glm::mat4 view_proj = camera.view_projection();
@@ -4457,10 +4503,15 @@ int main(int argc, char** argv) {
             }
             ImGui::SetWindowFontScale(1.0f);
             // Weapon slots; the raised one is highlighted.
+            bool first_slot = true;
             for (std::size_t i = 0; i < arsenal.size(); ++i) {
-                if (i > 0) {
+                if (online && !net->owns_slot(static_cast<std::uint8_t>(i))) {
+                    continue;
+                }
+                if (!first_slot) {
                     ImGui::SameLine();
                 }
+                first_slot = false;
                 const bool active = i == hud_slot;
                 ImGui::TextColored(
                     active ? ImVec4{1.0f, 0.85f, 0.35f, 1.0f} : ImVec4{0.55f, 0.6f, 0.65f, 1.0f},

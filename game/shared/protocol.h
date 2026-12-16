@@ -22,7 +22,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 18;
+inline constexpr std::uint16_t kProtocolVersion = 19;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kPickupCount = 8;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -174,7 +174,7 @@ struct MapChangeMsg {
 // different scoreboard, not a bigger enum.
 enum class Team : std::uint8_t { A = 0, B = 1 };
 
-enum class MatchMode : std::uint8_t { Ffa, Tdm, Ctf, Domination };
+enum class MatchMode : std::uint8_t { Ffa, Tdm, Ctf, Domination, Search };
 enum class FlagStatus : std::uint8_t { Home, Carried, Dropped };
 
 inline constexpr std::uint16_t kFlagReturnTicks = 20 * 60;
@@ -342,6 +342,23 @@ struct SentryView {
     std::uint8_t health = 0;
 };
 
+enum class RoundPhase : std::uint8_t { Buy, Live, Planted, Result };
+enum class RoundReason : std::uint8_t { None, Elimination, Timeout, Detonated, Defused };
+
+struct RoundView {
+    RoundPhase phase = RoundPhase::Buy;
+    RoundReason reason = RoundReason::None;
+    Team attackers = Team::A;
+    Team winner = Team::A;
+    std::uint8_t number = 1;
+    std::uint16_t ticks = 600;
+    std::uint8_t carrier = kNoPlayer;
+    glm::vec3 bomb{0.0f};
+    std::uint8_t site = kNoPlayer;
+    std::uint8_t actor = kNoPlayer;
+    std::uint16_t progress = 0;
+};
+
 struct Snapshot {
     std::uint32_t server_tick = 0;
     std::uint32_t last_processed_input = 0;  // per recipient
@@ -356,6 +373,11 @@ struct Snapshot {
     // Everyone sees the same warnings and deployed sentries.
     std::vector<StrikeView> strikes;
     std::vector<SentryView> sentries;
+    // Search & Destroy only. The round is public, the account and weapon
+    // ownership mask belong to the recipient.
+    RoundView round{};
+    std::uint16_t money = 0;
+    std::uint8_t owned = 0;
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or

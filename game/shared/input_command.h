@@ -30,10 +30,14 @@ enum class Button : std::uint16_t {
     // client-reported detonation, which is a client-reported kill.
     Grenade = 1u << 10,
     Streak = 1u << 11,  // activation request, resolved from the server's earned rewards
+    Use = 1u << 12,     // hold to plant or defuse
 };
 
-// Buttons occupy consecutive bits from Forward through the last action.
-inline constexpr std::uint16_t kButtonMask = 2u * static_cast<std::uint16_t>(Button::Streak) - 1u;
+// The upper three bits are a single purchase request. Only the server
+// decides whether it is affordable and allowed in the current phase.
+enum class BuyItem : std::uint8_t { None, Rifle, Smg, Shotgun, Sniper, Armor, Grenade };
+inline constexpr unsigned kBuyShift = 13;
+inline constexpr std::uint16_t kButtonMask = (1u << kBuyShift) - 1u;
 
 struct InputCommand {
     std::uint32_t sequence = 0;  // client-assigned, monotonically increasing
@@ -48,6 +52,15 @@ struct InputCommand {
 
 constexpr bool has_button(const InputCommand& command, Button button) {
     return (command.buttons & static_cast<std::uint16_t>(button)) != 0;
+}
+
+constexpr BuyItem buy_item(const InputCommand& command) {
+    return static_cast<BuyItem>(command.buttons >> kBuyShift);
+}
+
+constexpr void set_buy_item(InputCommand& command, BuyItem item) {
+    command.buttons = static_cast<std::uint16_t>((command.buttons & kButtonMask) |
+                                                 (static_cast<std::uint16_t>(item) << kBuyShift));
 }
 
 constexpr void set_button(InputCommand& command, Button button, bool down) {

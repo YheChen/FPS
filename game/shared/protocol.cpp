@@ -30,7 +30,7 @@ std::optional<glm::vec3> read_position(eng::ByteReader& r) {
 
 std::optional<MatchMode> read_mode(eng::ByteReader& r) {
     const auto mode = r.u8();
-    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Domination)) {
+    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Search)) {
         return std::nullopt;
     }
     return static_cast<MatchMode>(*mode);
@@ -148,6 +148,69 @@ bool read_deployments(eng::ByteReader& r, std::vector<View>& views) {
     return true;
 }
 
+bool valid_player_or_none(std::uint8_t id) {
+    return id < kMaxPlayers || id == kNoPlayer;
+}
+
+void write_round(eng::ByteWriter& w, const Snapshot& m) {
+    const auto& round = m.round;
+    w.u8(static_cast<std::uint8_t>(round.phase));
+    w.u8(static_cast<std::uint8_t>(round.reason));
+    w.u8(static_cast<std::uint8_t>(round.attackers));
+    w.u8(static_cast<std::uint8_t>(round.winner));
+    w.u8(round.number);
+    w.u16(round.ticks);
+    w.u8(round.carrier);
+    write_position(w, round.bomb);
+    w.u8(round.site);
+    w.u8(round.actor);
+    w.u16(round.progress);
+    w.u16(m.money);
+    w.u8(m.owned);
+}
+
+bool read_round(eng::ByteReader& r, Snapshot& m) {
+    constexpr std::array<std::uint16_t, 4> max_ticks{600, 6900, 2400, 180};
+    const auto phase = r.u8();
+    const auto reason = r.u8();
+    const auto attackers = r.u8();
+    const auto winner = r.u8();
+    const auto number = r.u8();
+    const auto ticks = r.u16();
+    if (!phase || *phase >= max_ticks.size() || !reason ||
+        *reason > static_cast<std::uint8_t>(RoundReason::Defused) || !attackers || *attackers > 1 ||
+        !winner || *winner > 1 || !number || *number == 0 || *number > 13 || !ticks ||
+        *ticks > max_ticks[*phase]) {
+        return false;
+    }
+    const auto carrier = r.u8();
+    const auto bomb = read_position(r);
+    const auto site = r.u8();
+    const auto actor = r.u8();
+    const auto progress = r.u16();
+    const auto money = r.u16();
+    const auto owned = r.u8();
+    if (!carrier || !valid_player_or_none(*carrier) || !bomb || !site ||
+        (*site > 1 && *site != kNoPlayer) || !actor || !valid_player_or_none(*actor) || !progress ||
+        *progress > 420 || !money || *money > 16000 || !owned || *owned > 31) {
+        return false;
+    }
+    m.round = {static_cast<RoundPhase>(*phase),
+               static_cast<RoundReason>(*reason),
+               static_cast<Team>(*attackers),
+               static_cast<Team>(*winner),
+               *number,
+               *ticks,
+               *carrier,
+               *bomb,
+               *site,
+               *actor,
+               *progress};
+    m.money = *money;
+    m.owned = *owned;
+    return true;
+}
+
 void write_command_body(eng::ByteWriter& w, const InputCommand& c) {
     w.f32(c.yaw);
     w.f32(c.pitch);
@@ -162,7 +225,7 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
     const auto pitch = r.f32();
     const auto buttons = r.u16();
     const auto weapon_slot = r.u8();
-    if (!yaw || !pitch || !buttons || (*buttons & ~kButtonMask) != 0 || !weapon_slot) {
+    if (!yaw || !pitch || !buttons || !weapon_slot) {
         return std::nullopt;
     }
     if (*yaw < -8.0f || *yaw > 8.0f || *pitch < -kMaxPitch - 0.01f || *pitch > kMaxPitch + 0.01f) {
@@ -174,6 +237,9 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
     c.yaw = std::remainder(*yaw, 2.0f * kPi);
     c.pitch = std::clamp(*pitch, -kMaxPitch, kMaxPitch);
     c.buttons = *buttons;
+    if (buy_item(c) > BuyItem::Grenade) {
+        return std::nullopt;
+    }
     c.weapon_slot = *weapon_slot;
     return c;
 }
@@ -261,6 +327,9 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
     w.u16(m.uav_ticks);
     write_deployments(w, m.strikes);
     write_deployments(w, m.sentries);
+    if (m.objectives.mode == MatchMode::Search) {
+        write_round(w, m);
+    }
 }
 
 void write(eng::ByteWriter& w, const ObjectiveEventMsg& m) {
@@ -619,22 +688,17 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
     const auto rewards = r.u8();
     const auto uav = r.u16();
     if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 ||
-        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries) || !r.finished()) {
+        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries)) {
         return std::nullopt;
     }
     m.streak = *streak;
     m.rewards = *rewards;
     m.uav_ticks = *uav;
+    if ((m.objectives.mode == MatchMode::Search && !read_round(r, m)) || !r.finished()) {
+        return std::nullopt;
+    }
     return m;
 }
-
-namespace {
-
-bool valid_player_or_none(std::uint8_t id) {
-    return id < kMaxPlayers || id == kNoPlayer;
-}
-
-}  // namespace
 
 std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r) {
     const auto kind = r.u8();
@@ -882,7 +946,7 @@ std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r) {
         const auto x = r.f32();
         const auto y = r.f32();
         const auto z = r.f32();
-        if (!id || !thrower || !x || !y || !z) {
+        if (!id || !thrower || !valid_player_or_none(*thrower) || !x || !y || !z) {
             return std::nullopt;
         }
         m.grenades.push_back({*id, *thrower, glm::vec3{*x, *y, *z}});
@@ -899,7 +963,7 @@ std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r) {
     const auto x = r.f32();
     const auto y = r.f32();
     const auto z = r.f32();
-    if (!id || !thrower || !x || !y || !z || !r.finished()) {
+    if (!id || !thrower || !valid_player_or_none(*thrower) || !x || !y || !z || !r.finished()) {
         return std::nullopt;
     }
     return GrenadeExplodedMsg{*id, *thrower, glm::vec3{*x, *y, *z}};

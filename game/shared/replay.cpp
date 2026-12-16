@@ -51,7 +51,8 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
 
     // Same validation the wire protocol applies: a replay file is just as
     // untrusted as a packet.
-    if (entry.player_id >= kMaxPlayers || entry.command.weapon_slot >= kMaxWeapons) {
+    if (entry.player_id >= kMaxPlayers || entry.command.weapon_slot >= kMaxWeapons ||
+        buy_item(entry.command) > BuyItem::Grenade) {
         return std::nullopt;
     }
     return entry;

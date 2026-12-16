@@ -1319,3 +1319,36 @@ owner credit. Protocol 18 validates timers, owners and kill sources.
 **Done when** one press spends one valid reward. Death clears the personal
 queue and UAV. Pending strikes and deployed sentries retain their owner
 until expiry, disconnect or match reset. Blocked placement keeps the reward.
+
+## M64 — Search & Destroy and round purchases
+
+**Objective.** Play a best-of-13 match with one life per round. Team A
+attacks for six rounds, then the sides swap. Seven wins take the match.
+
+**Visible result.** Start with $3,000 and a knife. Both teams must be
+present for the ten-second buy clock to run. Keys 1–4 buy a rifle, SMG,
+shotgun or sniper. Use 5 for armor and G for a grenade. Arena supplies
+are disabled. During play the number keys select owned weapons.
+
+One attacker starts with the bomb. A teammate can recover it on touch.
+Hold E for three seconds at A or B within the 115-second round. A plant
+starts a 40-second fuse. A defender can hold E for seven seconds to
+defuse. Movement, damage or releasing E breaks either hold. Eliminating
+the attackers after a plant leaves the fuse running. Dead players and
+late joiners watch a living teammate until the next buy phase.
+
+Kills, plants and defuses pay $300 each. Wins pay $3,000. Losses start
+at $1,400 and rise by $500 per consecutive loss up to $3,400. A win
+resets the bonus. Cash is capped at $16,000. Survivors retain weapons,
+remaining armor and unused grenades. Health and magazines refresh each
+round. Observers who join mid-round receive no payout for that round.
+
+**Tests.** 434 cases. Shared rules exercise phase boundaries, interruptions, bomb
+handoffs, the thirteenth round, buying and payouts. Server tests play
+seven wins through the swap, cover timeouts, gear retention, missed input,
+planting and both fuse outcomes, and watch two bots buy, plant and defuse.
+Protocol 19 tests cover round state, private inventory and invalid requests.
+
+**Done when** the server resolves every round from ordinary inputs, the
+shop honors ownership and balance, and the next buy phase is the only
+way back into play after a death.

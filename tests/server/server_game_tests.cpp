@@ -2451,3 +2451,227 @@ TEST_CASE("a sentry expires, can be destroyed or leaves with its owner", "[serve
         CHECK(d.latest(2).sentries.empty());
     }
 }
+
+namespace {
+
+game::Arsenal search_arsenal() {
+    auto arsenal = lethal_arsenal();
+    arsenal.weapons.resize(game::kMaxWeapons);
+    arsenal.weapons.back().melee = true;
+    arsenal.weapons.back().range = 1.5f;
+    return arsenal;
+}
+
+struct SearchDuel {
+    Harness h;
+
+    explicit SearchDuel(std::vector<glm::vec3> spawns, game::Arsenal arsenal = search_arsenal())
+        : h(test::floor(25), std::move(spawns), std::move(arsenal)) {
+        auto map = rotation_entry(kMapName, 25);
+        map.mode = game::MatchMode::Search;
+        h.game.set_map_rotation({map});
+        REQUIRE(h.join(1, "alpha") == 0);
+        REQUIRE(h.join(2, "bravo") == 1);
+        h.tick(3);
+    }
+
+    game::Snapshot latest(std::uint32_t peer = 1) const {
+        const auto it =
+            std::find_if(h.net.sent.rbegin(), h.net.sent.rend(), [peer](const test::Sent& message) {
+                return message.peer == peer && message.type() == MsgType::Snapshot;
+            });
+        REQUIRE(it != h.net.sent.rend());
+        eng::ByteReader reader{it->data};
+        REQUIRE(game::read_message_type(reader) == MsgType::Snapshot);
+        const auto state = game::read_snapshot(reader);
+        REQUIRE(state);
+        REQUIRE(state->server_tick == h.game.current_tick());
+        REQUIRE(state->objectives.mode == game::MatchMode::Search);
+        REQUIRE(state->players.size() == 2);
+        return *state;
+    }
+
+    // Stay on the 20 Hz snapshot boundary even if a kill fell between snapshots.
+    void finish_phase(game::RoundPhase expected) {
+        const int ticks = latest().round.ticks;
+        h.tick(((ticks + 2) / 3) * 3);
+        REQUIRE(latest().round.phase == expected);
+    }
+
+    void buy_rifle(std::uint32_t peer) {
+        game::InputCommand cmd;
+        game::set_buy_item(cmd, game::BuyItem::Rifle);
+        game::set_button(cmd, game::Button::Forward, true);
+        game::set_button(cmd, game::Button::Fire, true);
+        h.drive(peer, cmd, 30);
+        h.drive(peer, {}, 3);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Search freezes the buy phase and ends after seven wins across the side swap",
+          "[server][search]") {
+    SearchDuel d({{-8, 0.1f, 0}, {8, 0.1f, 0}});
+    REQUIRE(d.latest().round.phase == game::RoundPhase::Buy);
+    CHECK(d.latest().money == 3000);
+    CHECK(d.latest().owned == 16);
+    d.buy_rifle(1);
+    CHECK(d.latest().money == 800);
+    CHECK(d.latest().owned == 17);
+    CHECK(d.latest(2).money == 3000);
+    CHECK(d.latest(2).owned == 16);
+    d.buy_rifle(2);
+    CHECK(d.h.net.count(MsgType::FireEvent) == 0);
+    CHECK(std::abs(d.latest().players[0].position.z) < 0.01f);
+
+    for (int number = 1; number <= 7; ++number) {
+        CAPTURE(number);
+        const auto buy = d.latest();
+        REQUIRE(buy.round.number == number);
+        REQUIRE(buy.round.phase == game::RoundPhase::Buy);
+        CHECK(buy.round.attackers == (number <= 6 ? game::Team::A : game::Team::B));
+        CHECK(buy.owned == 17);
+        if (number != 1) {
+            CHECK(d.latest(2).owned == 16);
+        }
+        d.finish_phase(game::RoundPhase::Live);
+        const auto live = d.latest();
+        REQUIRE((live.players[1].flags & game::kFlagAlive) != 0);
+        CHECK(live.round.carrier == (number <= 6 ? 0 : 1));
+        CHECK((live.players[0].position.x < 0.0f) == (number <= 6));
+        const auto fire = aim_at(live.players[0].position, live.players[1].position, true);
+        d.h.net.clear();
+        REQUIRE(d.h.drive_until(1, fire, MsgType::PlayerDied, 45) > 0);
+        d.h.drive_tick(1, {});
+        while (d.h.game.current_tick() % 3 != 0) {
+            d.h.tick();
+        }
+        const auto result = d.latest();
+        REQUIRE(result.round.phase == game::RoundPhase::Result);
+        CHECK(result.round.reason == game::RoundReason::Elimination);
+        CHECK(result.round.winner == game::Team::A);
+        CHECK((result.players[1].flags & game::kFlagAlive) == 0);
+        if (number == 1) {
+            CHECK(result.money == 800 + 300 + 3000);
+            CHECK(d.latest(2).money == 800 + 1400);
+        } else if (number == 2) {
+            CHECK(d.latest(2).money == 800 + 1400 + 1900);
+        }
+        if (number != 7) {
+            d.finish_phase(game::RoundPhase::Buy);
+        }
+    }
+    const auto scores = decode_to(d.h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(scores.empty());
+    CHECK(scores.back().score_a == 7);
+    CHECK(scores.back().score_b == 0);
+    CHECK(scores.back().phase == game::MatchPhase::Ended);
+}
+
+TEST_CASE("Search keeps the fuse live and the attacker dead until defuse or detonation",
+          "[server][search]") {
+    SearchDuel d({{10, 0.1f, -10}, {11.75f, 0.1f, -10}});
+    d.buy_rifle(2);
+    d.finish_phase(game::RoundPhase::Live);
+    REQUIRE(d.latest().round.carrier == 0);
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    d.h.drive(1, use, 177);
+    REQUIRE(d.latest().round.progress == 177);
+    d.h.drive(1, use, 3);
+    const auto planted = d.latest(2);
+    REQUIRE(planted.round.phase == game::RoundPhase::Planted);
+    CHECK(planted.round.site == 0);
+    REQUIRE(planted.round.ticks == 2400);
+    CHECK(d.latest().money == 3300);
+    const auto fire = aim_at(planted.players[1].position, planted.players[0].position, true);
+    d.h.drive_tick(2, fire);
+    d.h.drive_tick(2, {});
+    d.h.tick(184);
+    REQUIRE(d.latest().round.phase == game::RoundPhase::Planted);
+    REQUIRE((d.latest().players[0].flags & game::kFlagAlive) == 0);
+    CHECK(d.h.net.count(MsgType::PlayerRespawned) == 0);
+    CHECK(d.latest(2).money == 1100);
+    SECTION("defuse") {
+        d.h.drive(2, use, 417);
+        REQUIRE(d.latest().round.progress == 417);
+        CHECK(d.latest().round.actor == 1);
+        d.h.drive(2, use, 3);
+        REQUIRE(d.latest().round.phase == game::RoundPhase::Result);
+        CHECK(d.latest().round.reason == game::RoundReason::Defused);
+        CHECK(d.latest().round.winner == game::Team::B);
+        CHECK(d.latest(2).money == 1100 + 300 + 3000);
+        CHECK(d.latest().money == 3300 + 1400);
+    }
+    SECTION("detonation") {
+        d.finish_phase(game::RoundPhase::Result);
+        CHECK(d.latest().round.reason == game::RoundReason::Detonated);
+        CHECK(d.latest().round.winner == game::Team::A);
+        CHECK(d.latest().money == 3300 + 3000);
+    }
+}
+
+TEST_CASE("Search rejects purchases after freeze and awards an unplanted timeout to defenders",
+          "[server][search]") {
+    SearchDuel d({{-8, 0.1f, 0}, {8, 0.1f, 0}});
+    d.finish_phase(game::RoundPhase::Live);
+    REQUIRE(d.latest().round.ticks == 6900);
+    game::InputCommand attempt;
+    game::set_buy_item(attempt, game::BuyItem::Rifle);
+    d.h.drive(1, attempt, 3);
+    CHECK(d.latest().money == 3000);
+    CHECK(d.latest().owned == 16);
+    d.finish_phase(game::RoundPhase::Result);
+    CHECK(d.latest().round.winner == game::Team::B);
+    CHECK(d.latest().round.reason == game::RoundReason::Timeout);
+    CHECK(d.latest(2).money == 6000);
+    CHECK(d.latest().money == 4400);
+}
+
+TEST_CASE("Search bots buy, plant and defuse while a late joiner observes",
+          "[server][search][bot]") {
+    auto arsenal = search_arsenal();
+    // Let both bots complete their routes even on a map without cover.
+    arsenal.weapons[0].damage = 0.0f;
+    Harness h(test::floor(25), {{-14, 0.1f, 0}, {14, 0.1f, 0}}, std::move(arsenal));
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Search;
+    h.game.set_map_rotation({map});
+    REQUIRE(h.game.add_bot("attacker"));
+    REQUIRE(h.game.add_bot("defender"));
+    h.tick(603);
+    REQUIRE(h.join(1, "late") == 2);
+    h.tick(60 * 35);
+    const auto snapshots = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snapshots.empty());
+    REQUIRE(snapshots.front().players.size() == 3);
+    CHECK(snapshots.front().players[0].armor == 100);
+    CHECK(snapshots.front().players[1].armor == 100);
+    CHECK((snapshots.front().players[2].flags & game::kFlagAlive) == 0);
+    bool planted = false;
+    bool defused = false;
+    for (const auto& s : snapshots) {
+        if (s.round.phase == game::RoundPhase::Planted && s.round.number == 1)
+            planted = true;
+        if (s.round.reason == game::RoundReason::Defused && s.round.number == 1)
+            defused = true;
+    }
+    CHECK(planted);
+    CHECK(defused);
+    CHECK(snapshots.back().round.number >= 2);
+    CHECK(snapshots.back().money == 3000);
+    CHECK((snapshots.back().players[2].flags & game::kFlagAlive) != 0);
+}
+
+TEST_CASE("Search requires a continuing stream of Use inputs", "[server][search]") {
+    SearchDuel d({{10, 0.1f, -10}, {11.75f, 0.1f, -10}});
+    d.finish_phase(game::RoundPhase::Live);
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    d.h.drive(1, use, 60);
+    CHECK(d.latest().round.progress == 60);
+    d.h.tick(180);
+    CHECK(d.latest().round.progress == 0);
+    CHECK(d.latest().round.phase == game::RoundPhase::Live);
+}

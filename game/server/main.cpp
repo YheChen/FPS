@@ -351,6 +351,16 @@ int main(int argc, char** argv) {
             eng::log::warn("Weapon '{}' failed to parse; skipping", weapon);
         }
     }
+    const bool search =
+        args.map_rotation.empty()
+            ? args.mode == game::MatchMode::Search
+            : std::any_of(args.map_rotation.begin(), args.map_rotation.end(), [&](const auto& map) {
+                  return map.mode.value_or(args.mode) == game::MatchMode::Search;
+              });
+    if (search && (arsenal.size() != game::kMaxWeapons || !arsenal.at(4).melee)) {
+        eng::log::error("Search requires all four weapon configs and the knife in slot 5");
+        return 1;
+    }
     if (arsenal.empty()) {
         eng::log::warn("No weapons loaded; falling back to the built-in rifle");
     }

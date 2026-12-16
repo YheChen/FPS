@@ -12,6 +12,8 @@ ObjectiveLayout objective_layout(std::string_view map) {
 }
 
 std::optional<MatchMode> match_mode_from_name(std::string_view name) {
+    if (name == "search" || name == "snd")
+        return MatchMode::Search;
     if (name == "ffa")
         return MatchMode::Ffa;
     if (name == "tdm")

@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 18, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 19, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,7 +30,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 47 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 33 + 40·players + 12·mantles + objectives + 19·strikes + 20·sentries B | full state |
+| 7  | Snapshot        | S→C | U | 20/s | 33 + 40·players + 12·mantles + objectives + 19·strikes + 20·sentries + round B | full state |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry) |
@@ -82,7 +82,7 @@ Carries the newest command plus the previous 2 (loss redundancy):
 | per command (wire order): |  | |
 | · yaw                | f32  | finite and \|yaw\| ≤ 8 rad — a wrapped angle plus slack; the reader rejects, it does not re-wrap |
 | · pitch              | f32  | finite and within ±89° (`kMaxPitch`) plus 0.01 rad of slack |
-| · buttons            | u16  | bits 0–11 in order are fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, grenade, streak. Other bits must be zero |
+| · buttons            | u16  | bits 0–12 in order are fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, grenade, streak, use. Bits 13–15 encode a purchase |
 | · weapon_slot        | u8   | desired weapon, < `kMaxWeapons` (5); sent as state every tick so a lost packet cannot drop a switch |
 
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
@@ -110,7 +110,7 @@ Ten malformed messages (`kMaxBadMessages`) also kick.
 | · health                  | u8   | 0–100 |
 | · armor                   | u8   | 0–100 |
 | mode                      | u8   | follows all players, determines the next fields |
-| objectives                | varies | 0 B in deathmatch, 32 B in CTF, 51 B in Domination |
+| objectives                | varies | 32 B in CTF, 51 B in Domination, 0 B otherwise |
 | pickup_ticks              | 8×u16 | 0 available, 1–1800 ticks until respawn, in map layout order |
 | streak                    | u8   | recipient's kills this life |
 | rewards                   | u8   | recipient's earned rewards, bits 0 UAV, 1 airstrike, 2 sentry, other bits zero |
@@ -119,6 +119,7 @@ Ten malformed messages (`kMaxBadMessages`) also kick.
 | strikes                   | records | one 19-byte record per strike |
 | sentry_count              | u8   | 0–8 |
 | sentries                  | records | one 20-byte record per sentry |
+| round                     | varies | 27 B in Search & Destroy, 0 B otherwise |
 
 Protocol 15 (M60) adds the movement timers and sprint state to the server's
 snapshot so prediction can resume partway through a slide or mantle.
@@ -140,7 +141,7 @@ strike warning, 1–1800 for a sentry). A sentry also carries health (u8,
 `MatchState` ends with a mode byte after the two u16 scores. Every snapshot
 also includes its own mode so the receiver can parse it even when packets on
 the two channels arrive in a different order. Modes are 0 FFA, 1 team
-deathmatch, 2 capture the flag, 3 domination. Other values are invalid.
+deathmatch, 2 capture the flag, 3 domination, 4 Search & Destroy. Other values are invalid.
 
 * **CTF** sends two flags in team order. Each carries status (u8, 0 home,
   1 carried, 2 dropped), carrier (u8, player 0–7 if carried, 255 otherwise),
@@ -153,6 +154,35 @@ deathmatch, 2 capture the flag, 3 domination. Other values are invalid.
   0–2 for points. Player is 0–7 or 255 for no individual actor. Team is
   0 or 1. The reliable event preserves the feed even if a capture and a
   later pickup happen between snapshots.
+
+### Search & Destroy (M64, protocol 19)
+
+Hold Use (bit 12) to plant or defuse. Bits 13–15 form a single purchase
+request. Codes are 0 none, 1 rifle, 2 SMG, 3 shotgun, 4 sniper, 5 armor and
+6 grenade. Packet and replay readers reject 7. The server checks the buy
+phase and funds, assigns the carrier and resolves all interactions.
+
+The server allows up to five missed ticks during a hold. The sixth stops
+the interaction. A detonation reuses GrenadeExploded with thrower 255.
+The server sends no kill camera in Search. The client follows a living
+teammate using the ordinary snapshot history.
+
+Only Search snapshots carry these fields after the sentries.
+
+| Field | Type | Validation |
+|---|---|---|
+| phase | u8 | 0 buy, 1 live, 2 planted, 3 result |
+| reason | u8 | 0 none, 1 elimination, 2 timeout, 3 detonated, 4 defused |
+| attackers, winner | two u8 | 0 team A or 1 team B each |
+| round number | u8 | 1–13 |
+| remaining ticks | u16 | 0–600 buy, 0–6900 live, 0–2400 planted, 0–180 result |
+| carrier | u8 | 0–7 or 255 for none |
+| bomb | 3×f32 | finite position |
+| site | u8 | 0 A, 1 B, 255 none |
+| actor | u8 | 0–7 or 255 for none |
+| progress | u16 | 0–420 interaction ticks |
+| money | u16 | recipient's funds, 0–16000 |
+| owned | u8 | recipient's weapon mask, bits 0–4, other bits zero |
 
 ## Versioning
 

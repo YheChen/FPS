@@ -131,6 +131,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 server_map_ = change->map;
                 pending_map_change_ = change->map;
                 objectives_ = {};
+                round_ = {};
+                grenades_.clear();
+                money_ = 0;
+                owned_ = 0;
                 objective_events_.clear();
                 has_pickup_state_ = false;
                 streak_ = 0;
@@ -217,6 +221,13 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             latest_server_tick_ = snapshot->server_tick;
             objectives_ = snapshot->objectives;
+            round_ = snapshot->round;
+            if (snapshot->objectives.mode == MatchMode::Search &&
+                (round_.phase == RoundPhase::Result || round_.phase == RoundPhase::Buy)) {
+                grenades_.clear();
+            }
+            money_ = snapshot->money;
+            owned_ = snapshot->owned;
             pickup_ticks_ = snapshot->pickup_ticks;
             has_pickup_state_ = true;
             streak_ = snapshot->streak;
@@ -242,6 +253,15 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 player.team = (sp.flags & kFlagTeamB) != 0 ? Team::B : Team::A;
                 player.seen_in_snapshot = true;
                 if (sp.player_id == my_id_) {
+                    // A mid-round join may start in spectator mode without
+                    // having received a corresponding death event.
+                    if (!life_known_ && snapshot->objectives.mode == MatchMode::Search &&
+                        !player.alive) {
+                        self_alive_ = false;
+                        self_health_ = 0.0f;
+                        self_armor_ = 0;
+                    }
+                    life_known_ = true;
                     // Pickups can restore health without a damage event.
                     // Death and respawn use the reliable channel, so a late
                     // snapshot from the previous life must not undo either.
@@ -295,6 +315,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::PlayerDied: {
             if (const auto m = read_player_died(reader)) {
                 if (m->victim == my_id_) {
+                    life_known_ = true;
                     self_alive_ = false;
                     self_health_ = 0.0f;
                     self_armor_ = 0;
@@ -306,6 +327,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::PlayerRespawned: {
             if (const auto m = read_player_respawned(reader)) {
                 if (m->player == my_id_) {
+                    life_known_ = true;
+                    pending_self_ack_.reset();
                     self_alive_ = true;
                     self_health_ = 100.0f;
                     self_armor_ = 0;

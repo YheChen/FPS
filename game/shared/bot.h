@@ -194,7 +194,11 @@ struct BotSenses {
     // Exact destination, retained after navigate() exhausts the waypoints.
     // A bot capturing a point must stay there while fighting.
     std::optional<glm::vec3> objective;
+    BuyItem purchase = BuyItem::None;
+    bool interact = false;
+    std::optional<std::uint8_t> equipped;
     bool use_reward = false;
+    bool mark_strike = false;
     bool ready_to_slide = false;
     bool sliding = false;
 };

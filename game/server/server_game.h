@@ -190,6 +190,8 @@ private:
     // Combat.
     void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
                       eng::IServerTransport& net);
+    void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
+                       eng::IServerTransport& net);
     void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net);
     void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
     void end_match(eng::IServerTransport& net);

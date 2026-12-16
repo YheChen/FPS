@@ -169,8 +169,9 @@ struct Harness {
                test_arsenal()) {}
 
     // A map with something in it besides a floor (tests/game/boxes.h).
-    Harness(test::BoxMeshes meshes, std::vector<glm::vec3> spawns)
-        : game(std::move(meshes), std::move(spawns), std::string{kMapName}, test_arsenal()) {}
+    Harness(test::BoxMeshes meshes, std::vector<glm::vec3> spawns,
+            game::Arsenal arsenal = test_arsenal())
+        : game(std::move(meshes), std::move(spawns), std::string{kMapName}, std::move(arsenal)) {}
 
     // Delivers everything the transport has queued, exactly as the real run
     // loop in game/server/main.cpp does.
@@ -2246,4 +2247,49 @@ TEST_CASE("a rewound hit uses the target's standing height before they crouched"
     h.drive(duel.victim_peer, crouch, 5);
     h.drive_tick(duel.shooter_peer, aim_at({0, 0, 0}, {8, 0, 0}, true, 1.55f), standing_tick);
     CHECK(h.net.count(MsgType::PlayerDamaged) > 0);
+}
+
+TEST_CASE("only the shooter receives hit confirmations with lethal hits taking priority",
+          "[server][confirm]") {
+    Harness h;
+    auto duel = set_up_duel(h);
+    h.drive(1, duel.fire, 30);
+    auto events = decode_to(h.net.sent, 1, MsgType::HitConfirm, game::read_hit_confirm);
+    REQUIRE(events.size() == 4);
+    CHECK(events.front().kind == game::HitKind::Body);
+    CHECK(events.back().kind == game::HitKind::Kill);
+    CHECK(events.back().victim == duel.victim_id);
+    CHECK(decode_to(h.net.sent, 2, MsgType::HitConfirm, game::read_hit_confirm).empty());
+}
+
+TEST_CASE("headshots have a distinct confirmation", "[server][confirm]") {
+    Harness h;
+    set_up_duel(h);
+    h.drive_tick(1, aim_at({0, 0, 0}, {8, 0, 0}, true, 1.66f));
+    auto hits = decode_to(h.net.sent, 1, MsgType::HitConfirm, game::read_hit_confirm);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().kind == game::HitKind::Headshot);
+}
+
+TEST_CASE("rewound shots lose damage through thin cover and stop in thick cover",
+          "[server][penetration]") {
+    auto meshes = test::floor(14);
+    float width = 0.25f;
+    SECTION("thin") {}
+    SECTION("thick") {
+        width = 2.0f;
+    }
+    meshes.push_back(test::box({4, 1.5f, 0}, {width, 3, 5}));
+    auto arsenal = test_arsenal();
+    arsenal.weapons[0].name = "rifle";
+    Harness h(std::move(meshes), default_spawns(), std::move(arsenal));
+    const auto duel = set_up_duel(h);
+    h.drive_tick(1, duel.fire, h.game.current_tick() - 3);
+    const auto hits = decode_to(h.net.sent, 1, MsgType::PlayerDamaged, game::read_player_damaged);
+    if (width > 1.5f) {
+        CHECK(hits.empty());
+    } else {
+        REQUIRE(hits.size() == 1);
+        CHECK(std::abs(hits[0].amount - 13.75f) < 0.01f);
+    }
 }

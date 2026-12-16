@@ -551,9 +551,9 @@ TEST_CASE("a WeaponStatus that would wedge the predicted tick is rejected", "[pr
         status.switch_remaining_seconds = bad;
         CHECK_FALSE(decodes(encode(status)));
     }
-    // A bool that is neither: the last weapon's trigger flag is the last byte.
+    // Each weapon's trigger flag ends its ten-byte slot record.
     auto bytes = encode(full_status());
-    bytes.back() = 2;
+    bytes.at(16 + 10 * game::kMaxWeapons - 1) = 2;
     CHECK_FALSE(decodes(bytes));
     // Short by one, and long by one.
     bytes = encode(full_status());
@@ -562,6 +562,76 @@ TEST_CASE("a WeaponStatus that would wedge the predicted tick is rejected", "[pr
     bytes = encode(full_status());
     bytes.push_back(0);
     CHECK_FALSE(decodes(bytes));
+}
+
+TEST_CASE("weapon correction preserves bounded recoil and aim progress", "[protocol][recoil]") {
+    auto status = full_status();
+    status.recoil = {-0.25f, 0.75f, 32, 0.125f};
+    status.ads_fraction = 0.625f;
+    const auto read = [&] {
+        return decode(encode(status), game::MessageType::WeaponStatus, game::read_weapon_status);
+    };
+    const auto packet = read();
+    REQUIRE(packet);
+    CHECK(packet->recoil.yaw == -0.25f);
+    CHECK(packet->recoil.pitch == 0.75f);
+    CHECK(packet->recoil.shots == 32);
+    CHECK(packet->recoil.idle == 0.125f);
+    CHECK(packet->ads_fraction == 0.625f);
+    check_framing(status, game::MessageType::WeaponStatus, game::read_weapon_status);
+
+    SECTION("bad shot index") {
+        status.recoil.shots = 33;
+    }
+    SECTION("yaw exceeds bounds") {
+        status.recoil.yaw = -1.01f;
+    }
+    SECTION("pitch exceeds bounds") {
+        status.recoil.pitch = 1.01f;
+    }
+    SECTION("nonfinite kick") {
+        status.recoil.pitch = std::numeric_limits<float>::infinity();
+    }
+    SECTION("negative timer") {
+        status.recoil.idle = -0.1f;
+    }
+    SECTION("timer exceeds bounds") {
+        status.recoil.idle = 61.0f;
+    }
+    SECTION("negative ADS") {
+        status.ads_fraction = -0.1f;
+    }
+    SECTION("excess ADS") {
+        status.ads_fraction = 1.01f;
+    }
+    SECTION("nonfinite ADS") {
+        status.ads_fraction = std::numeric_limits<float>::quiet_NaN();
+    }
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("hit confirmations validate kind and victim", "[protocol][hit]") {
+    using Kind = game::HitKind;
+    game::HitConfirmMsg event;
+    event.victim = 7;
+    const auto read = [&] {
+        return decode(encode(event), game::MessageType::HitConfirm, game::read_hit_confirm);
+    };
+    for (const auto kind : {Kind::Body, Kind::Headshot, Kind::Kill}) {
+        event.kind = kind;
+        const auto packet = read();
+        REQUIRE(packet);
+        CHECK(packet->kind == kind);
+        CHECK(packet->victim == 7);
+        check_framing(event, game::MessageType::HitConfirm, game::read_hit_confirm);
+    }
+    event.kind = static_cast<Kind>(3);
+    CHECK_FALSE(read());
+    event.kind = Kind::Body;
+    event.victim = game::kMaxPlayers;
+    CHECK_FALSE(read());
+    event.victim = game::kNoPlayer;
+    CHECK_FALSE(read());
 }
 
 TEST_CASE("hostile combat messages are rejected", "[protocol]") {

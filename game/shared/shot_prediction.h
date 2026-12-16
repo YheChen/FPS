@@ -104,6 +104,7 @@ struct WeaponInput {
     bool fire = false;
     bool reload = false;
     bool aim = false;  // wants_ads() as evaluated on that tick, sprint included
+    bool crouching = false;
 };
 
 // The weapon inputs sent and not yet known to be included in a status --
@@ -159,12 +160,8 @@ WeaponStatusMsg describe_loadout(const Loadout& loadout, const Arsenal& arsenal,
 // and everything the client did since is kept by the replay, so the HUD's
 // count is the server's count minus the shots still in flight.
 //
-// The sights are the one exception: ads_fraction is restored to the value it
-// had before the snap. It drives the FOV, so taking the server's would pop
-// the zoom whenever the two sides disagreed about sprinting for a tick, and
-// it feeds nothing else in the tick, so keeping the client's changes no
-// other outcome. A replay that ends on a different weapon than the live one
-// keeps the replay's value instead, because a switch drops the sights.
+// ADS now scales each kick. It has to rewind along with the recoil pattern
+// so an input replayed halfway into a zoom gets the original kick.
 std::size_t reconcile_loadout(Loadout& loadout, const Arsenal& arsenal,
                               const WeaponStatusMsg& status, const WeaponInputHistory& history);
 

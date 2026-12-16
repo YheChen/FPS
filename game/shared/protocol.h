@@ -22,7 +22,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 15;
+inline constexpr std::uint16_t kProtocolVersion = 16;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxNameLength = 16;
 inline constexpr int kSnapshotDivisor = 3;  // 60 Hz ticks -> 20 Hz snapshots
@@ -89,6 +89,7 @@ enum class MessageType : std::uint8_t {
     GrenadeState = 23,
     GrenadeExploded = 24,
     ObjectiveEvent = 25,
+    HitConfirm = 26,
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -103,7 +104,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::ObjectiveEvent;
+inline constexpr MessageType kLastMessageType = MessageType::HitConfirm;
 
 // An SDP session description runs to a couple of kilobytes -- by far the
 // largest thing on this wire, and the reason long_str exists. A candidate
@@ -369,6 +370,14 @@ struct PlayerDamagedMsg {
     HitZone zone = HitZone::Torso;
 };
 
+// Only the shooter receives this after the server has resolved damage.
+enum class HitKind : std::uint8_t { Body, Headshot, Kill };
+
+struct HitConfirmMsg {
+    HitKind kind = HitKind::Body;
+    std::uint8_t victim = 0;
+};
+
 struct PlayerDiedMsg {
     std::uint8_t victim = 0;
     std::uint8_t killer = 0;  // kNoPlayer for environment deaths
@@ -434,6 +443,8 @@ struct WeaponStatusMsg {
     std::uint32_t input_sequence = 0;
     float switch_remaining_seconds = 0.0f;
     std::array<WeaponSlotStatus, kMaxWeapons> weapons{};
+    RecoilState recoil{};
+    float ads_fraction = 0.0f;
 };
 
 // Where the live grenades are. Sent at the snapshot rate, unreliably: a
@@ -466,6 +477,7 @@ void write(eng::ByteWriter& w, const Snapshot& m);
 void write(eng::ByteWriter& w, const ObjectiveEventMsg& m);
 void write(eng::ByteWriter& w, const FireEventMsg& m);
 void write(eng::ByteWriter& w, const PlayerDamagedMsg& m);
+void write(eng::ByteWriter& w, const HitConfirmMsg& m);
 void write(eng::ByteWriter& w, const PlayerDiedMsg& m);
 void write(eng::ByteWriter& w, const PlayerRespawnedMsg& m);
 void write(eng::ByteWriter& w, const ScoreUpdateMsg& m);
@@ -493,6 +505,7 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r);
 std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r);
 std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r);
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r);
+std::optional<HitConfirmMsg> read_hit_confirm(eng::ByteReader& r);
 std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r);
 std::optional<PlayerRespawnedMsg> read_player_respawned(eng::ByteReader& r);
 std::optional<ScoreUpdateMsg> read_score_update(eng::ByteReader& r);

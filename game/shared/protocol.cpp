@@ -235,6 +235,12 @@ void write(eng::ByteWriter& w, const PlayerDamagedMsg& m) {
     w.u8(static_cast<std::uint8_t>(m.zone));
 }
 
+void write(eng::ByteWriter& w, const HitConfirmMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::HitConfirm));
+    w.u8(static_cast<std::uint8_t>(m.kind));
+    w.u8(m.victim);
+}
+
 void write(eng::ByteWriter& w, const PlayerDiedMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::PlayerDied));
     w.u8(m.victim);
@@ -310,6 +316,11 @@ void write(eng::ByteWriter& w, const WeaponStatusMsg& m) {
         w.f32(weapon.reload_remaining_seconds);
         w.u8(weapon.trigger_was_held ? 1u : 0u);
     }
+    w.f32(m.recoil.yaw);
+    w.f32(m.recoil.pitch);
+    w.u8(m.recoil.shots);
+    w.f32(m.recoil.idle);
+    w.f32(m.ads_fraction);
 }
 
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m) {
@@ -602,6 +613,16 @@ std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r) {
     return PlayerDamagedMsg{*victim, *attacker, *health, *amount, static_cast<HitZone>(*zone)};
 }
 
+std::optional<HitConfirmMsg> read_hit_confirm(eng::ByteReader& r) {
+    const auto kind = r.u8();
+    const auto victim = r.u8();
+    if (!kind || *kind > static_cast<std::uint8_t>(HitKind::Kill) || !victim ||
+        *victim >= kMaxPlayers || !r.finished()) {
+        return std::nullopt;
+    }
+    return HitConfirmMsg{static_cast<HitKind>(*kind), *victim};
+}
+
 std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r) {
     const auto victim = r.u8();
     const auto killer = r.u8();
@@ -746,9 +767,17 @@ std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
         }
         weapon = {*slot_ammo, *cooldown, *reload, *trigger == 1};
     }
-    if (!r.finished()) {
+    const auto yaw = r.f32();
+    const auto pitch = r.f32();
+    const auto shots = r.u8();
+    const auto idle = r.f32();
+    const auto ads = r.f32();
+    if (!yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
+        *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !r.finished()) {
         return std::nullopt;
     }
+    m.recoil = {*yaw, *pitch, *shots, *idle};
+    m.ads_fraction = *ads;
     return m;
 }
 

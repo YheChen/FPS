@@ -55,6 +55,8 @@ WeaponStatusMsg describe_loadout(const Loadout& loadout, const Arsenal& arsenal,
     status.switching = loadout.switch_remaining_seconds > 0.0f;
     status.input_sequence = sequence;
     status.switch_remaining_seconds = loadout.switch_remaining_seconds;
+    status.recoil = loadout.recoil;
+    status.ads_fraction = loadout.ads_fraction;
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
         const WeaponState& w = loadout.weapons[i];
         status.weapons[i] = {static_cast<std::uint8_t>(w.ammo), w.cooldown_seconds,
@@ -65,11 +67,10 @@ WeaponStatusMsg describe_loadout(const Loadout& loadout, const Arsenal& arsenal,
 
 std::size_t reconcile_loadout(Loadout& loadout, const Arsenal& arsenal,
                               const WeaponStatusMsg& status, const WeaponInputHistory& history) {
-    const std::uint8_t live_slot = loadout.slot;
-    const float live_ads = loadout.ads_fraction;
-
     loadout.slot = arsenal.clamp_slot(status.slot);
     loadout.switch_remaining_seconds = status.switch_remaining_seconds;
+    loadout.recoil = status.recoil;
+    loadout.ads_fraction = status.ads_fraction;
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
         const WeaponSlotStatus& s = status.weapons[i];
         loadout.weapons[i] =
@@ -82,13 +83,10 @@ std::size_t reconcile_loadout(Loadout& loadout, const Arsenal& arsenal,
             continue;  // already inside the status
         }
         update_loadout(loadout, arsenal, input.weapon_slot, input.fire, input.reload, kTickSeconds,
-                       input.aim);
+                       input.aim, input.crouching);
         ++replayed;
     }
 
-    if (loadout.slot == live_slot) {
-        loadout.ads_fraction = live_ads;
-    }
     return replayed;
 }
 

@@ -152,6 +152,13 @@ struct WeaponTickResult {
 WeaponTickResult update_weapon(WeaponState& state, const WeaponConfig& config, bool fire_held,
                                bool reload_requested, float dt);
 
+struct RecoilState {
+    float yaw = 0.0f;  // radians relative to the unmodified input angles
+    float pitch = 0.0f;
+    std::uint8_t shots = 0;
+    float idle = 0.0f;  // seconds since the last shot in this burst
+};
+
 // A player's set of weapons plus which one is raised.
 struct Loadout {
     std::array<WeaponState, kMaxWeapons> weapons{};
@@ -165,6 +172,7 @@ struct Loadout {
     // weapon comes up -- otherwise switching from a scoped sniper to a knife
     // would leave the world zoomed.
     float ads_fraction = 0.0f;
+    RecoilState recoil{};
 };
 
 // The weapons available in a match, in slot order.
@@ -185,11 +193,14 @@ void reset_loadout(Loadout& loadout, const Arsenal& arsenal);
 // Advances the held weapon, handling switches. `desired_slot` is the client's
 // requested slot (validated/clamped here); switching starts a raise timer and
 // cancels any in-progress reload.
-// `aim_held` defaults to false so that every caller written before ADS
-// existed -- including the tests -- keeps its old meaning exactly.
+// The movement tick supplies the actual stance, including forced crouch.
 WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::uint8_t desired_slot,
                                 bool fire_held, bool reload_requested, float dt,
-                                bool aim_held = false);
+                                bool aim_held = false, bool crouching = false);
+
+// Central ray after update_loadout has advanced this tick's view kick.
+// Both arguments are the original command angles, before recoil.
+glm::vec3 shot_direction(const Loadout& loadout, float yaw, float pitch);
 
 // True when this weapon has sights worth raising. A weapon that neither zooms
 // nor tightens its cone would otherwise play the whole raise/lower animation
@@ -221,20 +232,8 @@ constexpr float effective_spread_degrees(const WeaponConfig& config, float ads_f
     return config.spread_degrees * ads_lerp(config.ads_spread_scale, ads_fraction);
 }
 
-// Advances the sights one tick toward held or released, and touches nothing
-// else.
-//
-// update_loadout does this as part of a whole weapon tick, which is what the
-// server and offline practice both want. The ONLINE client wants this half
-// and ONLY this half: the server owns the magazine, the slot and the reload
-// and reports them in WeaponStatus, so the client skips the weapon tick
-// entirely -- but ads_fraction drives the FOV, the sights and the crosshair,
-// and a picture that waited for a round trip would be unusable.
-//
-// Existing as a named function is the point. Aiming was invisible online for
-// exactly as long as this logic lived only inside update_loadout, because the
-// online client's one job here was buried in a function it had every reason
-// not to call.
+// update_loadout advances the sights before applying a kick. The client
+// can also settle the visual zoom while the weapon tick is frozen.
 constexpr float advance_ads(float fraction, const WeaponConfig& config, bool aim_held, float dt) {
     const bool aiming = aim_held && supports_ads(config);
     const float step = config.ads_seconds > 0.0f ? dt / config.ads_seconds : 1.0f;

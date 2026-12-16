@@ -178,6 +178,7 @@ public:
 
     // Drained event queues (visuals/audio are the caller's job).
     std::vector<FireEventMsg> take_fire_events();
+    std::vector<HitConfirmMsg> take_hit_confirms() { return std::exchange(hit_confirms_, {}); }
     std::vector<PlayerDamagedMsg> take_damage_events();
     std::vector<PlayerDiedMsg> take_death_events();
     std::vector<PlayerRespawnedMsg> take_respawn_events();
@@ -227,6 +228,7 @@ private:
     std::vector<ChatLine> chat_lines_;
     std::optional<std::string> pending_map_change_;
     std::vector<FireEventMsg> fire_events_;
+    std::vector<HitConfirmMsg> hit_confirms_;
     std::vector<PlayerDamagedMsg> damage_events_;
     std::vector<PlayerDiedMsg> death_events_;
     std::vector<PlayerRespawnedMsg> respawn_events_;

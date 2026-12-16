@@ -2,12 +2,76 @@
 
 #include <algorithm>
 #include <charconv>
+#include <span>
 
 #include "engine/core/log.h"
 
 namespace game {
 
 namespace {
+
+// Pitch and yaw deltas in milliradians. Each row is one trigger event,
+// independent of pellet count, input sequence and the weapon's slot.
+struct Kick {
+    float pitch;
+    float yaw;
+};
+
+constexpr Kick kRifle[] = {{3.0f, 0.5f}, {5.0f, -1.2f}, {6.0f, -2.0f}, {6.0f, 1.5f},
+                           {5.0f, 3.0f}, {4.0f, 3.5f},  {3.0f, -1.5f}, {3.0f, -3.8f}};
+constexpr Kick kSmg[] = {{1.8f, -0.7f}, {2.6f, 1.8f},  {3.0f, 2.5f},
+                         {2.8f, -2.0f}, {2.5f, -3.0f}, {2.2f, 1.4f}};
+constexpr Kick kShotgun[] = {{12.0f, 1.0f}, {13.0f, -2.0f}, {14.0f, 2.5f}};
+constexpr Kick kSniper[] = {{1.4f, 0.0f}, {1.8f, -0.4f}, {2.0f, 0.4f}};
+
+std::span<const Kick> pattern_for(std::string_view name) {
+    if (name == "rifle") {
+        return kRifle;
+    }
+    if (name == "smg") {
+        return kSmg;
+    }
+    if (name == "shotgun") {
+        return kShotgun;
+    }
+    if (name == "sniper") {
+        return kSniper;
+    }
+    return {};
+}
+
+void advance_recoil(RecoilState& recoil, const WeaponConfig& config, bool fired, float ads_fraction,
+                    bool crouching, float dt) {
+    if (fired) {
+        const auto pattern = pattern_for(config.name);
+        if (config.melee || pattern.empty()) {
+            return;
+        }
+        const Kick kick = pattern[recoil.shots % pattern.size()];
+        const float scale = 0.001f * ads_lerp(0.55f, ads_fraction) * (crouching ? 0.75f : 1.0f);
+        recoil.pitch = std::clamp(recoil.pitch + kick.pitch * scale, -0.18f, 0.18f);
+        recoil.yaw = std::clamp(recoil.yaw + kick.yaw * scale, -0.08f, 0.08f);
+        recoil.shots = static_cast<std::uint8_t>(std::min(32, recoil.shots + 1));
+        recoil.idle = 0.0f;
+        return;
+    }
+    if (recoil.shots == 0) {
+        return;
+    }
+    // Do not unwind in the gap between two automatic shots. A slow weapon
+    // settles before the next shot, but remembers its pattern through the
+    // cooldown so a quick follow-up advances to the next row.
+    recoil.idle += dt;
+    if (recoil.idle > 0.13f) {
+        const float step = 0.32f * dt;
+        recoil.pitch -= std::clamp(recoil.pitch, -step, step);
+        recoil.yaw -= std::clamp(recoil.yaw, -step, step);
+    }
+    const float reset_after = std::clamp(config.shot_interval_seconds() + 0.25f, 0.7f, 60.0f);
+    if (recoil.idle >= reset_after) {
+        recoil = {};
+    }
+}
 
 std::string_view trim(std::string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) {
@@ -217,7 +281,8 @@ void reset_loadout(Loadout& loadout, const Arsenal& arsenal) {
 }
 
 WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::uint8_t desired_slot,
-                                bool fire_held, bool reload_requested, float dt, bool aim_held) {
+                                bool fire_held, bool reload_requested, float dt, bool aim_held,
+                                bool crouching) {
     WeaponTickResult result;
     if (arsenal.empty()) {
         return result;
@@ -236,6 +301,7 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
         // the new weapon's first moments are rendered through the old one's
         // zoom, and a knife would briefly be scoped.
         loadout.ads_fraction = 0.0f;
+        loadout.recoil = {};
         result.switched = true;
     }
 
@@ -258,11 +324,18 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
     }
 
     const WeaponTickResult shot = update_weapon(state, config, fire_held, reload_requested, dt);
+    advance_recoil(loadout.recoil, config, shot.fired, loadout.ads_fraction, crouching, dt);
     result.fired = shot.fired;
     result.dry_fired = shot.dry_fired;
     result.reload_started = shot.reload_started;
     result.reload_finished = shot.reload_finished;
     return result;
+}
+
+glm::vec3 shot_direction(const Loadout& loadout, float yaw, float pitch) {
+    constexpr float limit = glm::radians(89.0f);
+    return view_direction(yaw + loadout.recoil.yaw,
+                          std::clamp(pitch + loadout.recoil.pitch, -limit, limit));
 }
 
 }  // namespace game

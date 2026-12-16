@@ -6,13 +6,16 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/RegisterTypes.h>
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <tuple>
 
 #include "engine/core/assert.h"
 #include "engine/core/log.h"
@@ -124,6 +127,31 @@ std::optional<RayHit> PhysicsWorld::raycast(const glm::vec3& from, const glm::ve
             result.mSubShapeID2, ray.GetPointOnRay(result.mFraction)));
     }
     return hit;
+}
+
+std::vector<SurfaceCrossing> PhysicsWorld::crossings(glm::vec3 from, glm::vec3 direction,
+                                                     float max_distance) const {
+    const JPH::RRayCast ray{JPH::RVec3(to_jolt(from)), to_jolt(direction * max_distance)};
+    JPH::RayCastSettings settings;
+    settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
+    JPH::AllHitCollisionCollector<JPH::CastRayCollector> hits;
+    impl_->system.GetNarrowPhaseQuery().CastRay(ray, settings, hits);
+    std::vector<SurfaceCrossing> result;
+    result.reserve(hits.mHits.size());
+    for (const auto& hit : hits.mHits) {
+        const JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), hit.mBodyID);
+        if (lock.Succeeded()) {
+            const auto normal = from_jolt(lock.GetBody().GetWorldSpaceSurfaceNormal(
+                hit.mSubShapeID2, ray.GetPointOnRay(hit.mFraction)));
+            result.push_back(
+                {hit.mFraction * max_distance, normal, hit.mBodyID.GetIndexAndSequenceNumber()});
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const SurfaceCrossing& a, const SurfaceCrossing& b) {
+        return std::tie(a.distance, a.body, a.normal.x, a.normal.y, a.normal.z) <
+               std::tie(b.distance, b.body, b.normal.x, b.normal.y, b.normal.z);
+    });
+    return result;
 }
 
 void PhysicsWorld::step(float dt) {

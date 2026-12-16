@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include <glm/glm.hpp>
 
@@ -20,6 +22,12 @@ struct RayHit {
     glm::vec3 position{0.0f};
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
     float distance = 0.0f;
+};
+
+struct SurfaceCrossing {
+    float distance;
+    glm::vec3 normal;
+    std::uint32_t body;
 };
 
 class PhysicsWorld {
@@ -42,6 +50,11 @@ public:
     // max_distance, or nullopt.
     std::optional<RayHit> raycast(const glm::vec3& from, const glm::vec3& direction,
                                   float max_distance) const;
+
+    // Both faces, in ray order. The body id pairs surfaces even when
+    // different static meshes overlap.
+    std::vector<SurfaceCrossing> crossings(glm::vec3 from, glm::vec3 direction,
+                                           float max_distance) const;
 
     // Advances dynamic simulation by one fixed step. (Static-only worlds and
     // CharacterVirtual do not strictly need this, but dynamic bodies will.)

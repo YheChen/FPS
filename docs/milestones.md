@@ -1261,3 +1261,22 @@ Protocol 15 carries the timers, jump edge, sprint bit and active landing target.
 
 **Done when** the same commands give the same movement after a snapshot
 correction and after replay decoding, including halfway through a vault.
+
+## M61 — Recoil, thin cover and hit confirmation
+
+**Objective.** Let players learn each weapon's kick and make the same shot
+travel the same path during prediction and server rewind.
+
+**Visible result.** Four guns have distinct pitch and yaw sequences. Crouching
+and aiming reduce the kick, which settles between bursts. A rifle, SMG or
+shotgun can cross one thin surface. A sniper can cross two within one shared
+thickness budget. Each crossing costs damage. Melee stops at the first wall
+and solid cover blocks blast damage. The shooter sees and hears distinct
+body, headshot and kill confirmations.
+
+**Tests.** 395 cases. Pattern recovery, stance modifiers, shot reconciliation, mesh
+and box crossings, attenuation, lag compensation, shooter-only messages and
+malformed protocol 16 packets.
+
+**Done when** prediction and authority use the same post-shot view and the
+server alone can trigger an online hit marker.

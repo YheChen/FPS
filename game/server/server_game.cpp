@@ -8,6 +8,7 @@
 
 #include "engine/core/log.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/penetration.h"
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
 
@@ -523,7 +524,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
             const bool aim = wants_ads(command, player.state.sprinting);
             const WeaponTickResult shot =
                 update_loadout(player.loadout, arsenal_, command.weapon_slot, fire_held, reload,
-                               kTickSeconds, aim);
+                               kTickSeconds, aim, player.state.crouching);
             player.weapon_sequence = command.sequence;
             if (shot.fired) {
                 fire_hitscan(id, command, net);
@@ -925,15 +926,8 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
         const glm::vec3 chest =
             victim.state.position + glm::vec3{0.0f, eye_height_for(victim.state) * 0.6f, 0.0f};
         const float amount = grenade_damage_at(glm::distance(chest, grenade.position));
-        if (amount <= 0.0f) {
-            continue;
-        }
-        const bool died = apply_damage(victim.health, amount);
-        broadcast_reliable(encode(PlayerDamagedMsg{id, grenade.thrower, victim.health.current,
-                                                   amount, HitZone::Torso}),
-                           net);
-        if (died) {
-            kill_player(id, grenade.thrower, net);
+        if (amount > 0.0f && blast_visible(world_, grenade.position, chest)) {
+            damage_player(id, grenade.thrower, amount, HitZone::Torso, net);
         }
     }
 }
@@ -944,7 +938,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
     const WeaponConfig& weapon = arsenal_.at(shooter.loadout.slot);
     const glm::vec3 eye =
         shooter.state.position + glm::vec3{0.0f, eye_height_for(shooter.state), 0.0f};
-    const glm::vec3 aim = view_direction(command.yaw, command.pitch);
+    const glm::vec3 aim = shot_direction(shooter.loadout, command.yaw, command.pitch);
 
     // Lag compensation: test victims where the SHOOTER saw them - their
     // positions at the shooter's (bounded) interpolation view tick. A
@@ -985,13 +979,10 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
         const glm::vec3 dir = spread_direction(aim, spread, seed);
 
         // World geometry bounds each pellet.
-        float max_t = weapon.range;
-        if (const auto wall = world_.raycast(eye, dir, weapon.range)) {
-            max_t = wall->distance;
-        }
+        const auto trace = trace_shot(world_, eye, dir, weapon);
 
         std::uint8_t hit_id = kNoPlayer;
-        float hit_t = max_t;
+        float hit_t = trace.distance;
         // The capsule that won, kept so the impact point can be turned into a
         // hit zone below. Recomputing it from players_[hit_id] afterwards
         // would silently use the player's CURRENT position rather than the
@@ -1039,8 +1030,9 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             // whatever the range left of the bullet, rather than doubling the
             // muzzle damage and then attenuating it. Per pellet at that
             // pellet's OWN distance, which is the whole point for a shotgun.
-            damage_by_victim[hit_id] +=
-                damage_at_distance(weapon, hit_t) * zone_damage_multiplier(weapon, zone);
+            damage_by_victim[hit_id] += damage_at_distance(weapon, hit_t) *
+                                        zone_damage_multiplier(weapon, zone) *
+                                        trace.multiplier(hit_t);
             // First pellet to reach this victim sets the zone outright; later
             // ones only raise it. Without the `!hit_any` term the array's
             // value-initialised Torso would outrank a limb, and every leg
@@ -1061,15 +1053,26 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
         if (damage_by_victim[id] <= 0.0f || !players_[id]) {
             continue;
         }
-        Player& victim = *players_[id];
-        const bool died = apply_damage(victim.health, damage_by_victim[id]);
-        broadcast_reliable(encode(PlayerDamagedMsg{id, shooter_id, victim.health.current,
-                                                   damage_by_victim[id], zone_by_victim[id]}),
-                           net);
-        if (died) {
-            kill_player(id, shooter_id, net);
-        }
+        damage_player(id, shooter_id, damage_by_victim[id], zone_by_victim[id], net);
     }
+}
+
+void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount,
+                               HitZone zone, eng::IServerTransport& net) {
+    auto& victim = *players_[victim_id];
+    const bool died = apply_damage(victim.health, amount);
+    broadcast_reliable(
+        encode(PlayerDamagedMsg{victim_id, attacker, victim.health.current, amount, zone}), net);
+    if (attacker < kMaxPlayers && attacker != victim_id && players_[attacker] &&
+        !players_[attacker]->is_bot) {
+        const auto kind = died                    ? HitKind::Kill
+                          : zone == HitZone::Head ? HitKind::Headshot
+                                                  : HitKind::Body;
+        net.send(players_[attacker]->peer, encode(HitConfirmMsg{kind, victim_id}),
+                 eng::NetChannel::Reliable, true);
+    }
+    if (died)
+        kill_player(victim_id, attacker, net);
 }
 
 void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,

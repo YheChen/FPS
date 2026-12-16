@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 15, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 16, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -37,7 +37,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
-| 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 66 B | unicast: nobody else needs your magazine. Since M57 the whole weapon state machine plus the input sequence it is current to — see below |
+| 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 83 B | weapon state, recoil, aim progress and latest processed weapon input |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 29·rows B, ≤ 10 rows | career kills/deaths/matches |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
@@ -49,6 +49,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 14·grenades B, ≤ 8 | id, thrower, position of every grenade in the air |
 | 24 | GrenadeExploded | S→C | R | on blast (M55) | 15 B | id, thrower, where it went off; the one frame that matters, so reliable |
 | 25 | ObjectiveEvent  | S→C | R | on transition (M59) | 5 B | event kind, flag or point index, player, team |
+| 26 | HitConfirm      | S→**shooter** | R | on confirmed hit (M61) | 3 B | hit kind and victim |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -223,6 +224,22 @@ exactly as movement reconciles against a snapshot. The timers are
 range-checked because the client *runs* them: a NaN or absurd cooldown would
 not crash anything, it would leave a gun that never fires again.
 
-What stays server-confirmed: whether a shot **hit**. Blood, hitmarkers and
-damage numbers still come from the echo and `PlayerDamaged`.
+### Recoil and hit confirmation (M61, protocol 16)
+
+After the last weapon slot, `WeaponStatus` carries these fields once per
+loadout. The client uses them to resume the same recoil pattern and aim
+transition on the next input.
+
+| Field | Type | Validation |
+|---|---|---|
+| recoil yaw | f32 | −1 to 1 radians |
+| recoil pitch | f32 | −1 to 1 radians |
+| consecutive shots | u8 | 0–32 |
+| idle time | f32 | 0–60 seconds |
+| aim-down-sights fraction | f32 | 0–1 |
+
+The server sends `HitConfirm` reliably to the shooter. The first u8 selects
+the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
+the victim (0–7). A lethal hit takes precedence over its hit zone. The
+client waits for this message before showing the marker.
 

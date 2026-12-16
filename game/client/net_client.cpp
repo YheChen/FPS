@@ -254,6 +254,12 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::HitConfirm: {
+            if (const auto m = read_hit_confirm(reader)) {
+                hit_confirms_.push_back(*m);
+            }
+            break;
+        }
         case MessageType::PlayerDamaged: {
             if (const auto m = read_player_damaged(reader)) {
                 if (m->victim == my_id_) {

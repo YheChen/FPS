@@ -52,6 +52,7 @@
 #include "engine/scene/scene.h"
 
 #include "game/client/fly_camera.h"
+#include "game/client/hit_feedback.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/shared/footsteps.h"
@@ -60,6 +61,7 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
+#include "game/shared/penetration.h"
 #include "game/shared/player_color.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/prediction.h"
@@ -1550,13 +1552,6 @@ game::InputCommand make_command(const eng::InputState& input, float yaw, float p
     return command;
 }
 
-// Screen-space feedback for a landed shot: a brief crosshair flash.
-struct Hitmarker {
-    float ttl = 0.0f;
-    bool kill = false;
-    bool headshot = false;
-};
-
 // Damage dealt, floated in world space above where it landed.
 struct DamageNumber {
     glm::vec3 world;
@@ -2246,7 +2241,7 @@ int main(int argc, char** argv) {
     float last_reconcile_error = 0.0f;
     eng::NetSimConfig sim_config = args.net_sim;
     std::deque<KillFeedEntry> kill_feed;
-    Hitmarker hitmarker;
+    game::HitFeedback hit_feedback;
     // Where each player was last hit, so a death can be reported as a headshot.
     std::array<game::HitZone, game::kMaxPlayers> last_damage_zone{};
     std::vector<DamageNumber> damage_numbers;
@@ -2702,9 +2697,12 @@ int main(int argc, char** argv) {
                 // that). Which recorded inputs a status already includes is
                 // the status's to say, by its sequence.
                 const game::WeaponInput weapon_input{
-                    command.sequence, command.weapon_slot,
+                    command.sequence,
+                    command.weapon_slot,
                     shot_prediction_enabled && game::has_button(command, game::Button::Fire),
-                    game::has_button(command, game::Button::Reload), aim_held};
+                    game::has_button(command, game::Button::Reload),
+                    aim_held,
+                    player.crouching};
                 weapon_history.record(weapon_input);
                 const bool tick_weapon =
                     net->self_alive() && net->match_phase() == game::MatchPhase::Playing;
@@ -2716,9 +2714,10 @@ int main(int argc, char** argv) {
                                           game::kTickSeconds);
                     continue;
                 }
-                const game::WeaponTickResult shot = game::update_loadout(
-                    loadout, arsenal, weapon_input.weapon_slot, weapon_input.fire,
-                    weapon_input.reload, game::kTickSeconds, weapon_input.aim);
+                const game::WeaponTickResult shot =
+                    game::update_loadout(loadout, arsenal, weapon_input.weapon_slot,
+                                         weapon_input.fire, weapon_input.reload, game::kTickSeconds,
+                                         weapon_input.aim, weapon_input.crouching);
                 // Two sounds online play never had: both come out of the tick
                 // result, which the online client never used to run.
                 if (shot.reload_started) {
@@ -2761,7 +2760,7 @@ int main(int argc, char** argv) {
                     // the confirm.
                     const glm::vec3 eye =
                         player.position + glm::vec3{0.0f, game::eye_height_for(player), 0.0f};
-                    const glm::vec3 aim = game::view_direction(command.yaw, command.pitch);
+                    const glm::vec3 aim = game::shot_direction(loadout, command.yaw, command.pitch);
                     const float spread = glm::radians(
                         game::effective_spread_degrees(weapon_config, loadout.ads_fraction));
                     const auto& capsule = controller->config();
@@ -2769,11 +2768,8 @@ int main(int argc, char** argv) {
                         const std::uint32_t seed =
                             game::pellet_seed(command.sequence, net->my_id(), pellet);
                         const glm::vec3 dir = game::spread_direction(aim, spread, seed);
-                        float hit_t = weapon_config.range;
-                        const auto wall = world.raycast(eye, dir, weapon_config.range);
-                        if (wall) {
-                            hit_t = wall->distance;
-                        }
+                        const auto trace = game::trace_shot(world, eye, dir, weapon_config);
+                        float hit_t = trace.distance;
                         bool hit_player = false;
                         for (const auto& [id, remote] : net->players()) {
                             if (id == net->my_id() || net->same_team(id)) {
@@ -2796,8 +2792,8 @@ int main(int argc, char** argv) {
                         }
                         tracers.push_back({eye + dir * 0.4f - glm::vec3{0.0f, 0.06f, 0.0f},
                                            eye + dir * hit_t, 0.08f});
-                        if (!hit_player && wall) {
-                            emit_impact(particles, eye + dir * hit_t, wall->normal, seed);
+                        if (!hit_player && trace.distance < weapon_config.range) {
+                            emit_impact(particles, eye + dir * hit_t, trace.normal, seed);
                         }
                     }
                 }
@@ -2843,7 +2839,7 @@ int main(int argc, char** argv) {
                                   (window->relative_mouse() || args.aim);
             const game::WeaponTickResult shot = game::update_loadout(
                 loadout, arsenal, desired_slot, fire_held, reload_requested && !reload_consumed,
-                game::kTickSeconds, aim_held);
+                game::kTickSeconds, aim_held, player.crouching);
             const game::WeaponConfig& weapon_config = arsenal.at(loadout.slot);
             reload_consumed = true;
             if (shot.reload_started) {
@@ -2861,25 +2857,18 @@ int main(int argc, char** argv) {
                 muzzle_flash_seed = input_sequence;
                 const glm::vec3 eye =
                     player.position + glm::vec3{0.0f, game::eye_height_for(player), 0.0f};
-                const glm::vec3 aim = game::view_direction(command.yaw, command.pitch);
+                const glm::vec3 aim = game::shot_direction(loadout, command.yaw, command.pitch);
                 const float spread = glm::radians(
                     game::effective_spread_degrees(weapon_config, loadout.ads_fraction));
 
                 // Same pellet loop the server runs, so offline practice and
                 // online play behave identically.
                 for (int pellet = 0; pellet < weapon_config.pellets; ++pellet) {
-                    const std::uint32_t seed =
-                        game::hash_combine(game::hash_combine(input_sequence, 0xC0FFEEu),
-                                           static_cast<std::uint32_t>(pellet));
+                    const auto seed = game::pellet_seed(command.sequence, 0, pellet);
                     const glm::vec3 dir = game::spread_direction(aim, spread, seed);
-
-                    float max_t = weapon_config.range;
-                    const auto wall = world.raycast(eye, dir, weapon_config.range);
-                    if (wall) {
-                        max_t = wall->distance;
-                    }
+                    const auto trace = game::trace_shot(world, eye, dir, weapon_config);
                     Target* hit_target = nullptr;
-                    float hit_t = max_t;
+                    float hit_t = trace.distance;
                     for (Target& target : targets) {
                         if (!target.alive()) {
                             continue;
@@ -2895,24 +2884,25 @@ int main(int argc, char** argv) {
                                        eye + dir * hit_t, 0.08f});
                     if (hit_target != nullptr) {
                         emit_blood(particles, eye + dir * hit_t, -dir, seed);
-                    } else if (wall) {
+                    } else if (trace.distance < weapon_config.range) {
                         // Only a wall hit has a surface to spark off; a shot
                         // that reaches its max range hits nothing at all.
-                        emit_impact(particles, eye + dir * hit_t, wall->normal, seed);
+                        emit_impact(particles, eye + dir * hit_t, trace.normal, seed);
                     }
                     if (hit_target != nullptr) {
-                        const bool killed =
-                            game::apply_damage(hit_target->health, weapon_config.damage);
+                        const auto zone = game::classify_hit_zone(eye + dir * hit_t, eye, dir,
+                                                                  hit_target->position,
+                                                                  kTargetRadius, kTargetHeight);
+                        const float damage = game::damage_at_distance(weapon_config, hit_t) *
+                                             game::zone_damage_multiplier(weapon_config, zone) *
+                                             trace.multiplier(hit_t);
+                        const bool killed = game::apply_damage(hit_target->health, damage);
                         damage_numbers.push_back(
                             {hit_target->position + glm::vec3{0.0f, kTargetHeight * 0.7f, 0.0f},
-                             weapon_config.damage, 1.1f});
-                        hitmarker = {0.18f, killed};
-                        // The two sounds below are the hitmarker in audio
-                        // form -- confirmation that YOUR shot landed, not a
-                        // noise the target made -- so they stay head-relative
-                        // and at a fixed volume. The distance ramp they used
-                        // to carry only made far hits, the ones hardest to
-                        // see land, the hardest to hear land too.
+                             damage, 1.1f});
+                        hit_feedback.confirm(killed                        ? game::HitKind::Kill
+                                             : zone == game::HitZone::Head ? game::HitKind::Headshot
+                                                                           : game::HitKind::Body);
                         if (killed) {
                             hit_target->respawn_remaining = kTargetRespawnSeconds;
                             ++kills;
@@ -2920,9 +2910,6 @@ int main(int argc, char** argv) {
                                 particles,
                                 hit_target->position + glm::vec3{0.0f, kTargetHeight * 0.5f, 0.0f},
                                 seed);
-                            sound("kill.wav", 0.8f);
-                        } else {
-                            sound("hit.wav", 0.8f);
                         }
                     }
                 }
@@ -2953,7 +2940,6 @@ int main(int argc, char** argv) {
         // Particles advance on the render clock, not the fixed tick: they
         // are cosmetic, so they should stay smooth rather than deterministic.
         particles.update(static_cast<float>(dt));
-        hitmarker.ttl = std::max(0.0f, hitmarker.ttl - static_cast<float>(dt));
         for (DamageNumber& number : damage_numbers) {
             number.ttl -= static_cast<float>(dt);
             number.world.y += static_cast<float>(dt) * 0.6f;  // float upward
@@ -2968,14 +2954,13 @@ int main(int argc, char** argv) {
             for (const auto& fire : net->take_fire_events()) {
                 // One trigger pull = one event with N pellet rays: N tracers,
                 // a single bang.
-                bool any_hit = false;
                 std::uint32_t ray_index = 0;
                 const bool own_shot = fire.shooter == net->my_id();
                 // M57: if this is the echo of a shot we predicted, its tracer,
                 // sparks, bang, kick and flash are already on screen from the
                 // tick of the trigger. What the echo still carries that the
                 // prediction could not is the server's verdict on who was
-                // HIT -- blood and the hit confirm below stay driven by it.
+                // HIT. It drives blood, while HitConfirm drives the marker.
                 // An echo with nothing predicted (the server fired a shot we
                 // did not expect) is rendered in full, as it always was.
                 bool predicted = false;
@@ -3026,7 +3011,6 @@ int main(int argc, char** argv) {
                         tracers.push_back(
                             {fire.from + glm::vec3{0.0f, -0.06f, 0.0f}, ray.to, 0.08f});
                     }
-                    any_hit = any_hit || ray.hit_player != game::kNoPlayer;
 
                     const glm::vec3 direction = ray.to - fire.from;
                     const float length = glm::length(direction);
@@ -3093,10 +3077,9 @@ int main(int argc, char** argv) {
                     // position now drives real panning and attenuation.
                     sound_at(fire_sound_for(fire.slot), fire.from, 0.9f);
                 }
-                if (own_shot && any_hit) {
-                    sound("hit.wav", 0.8f);  // hit confirm
-                    hitmarker = {0.18f, false};
-                }
+            }
+            for (const auto& hit : net->take_hit_confirms()) {
+                hit_feedback.confirm(hit.kind);
             }
             for (auto& line : net->take_chat_lines()) {
                 const bool mine = line.sender == net->my_id();
@@ -3122,9 +3105,6 @@ int main(int argc, char** argv) {
                             {victim->second.position + glm::vec3{0.0f, 1.4f, 0.0f}, damage.amount,
                              1.1f});
                     }
-                    if (damage.zone == game::HitZone::Head) {
-                        hitmarker.headshot = true;  // upgrades the flash the fire event started
-                    }
                 }
             }
             for (const auto& death : net->take_death_events()) {
@@ -3137,9 +3117,6 @@ int main(int argc, char** argv) {
                 }
                 if (death.victim == net->my_id()) {
                     sound("death.wav", 0.9f);
-                } else if (death.killer == net->my_id()) {
-                    sound("kill.wav", 0.8f);
-                    hitmarker = {0.35f, true, headshot};
                 }
             }
             for (const auto& respawn : net->take_respawn_events()) {
@@ -3231,6 +3208,9 @@ int main(int argc, char** argv) {
         // when the view is somewhere other than inside its head.
         const bool kill_cam_active = online && !net->self_alive() && !net->kill_cam().empty();
 
+        if (const auto cue = hit_feedback.update(static_cast<float>(dt))) {
+            sound(cue->file, 0.8f, cue->pitch);
+        }
         eng::Camera camera;
         if (mode == Mode::Menu) {
             // Slow orbit around the arena behind the menu.
@@ -3292,8 +3272,12 @@ int main(int argc, char** argv) {
                 eye_pos += prediction->smoothing_offset();
             }
             camera.position = eye_pos;
-            camera.yaw = view_yaw;
-            camera.pitch = view_pitch;
+            // Keep the command angles raw. Recoil is applied once by the
+            // shared shot tick and rendered here as a recoverable offset.
+            camera.yaw = view_yaw + loadout.recoil.yaw;
+            camera.pitch =
+                std::clamp(view_pitch + loadout.recoil.pitch, -eng::Camera::kMaxPitchRadians,
+                           eng::Camera::kMaxPitchRadians);
         }
         camera.aspect = window->aspect();
         // Sights narrow the FOV. Driven by the SAME ads_fraction the server
@@ -3913,6 +3897,7 @@ int main(int argc, char** argv) {
                 game::reset_loadout(loadout, arsenal);
                 weapon_history.clear();
                 shot_ledger.clear();
+                hit_feedback = {};
                 mode = next;
                 online = next == Mode::Online;
                 window->set_relative_mouse(true);
@@ -4374,32 +4359,7 @@ int main(int argc, char** argv) {
                                          12);
             }
 
-            // Hitmarker: a short X over the crosshair. Red for a kill, amber
-            // and heavier for a headshot -- the shot worth learning to repeat
-            // has to be distinguishable at a glance from an ordinary hit.
-            if (hitmarker.ttl > 0.0f) {
-                const float fade = std::clamp(hitmarker.ttl / 0.18f, 0.0f, 1.0f);
-                const int alpha = static_cast<int>((hitmarker.kill ? 255 : 230) * fade);
-                ImU32 color =
-                    hitmarker.kill ? IM_COL32(255, 70, 70, alpha) : IM_COL32(255, 255, 255, alpha);
-                float thickness = 2.0f;
-                float inner = 5.0f;
-                float outer = 12.0f;
-                if (hitmarker.headshot) {
-                    color = IM_COL32(255, 196, 64, alpha);
-                    thickness = 3.0f;
-                    inner = 6.0f;
-                    outer = 15.0f;
-                }
-                for (const auto& [sx, sy] : {std::pair{1.0f, 1.0f}, std::pair{-1.0f, 1.0f}}) {
-                    overlay->AddLine({center.x + sx * inner, center.y + sy * inner},
-                                     {center.x + sx * outer, center.y + sy * outer}, color,
-                                     thickness);
-                    overlay->AddLine({center.x - sx * inner, center.y - sy * inner},
-                                     {center.x - sx * outer, center.y - sy * outer}, color,
-                                     thickness);
-                }
-            }
+            hit_feedback.draw(*overlay, center);
 
             // Floating damage numbers, projected from world space.
             const glm::mat4 view_proj = camera.view_projection();

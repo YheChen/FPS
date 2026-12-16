@@ -4,6 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/shared/health.h"
+#include "game/shared/penetration.h"
+#include "tests/game/boxes.h"
 
 namespace {
 
@@ -180,3 +182,46 @@ TEST_CASE("ray_lateral_offset measures distance from the axis, not along it", "[
 }
 
 }  // namespace
+
+TEST_CASE("a shot loses damage after each exit and stops at its surface limit",
+          "[hitscan][penetration]") {
+    eng::PhysicsWorld world;
+    for (int i = 1; i <= 3; ++i) {
+        const auto [mesh, transform] =
+            test::box({0, 1, -2.0f * static_cast<float>(i)}, {2, 2, 0.3f});
+        world.add_static_mesh(mesh, transform);
+    }
+    world.optimize();
+    game::WeaponConfig gun;
+    const auto trace = [&] { return game::trace_shot(world, {0, 1, 0}, {0, 0, -1}, gun); };
+    const auto rifle = trace();
+    REQUIRE(rifle.count == 1);
+    CHECK(rifle.distance == Approx(3.85f).margin(0.001f));
+    CHECK(rifle.multiplier(1) == 1.0f);
+    CHECK(rifle.multiplier(3) == Approx(0.55f));
+    gun.name = "sniper";
+    const auto sniper = trace();
+    REQUIRE(sniper.count == 2);
+    CHECK(sniper.distance == Approx(5.85f).margin(0.001f));
+    CHECK(sniper.multiplier(5) == Approx(0.49f));
+    gun.melee = true;
+    CHECK(trace().count == 0);
+    CHECK(trace().distance == Approx(1.85f).margin(0.001f));
+    CHECK_FALSE(game::blast_visible(world, {0, 1, 0}, {0, 1, -3}));
+    CHECK(game::blast_visible(world, {0, 1, 0}, {0, 1, -1}));
+}
+
+TEST_CASE("penetration spends one thickness budget across separate solids",
+          "[hitscan][penetration]") {
+    eng::PhysicsWorld world;
+    world.add_static_box({0, 0, -3}, {2, 2, 0.8f});
+    world.add_static_box({0, 0, -6}, {2, 2, 0.8f});
+    world.optimize();
+    game::WeaponConfig config;
+    config.name = "sniper";
+    const auto trace = game::trace_shot(world, {0, 0, 0}, {0, 0, -1}, config);
+    CHECK(trace.count == 1);
+    CHECK(trace.distance == Approx(5.2f).margin(0.01f));
+    config.name = "grenade";
+    CHECK(game::trace_shot(world, {0, 0, 0}, {0, 0, -1}, config).count == 0);
+}

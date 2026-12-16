@@ -16,6 +16,8 @@ add_library(game_shared STATIC
     shared/nav.h
     shared/objectives.cpp
     shared/objectives.h
+    shared/penetration.cpp
+    shared/penetration.h
     shared/player_color.h
     shared/player_movement.cpp
     shared/player_movement.h

@@ -42,6 +42,10 @@ void require_same(const game::Loadout& a, const game::Loadout& b) {
     REQUIRE(a.slot == b.slot);
     REQUIRE(a.switch_remaining_seconds == b.switch_remaining_seconds);
     REQUIRE(a.ads_fraction == b.ads_fraction);
+    REQUIRE(a.recoil.yaw == b.recoil.yaw);
+    REQUIRE(a.recoil.pitch == b.recoil.pitch);
+    REQUIRE(a.recoil.shots == b.recoil.shots);
+    REQUIRE(a.recoil.idle == b.recoil.idle);
     for (std::size_t i = 0; i < game::kMaxWeapons; ++i) {
         INFO("weapon " << i);
         REQUIRE(a.weapons[i].ammo == b.weapons[i].ammo);
@@ -65,6 +69,7 @@ game::WeaponInput scripted_input(std::uint32_t sequence) {
     }
     input.reload = t == 120 || t == 500;
     input.aim = (t / 37) % 2 == 0;
+    input.crouching = (t / 13) % 2 == 0;
     return input;
 }
 
@@ -213,6 +218,8 @@ TEST_CASE("a status and its reconcile are inverses", "[shot_prediction]") {
     server.weapons[1].trigger_was_held = true;
     server.slot = 1;
     server.switch_remaining_seconds = 0.2f;
+    server.ads_fraction = 0.3f;
+    server.recoil = {-0.01f, 0.03f, 4, 0.02f};
 
     game::Loadout client;
     game::reset_loadout(client, arsenal);
@@ -245,11 +252,11 @@ TEST_CASE("reconciling a prediction that was right changes nothing", "[shot_pred
         const game::WeaponInput input = scripted_input(seq);
         history.record(input);
         game::update_loadout(client, arsenal, input.weapon_slot, input.fire, input.reload,
-                             game::kTickSeconds, input.aim);
+                             game::kTickSeconds, input.aim, input.crouching);
 
         const game::WeaponTickResult r =
             game::update_loadout(server, arsenal, input.weapon_slot, input.fire, input.reload,
-                                 game::kTickSeconds, input.aim);
+                                 game::kTickSeconds, input.aim, input.crouching);
         shots += r.fired ? 1 : 0;
         reloads_started += r.reload_started ? 1 : 0;
         reloads_finished += r.reload_finished ? 1 : 0;
@@ -314,6 +321,7 @@ TEST_CASE("a shot the server refused is taken back, and later shots are kept",
         game::reconcile_loadout(client, arsenal, game::describe_loadout(server, arsenal, 12),
                                 history);
         CHECK(client.weapons[0].ammo == 29);
+        CHECK(client.recoil.shots == 1);
     }
 }
 
@@ -346,21 +354,27 @@ TEST_CASE("a status from before a switch does not undo it", "[shot_prediction]")
     require_same(client, live);
 }
 
-TEST_CASE("the sights survive a reconcile", "[shot_prediction]") {
-    // ads_fraction is the FOV. The server's copy can differ from ours by a
-    // tick whenever the two disagree about sprinting, and taking it would pop
-    // the zoom; nothing else in the tick reads it, so ours is kept.
+TEST_CASE("the sights and crouch replay into the next shot after a recoil correction",
+          "[shot_prediction]") {
+    // Since M61 the zoom fraction changes the next kick. Replaying a second
+    // shot from stale local sights would correct the ammo and miss the ray.
     const game::Arsenal arsenal = two_guns();
     game::Loadout client;
     game::reset_loadout(client, arsenal);
     client.ads_fraction = 0.6f;
     game::WeaponInputHistory history;
-    history.record({5, 0, false, false, /*aim=*/false});  // replaying this lowers the sights
-
     game::Loadout server;
     game::reset_loadout(server, arsenal);
-    game::reconcile_loadout(client, arsenal, game::describe_loadout(server, arsenal, 4), history);
-    CHECK(client.ads_fraction == 0.6f);
+    game::update_loadout(server, arsenal, 0, true, false, game::kTickSeconds, true);
+    const auto status = game::describe_loadout(server, arsenal, 4);
+    for (std::uint32_t seq = 5; seq <= 11; ++seq) {
+        history.record({seq, 0, seq == 11, false, true, true});
+        game::update_loadout(server, arsenal, 0, seq == 11, false, game::kTickSeconds, true, true);
+    }
+    REQUIRE(server.recoil.shots == 2);
+    REQUIRE(game::reconcile_loadout(client, arsenal, status, history) == 7);
+    require_same(client, server);
+    CHECK(game::shot_direction(client, 0.5f, -0.3f) == game::shot_direction(server, 0.5f, -0.3f));
 }
 
 TEST_CASE("a status only replays what came after it", "[shot_prediction]") {

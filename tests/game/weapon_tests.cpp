@@ -260,4 +260,115 @@ TEST_CASE("a falloff band that runs backwards is rejected at parse", "[weapon]")
     CHECK_FALSE(game::parse_weapon_config(body + "falloff_min_fraction=half\n").has_value());
 }
 
+TEST_CASE("a burst repeats its recoil pattern and only advances on a shot", "[weapon][recoil]") {
+    const game::Arsenal arsenal{{test_config()}};
+    game::Loadout first;
+    game::Loadout second;
+    game::reset_loadout(first, arsenal);
+    game::reset_loadout(second, arsenal);
+    for (int tick = 0; tick < 30; ++tick) {
+        const auto previous = first.recoil;
+        const auto result = game::update_loadout(first, arsenal, 0, true, false, kTick);
+        game::update_loadout(second, arsenal, 0, true, false, kTick);
+        CHECK(first.recoil.shots == previous.shots + (result.fired ? 1 : 0));
+        CHECK(first.recoil.pitch == second.recoil.pitch);
+        CHECK(first.recoil.yaw == second.recoil.yaw);
+        CHECK(game::shot_direction(first, 0.1f, 0.2f) ==
+              game::view_direction(0.1f + first.recoil.yaw, 0.2f + first.recoil.pitch));
+        if (result.fired && first.recoil.shots == 1) {
+            CHECK(first.recoil.pitch == Approx(0.003f));
+            CHECK(first.recoil.yaw > 0.0f);
+        }
+        if (result.fired && first.recoil.shots == 2) {
+            CHECK(first.recoil.pitch == Approx(0.008f));
+            CHECK(first.recoil.yaw < 0.0f);
+        }
+    }
+    REQUIRE(first.recoil.shots == 5);
+    CHECK(game::shot_direction(first, 0.0f, glm::radians(89.0f)).z < 0.0f);
+}
+
+TEST_CASE("recoil settles and restarts the pattern after a pause or switch", "[weapon][recoil]") {
+    const game::Arsenal arsenal{{test_config(), test_config()}};
+    game::Loadout loadout;
+    game::reset_loadout(loadout, arsenal);
+    for (int i = 0; i < 23; ++i) {
+        game::update_loadout(loadout, arsenal, 0, true, false, kTick);
+    }
+    const float peak = loadout.recoil.pitch;
+    REQUIRE(peak > 0.0f);
+    SECTION("idle") {
+        for (int i = 0; i < 60; ++i) {
+            const float previous = loadout.recoil.pitch;
+            game::update_loadout(loadout, arsenal, 0, false, false, kTick);
+            CHECK(loadout.recoil.pitch <= previous);
+            CHECK(loadout.recoil.pitch >= 0.0f);
+        }
+    }
+    SECTION("switch") {
+        REQUIRE(game::update_loadout(loadout, arsenal, 1, false, false, kTick).switched);
+    }
+    CHECK(loadout.recoil.pitch == 0.0f);
+    CHECK(loadout.recoil.yaw == 0.0f);
+    CHECK(loadout.recoil.shots == 0);
+    CHECK(loadout.recoil.idle == 0.0f);
+}
+
+TEST_CASE("weapon patterns differ and ADS and crouching each reduce the kick", "[weapon][recoil]") {
+    const auto first_kick = [](const char* name, bool aim, bool crouch) {
+        auto config = test_config();
+        config.name = name;
+        config.ads_seconds = 0.0f;
+        config.ads_fov_scale = 0.7f;
+        const game::Arsenal arsenal{{config}};
+        game::Loadout loadout;
+        game::reset_loadout(loadout, arsenal);
+        REQUIRE(game::update_loadout(loadout, arsenal, 0, true, false, kTick, aim, crouch).fired);
+        return loadout.recoil.pitch;
+    };
+    const auto rifle = first_kick("rifle", false, false);
+    CHECK(first_kick("smg", false, false) < rifle);
+    CHECK(first_kick("shotgun", false, false) > rifle);
+    CHECK(first_kick("sniper", false, false) > 0.0f);
+    CHECK(first_kick("rifle", true, false) == Approx(rifle * 0.55f));
+    CHECK(first_kick("rifle", false, true) == Approx(rifle * 0.75f));
+    CHECK(first_kick("rifle", true, true) == Approx(rifle * 0.55f * 0.75f));
+    CHECK(first_kick("custom", false, false) == 0.0f);
+}
+
+TEST_CASE("a melee swing or dry fire adds no recoil", "[weapon][recoil]") {
+    auto config = test_config();
+    SECTION("melee") {
+        config.melee = true;
+    }
+    SECTION("empty magazine") {
+        config.melee = false;
+    }
+    const game::Arsenal arsenal{{config}};
+    game::Loadout loadout;
+    const auto result = game::update_loadout(loadout, arsenal, 0, true, false, kTick);
+    CHECK(result.fired == config.melee);
+    CHECK(result.dry_fired == !config.melee);
+    CHECK(loadout.recoil.shots == 0);
+    CHECK(game::shot_direction(loadout, 0.3f, -0.2f) == game::view_direction(0.3f, -0.2f));
+}
+
+TEST_CASE("a long automatic burst stays within the snapshot bounds", "[weapon][recoil]") {
+    auto config = test_config();
+    config.name = "smg";
+    config.magazine_size = 35;
+    config.rounds_per_minute = 900.0f;
+    const game::Arsenal arsenal{{config}};
+    game::Loadout loadout;
+    game::reset_loadout(loadout, arsenal);
+    for (int i = 0; i < 180 && loadout.weapons[0].ammo > 0; ++i) {
+        game::update_loadout(loadout, arsenal, 0, true, false, kTick);
+        CHECK(loadout.recoil.shots <= 32);
+        CHECK(std::abs(loadout.recoil.pitch) <= 1.0f);
+        CHECK(std::abs(loadout.recoil.yaw) <= 1.0f);
+    }
+    CHECK(loadout.weapons[0].ammo == 0);
+    CHECK(loadout.recoil.shots == 32);
+}
+
 }  // namespace

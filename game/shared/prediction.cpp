@@ -26,6 +26,11 @@ void Prediction::tick(const InputCommand& command) {
 Prediction::ReconcileResult Prediction::reconcile(const glm::vec3& position,
                                                   const glm::vec3& velocity, bool on_ground,
                                                   std::uint32_t last_processed_seq) {
+    return reconcile(PlayerState{position, velocity, on_ground}, last_processed_seq);
+}
+
+Prediction::ReconcileResult Prediction::reconcile(const PlayerState& authoritative,
+                                                  std::uint32_t last_processed_seq) {
     ReconcileResult result;
 
     // Drop everything the server has already consumed.
@@ -37,9 +42,7 @@ Prediction::ReconcileResult Prediction::reconcile(const glm::vec3& position,
 
     // Rewind to the authoritative state and replay unacked inputs with the
     // exact shared movement code.
-    state_.position = position;
-    state_.velocity = velocity;
-    state_.on_ground = on_ground;
+    state_ = authoritative;
     for (const InputCommand& command : pending_) {
         advance_player(state_, command, kTickSeconds, controller_, *world_);
     }

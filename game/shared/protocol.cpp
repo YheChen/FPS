@@ -190,6 +190,13 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
         w.f32(p.yaw);
         w.f32(p.pitch);
         w.u8(p.flags);
+        w.u8(p.tech.slide_ticks);
+        w.u8(p.tech.slide_cooldown);
+        w.u8(p.tech.mantle_ticks);
+        w.u8(p.tech.jump_held ? 1u : 0u);
+        if (p.tech.mantle_ticks > 0) {
+            write_position(w, p.tech.mantle_target);
+        }
     }
     write_objectives(w, m.objectives);
 }
@@ -487,8 +494,10 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
         const auto yaw = r.f32();
         const auto pitch = r.f32();
         const auto flags = r.u8();
+        constexpr std::uint8_t known_flags =
+            kFlagOnGround | kFlagAlive | kFlagCrouching | kFlagTeamB | kFlagSprinting;
         if (!id || *id >= kMaxPlayers || !px || !py || !pz || !vx || !vy || !vz || !yaw || !pitch ||
-            !flags.has_value()) {
+            !flags || (*flags & ~known_flags) != 0) {
             return std::nullopt;
         }
         p.player_id = *id;
@@ -497,6 +506,22 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
         p.yaw = *yaw;
         p.pitch = *pitch;
         p.flags = *flags;
+        const auto slide = r.u8();
+        const auto cooldown = r.u8();
+        const auto mantle = r.u8();
+        const auto jump = r.u8();
+        if (!slide || *slide > kSlideTicks || !cooldown || *cooldown > kSlideCooldownTicks ||
+            !mantle || *mantle > kMantleTicks || !jump || *jump > 1) {
+            return std::nullopt;
+        }
+        p.tech = {*slide, *cooldown, *mantle, *jump == 1};
+        if (*mantle > 0) {
+            const auto target = read_position(r);
+            if (!target) {
+                return std::nullopt;
+            }
+            p.tech.mantle_target = *target;
+        }
         m.players.push_back(p);
     }
     if (!read_objectives(r, m.objectives) || !r.finished()) {

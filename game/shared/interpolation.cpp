@@ -42,12 +42,11 @@ std::optional<RemoteSample> SnapshotBuffer::sample(double tick) const {
         const RemoteSample& b = samples_[i + 1];
         if (tick >= static_cast<double>(a.tick) && tick <= static_cast<double>(b.tick)) {
             const float t = static_cast<float>((tick - a.tick) / double(b.tick - a.tick));
-            RemoteSample out;
+            RemoteSample out = t < 0.5f ? a : b;
             out.tick = a.tick;
             out.position = glm::mix(a.position, b.position, t);
             out.yaw = lerp_angle(a.yaw, b.yaw, t);
             out.pitch = lerp_angle(a.pitch, b.pitch, t);
-            out.flags = t < 0.5f ? a.flags : b.flags;
             return out;
         }
     }

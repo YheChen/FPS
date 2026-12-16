@@ -194,6 +194,8 @@ struct BotSenses {
     // Exact destination, retained after navigate() exhausts the waypoints.
     // A bot capturing a point must stay there while fighting.
     std::optional<glm::vec3> objective;
+    bool ready_to_slide = false;
+    bool sliding = false;
 };
 
 // Where a bot is going and how far along it is. Owned by BotState and

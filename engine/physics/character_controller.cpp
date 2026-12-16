@@ -3,8 +3,10 @@
 #include "engine/physics/physics_internal.h"
 
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 
 #include <cfloat>
 
@@ -76,6 +78,21 @@ bool CharacterController::on_ground() const {
 
 glm::vec3 CharacterController::ground_normal() const {
     return from_jolt(impl_->character->GetGroundNormal());
+}
+
+bool CharacterController::standing_path_clear(PhysicsWorld& world, const glm::vec3& from,
+                                              const glm::vec3& to) const {
+    world.optimize();
+    // CharacterVirtual places its shape one padding width above the feet.
+    // Match that transform so sliding across the floor remains a clear path.
+    const JPH::RVec3 start =
+        JPH::RVec3(to_jolt(from)) + JPH::Vec3::sAxisY() * impl_->character->GetCharacterPadding();
+    const auto cast =
+        JPH::RShapeCast::sFromWorldTransform(impl_->standing.GetPtr(), JPH::Vec3::sReplicate(1.0f),
+                                             JPH::RMat44::sTranslation(start), to_jolt(to - from));
+    JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hits;
+    world.impl().system.GetNarrowPhaseQuery().CastShape(cast, {}, JPH::RVec3::sZero(), hits);
+    return !hits.HadHit();
 }
 
 void CharacterController::set_crouched(PhysicsWorld& world, bool crouched) {

@@ -361,6 +361,15 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         state.wander_timer = config.wander_seconds;
     }
 
+    // Only commit to a slide on a long, straight chase. Stay upright to
+    // negotiate the last corner or hold a point.
+    if (!senses.objective && senses.on_ground && !fighting && senses.has_target &&
+        senses.forward_clearance > 6.0f && glm::length(to_waypoint) > 6.0f &&
+        has_button(command, Button::Sprint) && !has_button(command, Button::Jump) &&
+        (senses.sliding || senses.ready_to_slide)) {
+        set_button(command, Button::Crouch, true);
+    }
+
     // --- shooting ----------------------------------------------------------
     // Gated on the aim having caught up with where the bot is TRYING to point
     // -- `desired_*`, which includes its error -- not on where the target

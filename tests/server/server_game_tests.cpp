@@ -2193,3 +2193,57 @@ TEST_CASE("a disconnected carrier cannot hand the flag to a reused slot", "[serv
         }
     }
 }
+
+TEST_CASE("server snapshots resume sprint momentum and slide cooldown", "[server][movement]") {
+    Harness h(25, {{0, 0.1f, 0}});
+    REQUIRE(h.join(1, "skater"));
+    h.tick(12);
+    game::InputCommand c;
+    game::set_button(c, game::Button::Forward, true);
+    game::set_button(c, game::Button::Sprint, true);
+    h.drive(1, c, 24);
+    auto sprint = h.observed(1, 0);
+    REQUIRE(sprint);
+    REQUIRE((sprint->flags & game::kFlagSprinting) != 0);
+    game::set_button(c, game::Button::Crouch, true);
+    h.drive(1, c, 3);
+    auto slide = h.observed(1, 0);
+    REQUIRE(slide);
+    CHECK(slide->tech.slide_ticks > 0);
+    CHECK(slide->tech.slide_cooldown > slide->tech.slide_ticks);
+    CHECK((slide->flags & game::kFlagCrouching) != 0);
+    CHECK(slide->velocity.z < sprint->velocity.z);
+}
+
+TEST_CASE("server mantles over a ledge using only a jump input and the map", "[server][movement]") {
+    auto meshes = test::floor(12);
+    meshes.push_back(test::box({0, 0.5f, -1.6f}, {4, 1, 2}));
+    Harness h(std::move(meshes), {{0, 0.1f, 0}});
+    REQUIRE(h.join(1, "vault"));
+    h.tick(15);
+    game::InputCommand c;
+    game::set_button(c, game::Button::Jump, true);
+    h.drive(1, c, 3);
+    auto rising = h.observed(1, 0);
+    REQUIRE(rising);
+    REQUIRE(rising->tech.mantle_ticks > 0);
+    CHECK(rising->tech.mantle_target.y >= 0.99f);
+    h.drive(1, {}, 15);
+    auto top = h.observed(1, 0);
+    REQUIRE(top);
+    CHECK(top->tech.mantle_ticks == 0);
+    CHECK(top->position.y >= 0.98f);
+    CHECK(top->position.z < -0.6f);
+}
+
+TEST_CASE("a rewound hit uses the target's standing height before they crouched",
+          "[server][movement]") {
+    Harness h;
+    const auto duel = set_up_duel(h);
+    const auto standing_tick = h.game.current_tick();
+    game::InputCommand crouch;
+    game::set_button(crouch, game::Button::Crouch, true);
+    h.drive(duel.victim_peer, crouch, 5);
+    h.drive_tick(duel.shooter_peer, aim_at({0, 0, 0}, {8, 0, 0}, true, 1.55f), standing_tick);
+    CHECK(h.net.count(MsgType::PlayerDamaged) > 0);
+}

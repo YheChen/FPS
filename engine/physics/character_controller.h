@@ -46,6 +46,10 @@ public:
     bool on_ground() const;
     glm::vec3 ground_normal() const;
 
+    // Sweeps the standing capsule between two feet positions without
+    // disturbing the controller's current stance or contacts.
+    bool standing_path_clear(PhysicsWorld& world, const glm::vec3& from, const glm::vec3& to) const;
+
     // Swaps between the pre-built standing and crouching capsules. Cheap (the
     // shapes are built once), so callers may set it every tick from game
     // state, keeping the controller a pure function of that state. Checking

@@ -36,7 +36,9 @@ public:
         std::size_t replayed = 0;
     };
 
-    // Applies an authoritative state acked at `last_processed_seq`.
+    // Rewind every timer and button edge. A correction during a mantle
+    // must resume the server's chosen path even if a later input turns away.
+    ReconcileResult reconcile(const PlayerState& authoritative, std::uint32_t last_processed_seq);
     ReconcileResult reconcile(const glm::vec3& position, const glm::vec3& velocity, bool on_ground,
                               std::uint32_t last_processed_seq);
 

@@ -165,6 +165,62 @@ TEST_CASE("snapshot round-trips", "[protocol]") {
     CHECK(m->players[0].flags == 1);
 }
 
+TEST_CASE("movement snapshots preserve slide timers and the active mantle target",
+          "[protocol][movement]") {
+    game::Snapshot snapshot;
+    snapshot.players.resize(3);
+    snapshot.players[0].flags = game::kFlagSprinting;
+    snapshot.players[1].player_id = 1;
+    snapshot.players[1].tech = {0, 13, game::kMantleTicks, true, {5.5f, 0.85f, 2.0f}};
+    snapshot.players[2].player_id = 2;
+    snapshot.players[2].tech = {game::kSlideTicks, game::kSlideCooldownTicks, 0, false};
+    const auto bytes = encode(snapshot);
+    const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(packet);
+    REQUIRE(packet->players.size() == 3);
+    CHECK(packet->players[0].flags == game::kFlagSprinting);
+    const auto& mantle = packet->players[1].tech;
+    CHECK(mantle.mantle_ticks == game::kMantleTicks);
+    CHECK(mantle.mantle_target == snapshot.players[1].tech.mantle_target);
+    CHECK(mantle.jump_held);
+    CHECK(mantle.slide_cooldown == 13);
+    const auto& slide = packet->players[2].tech;
+    CHECK(slide.slide_ticks == game::kSlideTicks);
+    CHECK(slide.slide_cooldown == game::kSlideCooldownTicks);
+    CHECK_FALSE(slide.jump_held);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    snapshot.players[1].tech.mantle_ticks = 0;
+    CHECK(encode(snapshot).size() + 12 == bytes.size());
+}
+
+TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[protocol][movement]") {
+    game::Snapshot snapshot;
+    auto& player = snapshot.players.emplace_back();
+    SECTION("reserved flags") {
+        player.flags = 0x80;
+    }
+    SECTION("slide") {
+        player.tech.slide_ticks = game::kSlideTicks + 1;
+    }
+    SECTION("cooldown") {
+        player.tech.slide_cooldown = game::kSlideCooldownTicks + 1;
+    }
+    SECTION("mantle") {
+        player.tech.mantle_ticks = game::kMantleTicks + 1;
+    }
+    SECTION("invalid target") {
+        player.tech.mantle_ticks = 1;
+        player.tech.mantle_target.z = std::numeric_limits<float>::quiet_NaN();
+    }
+    auto bytes = encode(snapshot);
+    SECTION("jump edge state") {
+        // First player starts after the 10-byte header. Jump follows 34 bytes
+        // of pose and flags and three movement timers.
+        bytes.at(10 + 34 + 3) = 2;
+    }
+    CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
+}
+
 TEST_CASE("match and snapshot carry the same bounded game mode", "[protocol][objectives]") {
     for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
                             game::MatchMode::Domination, static_cast<game::MatchMode>(200)}) {

@@ -1241,3 +1241,23 @@ FFA targeting and protocol 14 round trips and rejections.
 
 **Done when** an ordinary input can win an objective match and the next map
 starts with fresh objectives, routes and scores.
+
+## M60 — Slides, mantles and air strafing
+
+**Objective.** Give players ways to keep momentum and cross low cover using
+the existing sprint, crouch and jump controls.
+
+**Visible result.** Crouching at running speed starts a 36-tick slide. Friction
+slows it, downhill slopes add speed and the next slide must wait 90 ticks
+from activation. Bots can slide on long chases. Jumping at a ledge above step
+height and up to 1.3 m high vaults onto it over 12 ticks. The standing capsule
+must clear the whole path. Air strafing builds horizontal speed up to 12 m/s.
+The third-person body holds a low pose or tucks into a vault.
+
+**Tests.** 383 cases. The movement suite checks slopes, cooldown, headroom, ledge heights,
+air control, late corrections and a recorded slide and mantle tick by tick.
+Server tests check snapshots and rewind against a target's historical stance.
+Protocol 15 carries the timers, jump edge, sprint bit and active landing target.
+
+**Done when** the same commands give the same movement after a snapshot
+correction and after replay decoding, including halfway through a vault.

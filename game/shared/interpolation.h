@@ -23,6 +23,8 @@ struct RemoteSample {
     float yaw = 0.0f;
     float pitch = 0.0f;
     std::uint8_t flags = 0;
+    bool sliding = false;
+    bool mantling = false;
 };
 
 class SnapshotBuffer {

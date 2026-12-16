@@ -284,4 +284,61 @@ TEST_CASE("replaying recorded inputs reproduces the simulation exactly", "[repla
     CHECK(glm::length(live.position - spawn) > 3.0f);
 }
 
+TEST_CASE("recorded slide and mantle replay exactly on every tick", "[replay][movement]") {
+    eng::PhysicsWorld world;
+    world.add_static_box({0.0f, -0.5f, 0.0f}, {20.0f, 0.5f, 20.0f});
+    // The front face of the one-metre ledge is at z = 0.
+    world.add_static_box({0.0f, 0.5f, -4.0f}, {3.0f, 0.5f, 4.0f});
+    world.optimize();
+    game::ReplayRecorder recorder;
+    recorder.begin("slide-and-mantle", 60);
+    game::PlayerState player;
+    player.position = {0.0f, 0.1f, 9.0f};
+    recorder.add_player(0, "runner", player.position);
+    eng::CharacterController live{world, player.position};
+    std::vector<game::PlayerState> trajectory;
+    for (std::uint32_t tick = 1; tick <= 165; ++tick) {
+        game::InputCommand command;
+        command.sequence = tick;
+        game::set_button(command, game::Button::Forward, tick >= 20);
+        game::set_button(command, game::Button::Sprint, tick >= 20 && tick < 80);
+        game::set_button(command, game::Button::Crouch, tick >= 45 && tick < 80);
+        game::set_button(command, game::Button::Jump, tick == 135);
+        recorder.record(tick, 0, command);
+        game::advance_player(player, command, game::kTickSeconds, live, world);
+        trajectory.push_back(player);
+    }
+    REQUIRE(std::ranges::any_of(trajectory, [](const auto& s) { return s.tech.slide_ticks > 0; }));
+    REQUIRE(std::ranges::any_of(trajectory, [](const auto& s) { return s.tech.mantle_ticks > 0; }));
+    REQUIRE(player.on_ground);
+    REQUIRE(player.position.y == Approx(1.0f).margin(0.03f));
+    REQUIRE(player.position.z < 0.0f);
+
+    const auto replay = game::decode_replay(game::encode_replay(recorder.replay()));
+    REQUIRE(replay);
+    REQUIRE(replay->players.size() == 1);
+    REQUIRE(replay->frames.size() == trajectory.size());
+    game::PlayerState replayed;
+    replayed.position = replay->players.front().spawn;
+    eng::CharacterController playback{world, replayed.position};
+    for (std::size_t i = 0; i < trajectory.size(); ++i) {
+        const auto& frame = replay->frames[i];
+        CAPTURE(frame.tick);
+        REQUIRE(frame.commands.size() == 1);
+        game::advance_player(replayed, frame.commands.front().command, game::kTickSeconds, playback,
+                             world);
+        const auto& expected = trajectory[i];
+        CHECK(std::memcmp(&replayed.position, &expected.position, sizeof(glm::vec3)) == 0);
+        CHECK(std::memcmp(&replayed.velocity, &expected.velocity, sizeof(glm::vec3)) == 0);
+        CHECK(replayed.on_ground == expected.on_ground);
+        CHECK(replayed.crouching == expected.crouching);
+        CHECK(replayed.sprinting == expected.sprinting);
+        CHECK(replayed.tech.slide_ticks == expected.tech.slide_ticks);
+        CHECK(replayed.tech.slide_cooldown == expected.tech.slide_cooldown);
+        CHECK(replayed.tech.mantle_ticks == expected.tech.mantle_ticks);
+        CHECK(replayed.tech.jump_held == expected.tech.jump_held);
+        CHECK(replayed.tech.mantle_target == expected.tech.mantle_target);
+    }
+}
+
 }  // namespace

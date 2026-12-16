@@ -13,6 +13,7 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
+#include "game/shared/player_movement.h"
 #include "game/shared/weapon.h"
 
 // Wire protocol (docs/packet-format.md is the human-readable spec; keep in
@@ -21,7 +22,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 14;
+inline constexpr std::uint16_t kProtocolVersion = 15;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxNameLength = 16;
 inline constexpr int kSnapshotDivisor = 3;  // 60 Hz ticks -> 20 Hz snapshots
@@ -225,6 +226,7 @@ inline constexpr std::uint8_t kFlagCrouching = 1u << 2;
 // was rebalanced between matches -- would otherwise be shooting at the wrong
 // colour until they reconnected. One bit, and it is always current.
 inline constexpr std::uint8_t kFlagTeamB = 1u << 3;
+inline constexpr std::uint8_t kFlagSprinting = 1u << 4;
 
 enum class RejectReason : std::uint8_t {
     VersionMismatch = 1,
@@ -317,7 +319,8 @@ struct SnapshotPlayer {
     glm::vec3 velocity{0.0f};
     float yaw = 0.0f;
     float pitch = 0.0f;
-    std::uint8_t flags = 0;  // bit0: on_ground
+    std::uint8_t flags = 0;
+    MovementTech tech{};
 };
 
 struct Snapshot {

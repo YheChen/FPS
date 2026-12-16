@@ -662,6 +662,8 @@ struct CharacterMotion {
     bool on_ground = true;
     bool crouching = false;
     bool alive = true;
+    bool sliding = false;
+    bool mantling = false;
 };
 
 // Any time past the land clip's duration. A figure that appears already
@@ -687,6 +689,8 @@ struct CharacterAnimation {
     float crouch_weight = 0.0f;  // 0 = standing, 1 = squatting
     float air_time = 0.0f;       // position within the jump clip
     bool airborne = false;
+    bool sliding = false;
+    bool mantling = false;
     float land_time = kLandingSettled;  // seconds since touchdown
     float death_time = 0.0f;            // position within the death clip
     bool dead = false;
@@ -760,6 +764,8 @@ void update_character_animation(CharacterAnimation& animation, const CharacterMo
     animation.run_time += dt * rate * glm::clamp(along * 3.0f, -1.0f, 1.0f);
 
     const bool was_airborne = animation.airborne;
+    animation.sliding = motion.sliding;
+    animation.mantling = motion.mantling;
     animation.airborne = !motion.on_ground;
     animation.air_time = motion.on_ground ? 0.0f : animation.air_time + dt;
     animation.land_time = was_airborne && motion.on_ground ? 0.0f : animation.land_time + dt;
@@ -1763,6 +1769,21 @@ int main(int argc, char** argv) {
             eng::sample_clip(skeleton, *clip_death, animation.death_time, false, clip_a);
             const float weight = std::min(1.0f, animation.death_time / kDeathBlendSeconds);
             eng::blend_poses(grounded, clip_a, weight, mixed);
+            result = &mixed;
+        } else if (animation.sliding) {
+            // Hold the leading knee up. Cycling the shuffle at sprint speed
+            // would make the slide look like a very fast crouch walk.
+            eng::sample_clip(skeleton, *clip_crouch_move, 0.0f, false, clip_b);
+            result = &clip_b;
+        } else if (animation.mantling) {
+            // Fit the tuck and extension to the vault, leaning into the
+            // ledge with the folded chest of the crouch.
+            const float duration = game::kMantleTicks * game::kTickSeconds;
+            const float phase = std::min(1.0f, animation.air_time / duration);
+            eng::sample_clip(skeleton, *clip_jump, phase * clip_jump->duration_seconds, false,
+                             clip_a);
+            eng::blend_poses(clip_a, crouched, 0.5f * std::sin(phase * std::numbers::pi_v<float>),
+                             mixed);
             result = &mixed;
         } else if (animation.airborne) {
             eng::sample_clip(skeleton, *clip_jump, animation.air_time, false, clip_a);
@@ -3158,8 +3179,7 @@ int main(int argc, char** argv) {
             // Reconciliation: rewind to the authoritative state and replay
             // unacked inputs.
             if (const auto ack = net->take_self_ack()) {
-                const auto result = prediction->reconcile(
-                    ack->position, ack->velocity, ack->on_ground, ack->last_processed_input);
+                const auto result = prediction->reconcile(ack->state, ack->last_processed_input);
                 last_reconcile_error = result.error_meters;
                 prediction_error_history[prediction_error_cursor] = result.error_meters;
                 prediction_error_cursor =
@@ -3419,7 +3439,9 @@ int main(int argc, char** argv) {
                 update_character_animation(
                     animation,
                     CharacterMotion{actor.state.position, actor.state.velocity, actor.yaw,
-                                    actor.state.on_ground, actor.state.crouching, true},
+                                    actor.state.on_ground, actor.state.crouching, true,
+                                    actor.state.tech.slide_ticks > 0,
+                                    actor.state.tech.mantle_ticks > 0},
                     game::kMove.max_speed, static_cast<float>(dt));
                 glm::mat4 hand{1.0f};
                 const int offset = append_character_pose(animation, joint_pool, hand);
@@ -3439,7 +3461,8 @@ int main(int argc, char** argv) {
             update_character_animation(
                 self_animation,
                 CharacterMotion{player.position, player.velocity, view_yaw, player.on_ground,
-                                player.crouching, net->self_alive()},
+                                player.crouching, net->self_alive(), player.tech.slide_ticks > 0,
+                                player.tech.mantle_ticks > 0},
                 game::kMove.max_speed, static_cast<float>(dt));
             if (kill_cam_active) {
                 glm::mat4 model = glm::translate(glm::mat4{1.0f}, self_animation.death_position);
@@ -3481,7 +3504,8 @@ int main(int argc, char** argv) {
                     CharacterMotion{pose->position, velocity, pose->yaw,
                                     (pose->flags & game::kFlagOnGround) != 0,
                                     (pose->flags & game::kFlagCrouching) != 0,
-                                    (pose->flags & game::kFlagAlive) != 0},
+                                    (pose->flags & game::kFlagAlive) != 0, pose->sliding,
+                                    pose->mantling},
                     game::kMove.max_speed, static_cast<float>(dt));
 
                 // Someone else's boots, at their feet. This is the entire

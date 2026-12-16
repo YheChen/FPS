@@ -236,11 +236,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         my_team_ = player.team;
                     }
                     pending_self_ack_ =
-                        SelfAck{sp.position, sp.velocity, player.on_ground,
-                                snapshot->last_processed_input, snapshot->server_tick};
+                        SelfAck{{sp.position, sp.velocity, player.on_ground, player.crouching,
+                                 (sp.flags & kFlagSprinting) != 0, sp.tech},
+                                snapshot->last_processed_input,
+                                snapshot->server_tick};
                 } else {
                     player.history.push(RemoteSample{snapshot->server_tick, sp.position, sp.yaw,
-                                                     sp.pitch, sp.flags});
+                                                     sp.pitch, sp.flags, sp.tech.slide_ticks > 0,
+                                                     sp.tech.mantle_ticks > 0});
                 }
             }
             break;

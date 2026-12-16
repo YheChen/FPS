@@ -123,4 +123,80 @@ TEST_CASE("acked inputs are dropped from the pending queue", "[prediction]") {
     CHECK(prediction.pending().front().sequence == 8);
 }
 
+TEST_CASE("delayed slide snapshots rewind the full stance and cooldown", "[prediction][movement]") {
+    TestArena arena;
+    const glm::vec3 spawn{0.0f, 0.1f, 10.0f};
+    game::Prediction prediction{arena.world, spawn};
+    FakeServer server{arena.world, spawn};
+    std::vector<game::PlayerState> snapshots;
+    constexpr std::uint32_t delay = 6;
+    for (std::uint32_t seq = 1; seq <= 95; ++seq) {
+        CAPTURE(seq);
+        auto command = forward_command(seq);
+        game::set_button(command, game::Button::Sprint, true);
+        game::set_button(command, game::Button::Crouch, seq >= 40 && seq < 80);
+        prediction.tick(command);
+        server.process(arena.world, command);
+        snapshots.push_back(server.state);
+        if (seq <= delay) {
+            continue;
+        }
+        const auto ack = seq - delay;
+        const auto result = prediction.reconcile(snapshots[ack - 1], ack);
+        CHECK(result.replayed == delay);
+        CHECK(result.error_meters == 0.0f);
+        const auto& predicted = prediction.state();
+        CHECK(predicted.position == server.state.position);
+        CHECK(predicted.velocity == server.state.velocity);
+        CHECK(predicted.crouching == server.state.crouching);
+        CHECK(predicted.sprinting == server.state.sprinting);
+        CHECK(predicted.tech.slide_ticks == server.state.tech.slide_ticks);
+        CHECK(predicted.tech.slide_cooldown == server.state.tech.slide_cooldown);
+    }
+    CHECK(snapshots[45].tech.slide_ticks > 0);
+    CHECK(prediction.state().tech.slide_ticks == 0);
+    CHECK(prediction.state().tech.slide_cooldown > 0);
+}
+
+TEST_CASE("an authoritative mid-mantle snapshot repairs a missed jump", "[prediction][movement]") {
+    TestArena arena;
+    arena.world.add_static_box({0.0f, 0.5f, -3.0f}, {2.0f, 0.5f, 3.0f});
+    arena.world.optimize();
+    const glm::vec3 spawn{0.0f, 0.1f, 0.6f};
+    game::Prediction prediction{arena.world, spawn};
+    FakeServer server{arena.world, spawn};
+    game::PlayerState snapshot;
+    for (std::uint32_t seq = 1; seq <= 37; ++seq) {
+        game::InputCommand command;
+        command.sequence = seq;
+        game::set_button(command, game::Button::Forward, seq >= 31);
+        // Force disagreement at the start of the vault. The local player has
+        // no target to resume from until the snapshot arrives.
+        prediction.tick(command);
+        game::set_button(command, game::Button::Jump, seq == 31);
+        server.process(arena.world, command);
+        if (seq == 33) {
+            snapshot = server.state;
+        }
+    }
+    REQUIRE(snapshot.tech.mantle_ticks > 0);
+    REQUIRE(prediction.state().tech.mantle_ticks == 0);
+    const auto result = prediction.reconcile(snapshot, 33);
+    CHECK(result.corrected);
+    CHECK(result.replayed == 4);
+    CHECK(prediction.state().tech.mantle_ticks == server.state.tech.mantle_ticks);
+    CHECK(prediction.state().tech.mantle_target == server.state.tech.mantle_target);
+    CHECK(prediction.state().position == server.state.position);
+    for (std::uint32_t seq = 38; seq <= 55; ++seq) {
+        const auto command = forward_command(seq);
+        prediction.tick(command);
+        server.process(arena.world, command);
+        CHECK(prediction.state().position == server.state.position);
+        CHECK(prediction.state().velocity == server.state.velocity);
+    }
+    CHECK(prediction.state().tech.mantle_ticks == 0);
+    CHECK(prediction.state().on_ground);
+    CHECK(prediction.state().position.y == Approx(1.0f).margin(0.03f));
+}
+
 }  // namespace

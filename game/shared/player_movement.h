@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include <glm/glm.hpp>
 
 #include "engine/physics/character_controller.h"
@@ -15,6 +17,19 @@ namespace game {
 
 inline constexpr double kTickRate = 60.0;
 inline constexpr float kTickSeconds = 1.0f / 60.0f;
+inline constexpr std::uint8_t kSlideTicks = 36;
+inline constexpr std::uint8_t kSlideCooldownTicks = 90;
+inline constexpr std::uint8_t kMantleTicks = 12;
+
+// Remaining ticks, including the next simulation step. Keeping the jump
+// edge and the chosen landing spot here lets a snapshot resume mid-vault.
+struct MovementTech {
+    std::uint8_t slide_ticks = 0;
+    std::uint8_t slide_cooldown = 0;
+    std::uint8_t mantle_ticks = 0;
+    bool jump_held = false;
+    glm::vec3 mantle_target{0.0f};
+};
 
 struct MoveConfig {
     float max_speed = 6.0f;  // m/s horizontal, walking
@@ -25,10 +40,11 @@ struct MoveConfig {
     // speed to the same value no matter how high the cap was raised.
     float ground_accel = 10.0f;
     float air_accel = 2.0f;
-    float friction = 10.0f;    // 1/s exponential horizontal damping on ground
-    float gravity = 20.0f;     // m/s^2 (snappier than 9.81 on purpose)
-    float jump_speed = 7.0f;   // m/s -> apex ~1.2m
-    float eye_height = 1.62f;  // camera above feet, standing
+    float max_air_speed = 12.0f;  // absolute horizontal cap, including strafe gains
+    float friction = 10.0f;       // 1/s exponential horizontal damping on ground
+    float gravity = 20.0f;        // m/s^2 (snappier than 9.81 on purpose)
+    float jump_speed = 7.0f;      // m/s -> apex ~1.2m
+    float eye_height = 1.62f;     // camera above feet, standing
 
     // Sprint multiplies top speed but only while grounded and pushing
     // forward, so it cannot be used to strafe-dodge faster.
@@ -53,6 +69,7 @@ struct PlayerState {
     // True only while the sprint conditions were actually met this tick;
     // used for HUD/FOV feedback and future stamina.
     bool sprinting = false;
+    MovementTech tech{};
 };
 
 // Eye height for the player's current stance (used for the camera and as the

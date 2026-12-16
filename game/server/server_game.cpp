@@ -345,6 +345,10 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
                                       bot.team, bot_id, earlier_bots == 1);
     senses.yaw = bot.view_yaw;
     senses.on_ground = bot.state.on_ground;
+    senses.sliding = bot.state.tech.slide_ticks > 0;
+    senses.ready_to_slide =
+        bot.state.sprinting && bot.state.tech.slide_cooldown == 0 &&
+        glm::length(glm::vec2{bot.state.velocity.x, bot.state.velocity.z}) >= kMove.max_speed;
     // Without this a bot pulls a pin it does not have: decide() would commit
     // to a throw, hold the button, and wait forever for a grenade the server
     // already refused to give it.
@@ -491,7 +495,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
 
         advance_player(player.state, command, kTickSeconds, *player.controller, world_);
-        player.history.push(tick_, player.state.position);
+        player.history.push(tick_, player.state.position, player.state.crouching);
         // At the snapshot rate, not the tick rate: 60 Hz would triple the
         // message for motion nobody can see at playback speed.
         if (tick_ % kKillCamTickStride == 0) {
@@ -600,10 +604,12 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         sp.player_id = i;
         sp.position = p.state.position;
         sp.velocity = p.state.velocity;
+        sp.tech = p.state.tech;
         sp.yaw = p.view_yaw;
         sp.pitch = p.view_pitch;
         sp.flags = (p.state.on_ground ? kFlagOnGround : 0u) | (p.alive ? kFlagAlive : 0u) |
                    (p.state.crouching ? kFlagCrouching : 0u) |
+                   (p.state.sprinting ? kFlagSprinting : 0u) |
                    (p.team == Team::B ? kFlagTeamB : 0u);
         everyone.push_back(sp);
     }
@@ -1009,8 +1015,11 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
                 players_[id]->history.at(rewind_tick).value_or(players_[id]->state.position);
             // Crouched players present a shorter capsule to shoot at.
             const auto& config = players_[id]->controller->config();
-            const float height =
-                players_[id]->state.crouching ? config.crouch_height : config.height;
+            const float height = players_[id]
+                                         ->history.crouching_at(rewind_tick)
+                                         .value_or(players_[id]->state.crouching)
+                                     ? config.crouch_height
+                                     : config.height;
             const auto t = ray_vertical_capsule(eye, dir, victim_position, config.radius, height);
             if (t && *t < hit_t) {
                 hit_t = *t;
@@ -1116,6 +1125,7 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     // Carrying the previous life's trail into this one would show a future
     // victim footage from before the killer was even alive.
     player.trail.clear();
+    player.history = PositionHistory{};
     // A fresh grenade per LIFE, which is the whole of the ammo economy: it is
     // never replenished by time or by pickup, so cooking one is a decision
     // about the only one you have.

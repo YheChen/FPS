@@ -19,8 +19,8 @@ inline constexpr std::uint32_t kMaxRewindTicks = 15;
 
 class PositionHistory {
 public:
-    void push(std::uint32_t tick, const glm::vec3& position) {
-        entries_[tick % kCapacity] = {tick, position, true};
+    void push(std::uint32_t tick, const glm::vec3& position, bool crouching = false) {
+        entries_[tick % kCapacity] = {tick, position, true, crouching};
         latest_tick_ = tick;
     }
 
@@ -33,6 +33,13 @@ public:
         return std::nullopt;
     }
 
+    std::optional<bool> crouching_at(std::uint32_t tick) const {
+        const Entry& entry = entries_[tick % kCapacity];
+        if (entry.valid && entry.tick == tick)
+            return entry.crouching;
+        return std::nullopt;
+    }
+
     std::uint32_t latest_tick() const { return latest_tick_; }
 
 private:
@@ -42,6 +49,7 @@ private:
         std::uint32_t tick = 0;
         glm::vec3 position{0.0f};
         bool valid = false;
+        bool crouching = false;
     };
     std::array<Entry, kCapacity> entries_{};
     std::uint32_t latest_tick_ = 0;

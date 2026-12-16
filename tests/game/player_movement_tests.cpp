@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "game/shared/input_command.h"
+#include "tests/game/boxes.h"
 
 namespace {
 
@@ -250,6 +251,155 @@ TEST_CASE("raycast hits the floor with an upward normal", "[physics]") {
     CHECK(hit->distance == Approx(5.0f).margin(1e-3f));
     CHECK(hit->normal.y == Approx(1.0f).margin(1e-3f));
     CHECK_FALSE(arena.world.raycast({0.0f, 5.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 20.0f).has_value());
+}
+
+TEST_CASE("a sprint slide boosts once, slows down and cannot restart on cooldown",
+          "[movement][slide]") {
+    TestArena arena;
+    game::PlayerState state;
+    state.position.z = 14.0f;
+    state.on_ground = true;
+    eng::CharacterController controller{arena.world, state.position};
+    auto sprint = command_with(kForward);
+    game::set_button(sprint, game::Button::Sprint, true);
+    auto crouch = sprint;
+    game::set_button(crouch, game::Button::Crouch, true);
+    const auto tick = [&](const game::InputCommand& cmd) {
+        game::advance_player(state, cmd, game::kTickSeconds, controller, arena.world);
+        return -state.velocity.z;
+    };
+    for (int i = 0; i < 30; ++i) {
+        tick(sprint);
+    }
+    const float running = -state.velocity.z;
+    REQUIRE(state.sprinting);
+    float speed = tick(crouch);
+    REQUIRE(speed > running);
+    REQUIRE(state.crouching);
+    REQUIRE(state.tech.slide_cooldown == game::kSlideCooldownTicks);
+    for (int i = 1; i < game::kSlideTicks; ++i) {
+        REQUIRE(state.tech.slide_ticks > 0);
+        const float next = tick(crouch);
+        CHECK(next < speed);
+        speed = next;
+    }
+    CHECK(state.tech.slide_ticks == 0);
+    CHECK(speed < running);
+    for (int i = 0; i < 15; ++i) {
+        tick(sprint);
+    }
+    REQUIRE(state.sprinting);
+    REQUIRE(-state.velocity.z > game::kMove.max_speed);
+    CHECK(tick(crouch) < running);
+    CHECK(state.tech.slide_ticks == 0);
+    REQUIRE(state.tech.slide_cooldown > 0);
+    for (int i = 0; i < 45; ++i) {
+        tick(sprint);
+    }
+    REQUIRE(state.tech.slide_cooldown == 0);
+    CHECK(tick(crouch) > running);
+}
+
+TEST_CASE("a downhill slide carries more speed than a level one", "[movement][slide]") {
+    const auto speed = [](float tilt) {
+        TestArena arena;
+        const auto [mesh, transform] = test::box({0, 4, 0}, {12, 0.4f, 6}, tilt);
+        arena.world.add_static_mesh(mesh, transform);
+        arena.world.optimize();
+        game::PlayerState state;
+        state.position.y = 4.5f;
+        eng::CharacterController controller{arena.world, state.position};
+        for (int tick = 0; tick < 30; ++tick) {
+            game::advance_player(state, {}, game::kTickSeconds, controller, arena.world);
+        }
+        REQUIRE(state.on_ground);
+        state.sprinting = true;
+        state.velocity = {8, 0, 0};
+        game::InputCommand command;
+        game::set_button(command, game::Button::Crouch, true);
+        game::advance_player(state, command, game::kTickSeconds, controller, arena.world);
+        REQUIRE(state.tech.slide_ticks > 0);
+        return state.velocity.x;
+    };
+    const auto flat = speed(0.0f);
+    CHECK(speed(-16.0f) > flat);
+}
+
+TEST_CASE("a mantle lifts then crosses a ledge in a fixed number of ticks", "[movement][mantle]") {
+    TestArena arena;
+    arena.world.add_static_box({0, 0.65f, -1.6f}, {2, 0.65f, 1});
+    arena.world.optimize();
+    game::PlayerState state;
+    state.on_ground = true;
+    eng::CharacterController controller{arena.world, state.position};
+    game::advance_player(state, command_with(kJump), game::kTickSeconds, controller, arena.world);
+    REQUIRE(state.tech.mantle_ticks == game::kMantleTicks - 1);
+    CHECK(state.position.y > 0.0f);
+    CHECK(state.position.y < 1.3f);
+    CHECK_FALSE(state.on_ground);
+    const auto target = state.tech.mantle_target;
+    for (int i = 1; i < game::kMantleTicks; ++i) {
+        game::advance_player(state, {}, game::kTickSeconds, controller, arena.world);
+    }
+    CHECK(state.tech.mantle_ticks == 0);
+    CHECK(state.position == target);
+    CHECK(state.position.y == Approx(1.3f).margin(0.01f));
+    CHECK(state.position.z < -0.6f);
+    CHECK(state.on_ground);
+    CHECK(controller.position() == state.position);
+}
+
+TEST_CASE("mantling checks the jump edge, step height, reach and capsule clearance",
+          "[movement][mantle]") {
+    TestArena arena;
+    float height = 1.0f;
+    game::PlayerState state;
+    state.on_ground = true;
+    SECTION("step") {
+        height = 0.3f;
+    }
+    SECTION("wall above reach") {
+        height = 1.45f;
+    }
+    SECTION("held jump") {
+        state.tech.jump_held = true;
+    }
+    SECTION("ledge too far away") {
+        state.position.z = 1.0f;
+    }
+    SECTION("overhang clips a shoulder, missing the centre ray") {
+        arena.world.add_static_box({0.4f, 2.3f, -1.0f}, {0.2f, 0.15f, 0.3f});
+    }
+    SECTION("ceiling blocks the initial lift") {
+        arena.world.add_static_box({0.0f, 2.3f, 0.0f}, {1.0f, 0.15f, 0.2f});
+    }
+    arena.world.add_static_box({0, height * 0.5f, -1.6f}, {2, height * 0.5f, 1});
+    arena.world.optimize();
+    eng::CharacterController controller{arena.world, state.position};
+    game::advance_player(state, command_with(kJump), game::kTickSeconds, controller, arena.world);
+    CHECK(state.tech.mantle_ticks == 0);
+    CHECK(state.velocity.y > 0.0f);
+}
+
+TEST_CASE("air strafing adds speed across the current heading but remains bounded",
+          "[movement][air]") {
+    TestArena arena;
+    game::PlayerState state;
+    state.position.y = 20.0f;
+    state.velocity.z = -9.0f;
+    eng::CharacterController controller{arena.world, state.position};
+    game::InputCommand command;
+    game::set_button(command, game::Button::Right, true);
+    for (int i = 0; i < 24; ++i) {
+        game::advance_player(state, command, game::kTickSeconds, controller, arena.world);
+    }
+    CHECK(state.velocity.x > 4.0f);
+    CHECK(state.velocity.z == Approx(-9.0f));
+    CHECK(glm::length(glm::vec2{state.velocity.x, state.velocity.z}) > 9.0f);
+    state.velocity = {0.0f, 0.0f, -game::kMove.max_air_speed};
+    game::advance_player(state, command, game::kTickSeconds, controller, arena.world);
+    CHECK(state.velocity.x > 0.0f);
+    CHECK(std::hypot(state.velocity.x, state.velocity.z) == Approx(game::kMove.max_air_speed));
 }
 
 }  // namespace

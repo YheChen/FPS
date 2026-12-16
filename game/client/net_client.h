@@ -14,6 +14,7 @@
 #include "engine/net/client_transport.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
+#include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 
 // Client-side connection state machine (networking stage 2: remote players
@@ -40,9 +41,7 @@ struct NetPlayer {
 // Authoritative state for the LOCAL player from the newest snapshot; input
 // to Prediction::reconcile.
 struct SelfAck {
-    glm::vec3 position{0.0f};
-    glm::vec3 velocity{0.0f};
-    bool on_ground = false;
+    PlayerState state;
     std::uint32_t last_processed_input = 0;
     std::uint32_t server_tick = 0;
 };

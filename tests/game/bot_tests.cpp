@@ -933,3 +933,23 @@ TEST_CASE("an objective route rounds cover and holds ground under fire", "[bot][
 }
 
 }  // namespace
+
+TEST_CASE("bots can slide down a long chase lane but stay upright before a corner",
+          "[bot][movement]") {
+    game::BotSenses s;
+    s.ready_to_slide = true;
+    s.on_ground = true;
+    s.has_target = true;
+    s.target_position = {0, 0, -50};
+    s.forward_clearance = 8;
+    s.has_waypoint = true;
+    s.waypoint = {0, 0, -10};
+    game::BotConfig config;
+    config.jump_chance = 0;
+    game::BotState state;
+    CHECK(game::has_button(game::decide(state, s, config, game::kTickSeconds, 12),
+                           game::Button::Crouch));
+    s.waypoint.z = -2;
+    CHECK_FALSE(game::has_button(game::decide(state, s, config, game::kTickSeconds, 12),
+                                 game::Button::Crouch));
+}

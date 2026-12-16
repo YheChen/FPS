@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace game {
 
@@ -45,6 +46,77 @@ float forward_input(const InputCommand& command) {
     return axis;
 }
 
+// Find a face above step height, then a walkable top far enough behind the
+// face for the capsule. A ray alone would happily climb into a low ceiling
+// or through an overhang touching only the player's shoulder.
+std::optional<glm::vec3> mantle_landing(const glm::vec3& feet, float yaw,
+                                        const eng::CharacterController& controller,
+                                        eng::PhysicsWorld& world) {
+    constexpr glm::vec3 up{0.0f, 1.0f, 0.0f};
+    constexpr float max_height = 1.3f;
+    const glm::vec3 forward{std::sin(yaw), 0.0f, -std::cos(yaw)};
+    const float step = controller.config().step_height;
+    const auto face = world.raycast(feet + up * (step + 0.01f), forward, 0.9f);
+    if (!face || glm::dot(face->normal, forward) > -0.5f) {
+        return std::nullopt;
+    }
+    const glm::vec3 above = feet + forward * (face->distance + controller.config().radius + 0.05f) +
+                            up * (max_height + 0.1f);
+    const auto top = world.raycast(above, -up, max_height + 0.1f - step);
+    if (!top || top->normal.y < std::cos(glm::radians(controller.config().max_slope_degrees)) ||
+        top->position.y - feet.y > max_height + 0.001f) {
+        return std::nullopt;
+    }
+    const glm::vec3 raised{feet.x, top->position.y, feet.z};
+    if (!controller.standing_path_clear(world, feet, raised) ||
+        !controller.standing_path_clear(world, raised, top->position)) {
+        return std::nullopt;
+    }
+    return top->position;
+}
+
+void advance_mantle(PlayerState& state, eng::CharacterController& controller,
+                    eng::PhysicsWorld& world) {
+    // Both segments were swept against the static world on activation.
+    // Move a fraction of the remaining distance so replay needs no origin.
+    MovementTech& tech = state.tech;
+    constexpr int across_ticks = kMantleTicks / 2;
+    const int up_ticks = static_cast<int>(tech.mantle_ticks) - across_ticks;
+    if (up_ticks > 0) {
+        state.position.y +=
+            (tech.mantle_target.y - state.position.y) / static_cast<float>(up_ticks);
+    } else {
+        state.position +=
+            (tech.mantle_target - state.position) / static_cast<float>(tech.mantle_ticks);
+    }
+    --tech.mantle_ticks;
+    state.on_ground = tech.mantle_ticks == 0;
+    if (state.on_ground) {
+        state.position = tech.mantle_target;
+        tech.mantle_target = {};
+    }
+    state.velocity = {};
+    state.sprinting = false;
+    state.crouching = false;
+    controller.set_position(state.position);
+    controller.set_velocity(state.velocity);
+    controller.set_crouched(world, false);
+    controller.refresh_ground(world);
+}
+
+void slide(glm::vec2& horizontal, const glm::vec3& feet, float dt, const MoveConfig& config,
+           eng::PhysicsWorld& world) {
+    horizontal *= std::max(0.0f, 1.0f - 1.9f * dt);
+    // The horizontal part of gravity projected onto the support plane.
+    // Query at this tick's feet, never the controller's last contact (which
+    // might be from a future tick during reconciliation).
+    if (const auto floor =
+            world.raycast(feet + glm::vec3{0.0f, 0.15f, 0.0f}, {0.0f, -1.0f, 0.0f}, 0.5f)) {
+        const glm::vec3 n = floor->normal;
+        horizontal += glm::vec2{n.x, n.z} * (config.gravity * n.y * dt);
+    }
+}
+
 }  // namespace
 
 bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
@@ -60,10 +132,39 @@ bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
 void advance_player(PlayerState& state, const InputCommand& command, float dt,
                     eng::CharacterController& controller, eng::PhysicsWorld& world,
                     const MoveConfig& config) {
+    MovementTech& tech = state.tech;
+    const bool jump = has_button(command, Button::Jump);
+    const bool pressed_jump = jump && !tech.jump_held;
+    tech.jump_held = jump;
+    if (tech.slide_cooldown > 0) {
+        --tech.slide_cooldown;
+    }
     // --- stance -------------------------------------------------------
     // Crouching is immediate; standing back up requires headroom, so a player
     // cannot stand inside geometry they crouched under.
     const bool wants_crouch = has_button(command, Button::Crouch);
+    if (!wants_crouch || !state.on_ground || jump) {
+        tech.slide_ticks = 0;
+    }
+    if (tech.mantle_ticks == 0 && pressed_jump && state.on_ground && !wants_crouch &&
+        !state.crouching) {
+        if (auto landing = mantle_landing(state.position, command.yaw, controller, world)) {
+            tech.mantle_target = *landing;
+            tech.mantle_ticks = kMantleTicks;
+        }
+    }
+    if (tech.mantle_ticks > 0) {
+        advance_mantle(state, controller, world);
+        return;
+    }
+
+    glm::vec2 horizontal{state.velocity.x, state.velocity.z};
+    if (state.sprinting && state.on_ground && wants_crouch && !jump && tech.slide_cooldown == 0 &&
+        glm::length(horizontal) >= config.max_speed) {
+        tech.slide_ticks = kSlideTicks;
+        tech.slide_cooldown = kSlideCooldownTicks;
+        horizontal *= 1.35f;
+    }
     if (wants_crouch) {
         state.crouching = true;
     } else if (state.crouching && has_standing_headroom(state.position, world, config)) {
@@ -82,40 +183,43 @@ void advance_player(PlayerState& state, const InputCommand& command, float dt,
         max_speed *= config.sprint_multiplier;
     }
 
-    glm::vec3 velocity = state.velocity;
-    glm::vec2 horizontal{velocity.x, velocity.z};
-
-    // Ground friction (exponential damp), then acceleration toward wish dir.
-    if (state.on_ground) {
-        horizontal *= std::max(0.0f, 1.0f - config.friction * dt);
-    }
-    // Accelerate toward the wish direction, but only up to the target speed:
-    // the step is capped both by the acceleration rate and by the remaining
-    // gap, so we converge on exactly max_speed for the current stance.
-    const glm::vec2 wish = wish_direction(command);
-    const float accel = state.on_ground ? config.ground_accel : config.air_accel;
-    const float current_along_wish = glm::dot(horizontal, wish);
-    const float gap = max_speed - current_along_wish;
-    if (gap > 0.0f) {
-        horizontal += wish * std::min(accel * max_speed * dt, gap);
+    // Jumping on the landing tick carries momentum into the next hop.
+    // Air acceleration caps only the component along the desired direction.
+    // A perpendicular strafe can still add speed up to the absolute limit.
+    const bool airborne = !state.on_ground || jump;
+    float speed_limit = airborne ? config.max_air_speed : max_speed;
+    if (tech.slide_ticks > 0) {
+        --tech.slide_ticks;
+        slide(horizontal, state.position, dt, config, world);
+        speed_limit = 15.0f;
+    } else {
+        if (!airborne) {
+            horizontal *= std::max(0.0f, 1.0f - config.friction * dt);
+        }
+        const glm::vec2 wish = wish_direction(command);
+        const float accel = airborne ? config.air_accel : config.ground_accel;
+        const float gap = max_speed - glm::dot(horizontal, wish);
+        if (gap > 0.0f) {
+            horizontal += wish * std::min(accel * max_speed * dt, gap);
+        }
     }
 
     // Hard ceiling as well, in case an external impulse overshot it.
     const float speed = glm::length(horizontal);
-    if (speed > max_speed) {
-        horizontal *= max_speed / speed;
+    if (speed > speed_limit) {
+        horizontal *= speed_limit / speed;
     }
 
     // Vertical: jump / gravity. A small downward bias while grounded keeps
     // the character glued to ramps and stairs.
-    float vertical = velocity.y;
+    float vertical = state.velocity.y;
     if (state.on_ground) {
-        vertical = has_button(command, Button::Jump) ? config.jump_speed : -0.5f;
+        vertical = jump ? config.jump_speed : -0.5f;
     } else {
         vertical -= config.gravity * dt;
     }
 
-    velocity = {horizontal.x, vertical, horizontal.y};
+    const glm::vec3 velocity{horizontal.x, vertical, horizontal.y};
 
     // Sync the collision proxy to the authoritative state, then step it.
     // refresh_ground makes the step a pure function of (position, velocity):

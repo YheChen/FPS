@@ -133,6 +133,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 objectives_ = {};
                 objective_events_.clear();
                 has_pickup_state_ = false;
+                streak_ = 0;
+                rewards_ = 0;
+                uav_ticks_ = 0;
+                strikes_.clear();
+                sentries_.clear();
             }
             break;
         }
@@ -214,6 +219,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             objectives_ = snapshot->objectives;
             pickup_ticks_ = snapshot->pickup_ticks;
             has_pickup_state_ = true;
+            streak_ = snapshot->streak;
+            rewards_ = snapshot->rewards;
+            uav_ticks_ = snapshot->uav_ticks;
+            strikes_ = snapshot->strikes;
+            sentries_ = snapshot->sentries;
             last_processed_input_ = snapshot->last_processed_input;
             for (auto& [id, player] : players_) {
                 player.seen_in_snapshot = false;

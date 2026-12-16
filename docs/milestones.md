@@ -1299,3 +1299,23 @@ refills, bot choices, server touch rules and protocol 17 snapshots.
 
 **Done when** an ineligible touch leaves the item in play and every client
 can reconstruct availability and vitals from the next full snapshot.
+
+## M63 — Earn and deploy streak rewards
+
+**Objective.** Reward consecutive enemy kills in one life without granting
+a client control over targeting, placement, damage or timing.
+
+**Visible result.** Press K to use the oldest earned reward. Three kills
+unlock ten seconds of private enemy radar, five mark a line of five blasts
+after a two-second warning, and seven place a destructible sentry for 30
+seconds. Everyone sees the warning and the sentry. The feed distinguishes
+strike and sentry kills. Bots activate rewards through the same input bit.
+
+**Tests.** 417 cases. Shared tests cover rewards, turn limits, line of sight, teams and
+placement. Server duels exercise the three thresholds, private radar, death
+reset, warnings, strike damage, turret destruction, expiry, disconnect and
+owner credit. Protocol 18 validates timers, owners and kill sources.
+
+**Done when** one press spends one valid reward. Death clears the personal
+queue and UAV. Pending strikes and deployed sentries retain their owner
+until expiry, disconnect or match reset. Blocked placement keeps the reward.

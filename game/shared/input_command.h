@@ -29,7 +29,11 @@ enum class Button : std::uint16_t {
     // something a client reports. A client-reported cook time would be a
     // client-reported detonation, which is a client-reported kill.
     Grenade = 1u << 10,
+    Streak = 1u << 11,  // activation request, resolved from the server's earned rewards
 };
+
+// Buttons occupy consecutive bits from Forward through the last action.
+inline constexpr std::uint16_t kButtonMask = 2u * static_cast<std::uint16_t>(Button::Streak) - 1u;
 
 struct InputCommand {
     std::uint32_t sequence = 0;  // client-assigned, monotonically increasing

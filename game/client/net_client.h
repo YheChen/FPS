@@ -125,6 +125,11 @@ public:
     std::uint8_t self_armor() const { return self_armor_; }
     bool has_pickup_state() const { return has_pickup_state_; }
     const std::array<std::uint16_t, kPickupCount>& pickup_ticks() const { return pickup_ticks_; }
+    std::uint8_t streak() const { return streak_; }
+    std::uint8_t rewards() const { return rewards_; }
+    std::uint16_t uav_ticks() const { return uav_ticks_; }
+    const std::vector<StrikeView>& strikes() const { return strikes_; }
+    const std::vector<SentryView>& sentries() const { return sentries_; }
     std::uint8_t self_ammo() const { return self_ammo_; }
     bool self_reloading() const { return self_reloading_; }
     std::uint8_t self_weapon_slot() const { return self_slot_; }
@@ -215,6 +220,11 @@ private:
     std::uint8_t self_armor_ = 0;
     bool has_pickup_state_ = false;
     std::array<std::uint16_t, kPickupCount> pickup_ticks_{};
+    std::uint8_t streak_ = 0;
+    std::uint8_t rewards_ = 0;
+    std::uint16_t uav_ticks_ = 0;
+    std::vector<StrikeView> strikes_;
+    std::vector<SentryView> sentries_;
     std::optional<WeaponStatusMsg> pending_weapon_status_;
     bool loadout_reset_pending_ = false;
     std::uint8_t self_ammo_ = 0;

@@ -424,6 +424,12 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     if (auto dropped = objectives_.drop(player_id, players_[player_id]->state.position)) {
         broadcast_reliable(encode(*dropped), net);
     }
+    strikes_[player_id].reset();
+    sentries_[player_id].reset();
+    // A new connection in this slot cannot inherit an old thrower's kill.
+    for (auto& g : grenades_)
+        if (g.thrower == player_id)
+            g.thrower = kNoPlayer;
     players_[player_id].reset();
     const auto left = encode(PlayerLeft{player_id});
     for (const auto& player : players_) {
@@ -436,6 +442,8 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
 void ServerGame::tick(eng::IServerTransport& net) {
     ++tick_;
     update_match(net);
+    if (phase_ == MatchPhase::Playing)
+        step_rewards(net);
 
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id]) {
@@ -465,6 +473,9 @@ void ServerGame::tick(eng::IServerTransport& net) {
                     senses.waypoint = *waypoint;
                 }
             }
+            const auto reward = next_reward(player.streak);
+            senses.use_reward = tick_ % 30 == 0 && reward != Reward::None &&
+                                (reward != Reward::Airstrike || senses.target_visible);
             command = decide(player.bot_state, senses, bot_config_, kTickSeconds,
                              hash_combine(tick_, id));
             command.sequence = ++player.last_processed_input;
@@ -487,6 +498,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 player.starved_ticks = 0;
             }
         }
+        const bool activate =
+            has_button(command, Button::Streak) && !has_button(player.last_command, Button::Streak);
         player.last_command = command;
         // Recorded here, at the point of consumption. Recording arriving
         // packets instead would miss the starvation path above, where the
@@ -529,6 +542,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // from the same button and the same sprint state, because the
             // cone it rolls below depends on it. Trusting a client-reported
             // aim flag would be trusting a client-reported spread.
+            if (activate)
+                activate_reward(id, command);
             update_grenade_button(id, command, net);
             const bool aim = wants_ads(command, player.state.sprinting);
             const WeaponTickResult shot =
@@ -548,13 +563,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
         step_grenades(net);
         step_pickups(net);
         if (mode() == MatchMode::Ctf || mode() == MatchMode::Domination) {
-            Contestants active{};
-            for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
-                if (players_[id]) {
-                    const auto& p = *players_[id];
-                    active[id] = {p.team, p.state.position, p.alive};
-                }
-            }
+            const auto active = contestants();
             const auto previous = objectives_.scores;
             for (const auto& event : objectives_.advance(active)) {
                 broadcast_reliable(encode(event), net);
@@ -577,6 +586,100 @@ void ServerGame::tick(eng::IServerTransport& net) {
 
     if (tick_ % kSnapshotDivisor == 0) {
         send_snapshots(net);
+    }
+}
+
+Contestants ServerGame::contestants() const {
+    Contestants active{};
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (players_[id]) {
+            const auto& p = *players_[id];
+            active[id] = {p.team, p.state.position, p.alive};
+        }
+    }
+    return active;
+}
+
+void ServerGame::activate_reward(std::uint8_t id, const InputCommand& command) {
+    auto& player = *players_[id];
+    const auto reward = next_reward(player.streak);
+    const float yaw = shortest_angle_delta(0.0f, command.yaw + player.loadout.recoil.yaw);
+    const auto eye = player.state.position + glm::vec3{0, eye_height_for(player.state), 0};
+    switch (reward) {
+        case Reward::None:
+            return;
+        case Reward::Uav:
+            break;
+        case Reward::Airstrike:
+            if (strikes_[id])
+                return;
+            strikes_[id] = StrikeView{
+                id,
+                mark_strike(
+                    world_, eye, yaw,
+                    std::clamp(command.pitch + player.loadout.recoil.pitch, -1.5533f, 1.5533f)),
+                yaw, 120};
+            break;
+        case Reward::Sentry: {
+            if (sentries_[id] || !player.state.on_ground)
+                return;
+            const auto position = place_sentry(world_, player.state.position, yaw);
+            if (!position)
+                return;
+            for (const auto& existing : sentries_) {
+                if (existing &&
+                    glm::distance(existing->view.position, *position) < 2.0f * kSentryRadius)
+                    return;
+            }
+            sentries_[id] = Sentry{{id, *position, yaw, 1800, 100}, player.team};
+            break;
+        }
+    }
+    consume_reward(player.streak, reward);
+}
+
+void ServerGame::damage_sentry(std::uint8_t owner, float amount) {
+    auto& sentry = sentries_[owner];
+    if (amount >= sentry->view.health) {
+        sentry.reset();
+    } else {
+        sentry->view.health = static_cast<std::uint8_t>(sentry->view.health - std::ceil(amount));
+        if (sentry->view.health == 0)
+            sentry.reset();
+    }
+}
+
+void ServerGame::step_rewards(eng::IServerTransport& net) {
+    // Slot order resolves simultaneous damage. A fired strike survives its
+    // owner, but never the owner's disconnect or a map change.
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!players_[id])
+            continue;
+        auto& p = *players_[id];
+        if (p.streak.uav_ticks > 0)
+            --p.streak.uav_ticks;
+        auto& strike = strikes_[id];
+        if (strike && --strike->ticks == 0) {
+            for (const glm::vec3& position : strike_blasts(*strike)) {
+                GrenadeState blast;
+                blast.id = next_grenade_id_++;
+                blast.thrower = id;
+                blast.team = p.team;
+                blast.position = position;
+                detonate(blast, net, KillSource::Airstrike);
+            }
+            strike.reset();
+        }
+        auto& sentry = sentries_[id];
+        if (!sentry)
+            continue;
+        if (--sentry->view.ticks == 0) {
+            sentry.reset();
+            continue;
+        }
+        if (const auto target = step_sentry(*sentry, contestants(), mode(), world_)) {
+            damage_player(*target, id, 15.0f, HitZone::Torso, net, KillSource::Sentry);
+        }
     }
 }
 
@@ -658,6 +761,15 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         snapshot.players = everyone;
         snapshot.objectives = objectives_.state;
         snapshot.pickup_ticks = pickup_ticks_;
+        snapshot.streak = slot->streak.kills;
+        snapshot.rewards = slot->streak.rewards;
+        snapshot.uav_ticks = slot->streak.uav_ticks;
+        for (const auto& strike : strikes_)
+            if (strike)
+                snapshot.strikes.push_back(*strike);
+        for (const auto& sentry : sentries_)
+            if (sentry)
+                snapshot.sentries.push_back(sentry->view);
         net.send(slot->peer, encode(snapshot), eng::NetChannel::Sequenced, false);
     }
 }
@@ -937,7 +1049,8 @@ void ServerGame::step_grenades(eng::IServerTransport& net) {
     }
 }
 
-void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& net) {
+void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& net,
+                          KillSource source) {
     // Logged for the same reason a kill is: it is a thing that HAPPENED in the
     // match, and without a line for it the only way to find out whether
     // grenades are being thrown at all is to stand in the arena and watch.
@@ -961,8 +1074,16 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
             victim.state.position + glm::vec3{0.0f, eye_height_for(victim.state) * 0.6f, 0.0f};
         const float amount = grenade_damage_at(glm::distance(chest, grenade.position));
         if (amount > 0.0f && blast_visible(world_, grenade.position, chest)) {
-            damage_player(id, grenade.thrower, amount, HitZone::Torso, net);
+            damage_player(id, grenade.thrower, amount, HitZone::Torso, net, source);
         }
+    }
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!sentries_[id] || (mode() != MatchMode::Ffa && sentries_[id]->team == grenade.team))
+            continue;
+        const auto target = sentries_[id]->view.position;
+        const auto amount = grenade_damage_at(glm::distance(grenade.position, target));
+        if (amount > 0 && blast_visible(world_, grenade.position, target))
+            damage_sentry(id, amount);
     }
 }
 
@@ -1055,6 +1176,19 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             }
         }
 
+        std::uint8_t turret = kNoPlayer;
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (!sentries_[id] || id == shooter_id ||
+                (mode() != MatchMode::Ffa && sentries_[id]->team == shooter.team))
+                continue;
+            if (const auto t = hit_sentry(sentries_[id]->view, eye, dir); t && *t < hit_t) {
+                hit_t = *t;
+                turret = id;
+                hit_id = kNoPlayer;
+            }
+        }
+        if (turret != kNoPlayer)
+            damage_sentry(turret, damage_at_distance(weapon, hit_t) * trace.multiplier(hit_t));
         const glm::vec3 impact = eye + dir * hit_t;
         event.rays.push_back(FireRay{impact, hit_id});
         if (hit_id != kNoPlayer) {
@@ -1092,7 +1226,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
 }
 
 void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount,
-                               HitZone zone, eng::IServerTransport& net) {
+                               HitZone zone, eng::IServerTransport& net, KillSource source) {
     auto& victim = *players_[victim_id];
     const float absorbed = absorbed_damage(victim.health, amount, zone);
     const bool died = apply_damage(victim.health, amount, zone);
@@ -1108,13 +1242,14 @@ void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, fl
                  eng::NetChannel::Reliable, true);
     }
     if (died)
-        kill_player(victim_id, attacker, net);
+        kill_player(victim_id, attacker, net, source);
 }
 
 void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
-                             eng::IServerTransport& net) {
+                             eng::IServerTransport& net, KillSource source) {
     Player& victim = *players_[victim_id];
     victim.alive = false;
+    victim.streak = {};
     victim.health.current = 0.0f;
     // Shot while cooking: the pin goes with them. A corpse that detonates
     // seconds later kills whoever won the fight, from nowhere they can see,
@@ -1125,6 +1260,8 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     victim.state.velocity = {0.0f, 0.0f, 0.0f};
     ++victim.deaths;
     if (killer_id != kNoPlayer && players_[killer_id]) {
+        if (killer_id != victim_id && players_[killer_id]->alive)
+            earn_kill(players_[killer_id]->streak);
         ++players_[killer_id]->kills;
         ++team_kills_[static_cast<std::size_t>(players_[killer_id]->team)];
         broadcast_reliable(encode(ScoreUpdateMsg{killer_id, players_[killer_id]->kills,
@@ -1153,7 +1290,7 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
             net.send(victim.peer, encode(cam), eng::NetChannel::Reliable, true);
         }
     }
-    broadcast_reliable(encode(PlayerDiedMsg{victim_id, killer_id}), net);
+    broadcast_reliable(encode(PlayerDiedMsg{victim_id, killer_id, source}), net);
     broadcast_reliable(encode(ScoreUpdateMsg{victim_id, victim.kills, victim.deaths}), net);
     eng::log::info("Player {} '{}' killed by {}", victim_id, victim.name,
                    killer_id == kNoPlayer ? -1 : static_cast<int>(killer_id));
@@ -1315,6 +1452,8 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Rotate first: advance_map re-seats every controller in the new world,
     // and respawn_player below steps a controller.
     grenades_.clear();
+    strikes_ = {};
+    sentries_ = {};
     pickup_ticks_ = {};
     if (!advance_map(net))
         objectives_.reset(mode(), map_name_);
@@ -1322,6 +1461,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         if (!players_[id]) {
             continue;
         }
+        players_[id]->streak = {};
         players_[id]->kills = 0;
         players_[id]->deaths = 0;
         broadcast_reliable(encode(ScoreUpdateMsg{id, 0, 0}), net);

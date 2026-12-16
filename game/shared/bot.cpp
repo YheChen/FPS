@@ -196,6 +196,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
 
     InputCommand command;
     command.weapon_slot = config.weapon_slot;
+    set_button(command, Button::Streak, senses.use_reward);
 
     const float distance =
         senses.has_target ? glm::length(senses.target_position - senses.position) : 0.0f;

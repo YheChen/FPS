@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <type_traits>
 
 namespace game {
 
@@ -96,6 +97,57 @@ bool read_objectives(eng::ByteReader& r, ObjectiveState& state) {
     return true;
 }
 
+// Each player may have one active strike and one active sentry. Both lists
+// carry the same pose and lifetime. Only sentries have health.
+template <typename View>
+void write_deployments(eng::ByteWriter& w, const std::vector<View>& views) {
+    const auto count = std::min<std::size_t>(views.size(), kMaxPlayers);
+    w.u8(static_cast<std::uint8_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& view = views[i];
+        w.u8(view.owner);
+        write_position(w, view.position);
+        w.f32(view.yaw);
+        w.u16(view.ticks);
+        if constexpr (std::is_same_v<View, SentryView>) {
+            w.u8(view.health);
+        }
+    }
+}
+
+template <typename View>
+bool read_deployments(eng::ByteReader& r, std::vector<View>& views) {
+    constexpr bool is_sentry = std::is_same_v<View, SentryView>;
+    constexpr std::uint16_t max_ticks = is_sentry ? 1800 : 120;
+    const auto count = r.u8();
+    if (!count || *count > kMaxPlayers) {
+        return false;
+    }
+    std::array<bool, kMaxPlayers> seen{};
+    views.reserve(*count);
+    for (std::uint8_t i = 0; i < *count; ++i) {
+        const auto owner = r.u8();
+        const auto position = read_position(r);
+        const auto yaw = r.f32();
+        const auto ticks = r.u16();
+        if (!owner || *owner >= kMaxPlayers || seen[*owner] || !position || !yaw ||
+            std::abs(*yaw) > 3.15f || !ticks || *ticks == 0 || *ticks > max_ticks) {
+            return false;
+        }
+        seen[*owner] = true;
+        View view{*owner, *position, *yaw, *ticks};
+        if constexpr (is_sentry) {
+            const auto health = r.u8();
+            if (!health || *health == 0 || *health > 100) {
+                return false;
+            }
+            view.health = *health;
+        }
+        views.push_back(view);
+    }
+    return true;
+}
+
 void write_command_body(eng::ByteWriter& w, const InputCommand& c) {
     w.f32(c.yaw);
     w.f32(c.pitch);
@@ -110,7 +162,7 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
     const auto pitch = r.f32();
     const auto buttons = r.u16();
     const auto weapon_slot = r.u8();
-    if (!yaw || !pitch || !buttons || !weapon_slot) {
+    if (!yaw || !pitch || !buttons || (*buttons & ~kButtonMask) != 0 || !weapon_slot) {
         return std::nullopt;
     }
     if (*yaw < -8.0f || *yaw > 8.0f || *pitch < -kMaxPitch - 0.01f || *pitch > kMaxPitch + 0.01f) {
@@ -204,6 +256,11 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
     for (const auto ticks : m.pickup_ticks) {
         w.u16(ticks);
     }
+    w.u8(m.streak);
+    w.u8(m.rewards);
+    w.u16(m.uav_ticks);
+    write_deployments(w, m.strikes);
+    write_deployments(w, m.sentries);
 }
 
 void write(eng::ByteWriter& w, const ObjectiveEventMsg& m) {
@@ -250,6 +307,7 @@ void write(eng::ByteWriter& w, const PlayerDiedMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::PlayerDied));
     w.u8(m.victim);
     w.u8(m.killer);
+    w.u8(static_cast<std::uint8_t>(m.source));
 }
 
 void write(eng::ByteWriter& w, const PlayerRespawnedMsg& m) {
@@ -557,9 +615,16 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
         }
         timer = *ticks;
     }
-    if (!r.finished()) {
+    const auto streak = r.u8();
+    const auto rewards = r.u8();
+    const auto uav = r.u16();
+    if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 ||
+        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries) || !r.finished()) {
         return std::nullopt;
     }
+    m.streak = *streak;
+    m.rewards = *rewards;
+    m.uav_ticks = *uav;
     return m;
 }
 
@@ -648,11 +713,12 @@ std::optional<HitConfirmMsg> read_hit_confirm(eng::ByteReader& r) {
 std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r) {
     const auto victim = r.u8();
     const auto killer = r.u8();
-    if (!victim || *victim >= kMaxPlayers || !killer || !valid_player_or_none(*killer) ||
-        !r.finished()) {
+    const auto source = r.u8();
+    if (!victim || *victim >= kMaxPlayers || !killer || !valid_player_or_none(*killer) || !source ||
+        *source > static_cast<std::uint8_t>(KillSource::Sentry) || !r.finished()) {
         return std::nullopt;
     }
-    return PlayerDiedMsg{*victim, *killer};
+    return PlayerDiedMsg{*victim, *killer, static_cast<KillSource>(*source)};
 }
 
 std::optional<PlayerRespawnedMsg> read_player_respawned(eng::ByteReader& r) {

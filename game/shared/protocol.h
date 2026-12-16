@@ -22,7 +22,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 17;
+inline constexpr std::uint16_t kProtocolVersion = 18;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kPickupCount = 8;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -327,6 +327,21 @@ struct SnapshotPlayer {
     std::uint8_t armor = 0;
 };
 
+struct StrikeView {
+    std::uint8_t owner = 0;
+    glm::vec3 position{0.0f};
+    float yaw = 0.0f;
+    std::uint16_t ticks = 0;
+};
+
+struct SentryView {
+    std::uint8_t owner = 0;
+    glm::vec3 position{0.0f};
+    float yaw = 0.0f;
+    std::uint16_t ticks = 0;
+    std::uint8_t health = 0;
+};
+
 struct Snapshot {
     std::uint32_t server_tick = 0;
     std::uint32_t last_processed_input = 0;  // per recipient
@@ -334,6 +349,13 @@ struct Snapshot {
     ObjectiveState objectives{};
     // One timer per map spawner in layout order. Zero means available.
     std::array<std::uint16_t, kPickupCount> pickup_ticks{};
+    // Only the recipient's streak, earned rewards and radar timer.
+    std::uint8_t streak = 0;
+    std::uint8_t rewards = 0;
+    std::uint16_t uav_ticks = 0;
+    // Everyone sees the same warnings and deployed sentries.
+    std::vector<StrikeView> strikes;
+    std::vector<SentryView> sentries;
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or
@@ -383,9 +405,12 @@ struct HitConfirmMsg {
     std::uint8_t victim = 0;
 };
 
+enum class KillSource : std::uint8_t { Weapon, Grenade, Airstrike, Sentry };
+
 struct PlayerDiedMsg {
     std::uint8_t victim = 0;
     std::uint8_t killer = 0;  // kNoPlayer for environment deaths
+    KillSource source = KillSource::Weapon;
 };
 
 struct PlayerRespawnedMsg {

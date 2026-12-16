@@ -2342,3 +2342,112 @@ TEST_CASE("an ammo pickup immediately corrects the owner's predicted magazine",
     CHECK(status.back().ammo == 30);
     CHECK(status.back().input_sequence == 1);
 }
+
+namespace {
+game::Arsenal lethal_arsenal() {
+    auto weapons = test_arsenal();
+    weapons.weapons[0].damage = 180;
+    return weapons;
+}
+struct StreakDuel {
+    Harness h{test::floor(25), default_spawns(), lethal_arsenal()};
+    Duel duel = set_up_duel(h);
+    void earn(int count) {
+        for (int i = 0; i < count; ++i) {
+            h.drive_tick(1, duel.fire);
+            h.drive_tick(1, duel.hold_still);
+            h.tick(205);
+        }
+    }
+    game::Snapshot latest(std::uint32_t peer = 1) {
+        const auto snaps = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(snaps.empty());
+        return snaps.back();
+    }
+    void use() {
+        game::InputCommand cmd = aim_at({0, 0, 0}, {8, 0, 0}, false, 0);
+        game::set_button(cmd, game::Button::Streak, true);
+        h.drive_tick(1, cmd);
+        h.drive_tick(1, duel.hold_still);
+        h.tick();
+    }
+};
+}  // namespace
+
+TEST_CASE("UAV requires three kills, lasts 600 ticks and remains private", "[server][streak]") {
+    StreakDuel d;
+    d.earn(3);
+    REQUIRE(d.latest().rewards == 1);
+    d.use();
+    CHECK(d.latest().uav_ticks == 598);
+    CHECK(d.latest(2).uav_ticks == 0);
+    CHECK(d.latest().rewards == 0);
+    d.h.tick(597);
+    CHECK(d.latest().uav_ticks == 1);
+    d.h.tick(3);
+    CHECK(d.latest().uav_ticks == 0);
+    d.h.drive_tick(2, aim_at({8, 0, 0}, {0, 0, 0}, true));
+    d.h.tick(2);
+    CHECK(d.latest().streak == 0);
+    CHECK(d.latest(2).streak == 1);
+}
+
+TEST_CASE("a marked airstrike warns both peers before its five blasts and credits the owner",
+          "[server][streak]") {
+    StreakDuel d;
+    d.earn(5);
+    REQUIRE(d.latest().rewards == 3);
+    d.use();
+    d.use();
+    const auto warning = d.latest(2);
+    REQUIRE(warning.strikes.size() == 1);
+    CHECK(warning.strikes[0].ticks == 118);
+    CHECK(d.latest().strikes.size() == 1);
+    d.h.tick(117);
+    CHECK(d.h.net.count(MsgType::GrenadeExploded) == 0);
+    d.h.tick(3);
+    CHECK(d.h.net.count_to(2, MsgType::GrenadeExploded) == 5);
+    CHECK(d.latest().strikes.empty());
+    const auto deaths = decode_to(d.h.net.sent, 1, MsgType::PlayerDied, game::read_player_died);
+    REQUIRE(deaths.size() >= 6);
+    CHECK(deaths.back().source == game::KillSource::Airstrike);
+    CHECK(deaths.back().killer == 0);
+    CHECK(deaths.back().victim == 1);
+}
+
+TEST_CASE("a sentry expires, can be destroyed or leaves with its owner", "[server][streak]") {
+    StreakDuel d;
+    d.earn(7);
+    REQUIRE(d.latest().rewards == 7);
+    d.use();
+    d.use();
+    d.h.tick(330);
+    d.use();
+    const auto deployed = d.latest(2);
+    REQUIRE(deployed.sentries.size() == 1);
+    const auto& sentry = deployed.sentries.front();
+    CHECK(sentry.health == 100);
+    CHECK(sentry.ticks == 1798);
+    SECTION("owner credit and expiry") {
+        d.h.tick(90);
+        const auto deaths = decode_to(d.h.net.sent, 2, MsgType::PlayerDied, game::read_player_died);
+        REQUIRE_FALSE(deaths.empty());
+        CHECK(deaths.back().source == game::KillSource::Sentry);
+        CHECK(deaths.back().killer == 0);
+        d.h.tick(1707);
+        REQUIRE(d.latest().sentries.size() == 1);
+        d.h.tick(3);
+        CHECK(d.latest().sentries.empty());
+    }
+    SECTION("shoot the housing") {
+        d.h.drive_tick(2, aim_at({8, 0, 0}, sentry.position, true, 0));
+        d.h.tick(2);
+        CHECK(d.latest().sentries.empty());
+    }
+    SECTION("disconnect") {
+        d.h.net.queue_disconnect(1);
+        d.h.pump();
+        d.h.tick(3);
+        CHECK(d.latest(2).sentries.empty());
+    }
+}

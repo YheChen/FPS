@@ -18,6 +18,7 @@ enum class Key : std::uint8_t {
     R,
     T,  // chat (M50)
     G,  // grenade (M55)
+    K,  // activate streak reward
     Space,
     LeftShift,
     LeftControl,

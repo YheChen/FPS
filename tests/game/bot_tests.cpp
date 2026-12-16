@@ -15,6 +15,7 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/nav.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
 #include "tests/game/boxes.h"
 
@@ -952,4 +953,131 @@ TEST_CASE("bots can slide down a long chase lane but stay upright before a corne
     s.waypoint.z = -2;
     CHECK_FALSE(game::has_button(game::decide(state, s, config, game::kTickSeconds, 12),
                                  game::Button::Crouch));
+}
+
+TEST_CASE("earned streak rewards queue once per threshold in kill order", "[streak]") {
+    game::StreakState streak;
+    game::consume_reward(streak, game::Reward::Uav);
+    CHECK(streak.uav_ticks == 0);
+    for (int i = 1; i <= 7; ++i) {
+        game::earn_kill(streak);
+        CHECK(streak.kills == i);
+        CHECK(streak.rewards == (i < 3 ? 0 : i < 5 ? 1 : i < 7 ? 3 : 7));
+    }
+    CHECK(game::next_reward(streak) == game::Reward::Uav);
+    game::consume_reward(streak, game::Reward::Sentry);
+    CHECK(streak.rewards == 7);
+    game::consume_reward(streak, game::Reward::Uav);
+    CHECK(streak.uav_ticks == 600);
+    CHECK(game::next_reward(streak) == game::Reward::Airstrike);
+    game::consume_reward(streak, game::Reward::Airstrike);
+    CHECK(game::next_reward(streak) == game::Reward::Sentry);
+    game::consume_reward(streak, game::Reward::Sentry);
+    for (int i = 0; i < 300; ++i) {
+        game::earn_kill(streak);
+    }
+    CHECK(streak.kills == 255);
+    CHECK(game::next_reward(streak) == game::Reward::None);
+}
+
+TEST_CASE("a strike marks the visible floor and repeats five centers along the chosen heading",
+          "[streak][strike]") {
+    eng::PhysicsWorld world;
+    world.add_static_box({0, -0.5f, 0}, {20, 0.5f, 20});
+    world.add_static_box({0, 2, -8}, {2, 2, 0.5f});
+    world.optimize();
+    const glm::vec3 eye{0, 1.5f, 0};
+    const auto on_floor = game::mark_strike(world, eye, 0, -kPi * 0.25f);
+    CHECK(on_floor.z == Approx(-1.5f).margin(0.01f));
+    CHECK(on_floor.y == Approx(0).margin(0.01f));
+    const auto near_wall = game::mark_strike(world, eye, 0, 0);
+    CHECK(near_wall.y == Approx(0).margin(0.01f));
+    CHECK(near_wall.z > -7.5f);
+    CHECK(near_wall.z < -7.0f);
+    const game::StrikeView strike{0, on_floor, kPi * 0.5f, 120};
+    const auto blasts = game::strike_blasts(strike);
+    CHECK(blasts == game::strike_blasts(strike));
+    CHECK(blasts.front().x == Approx(-5));
+    CHECK(blasts.back().x == Approx(5));
+    for (const auto& blast : blasts) {
+        CHECK(blast.y == Approx(0.9f).margin(0.01f));
+        CHECK(blast.z == Approx(on_floor.z).margin(0.01f));
+    }
+}
+
+TEST_CASE("sentry placement needs support, clear space and sight of the spot", "[streak][sentry]") {
+    eng::PhysicsWorld world;
+    CHECK_FALSE(game::place_sentry(world, {0, 0, 0}, 0));
+    world.add_static_box({0, -0.5f, 0}, {10, 0.5f, 10});
+    world.optimize();
+    const auto placed = game::place_sentry(world, {0, 0, 0}, 0);
+    REQUIRE(placed);
+    CHECK(placed->y == Approx(0.75f).margin(0.01f));
+    CHECK(placed->z == Approx(-1.5f));
+    SECTION("a wall blocks placement beyond it") {
+        world.add_static_box({0, 1, -0.7f}, {1, 1, 0.1f});
+    }
+    SECTION("another wall clips the housing") {
+        world.add_static_box({0.5f, 1, -1.5f}, {0.2f, 1, 0.5f});
+    }
+    world.optimize();
+    CHECK_FALSE(game::place_sentry(world, {0, 0, 0}, 0));
+}
+
+TEST_CASE("sentries turn to visible enemies and enforce a firing interval", "[streak][sentry]") {
+    eng::PhysicsWorld world;
+    world.add_static_box({0, 1, -1.5f}, {1, 1, 0.25f});
+    world.optimize();
+    game::Sentry sentry{{0, {0, 0.75f, 0}, 0, 1800, 100}, game::Team::A};
+    game::Contestants players{};
+    players[0] = {game::Team::A, {0, 0, -0.3f}, true};  // owner
+    players[1] = {game::Team::A, {0, 0, -0.8f}, true};  // teammate
+    players[2] = {game::Team::B, {0, 0, -3}, true};     // behind wall
+    players[3] = {game::Team::B, {2, 0, 0}, false};     // dead
+    players[4] = {game::Team::B, {5, 0, 0}, true};
+    players[5] = {game::Team::B, {9, 0, 0}, true};
+    SECTION("free for all still excludes the owner") {
+        CHECK(game::step_sentry(sentry, players, game::MatchMode::Ffa, world) == 1);
+    }
+    SECTION("team modes skip friendlies, occluded targets and dead enemies") {
+        const auto tick = [&] {
+            return game::step_sentry(sentry, players, game::MatchMode::Domination, world);
+        };
+        CHECK_FALSE(tick());
+        CHECK(sentry.view.yaw > 0.0f);
+        CHECK(sentry.view.yaw < 0.1f);
+        std::optional<std::uint8_t> target;
+        for (int i = 0; i < 32 && !target; ++i) {
+            target = tick();
+        }
+        REQUIRE(target == 4);
+        for (int i = 1; i < 12; ++i) {
+            CHECK_FALSE(tick());
+        }
+        CHECK(tick() == 4);
+        players[4].alive = false;
+        players[5].alive = false;
+        for (int i = 0; i < 60; ++i) {
+            CHECK_FALSE(tick());
+        }
+    }
+}
+
+TEST_CASE("a sentry can be hit only while alive and deployed", "[streak][sentry]") {
+    game::Sentry sentry{{0, {0, 0.75f, -5}, 0, 1800, 100}, game::Team::A};
+    const auto hit = [&] { return game::hit_sentry(sentry.view, {0, 0.75f, 0}, {0, 0, -1}); };
+    REQUIRE(hit());
+    CHECK(*hit() == Approx(5.0f - game::kSentryRadius));
+    CHECK_FALSE(game::hit_sentry(sentry.view, {1, 0.75f, 0}, {0, 0, -1}));
+    SECTION("destroyed") {
+        sentry.view.health = 0;
+    }
+    SECTION("expired") {
+        sentry.view.ticks = 0;
+    }
+    CHECK_FALSE(hit());
+    game::Contestants players{};
+    players[1] = {game::Team::B, {0, 0, -7}, true};
+    eng::PhysicsWorld world;
+    CHECK_FALSE(game::step_sentry(sentry, players, game::MatchMode::Tdm, world));
 }

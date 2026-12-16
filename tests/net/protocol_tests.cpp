@@ -140,6 +140,133 @@ TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]")
     CHECK(m->commands[0].yaw == Catch::Approx(0.5f));
 }
 
+TEST_CASE("streak input round-trips while unassigned button bits are rejected",
+          "[protocol][streak]") {
+    game::InputPacket packet;
+    packet.newest_sequence = 1;
+    auto& command = packet.commands.emplace_back();
+    game::set_button(command, game::Button::Streak, true);
+    const auto read = [&] {
+        return decode(encode(packet), game::MessageType::Input, game::read_input_packet);
+    };
+    const auto received = read();
+    REQUIRE(received);
+    REQUIRE(received->commands.size() == 1);
+    CHECK(game::has_button(received->commands.front(), game::Button::Streak));
+    command.buttons |= 0x8000u;
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("streak snapshots replicate warnings and sentries for a full lobby",
+          "[protocol][streak]") {
+    game::Snapshot snapshot;
+    snapshot.streak = 12;
+    snapshot.rewards = 7;
+    snapshot.uav_ticks = 600;
+    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+        snapshot.strikes.push_back({id, {-1.0f, 1.0f, 7.0f}, -3.14f, 120});
+        snapshot.sentries.push_back({id, {3.0f, 0.0f, -5.5f}, 0.5f, 1800, 100});
+    }
+    snapshot.sentries[3].health = 1;
+    snapshot.strikes[1].ticks = 1;
+    const auto packet = decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(packet);
+    CHECK(packet->streak == 12);
+    CHECK(packet->rewards == 7);
+    CHECK(packet->uav_ticks == 600);
+    REQUIRE(packet->strikes.size() == game::kMaxPlayers);
+    REQUIRE(packet->sentries.size() == game::kMaxPlayers);
+    CHECK(packet->strikes[1].ticks == 1);
+    CHECK(packet->strikes[7].owner == 7);
+    CHECK(packet->strikes[7].position.z == 7.0f);
+    CHECK(packet->strikes[7].yaw == -3.14f);
+    CHECK(packet->strikes[7].ticks == 120);
+    CHECK(packet->sentries[3].owner == 3);
+    CHECK(packet->sentries[3].position.z == -5.5f);
+    CHECK(packet->sentries[3].yaw == 0.5f);
+    CHECK(packet->sentries[3].ticks == 1800);
+    CHECK(packet->sentries[3].health == 1);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+}
+
+TEST_CASE("streak snapshots reject invalid deployments and timers", "[protocol][streak]") {
+    game::Snapshot snapshot;
+    snapshot.strikes.push_back({2, {}, 0.1f, 60});
+    snapshot.sentries.push_back({2, {}, -0.1f, 900, 50});
+    SECTION("reward mask") {
+        snapshot.rewards = 8;
+    }
+    SECTION("UAV duration") {
+        snapshot.uav_ticks = 601;
+    }
+    SECTION("duplicate strikes") {
+        snapshot.strikes.push_back(snapshot.strikes[0]);
+    }
+    SECTION("duplicate sentries") {
+        snapshot.sentries.push_back(snapshot.sentries[0]);
+    }
+    SECTION("invalid strike owner") {
+        snapshot.strikes[0].owner = game::kMaxPlayers;
+    }
+    SECTION("invalid sentry owner") {
+        snapshot.sentries[0].owner = game::kNoPlayer;
+    }
+    SECTION("strike direction") {
+        snapshot.strikes[0].yaw = -3.16f;
+    }
+    SECTION("sentry direction") {
+        snapshot.sentries[0].yaw = 3.16f;
+    }
+    SECTION("strike position") {
+        snapshot.strikes[0].position.x = std::numeric_limits<float>::infinity();
+    }
+    SECTION("sentry position") {
+        snapshot.sentries[0].position.y = std::numeric_limits<float>::quiet_NaN();
+    }
+    SECTION("expired strike") {
+        snapshot.strikes[0].ticks = 0;
+    }
+    SECTION("long strike") {
+        snapshot.strikes[0].ticks = 121;
+    }
+    SECTION("expired sentry") {
+        snapshot.sentries[0].ticks = 0;
+    }
+    SECTION("long sentry") {
+        snapshot.sentries[0].ticks = 1801;
+    }
+    SECTION("destroyed sentry") {
+        snapshot.sentries[0].health = 0;
+    }
+    SECTION("excess health") {
+        snapshot.sentries[0].health = 101;
+    }
+    auto bytes = encode(snapshot);
+    SECTION("excess strike count") {
+        bytes.at(31) = 9;
+    }
+    SECTION("excess sentry count") {
+        bytes.at(31 + 1 + 19) = 9;
+    }
+    CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
+}
+
+TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
+    using Source = game::KillSource;
+    for (const auto source : {Source::Weapon, Source::Grenade, Source::Airstrike, Source::Sentry}) {
+        const game::PlayerDiedMsg event{2, 6, source};
+        const auto packet =
+            decode(encode(event), game::MessageType::PlayerDied, game::read_player_died);
+        REQUIRE(packet);
+        CHECK(packet->source == source);
+        CHECK(packet->killer == 6);
+        CHECK(packet->victim == 2);
+        check_framing(event, game::MessageType::PlayerDied, game::read_player_died);
+    }
+    const game::PlayerDiedMsg invalid{2, 6, static_cast<Source>(4)};
+    CHECK_FALSE(decode(encode(invalid), game::MessageType::PlayerDied, game::read_player_died));
+}
+
 TEST_CASE("snapshot round-trips", "[protocol]") {
     game::Snapshot snapshot;
     snapshot.server_tick = 999;

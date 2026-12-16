@@ -56,6 +56,7 @@
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/client/pickup_items.h"
+#include "game/client/streak_hud.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
@@ -1365,6 +1366,7 @@ struct KillFeedEntry {
     float ttl;
     bool headshot = false;
     std::string objective{};
+    game::KillSource source = game::KillSource::Weapon;
 };
 
 // Draws a player's identity colour as a chip in front of their name, and
@@ -1550,6 +1552,7 @@ game::InputCommand make_command(const eng::InputState& input, float yaw, float p
     // Held, not tapped: the server reads the press as the pin and the release
     // as the throw, so holding G is what cooks it.
     game::set_button(command, game::Button::Grenade, input.is_down(eng::Key::G));
+    game::set_button(command, game::Button::Streak, input.is_down(eng::Key::K));
     return command;
 }
 
@@ -2772,6 +2775,15 @@ int main(int argc, char** argv) {
                         const auto trace = game::trace_shot(world, eye, dir, weapon_config);
                         float hit_t = trace.distance;
                         bool hit_player = false;
+                        for (const auto& deployed : net->sentries()) {
+                            if (deployed.owner == net->my_id() || net->same_team(deployed.owner))
+                                continue;
+                            if (const auto hit = game::hit_sentry(deployed, eye, dir);
+                                hit && *hit < hit_t) {
+                                hit_t = *hit;
+                                hit_player = true;
+                            }
+                        }
                         for (const auto& [id, remote] : net->players()) {
                             if (id == net->my_id() || net->same_team(id)) {
                                 continue;  // teammates do not stop bullets (M52)
@@ -3111,8 +3123,14 @@ int main(int argc, char** argv) {
             for (const auto& death : net->take_death_events()) {
                 const bool headshot = death.victim < game::kMaxPlayers &&
                                       last_damage_zone[death.victim] == game::HitZone::Head;
-                kill_feed.push_back({death.killer, death.victim, player_name(death.killer),
-                                     player_name(death.victim), 5.0f, headshot});
+                kill_feed.push_back({death.killer,
+                                     death.victim,
+                                     player_name(death.killer),
+                                     player_name(death.victim),
+                                     5.0f,
+                                     headshot,
+                                     {},
+                                     death.source});
                 if (kill_feed.size() > 5) {
                     kill_feed.pop_front();
                 }
@@ -3552,6 +3570,9 @@ int main(int argc, char** argv) {
         // so is everything in it, and at 12 cm it is the SILHOUETTE against a
         // pale floor that has to read, not the shape.
         if (online) {
+            game::submit_sentries(*net, [&](const glm::mat4& model, const glm::vec3& tint) {
+                draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
+            });
             game::submit_pickups(*net, static_cast<float>(clock.elapsed()),
                                  [&](const glm::mat4& model, const glm::vec3& tint) {
                                      draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
@@ -4151,6 +4172,7 @@ int main(int argc, char** argv) {
 
             game::draw_match_hud(*net, camera, remote_render_tick);
             game::draw_pickup_hud(*net, camera);
+            game::draw_streak_hud(*net, camera);
 
             // Kill feed, top right.
             if (!kill_feed.empty()) {
@@ -4170,6 +4192,7 @@ int main(int argc, char** argv) {
                     player_chip(body_color(entry.killer), alpha);
                     ImGui::TextColored(text_color, "%s killed", entry.killer_name.c_str());
                     ImGui::SameLine();
+                    game::draw_kill_source(entry.source, alpha);
                     player_chip(body_color(entry.victim), alpha);
                     ImGui::TextColored(text_color, "%s", entry.victim_name.c_str());
                     if (entry.headshot) {

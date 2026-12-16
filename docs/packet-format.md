@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 17, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 18, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,10 +30,10 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 47 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 27 + 40·players + 12·mantles + objectives B | full state |
+| 7  | Snapshot        | S→C | U | 20/s | 33 + 40·players + 12·mantles + objectives + 19·strikes + 20·sentries B | full state |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
-| 10 | PlayerDied      | S→C | R | on death | 3 B | victim, killer |
+| 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
@@ -82,7 +82,7 @@ Carries the newest command plus the previous 2 (loss redundancy):
 | per command (wire order): |  | |
 | · yaw                | f32  | finite and \|yaw\| ≤ 8 rad — a wrapped angle plus slack; the reader rejects, it does not re-wrap |
 | · pitch              | f32  | finite and within ±89° (`kMaxPitch`) plus 0.01 rad of slack |
-| · buttons            | u16  | bitfield: fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, grenade |
+| · buttons            | u16  | bits 0–11 in order are fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, grenade, streak. Other bits must be zero |
 | · weapon_slot        | u8   | desired weapon, < `kMaxWeapons` (5); sent as state every tick so a lost packet cannot drop a switch |
 
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
@@ -112,6 +112,13 @@ Ten malformed messages (`kMaxBadMessages`) also kick.
 | mode                      | u8   | follows all players, determines the next fields |
 | objectives                | varies | 0 B in deathmatch, 32 B in CTF, 51 B in Domination |
 | pickup_ticks              | 8×u16 | 0 available, 1–1800 ticks until respawn, in map layout order |
+| streak                    | u8   | recipient's kills this life |
+| rewards                   | u8   | recipient's earned rewards, bits 0 UAV, 1 airstrike, 2 sentry, other bits zero |
+| uav_ticks                 | u16  | recipient's radar time left, 0–600 ticks |
+| strike_count              | u8   | 0–8 |
+| strikes                   | records | one 19-byte record per strike |
+| sentry_count              | u8   | 0–8 |
+| sentries                  | records | one 20-byte record per sentry |
 
 Protocol 15 (M60) adds the movement timers and sprint state to the server's
 snapshot so prediction can resume partway through a slide or mantle.
@@ -120,6 +127,13 @@ Players trigger these moves with existing crouch, sprint and jump inputs.
 Protocol 17 (M62) adds health, armor and pickup timers. The server resolves
 touches and updates each timer. Both peers use the arena layout for item
 types and positions, so the eight timers take 16 bytes in every mode.
+
+Protocol 18 (M63) adds killstreaks. The client requests activation through
+the streak button. The server determines placement from the player's view.
+Each public strike or sentry record carries owner (u8, 0–7), position
+(3×f32), yaw (f32, ±3.15 radians) and ticks remaining (u16, 1–120 for a
+strike warning, 1–1800 for a sentry). A sentry also carries health (u8,
+1–100). Each owner can appear once in each list.
 
 ### Match modes and objectives (M59, protocol 14)
 

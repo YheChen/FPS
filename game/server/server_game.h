@@ -25,6 +25,7 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
+#include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
 
 // Authoritative game server: owns the physics world and ALL game state
@@ -133,6 +134,7 @@ private:
 
         // Combat (authoritative).
         Health health;
+        StreakState streak;
         Loadout loadout;
         // The newest input sequence whose weapon tick `loadout` includes
         // (M57). WeaponStatus carries it so the owner's client can resume
@@ -192,8 +194,9 @@ private:
     void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
                       eng::IServerTransport& net);
     void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
-                       eng::IServerTransport& net);
-    void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net);
+                       eng::IServerTransport& net, KillSource source = KillSource::Weapon);
+    void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net,
+                     KillSource source = KillSource::Weapon);
     void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
     void end_match(eng::IServerTransport& net);
     void update_match(eng::IServerTransport& net);
@@ -218,7 +221,12 @@ private:
                                eng::IServerTransport& net);
     void step_pickups(eng::IServerTransport& net);
     void step_grenades(eng::IServerTransport& net);
-    void detonate(const GrenadeState& grenade, eng::IServerTransport& net);
+    void detonate(const GrenadeState& grenade, eng::IServerTransport& net,
+                  KillSource source = KillSource::Grenade);
+    Contestants contestants() const;
+    void activate_reward(std::uint8_t id, const InputCommand& command);
+    void step_rewards(eng::IServerTransport& net);
+    void damage_sentry(std::uint8_t owner, float amount);
     LeaderboardMsg leaderboard() const;
     void send_leaderboard(std::uint32_t peer, eng::IServerTransport& net) const;
 
@@ -250,6 +258,8 @@ private:
 
     std::array<PickupSpawn, kPickupCount> pickups_;
     std::array<std::uint16_t, kPickupCount> pickup_ticks_{};
+    std::array<std::optional<StrikeView>, kMaxPlayers> strikes_{};
+    std::array<std::optional<Sentry>, kMaxPlayers> sentries_{};
     Objectives objectives_;
     MatchPhase phase_ = MatchPhase::Playing;
     float match_remaining_ = kMatchSeconds;

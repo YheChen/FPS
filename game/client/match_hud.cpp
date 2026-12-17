@@ -175,7 +175,7 @@ void draw_slots(const Block& b, const Arsenal& arsenal, std::uint8_t slot, float
     if (!movement.empty()) {
         const bool stacked = screen_width < 656;
         const float x = stacked ? start - 43 : 0;
-        const float y = stacked ? 15 : -15;
+        const float y = stacked ? 15.0f : -15.0f;
         b.rect(x - 39, y - 12, 78, 24, ui::panel);
         b.label(x, y, 15, ui::accent, movement);
     }

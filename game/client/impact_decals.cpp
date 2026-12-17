@@ -1,26 +1,12 @@
 #include "game/client/impact_decals.h"
 
-#include <cstddef>
-#include <cstdint>
 #include <numbers>
 #include <random>
 
-#include "engine/assets/gltf_loader.h"
 #include "engine/physics/physics_world.h"
+#include "game/shared/surface.h"
 
 namespace game {
-namespace {
-constexpr std::uint32_t kMetal = 1;
-}  // namespace
-
-std::uint32_t impact_material(const eng::GltfModel& map, const eng::GltfPrimitive& primitive) {
-    if (primitive.material < 0)
-        return 0;
-    const auto& material = map.materials[static_cast<std::size_t>(primitive.material)];
-    // gen_arena.py uses the metal texture on pillars and crates, with the
-    // same zero metallic factor as the rest of the arena.
-    return material.name == "mat_pillar" || material.metallic >= 0.5f ? kMetal : 0;
-}
 
 void ImpactDecals::update(float dt) {
     pool_.update(dt);
@@ -49,8 +35,9 @@ void ImpactDecals::shot(const eng::PhysicsWorld& world, glm::vec3 from, glm::vec
         if (surface.distance - last < 0.0001f)
             continue;  // both triangles on a seam
         last = surface.distance;
-        const auto kind =
-            surface.material == kMetal ? eng::DecalKind::Metal : eng::DecalKind::Concrete;
+        const auto kind = static_cast<Surface>(surface.material) == Surface::Metal
+                              ? eng::DecalKind::Metal
+                              : eng::DecalKind::Concrete;
         stamp(kind, from + direction * surface.distance, surface.normal, 0.17f);
     }
 

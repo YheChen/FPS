@@ -65,6 +65,8 @@ server, the build and the deployment pipeline are the project.
 - **Arena lighting** — corners pick up soft contact shadows. Each map has
   a distinct sky and matching haze that thins with height. Set ambient
   occlusion, shadows and fog separately under Graphics.
+- **Directional audio** — walls soften distant shots and footsteps. Listen
+  for wood, metal and concrete underfoot or turn on visual sound cues.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -428,7 +430,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            730 Catch2 test cases (727 with client off) + a shell test suite
+tests/            740 Catch2 test cases (737 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -545,6 +547,11 @@ standings visible when capturing screenshots.
 Use `--quality off|low|high` or `?quality=low` to try all three effects
 together without overwriting your saved graphics settings.
 
+Enable **Settings → Display → Visual sound cues** or launch with
+`--sound-cues`. The top of the screen means ahead. Gold strokes mark
+gunfire, paired cyan strokes mark footsteps and landings. Use
+`--audio-trace` to inspect the wall test, cutoff and gain.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -647,8 +654,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**730 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 727, omitting just the three Opus codec tests. Coverage includes
+**740 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 737, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -738,6 +745,10 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Sound cues show the direction and relative strength of audible gunfire,
+steps and landings during play. The client discards cues as soon as
+playback ends and never draws a marker for voice chat.
 
 Graphics quality is local to each player. Desktop defaults to High.
 Phones start at Low and keep existing shadow choices.

@@ -121,6 +121,7 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.crosshair_colour = game::CrosshairColour::Yellow;
     s.crosshair_size = 2.0f;
     s.colourblind = true;
+    s.sound_cues = true;
     game::apply_touch_defaults(s);
     CHECK(s.touch_configured);
     CHECK(s.ao == Quality::Low);
@@ -141,6 +142,15 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.bindings[static_cast<std::size_t>(Action::Fire)] = eng::Key::V;
     s.bindings[static_cast<std::size_t>(Action::Sprint)] = eng::MouseButton::X1;
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+}
+
+TEST_CASE("visual sound cues are opt-in and reset with display preferences", "[settings]") {
+    CHECK_FALSE(game::parse_settings("colourblind=1").sound_cues);
+    CHECK_FALSE(game::parse_settings("sound_cues=2").sound_cues);
+    auto s = game::parse_settings("sound_cues=1");
+    REQUIRE(s.sound_cues);
+    game::reset_preferences(s, true);
+    CHECK_FALSE(s.sound_cues);
 }
 
 TEST_CASE("graphics quality is independent per effect and resets for the device", "[settings]") {

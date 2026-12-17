@@ -456,10 +456,9 @@ def rocket_fire():
 #
 #  - Under 100 ms, so consecutive steps never overlap even at the sprint
 #    cadence (a step every 258 ms at 9.3 m/s).
-#  - No pitched resonator anywhere. A narrow peak heard twenty times a second
-#    stops being a texture and becomes a tone, and a tone that never resolves
-#    is the definition of listening fatigue. Everything here is either noise
-#    or a glide that never sits still.
+#  - Avoid a fixed pitch that would stand out after twenty steps a second.
+#    The concrete step uses noise and a glide. On metal and wood the floor's
+#    resonance varies with each step.
 #  - Peak 0.55, well under the weapons (0.80-0.95). A footstep must be
 #    information you can hear THROUGH gunfire, not something that competes
 #    with it; the client's own gain ramp does the rest.
@@ -503,6 +502,7 @@ STEP_VARIANTS = [
     (0x57A3, 142.0, (2500.0, 7600.0), 0.35, 0.90),
     (0x57A4, 126.0, (2000.0, 6800.0), 0.40, 0.82),
 ]
+LANDING_SEED = 0x1A2D
 
 
 def footstep(seed, heel_hz, scuff_band, heel_level, scuff_level):
@@ -539,7 +539,7 @@ def landing():
     it is a whole body stopping, so it is an octave lower, three times as long
     and carries gear rattle -- and it is a discrete event rather than one of a
     stream, which is what buys it the length and the 0.78 peak."""
-    rng = random.Random(0x1A2D)
+    rng = random.Random(LANDING_SEED)
 
     # 0-200 ms. The mass. An octave under a footstep's heel and five times as
     # long; this is what says "person", not "pebble".
@@ -564,6 +564,36 @@ def landing():
     # High-passed before the normalise for the same reason the shotgun is:
     # sub-40 Hz content nothing can reproduce is pure burnt headroom.
     return normalize(fade_out(attack_ramp(high_pass(out, 35.0), 0.0004), 0.025), 0.78)
+
+
+def surface_contact(boot, material, seed, *, land=False):
+    """Keep the heel, scuff and kit from concrete. Add the floor's response."""
+    rng = random.Random(seed)
+    detune = rng.uniform(0.94, 1.06)
+    span = 0.160 if land else 0.084
+
+    # Excite the floor with noise. The resonances shift slightly between
+    # variants and decay more slowly under the weight of a landing.
+    def mode(hz, q, damping, level):
+        decay = damping * (0.55 if land else 1.0)
+        ring = resonant_noise(span, hz * detune, q, decay, 1.0, rng)
+        return normalize(ring, level)
+
+    if material == "metal":
+        # Inharmonic clank and a short rattle from adjacent panels.
+        response = mix(mode(510, 10, 70, 0.10), mode(975, 29, 50, 0.12),
+                       mode(2350, 45, 52, 0.14), mode(3670, 49, 70, 0.11))
+        response = scatter(response, 5, 0.015, rng)
+    else:
+        # Wood softens the scuff and gives a hollow, quickly damped knock.
+        boot = low_pass(boot, 12200)
+        response = mix(mode(460, 9, 95, 0.23), mode(1310, 8, 125, 0.15),
+                       mode(2750, 7, 175, 0.12))
+
+    # Both boots hit the floor 12 ms apart in landing(). Match the peak
+    # levels of concrete so the client's usual speed and drop gains apply.
+    impact = mix(boot, response, delayed(response, 0.012)) if land else mix(boot, response)
+    return normalize(fade_out(attack_ramp(impact, 0.0004), 0.010), 0.78 if land else 0.55)
 
 
 def explosion():
@@ -649,10 +679,16 @@ def main():
     # Footsteps and the landing that ends a jump. Each owns its RNG seed for
     # the same reason the weapons do: re-cutting one variant must not shift
     # the other three, or a one-line tweak becomes a five-file binary diff.
-    for index, (seed, heel_hz, band, heel_level, scuff_level) in enumerate(STEP_VARIANTS, start=1):
-        write_wav(root / f"step{index}.wav",
-                  footstep(seed, heel_hz, band, heel_level, scuff_level))
-    write_wav(root / "land.wav", landing())
+    for index, (seed, *params) in enumerate(STEP_VARIANTS, start=1):
+        step = footstep(seed, *params)
+        write_wav(root / f"step{index}.wav", step)
+        for material in ("metal", "wood"):
+            write_wav(root / f"step_{material}{index}.wav", surface_contact(step, material, seed))
+    land = landing()
+    write_wav(root / "land.wav", land)
+    for material in ("metal", "wood"):
+        write_wav(root / f"land_{material}.wav",
+                  surface_contact(land, material, LANDING_SEED, land=True))
 
 
 if __name__ == "__main__":

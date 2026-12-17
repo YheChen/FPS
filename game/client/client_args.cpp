@@ -253,6 +253,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
             }
         } else if (arg == "--audio-trace") {
             args.audio_trace = true;
+        } else if (arg == "--sound-cues") {
+            args.sound_cues = true;
         } else if (arg == "--fixed-yaw") {
             if (const auto value = next_value()) {
                 float yaw = 0.0f;

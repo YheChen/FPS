@@ -57,6 +57,7 @@
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
 #include "game/client/fly_camera.h"
+#include "game/client/footfall_audio.h"
 #include "game/client/gamepad.h"
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
@@ -78,6 +79,7 @@
 #include "game/client/search_hud.h"
 #include "game/client/settings_store.h"
 #include "game/client/shadow_filter.h"
+#include "game/client/sound_cues.h"
 #include "game/client/streak_hud.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/touch.h"
@@ -101,6 +103,7 @@
 #include "game/shared/rng.h"
 #include "game/shared/rocket.h"
 #include "game/shared/shot_prediction.h"
+#include "game/shared/surface.h"
 #include "game/shared/weapon.h"
 
 namespace {
@@ -1681,7 +1684,7 @@ int main(int argc, char** argv) {
             for (const eng::GltfPrimitive& primitive :
                  arena->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
                 world.add_static_mesh(primitive.mesh, node.transform,
-                                      game::impact_material(*arena, primitive));
+                                      game::surface_tag(*arena, node, primitive));
             }
         }
         world.optimize();
@@ -1714,10 +1717,11 @@ int main(int argc, char** argv) {
         }
     };
     const auto sound_at = [&](const char* name, const glm::vec3& position, float volume = 1.0f,
-                              float pitch = 1.0f) {
+                              float pitch = 1.0f, eng::SoundKind kind = eng::SoundKind::Other,
+                              float hearing_range = 60.0f) {
         if (audio) {
             audio->play_at(*assets_root / "sounds" / name, position,
-                           volume * settings.effects_volume, pitch);
+                           volume * settings.effects_volume, pitch, kind, hearing_range);
         }
     };
 
@@ -1726,8 +1730,6 @@ int main(int argc, char** argv) {
     // Everyone else's steps are positional and are the point of the feature;
     // your own are 2D and quiet, because they tell you nothing you did not
     // already know and at full weight would drown out the ones that do.
-    constexpr std::array<const char*, game::kFootstepVariants> kStepSounds{
-        "step1.wav", "step2.wav", "step3.wav", "step4.wav"};
     constexpr float kSelfStepVolume = 0.45f;
     game::FootstepState self_footsteps;
     std::unordered_map<std::uint8_t, game::FootstepState> remote_footsteps;
@@ -2976,7 +2978,6 @@ int main(int argc, char** argv) {
         std::erase_if(damage_numbers, [](const DamageNumber& n) { return n.ttl <= 0.0f; });
         if (audio) {
             audio->set_muffle(online ? net->flash_strength() : 0.0f);
-            audio->update();
         }
 
         if (online && !paused) {
@@ -3112,7 +3113,8 @@ int main(int argc, char** argv) {
                     // with a hand-rolled volume ramp, which told you a shot
                     // was far away but never which way to turn; the muzzle
                     // position now drives real panning and attenuation.
-                    sound_at(fire_sound_for(fire.slot), fire.from, 0.9f);
+                    sound_at(fire_sound_for(fire.slot), fire.from, 0.9f, 1.0f,
+                             eng::SoundKind::Gunfire);
                 }
             }
             for (const auto& hit : net->take_hit_confirms()) {
@@ -3262,12 +3264,10 @@ int main(int argc, char** argv) {
             const game::FootstepEvent footfall =
                 game::update_footsteps(self_footsteps, player.position, player.velocity,
                                        player.on_ground, player.crouching);
-            if (footfall.stepped) {
-                sound(kStepSounds[footfall.variant], footfall.gain * kSelfStepVolume,
-                      footfall.pitch);
-            }
-            if (footfall.landed) {
-                sound("land.wav", footfall.land_gain * kSelfStepVolume);
+            if (footfall.stepped || footfall.landed) {
+                const auto clip =
+                    game::footfall_clip(game::surface_underfoot(world, player.position), footfall);
+                sound(clip.file, clip.gain * kSelfStepVolume, clip.pitch);
             }
         }
 
@@ -3375,9 +3375,7 @@ int main(int argc, char** argv) {
         // always agrees with what you see -- in the killcam and the replay
         // chase cam the view is nowhere near the local player, and hearing
         // the fight from your own corpse would be worse than hearing nothing.
-        // Sounds triggered earlier in this frame used the previous frame's
-        // listener: one frame of head rotation, well under the ~10 degrees it
-        // takes to notice a panning error.
+        // Positioned sounds queued earlier start on update after this pose.
         if (audio) {
             audio->set_listener(camera.position, camera.forward(), glm::vec3{0.0f, 1.0f, 0.0f});
         }
@@ -3410,7 +3408,8 @@ int main(int argc, char** argv) {
                 muzzle_flash_seed = game::hash_combine(event.actor, event.tick);
                 sound(fire_sound_for(event.slot), 0.9f);
             } else {
-                sound_at(fire_sound_for(event.slot), event.from, 0.9f);
+                sound_at(fire_sound_for(event.slot), event.from, 0.9f, 1.0f,
+                         eng::SoundKind::Gunfire);
             }
         }
         // Looking through a scope means not looking at the weapon. The cut is
@@ -3659,19 +3658,18 @@ int main(int argc, char** argv) {
                     game::update_footsteps(remote_footsteps[id], pose->position, velocity,
                                            (pose->flags & game::kFlagOnGround) != 0,
                                            (pose->flags & game::kFlagCrouching) != 0);
-                // Light Step also silences visible figures and UAV contacts.
-                // Use the same feet-to-feet distance as the server while playing.
-                const auto& listener =
-                    net->self_alive() && !fly_mode ? player.position : camera.position;
-                const bool audible =
-                    !remote.light_step ||
-                    glm::distance(listener, pose->position) <= game::kLightStepRange;
-                if (audible && footfall.stepped) {
-                    sound_at(kStepSounds[footfall.variant], pose->position, footfall.gain,
-                             footfall.pitch);
-                }
-                if (audible && footfall.landed) {
-                    sound_at("land.wav", pose->position, footfall.land_gain);
+                if (footfall.stepped || footfall.landed) {
+                    const auto& listener =
+                        net->self_alive() && !fly_mode ? player.position : camera.position;
+                    const float range = game::footfall_range(
+                        footfall, velocity, (pose->flags & game::kFlagCrouching) != 0,
+                        remote.light_step);
+                    if (range > 0.0f && glm::distance(listener, pose->position) <= range) {
+                        const auto clip = game::footfall_clip(
+                            game::surface_underfoot(world, pose->position), footfall);
+                        sound_at(clip.file, pose->position, clip.gain, clip.pitch,
+                                 eng::SoundKind::Footstep, range);
+                    }
                 }
 
                 // The character's feet sit at its origin, so the position is
@@ -3776,6 +3774,11 @@ int main(int argc, char** argv) {
                     {model, DrawKind::Cube, -1, {0.9f, 0.15f + 0.6f * hp, 0.15f}, -1, 0});
             }
         }
+
+        // The listener and every emitter now refer to this frame. The HUD
+        // reads only the instances that actually made it into the mixer.
+        if (audio)
+            audio->update(world, static_cast<float>(dt));
 
         int draw_calls = 0;
 
@@ -4400,6 +4403,9 @@ int main(int argc, char** argv) {
                                          arena_markers.objectives);
                     game::draw_pickup_hud(*net, camera, arena_markers.pickups);
                 }
+                if (audio && (settings.sound_cues || args.sound_cues) && !kill_cam_active)
+                    game::draw_sound_cues(
+                        game::sound_cues(audio->playing_sounds(), camera.position, camera.yaw));
                 game::draw_streak_hud(*net, camera);
                 if (!chat_open && !show_debug)
                     game::draw_class_picker(*net, settings, touch_enabled,

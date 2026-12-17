@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstdint>
 #include <random>
 
 #include <glm/glm.hpp>
@@ -8,15 +7,10 @@
 #include "engine/rendering/decal_pool.h"
 
 namespace eng {
-struct GltfModel;
-struct GltfPrimitive;
 class PhysicsWorld;
 }  // namespace eng
 
 namespace game {
-
-// Surface tag for the client's static collision mesh.
-std::uint32_t impact_material(const eng::GltfModel& map, const eng::GltfPrimitive& primitive);
 
 class ImpactDecals {
 public:

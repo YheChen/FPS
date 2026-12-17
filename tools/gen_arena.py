@@ -16,6 +16,7 @@ Every layout must be fully enclosed by walls: nothing stops a player who
 walks off an edge, because there is no kill volume.
 
 Each layout supplies boxes for collision and named, empty nodes for gameplay.
+Box node names end in :concrete, :metal or :wood for footsteps and landings.
 The translation of each marker is a world position at the player's feet.
 
 * `spawn_N` gives a player spawn, numbered from zero. Keep the first eight
@@ -53,6 +54,15 @@ MATERIALS = [
     ("mat_platform", "platform.png", "platform_normal.png", [0.9, 1.0, 0.9, 1.0]),
 ]
 MATERIAL_INDEX = {name: i for i, (name, _, _, _) in enumerate(MATERIALS)}
+
+# Raised decks and loading platforms are wood. Ramp treads are metal even
+# where they share the deck's paint, so the approach sounds distinct.
+SURFACES = {
+    "mat_floor": "concrete",
+    "mat_wall": "concrete",
+    "mat_pillar": "metal",
+    "mat_platform": "wood",
+}
 
 # arena01 - a symmetric 40x40 box around a raised centre platform. Fights
 # converge on the middle, which is the highest ground and the most exposed.
@@ -392,8 +402,9 @@ def build_glb(texture_dir: Path, map_name: str):
                 "material": MATERIAL_INDEX[material],
             }],
         })
+        surface = "metal" if name.startswith("ramp_") else SURFACES[material]
         node = {
-            "name": name,
+            "name": f"{name}:{surface}",
             "mesh": len(meshes) - 1,
             "translation": list(translation),
             "scale": list(scale),

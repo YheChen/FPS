@@ -54,6 +54,7 @@ struct ClientArgs {
     std::optional<double> screenshot_at;
     std::optional<std::string> replay_path;  // --replay: watch a recording
     bool audio_trace = false;                // dump every spatialized sound
+    bool sound_cues = false;                 // show visual sound cues for this run
     // Geometry is loaded before the menu for offline practice and the fallback backdrop.
     // So the map has to be chosen before the server can be asked which one it
     // is running; a mismatch is caught at the welcome instead.

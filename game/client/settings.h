@@ -104,6 +104,7 @@ struct Settings {
     CrosshairColour crosshair_colour = CrosshairColour::White;
     float crosshair_size = 1.0f;
     bool colourblind = false;
+    bool sound_cues = false;
     Quality ao = Quality::High;
     Quality shadows = Quality::High;
     Quality fog = Quality::High;

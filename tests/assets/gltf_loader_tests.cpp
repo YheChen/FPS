@@ -294,7 +294,7 @@ TEST_CASE("arena UVs are scaled to world size so textures tile", "[gltf]") {
 
     const eng::GltfNode* floor = nullptr;
     for (const eng::GltfNode& node : model->nodes) {
-        if (node.name == "floor") {
+        if (node.name == "floor:concrete") {
             floor = &node;
         }
     }
@@ -319,7 +319,7 @@ TEST_CASE("arena node transforms and markers are imported", "[gltf]") {
     const eng::GltfNode* floor = nullptr;
     int spawn_count = 0;
     for (const eng::GltfNode& node : model->nodes) {
-        if (node.name == "floor") {
+        if (node.name == "floor:concrete") {
             floor = &node;
         }
         if (node.name.starts_with("spawn_")) {

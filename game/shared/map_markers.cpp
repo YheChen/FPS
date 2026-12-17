@@ -47,6 +47,66 @@ std::optional<std::size_t> index_of(std::string_view digits) {
     return value;
 }
 
+struct Route {
+    const eng::GltfNode* start = nullptr;
+    const eng::GltfNode* end = nullptr;
+};
+
+struct RouteNames {
+    std::string_view prefix;
+    std::string_view start;
+    std::string_view end;
+};
+
+constexpr RouteNames pad_names{"jumppad_", "", "_target"};
+constexpr RouteNames teleport_names{"teleport_", "_in", "_out"};
+
+// Remote player poses use signed Q8.8 for both metres and metres/second.
+bool in_pose_range(glm::vec3 value) {
+    return glm::all(glm::greaterThanEqual(value, glm::vec3{-128.0f})) &&
+           glm::all(glm::lessThanEqual(value, glm::vec3{32767.0f / 256.0f}));
+}
+
+bool collect_routes(const std::vector<Route>& routes, const RouteNames& names, Traversal& traversal,
+                    std::string& error) {
+    const bool pad = names.prefix == pad_names.prefix;
+    for (std::size_t i = 0; i < routes.size(); ++i) {
+        const auto& [start, end] = routes[i];
+        if (!start || !end) {
+            error = "missing ";
+            error += names.prefix;
+            error += std::to_string(i);
+            error += start ? names.end : names.start;
+            return false;
+        }
+        const glm::vec3 from{start->transform[3]};
+        const glm::vec3 to{end->transform[3]};
+        if (in_traversal_trigger(to, from, pad)) {
+            error = "destination overlaps its trigger: " + end->name;
+            return false;
+        }
+        if (pad) {
+            const auto launch = make_jump_pad(from, to);
+            if (!in_pose_range(launch.velocity)) {
+                error = "launch velocity out of range: " + start->name;
+                return false;
+            }
+            traversal.pads.push_back(launch);
+        } else {
+            // Project local -Z through the full world transform. In game
+            // coordinates yaw zero faces -Z and positive yaw turns toward +X.
+            const glm::vec3 forward{-end->transform[2]};
+            if (!std::isfinite(forward.x) || !std::isfinite(forward.y) ||
+                !std::isfinite(forward.z) || std::hypot(forward.x, forward.z) < 1e-6f) {
+                error = "invalid exit facing: " + end->name;
+                return false;
+            }
+            traversal.teleporters.push_back({from, to, std::atan2(forward.x, -forward.z)});
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes,
@@ -56,13 +116,17 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     // Bound storage by actual node count, never by an untrusted suffix.
     std::vector<std::optional<glm::vec3>> spawns;
     std::vector<std::optional<glm::vec3>> hills;
+    std::vector<Route> pads;
+    std::vector<Route> teleporters;
     std::array<std::optional<PickupSpawn>, kMaxPickups> pickups{};
     std::size_t pickup_count = 0;
     for (const auto& node : nodes) {
         const std::string_view name = node.name;
+        const bool pad = name.starts_with(pad_names.prefix);
+        const bool teleport = name.starts_with(teleport_names.prefix);
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
             !name.starts_with("point_") && !name.starts_with("site_") &&
-            !name.starts_with("pickup_") && !name.starts_with("hill_")) {
+            !name.starts_with("pickup_") && !name.starts_with("hill_") && !pad && !teleport) {
             continue;
         }
         const glm::vec3 position{node.transform[3]};
@@ -72,7 +136,30 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             return std::nullopt;
         }
 
-        if (name.starts_with("spawn_") || name.starts_with("hill_")) {
+        if (pad || teleport) {
+            const auto& names = pad ? pad_names : teleport_names;
+            const auto tail = name.substr(names.prefix.size());
+            const auto split = tail.find('_');
+            const auto index = index_of(tail.substr(0, split));
+            const auto suffix =
+                split == std::string_view::npos ? std::string_view{} : tail.substr(split);
+            const bool start = suffix == names.start;
+            if (!index || *index >= nodes.size() || (!start && suffix != names.end) ||
+                !in_pose_range(position)) {
+                error = "invalid traversal marker: " + node.name;
+                return std::nullopt;
+            }
+            auto& routes = pad ? pads : teleporters;
+            if (routes.size() <= *index) {
+                routes.resize(*index + 1);
+            }
+            auto& slot = start ? routes[*index].start : routes[*index].end;
+            if (slot) {
+                error = "duplicate marker: " + node.name;
+                return std::nullopt;
+            }
+            slot = &node;
+        } else if (name.starts_with("spawn_") || name.starts_with("hill_")) {
             const bool hill = name.starts_with("hill_");
             auto& positions = hill ? hills : spawns;
             const auto index = index_of(name.substr(hill ? 5u : 6u));
@@ -143,7 +230,9 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         return true;
     };
     if (!collect(spawns, markers.spawns, "missing spawn_") ||
-        !collect(hills, markers.objectives.hills, "missing hill_")) {
+        !collect(hills, markers.objectives.hills, "missing hill_") ||
+        !collect_routes(pads, pad_names, markers.traversal, error) ||
+        !collect_routes(teleporters, teleport_names, markers.traversal, error)) {
         return std::nullopt;
     }
     for (std::size_t i = 0; i < pickup_count; ++i) {

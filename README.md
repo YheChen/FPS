@@ -67,6 +67,8 @@ server, the build and the deployment pipeline are the project.
   occlusion, shadows and fog separately under Graphics.
 - **Directional audio** — walls soften distant shots and footsteps. Listen
   for wood, metal and concrete underfoot or turn on visual sound cues.
+- **Arena03 shortcuts** — amber pads launch you over the lane walls onto
+  point B. The magenta portal connects the south lane to the north lane.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -132,7 +134,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 40 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 32.
+  Currently protocol 33.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -430,7 +432,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            740 Catch2 test cases (737 with client off) + a shell test suite
+tests/            754 Catch2 test cases (751 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -552,6 +554,10 @@ Enable **Settings → Display → Visual sound cues** or launch with
 gunfire, paired cyan strokes mark footsteps and landings. Use
 `--audio-trace` to inspect the wall test, cutoff and gain.
 
+Try `--map maps/arena03.glb`. Step onto an amber plate to launch. Release
+movement to follow its arc or steer in the air. Enter the magenta ring
+with inward arrows to cross the map at your current speed.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -654,8 +660,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**740 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 737, omitting just the three Opus codec tests. Coverage includes
+**754 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 751, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -745,6 +751,9 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Jump pads and teleporters are map features. Both the local and remote
+servers simulate them, and bots can route through them in one direction.
 
 Sound cues show the direction and relative strength of audible gunfire,
 steps and landings during play. The client discards cues as soon as

@@ -459,11 +459,13 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         SelfAck{{sp.position, sp.velocity, player.on_ground, player.crouching,
                                  (sp.flags & kFlagSprinting) != 0, sp.tech},
                                 snapshot->last_processed_input,
-                                snapshot->server_tick};
+                                snapshot->server_tick,
+                                sp.yaw};
                 } else {
                     player.history.push(RemoteSample{snapshot->server_tick, sp.position, sp.yaw,
                                                      sp.pitch, sp.flags, sp.tech.slide_ticks > 0,
-                                                     sp.tech.mantle_ticks > 0});
+                                                     sp.tech.mantle_ticks > 0,
+                                                     sp.tech.teleport_cooldown});
                     if (player.history.size() == 1)
                         player.new_track = true;
                 }

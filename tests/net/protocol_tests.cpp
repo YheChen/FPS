@@ -1287,6 +1287,29 @@ TEST_CASE("movement snapshots preserve slide timers and the active mantle target
     CHECK(encode(snapshot).size() + 12 == bytes.size());
 }
 
+TEST_CASE("full snapshots and cooldown-only deltas preserve jump state and teleport timers",
+          "[protocol][movement]") {
+    game::Snapshot frame;
+    frame.server_tick = 30;
+    auto& player = frame.players.emplace_back();
+    player.tech.jump_held = true;
+    player.tech.teleport_cooldown = game::kTeleportCooldownTicks;
+    auto base = receive_snapshot(snapshot_bytes(frame, 0), 0);
+    REQUIRE(base);
+    CHECK(base->players.front().tech.jump_held);
+    CHECK(base->players.front().tech.teleport_cooldown == game::kTeleportCooldownTicks);
+    for (int remaining : {27, 1, 0}) {
+        frame.server_tick += 3;
+        player.tech.teleport_cooldown = static_cast<std::uint8_t>(remaining);
+        const auto bytes = snapshot_bytes(frame, 0, &*base);
+        CHECK(bytes.size() == 19 + 2 + 4);  // header, mask, movement
+        base = receive_snapshot(bytes, 0, {&*base, 1});
+        REQUIRE(base);
+        CHECK(base->players.front().tech.jump_held);
+        CHECK(base->players.front().tech.teleport_cooldown == remaining);
+    }
+}
+
 TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[protocol][movement]") {
     game::Snapshot snapshot;
     auto& player = snapshot.players.emplace_back();
@@ -1299,6 +1322,9 @@ TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[proto
     SECTION("cooldown") {
         player.tech.slide_cooldown = game::kSlideCooldownTicks + 1;
     }
+    SECTION("teleport cooldown") {
+        player.tech.teleport_cooldown = game::kTeleportCooldownTicks + 1;
+    }
     SECTION("mantle") {
         player.tech.mantle_ticks = game::kMantleTicks + 1;
     }
@@ -1307,9 +1333,8 @@ TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[proto
         player.tech.mantle_target.z = std::numeric_limits<float>::quiet_NaN();
     }
     auto bytes = encode(snapshot);
-    SECTION("jump edge state") {
-        // Jump follows the remote pose, flags and three timers.
-        bytes.at(kSnapshotHeader + 16 + 1 + 3) = 2;
+    SECTION("reserved bits in the jump and teleport byte") {
+        bytes.at(kSnapshotHeader + 16 + 1 + 3) = 0x40;
     }
     CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
 }

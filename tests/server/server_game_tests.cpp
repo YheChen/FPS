@@ -290,6 +290,23 @@ struct Harness {
     std::map<std::uint32_t, std::uint32_t> sequence;
 };
 
+TEST_CASE("the owner's snapshot preserves teleport facing and cooldown between commands",
+          "[server][traversal]") {
+    auto map = box_map(flat_floor(30.0f), {{0, 0, 0}});
+    map.markers.traversal.teleporters.push_back({{0, 0, 0}, {12, 0, 0}, 1.25f});
+    Harness h{map};
+    REQUIRE(h.join(1, "traveller"));
+    h.tick(6);
+    const auto view = h.observed(1, 0);
+    REQUIRE(view);
+    CHECK(std::abs(view->position.x - 12.0f) < 0.02f);
+    CHECK(std::abs(view->yaw - 1.25f) < 0.001f);
+    CHECK(view->tech.teleport_cooldown > 0);
+    h.tick(30);
+    REQUIRE(h.observed(1, 0));
+    CHECK(h.observed(1, 0)->tech.teleport_cooldown == 0);
+}
+
 struct Duel {
     std::uint32_t shooter_peer = 1;
     std::uint32_t victim_peer = 2;

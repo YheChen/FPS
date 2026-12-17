@@ -627,9 +627,25 @@ def explosion():
     return fade_out(attack_ramp(soft_clip(mix(crack, body, thump, debris), 1.35), 0.0008), 0.08)
 
 
+def traversal_sounds(root):
+    # Rising air piston and a short metallic latch. Local seeds preserve all
+    # existing footsteps and weapon samples when regenerating the bank.
+    pad = mix(tone(0.26, 85, 610, 9, 0.68),
+              band_pass(noise_burst(0.22, 15, 0.85, random.Random(9001)), 350, 3700),
+              delayed(tone(0.10, 1250, 940, 36, 0.18), 0.065))
+    # Two opposing sweeps and a delayed fifth distinguish a phase change
+    # from the pad even with the low pass engaged.
+    portal = mix(tone(0.29, 830, 95, 9, 0.48), tone(0.24, 130, 710, 6, 0.47),
+                 delayed(tone(0.25, 195, 1065, 11, 0.30), 0.06))
+    for name, samples in (("jumppad", pad), ("teleport", portal)):
+        write_wav(root / f"{name}.wav",
+                  normalize(fade_out(attack_ramp(samples, 0.002), 0.025), 0.67))
+
+
 def main():
     root = Path(__file__).resolve().parent.parent / "assets" / "sounds"
     rng = random.Random(42)
+    traversal_sounds(root)
 
     # Per-weapon fire. Each owns its RNG seed, so re-cutting one gun cannot
     # change another gun's bytes.

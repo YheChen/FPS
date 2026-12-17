@@ -119,6 +119,45 @@ void slide(glm::vec2& horizontal, const glm::vec3& feet, float dt, const MoveCon
     }
 }
 
+// Test the feet after moving, including the tick we land. Apply at most
+// one trigger, even if one exit sits directly on another entrance.
+TraversalEvent traverse(PlayerState& state, const Traversal& traversal,
+                        eng::CharacterController& controller, eng::PhysicsWorld& world) {
+    if (state.on_ground) {
+        for (const JumpPad& pad : traversal.pads) {
+            if (!in_traversal_trigger(state.position, pad.position, true)) {
+                continue;
+            }
+            // Keep the solved flight time and compensate for stepping on
+            // the rim without snapping the player to the centre.
+            state.velocity = pad.velocity + (pad.position - state.position) / pad.flight_seconds;
+            state.on_ground = false;
+            state.sprinting = false;
+            state.tech.slide_ticks = 0;
+            controller.set_velocity(state.velocity);
+            return {true, std::nullopt};
+        }
+    }
+    if (state.tech.teleport_cooldown == 0) {
+        for (const Teleporter& gate : traversal.teleporters) {
+            if (!in_traversal_trigger(state.position, gate.entry, false)) {
+                continue;
+            }
+            const float speed = std::hypot(state.velocity.x, state.velocity.z);
+            state.velocity.x = speed * std::sin(gate.yaw);
+            state.velocity.z = -speed * std::cos(gate.yaw);
+            state.position = gate.exit;
+            state.tech.teleport_cooldown = kTeleportCooldownTicks;
+            controller.set_position(state.position);
+            controller.set_velocity(state.velocity);
+            controller.refresh_ground(world);
+            state.on_ground = controller.on_ground() && state.velocity.y <= 0.0f;
+            return {false, gate.yaw};
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
@@ -131,15 +170,18 @@ bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
     return !world.raycast(origin, {0.0f, 1.0f, 0.0f}, needed).has_value();
 }
 
-void advance_player(PlayerState& state, const InputCommand& command, float dt,
-                    eng::CharacterController& controller, eng::PhysicsWorld& world,
-                    const MoveConfig& config) {
+TraversalEvent advance_player(PlayerState& state, const InputCommand& command, float dt,
+                              eng::CharacterController& controller, eng::PhysicsWorld& world,
+                              const MoveConfig& config, const Traversal& traversal) {
     MovementTech& tech = state.tech;
     const bool jump = has_button(command, Button::Jump);
     const bool pressed_jump = jump && !tech.jump_held;
     tech.jump_held = jump;
     if (tech.slide_cooldown > 0) {
         --tech.slide_cooldown;
+    }
+    if (tech.teleport_cooldown > 0) {
+        --tech.teleport_cooldown;
     }
     // --- stance -------------------------------------------------------
     // Crouching is immediate; standing back up requires headroom, so a player
@@ -157,7 +199,7 @@ void advance_player(PlayerState& state, const InputCommand& command, float dt,
     }
     if (tech.mantle_ticks > 0) {
         advance_mantle(state, controller, world);
-        return;
+        return state.on_ground ? traverse(state, traversal, controller, world) : TraversalEvent{};
     }
 
     glm::vec2 horizontal{state.velocity.x, state.velocity.z};
@@ -237,6 +279,7 @@ void advance_player(PlayerState& state, const InputCommand& command, float dt,
     state.position = controller.position();
     state.velocity = controller.velocity();
     state.on_ground = controller.on_ground();
+    return traverse(state, traversal, controller, world);
 }
 
 }  // namespace game

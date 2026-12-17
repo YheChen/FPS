@@ -25,6 +25,7 @@ struct RemoteSample {
     std::uint8_t flags = 0;
     bool sliding = false;
     bool mantling = false;
+    std::uint8_t teleport_cooldown = 0;
 };
 
 class SnapshotBuffer {

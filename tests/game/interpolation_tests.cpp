@@ -17,6 +17,22 @@ game::RemoteSample sample_at(std::uint32_t tick, float x, float yaw = 0.0f) {
     return s;
 }
 
+TEST_CASE("teleporter exits are a cut between remote samples", "[interpolation][traversal]") {
+    game::SnapshotBuffer buffer;
+    buffer.push(sample_at(3, -20.0f));
+    auto exit = sample_at(6, 20.0f, 1.5f);
+    exit.teleport_cooldown = 28;
+    buffer.push(exit);
+    exit.tick = 9;
+    exit.teleport_cooldown = 25;
+    exit.position.x += 0.5f;
+    buffer.push(exit);
+    CHECK(buffer.sample(5.9)->position.x == -20.0f);
+    CHECK(buffer.sample(6)->position.x == 20.0f);
+    CHECK(buffer.sample(6)->yaw == 1.5f);
+    CHECK(buffer.sample(7.5)->position.x == Approx(20.25f));
+}
+
 TEST_CASE("buffer interpolates linearly between samples", "[interp]") {
     game::SnapshotBuffer buffer;
     buffer.push(sample_at(10, 0.0f));

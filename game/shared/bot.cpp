@@ -260,6 +260,9 @@ float shortest_angle_delta(float current, float target) {
 
 InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& config, float dt,
                     std::uint32_t seed) {
+    if (senses.on_ground) {
+        state.pad_flight = false;
+    }
     if (!state.initialized) {
         state.aim_yaw = senses.yaw;
         state.wander_yaw = senses.yaw;
@@ -424,7 +427,9 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     const glm::vec2 to_waypoint{destination.x - senses.position.x,
                                 destination.z - senses.position.z};
     const bool following = glm::dot(to_waypoint, to_waypoint) > 1e-6f;
-    if (goal) {
+    if (state.pad_flight) {
+        // Keep aiming and firing, but leave the solved trajectory alone.
+    } else if (goal) {
         if (following && !holding) {
             press_toward(command, glm::normalize(to_waypoint), command.yaw);
             set_button(command, Button::Sprint, has_button(command, Button::Forward));
@@ -461,9 +466,14 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
             // mostly away from the gaze is walked rather than fumbled.
             const glm::vec2 forward{std::sin(state.aim_yaw), -std::cos(state.aim_yaw)};
             set_button(command, Button::Sprint, glm::dot(direction, forward) > 0.7f);
-            if (senses.on_ground && unit_random(seed, 0x9e3779b9u) < config.jump_chance) {
+            if (!state.route.entering_link && senses.on_ground &&
+                unit_random(seed, 0x9e3779b9u) < config.jump_chance) {
                 set_button(command, Button::Jump, true);
             }
+        } else if (state.route.entering_link) {
+            // A sharp turn on the last leg can put the entrance behind
+            // the bot. Walk into it even while the gaze catches up.
+            press_toward(command, direction, state.aim_yaw);
         } else {
             // Nothing to face: the gaze was already turned down the route.
             set_button(command, Button::Forward, true);
@@ -497,7 +507,8 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     // are, and backing away from one it is walking beside -- which the ray
     // sees whenever the gaze crosses it -- would undo the route a tick at a
     // time. A route that really is wrong is caught by navigate()'s stuck rule.
-    if (!holding && !senses.has_waypoint && senses.forward_clearance < config.wall_avoid_distance) {
+    if (!state.pad_flight && !holding && !senses.has_waypoint &&
+        senses.forward_clearance < config.wall_avoid_distance) {
         set_button(command, Button::Forward, false);
         set_button(command, Button::Back, true);
         state.wander_yaw = state.aim_yaw + (state.strafe_sign > 0.0f ? 1.2f : -1.2f);
@@ -608,6 +619,10 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
                                   float dt, std::uint32_t seed,
                                   std::span<const glm::vec3> teammates) {
     BotRoute& route = state.route;
+    if (state.pad_flight) {
+        // While aloft there may be no walkable cell under the bot.
+        return std::nullopt;
+    }
     if (grid.empty()) {
         route = BotRoute{};
         return std::nullopt;
@@ -656,8 +671,24 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
 
     // Waypoints reached fall away. Several can go at once: a bot pushed
     // sideways by a fight may find itself past the next two corners.
-    while (!done() && horizontal_distance(position, route.points[route.next]) <=
-                          config.route_waypoint_radius) {
+    route.entering_link = false;
+    while (!done()) {
+        const auto& point = route.points[route.next];
+        if (route.next + 1 < route.points.size() &&
+            grid.is_link(point, route.points[route.next + 1])) {
+            // Near the entrance is not through it. A teleport can fire
+            // before a tick ever sees the bot inside the waypoint radius.
+            if (glm::distance(position, route.points[route.next + 1]) <=
+                config.route_waypoint_radius) {
+                route.next += 2;
+                continue;
+            }
+            route.entering_link = true;
+            break;
+        }
+        if (horizontal_distance(position, point) > config.route_waypoint_radius) {
+            break;
+        }
         ++route.next;
     }
     if (done()) {

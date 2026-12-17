@@ -88,7 +88,7 @@ def filter_row(row, prev, bpp=3):
     return min(candidates, key=cost)
 
 
-def write_png(path: Path, pixels, size=SIZE):
+def png_bytes(pixels, size=SIZE):
     """pixels: flat list of RGB or straight RGBA tuples, size*size entries."""
     channels = len(pixels[0])
     # Two candidate streams: every scanline unfiltered (what this script used
@@ -118,12 +118,16 @@ def write_png(path: Path, pixels, size=SIZE):
 
     idat = min(zlib.compress(bytes(plain), 9), zlib.compress(bytes(filtered), 9), key=len)
     header = struct.pack(">IIBBBBB", size, size, 8, 6 if channels == 4 else 2, 0, 0, 0)
-    png = (
+    return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
         + chunk(b"IDAT", idat)
         + chunk(b"IEND", b"")
     )
+
+
+def write_png(path: Path, pixels, size=SIZE):
+    png = png_bytes(pixels, size)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(png)
     print(f"wrote {path} ({len(png)} bytes)")

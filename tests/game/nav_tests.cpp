@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -11,7 +12,10 @@
 #include <glm/glm.hpp>
 
 #include "engine/physics/physics_world.h"
+#include "game/shared/bot.h"
+#include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
+#include "game/shared/traversal.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
@@ -120,6 +124,121 @@ TEST_CASE("teammates can share a goal without following the same line across ope
                       [&](const glm::vec3& p) { return std::abs(p.z - from.z) > 1.25f; }));
     std::reverse(samples.begin(), samples.end());
     CHECK(game::find_path(grid, from, to, samples) == path);
+}
+
+TEST_CASE("a bot walks away from its goal to take a faster teleporter", "[nav][bot][traversal]") {
+    auto grid = game::build_nav_grid(floor(10.0f));
+    const glm::vec3 from{-3.75f, 0.0f, 0.25f};
+    const glm::vec3 goal{8.25f, 0.0f, 0.25f};
+    const game::Teleporter gate{{-6.0f, 0.0f, 0.0f}, {6.0f, 0.0f, 0.0f}};
+    game::Traversal traversal;
+    traversal.teleporters.push_back(gate);
+    game::add_traversal_links(grid, traversal);
+
+    // A direct walk across the open floor would fool a distance-to-goal
+    // heuristic, and string pulling could straighten out the detour.
+    game::BotState bot;
+    game::BotConfig config;
+    const auto next = [&](glm::vec3 position) {
+        return game::navigate(bot, grid, position, goal, config, game::kTickSeconds, 1);
+    };
+    REQUIRE(next(from) == gate.entry);
+    REQUIRE(bot.route.points.size() == 3);
+    CHECK(bot.route.points[1] == gate.exit);
+    CHECK(bot.route.points.back() == goal);
+    // Never consider a link crossed just because its entrance is near.
+    config.route_waypoint_radius = 1.5f;
+    CHECK(next(gate.entry + glm::vec3{1.0f, 0.0f, 0.0f}) == gate.entry);
+    CHECK(next(gate.exit) == goal);
+    const auto reverse = game::find_path(grid, goal, from);
+    REQUIRE(reverse.size() == 1);
+    CHECK(reverse.front() == from);
+}
+
+TEST_CASE("a pad connects two walking regions only uphill", "[nav][bot][traversal]") {
+    Meshes meshes = floor(10.0f);
+    meshes.push_back(box({5.0f, 2.0f, 0.0f}, {4.0f, 4.0f, 4.0f}));
+    auto grid = game::build_nav_grid(meshes);
+    const glm::vec3 from{-7.75f, 0.0f, 0.25f};
+    const glm::vec3 goal{5.25f, 4.0f, 0.25f};
+    REQUIRE(game::find_path(grid, from, goal).empty());
+    const auto pad = game::make_jump_pad({-3.0f, 0.0f, 0.0f}, goal);
+    game::Traversal traversal;
+    traversal.pads.push_back(pad);
+    game::add_traversal_links(grid, traversal);
+    const auto path = game::find_path(grid, from, goal);
+    REQUIRE(path.size() == 2);
+    CHECK(path[0] == pad.position);
+    CHECK(path[1] == pad.target);
+    CHECK(game::find_path(grid, goal, from).empty());
+}
+
+TEST_CASE("a walk around an unwanted launch stays clear of the pad after smoothing",
+          "[nav][bot][traversal]") {
+    auto grid = game::build_nav_grid(floor(10.0f));
+    const glm::vec3 from{-7.75f, 0.0f, 0.25f};
+    const glm::vec3 goal{7.25f, 0.0f, 0.25f};
+    game::Traversal traversal;
+    traversal.pads.push_back(game::make_jump_pad({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 8.0f}));
+    game::add_traversal_links(grid, traversal);
+    const auto path = game::find_path(grid, from, goal);
+    REQUIRE(path.size() > 1);
+    require_legs_walkable(grid, from, path);
+    CHECK(path.back() == goal);
+}
+
+TEST_CASE("bot commands reach each arena03 entrance and land at its exit",
+          "[nav][bot][traversal][assets]") {
+    const auto arena = test::load_arena("arena03.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    const auto& traversal = markers.traversal;
+    auto grid = game::build_nav_grid(meshes);
+    game::add_traversal_links(grid, traversal);
+    eng::PhysicsWorld world;
+    for (const auto& [mesh, transform] : meshes) {
+        world.add_static_mesh(mesh, transform);
+    }
+    world.optimize();
+    const auto run = [&](glm::vec3 entry, glm::vec3 goal, bool pad) {
+        CAPTURE(entry.x, entry.z);
+        game::PlayerState state;
+        state.position = {entry.x, 0.1f, entry.z > 0.0f ? 13.0f : -13.0f};
+        eng::CharacterController controller{world, state.position};
+        game::BotState bot;
+        game::BotConfig config;
+        game::BotSenses senses;
+        senses.objective = goal;
+        bool launched = false;
+        for (std::uint32_t tick = 0; tick < 180; ++tick) {
+            senses.position = state.position;
+            senses.on_ground = state.on_ground;
+            const auto waypoint =
+                game::navigate(bot, grid, state.position, goal, config, game::kTickSeconds, tick);
+            senses.has_waypoint = waypoint.has_value();
+            if (waypoint)
+                senses.waypoint = *waypoint;
+            const auto command = game::decide(bot, senses, config, game::kTickSeconds, tick);
+            const auto event = game::advance_player(state, command, game::kTickSeconds, controller,
+                                                    world, game::kMove, traversal);
+            if (event.launched) {
+                bot.pad_flight = true;
+                launched = true;
+            }
+            if (event.exit_yaw || (launched && state.on_ground)) {
+                CHECK(launched == pad);
+                CHECK(glm::distance(state.position, goal) < 0.5f);
+                return;
+            }
+        }
+        FAIL("bot did not complete its shortcut");
+    };
+    REQUIRE(traversal.pads.size() == 2);
+    for (const auto& pad : traversal.pads)
+        run(pad.position, pad.target, true);
+    REQUIRE(traversal.teleporters.size() == 1);
+    const auto& gate = traversal.teleporters.front();
+    run(gate.entry, gate.exit, false);
 }
 
 TEST_CASE("a teammate in one lane sends the next bot round the other side of the wall",

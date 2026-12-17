@@ -7,6 +7,7 @@
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
 #include "game/shared/input_command.h"
+#include "game/shared/traversal.h"
 
 // FPS movement simulation, shared verbatim by client prediction and the
 // authoritative server (ADR 0002/0004). advance_player is a pure function
@@ -20,6 +21,7 @@ inline constexpr float kTickSeconds = 1.0f / 60.0f;
 inline constexpr std::uint8_t kSlideTicks = 36;
 inline constexpr std::uint8_t kSlideCooldownTicks = 90;
 inline constexpr std::uint8_t kMantleTicks = 12;
+inline constexpr std::uint8_t kTeleportCooldownTicks = 30;
 
 // Remaining ticks, including the next simulation step. Keeping the jump
 // edge and the chosen landing spot here lets a snapshot resume mid-vault.
@@ -29,6 +31,7 @@ struct MovementTech {
     std::uint8_t mantle_ticks = 0;
     bool jump_held = false;
     glm::vec3 mantle_target{0.0f};
+    std::uint8_t teleport_cooldown = 0;
 };
 
 struct MoveConfig {
@@ -85,8 +88,8 @@ bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
 
 // Advances one fixed tick. The controller is used as scratch collision
 // state: its position/velocity/stance are overwritten from `state` first.
-void advance_player(PlayerState& state, const InputCommand& command, float dt,
-                    eng::CharacterController& controller, eng::PhysicsWorld& world,
-                    const MoveConfig& config = kMove);
+TraversalEvent advance_player(PlayerState& state, const InputCommand& command, float dt,
+                              eng::CharacterController& controller, eng::PhysicsWorld& world,
+                              const MoveConfig& config = kMove, const Traversal& traversal = {});
 
 }  // namespace game

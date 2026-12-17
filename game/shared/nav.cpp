@@ -7,7 +7,9 @@
 #include <queue>
 
 #include "engine/core/log.h"
+#include "game/shared/player_movement.h"
 #include "game/shared/rng.h"
+#include "game/shared/traversal.h"
 
 namespace game {
 
@@ -143,7 +145,7 @@ glm::vec3 NavGrid::center_of(glm::ivec2 cell) const {
 }
 
 bool NavGrid::can_step(glm::ivec2 from, glm::ivec2 to) const {
-    if (!walkable(from) || !walkable(to)) {
+    if (!walkable(from) || !walkable(to) || link_from(from)) {
         return false;
     }
     const glm::ivec2 delta = to - from;
@@ -381,6 +383,71 @@ std::optional<glm::ivec2> nearest_walkable(const NavGrid& grid, const glm::vec3&
     return best;
 }
 
+void add_traversal_links(NavGrid& grid, const Traversal& traversal) {
+    grid.links_.clear();
+    grid.trigger_.clear();
+    grid.link_lower_bound_.clear();
+    if (grid.empty() || (traversal.pads.empty() && traversal.teleporters.empty())) {
+        return;
+    }
+    grid.trigger_.assign(grid.floor_.size(), 0);
+    grid.link_lower_bound_.assign(grid.floor_.size(), kInfinity);
+    const auto add = [&](glm::vec3 entry, glm::vec3 exit, bool pad, float cost) {
+        const auto landing = nearest_walkable(grid, exit);
+        if (!landing || glm::distance(grid.center_of(*landing), exit) > kTraversalRadius) {
+            return;
+        }
+        const std::size_t id = grid.links_.size() + 1;
+        bool used = false;
+        for (const std::size_t index : grid.walkable_cells()) {
+            const glm::vec3 point = grid.center_of(grid.cell_at_index(index));
+            if (grid.trigger_[index] == 0 && in_traversal_trigger(point, entry, pad)) {
+                grid.trigger_[index] = id;
+                used = true;
+            }
+            // Every route using a link must walk at least as far as its
+            // first trigger, then pay for that crossing. Ignore all walls,
+            // height changes and the entire trip after the first exit.
+            const float approach =
+                std::max(0.0f, horizontal_distance(point, entry) - kTraversalRadius);
+            grid.link_lower_bound_[index] =
+                std::min(grid.link_lower_bound_[index], approach + cost);
+        }
+        if (used) {
+            grid.links_.push_back({entry, exit, *landing, cost});
+        }
+    };
+    // Same precedence as advance_player for overlapping triggers.
+    for (const JumpPad& pad : traversal.pads) {
+        add(pad.position, pad.target, true, pad.flight_seconds * kMove.max_speed);
+    }
+    for (const Teleporter& gate : traversal.teleporters) {
+        add(gate.entry, gate.exit, false, 0.0f);
+    }
+}
+
+const NavLink* NavGrid::link_from(glm::ivec2 cell) const {
+    if (!has_links() || !in_bounds(cell)) {
+        return nullptr;
+    }
+    const std::size_t id = trigger_[index_of(cell)];
+    return id == 0 ? nullptr : &links_[id - 1];
+}
+
+bool NavGrid::is_link(glm::vec3 from, glm::vec3 to) const {
+    return std::any_of(links_.begin(), links_.end(),
+                       [&](const NavLink& link) { return link.entry == from && link.exit == to; });
+}
+
+// Octile distance bounds a walk, but can overestimate a route through
+// even one teleporter. Take the cheaper bound, including for chained links.
+float NavGrid::estimate_cost(glm::ivec2 from, glm::ivec2 goal) const {
+    const float dx = static_cast<float>(std::abs(from.x - goal.x));
+    const float dz = static_cast<float>(std::abs(from.y - goal.y));
+    const float walk = (std::max(dx, dz) + (kSqrt2 - 1.0f) * std::min(dx, dz)) * cell_size_;
+    return has_links() ? std::min(walk, link_lower_bound_[index_of(from)]) : walk;
+}
+
 namespace {
 
 // Paint a narrow band around the other routes once per search. A* sees the
@@ -494,14 +561,6 @@ struct OpenNode {
     }
 };
 
-// Octile distance: the exact cost of a straight-and-diagonal walk across an
-// empty grid, so it never overestimates.
-float heuristic(glm::ivec2 a, glm::ivec2 b, float cell) {
-    const float dx = static_cast<float>(std::abs(a.x - b.x));
-    const float dz = static_cast<float>(std::abs(a.y - b.y));
-    return (std::max(dx, dz) + (kSqrt2 - 1.0f) * std::min(dx, dz)) * cell;
-}
-
 // The cells of the route from `start` to `goal` inclusive, or empty.
 std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 goal,
                               std::span<const std::uint8_t> busy) {
@@ -517,7 +576,8 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
     const std::size_t goal_index = grid.index_of(goal);
     const float cell = grid.cell_size();
     cost[start_index] = 0.0f;
-    open.push({heuristic(start, goal, cell), heuristic(start, goal, cell), start_index});
+    const float estimate = grid.estimate_cost(start, goal);
+    open.push({estimate, estimate, start_index});
 
     constexpr glm::ivec2 kNeighbours[8] = {{1, 0}, {-1, 0}, {0, 1},  {0, -1},
                                            {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
@@ -535,23 +595,29 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
             break;
         }
         const glm::ivec2 current = grid.cell_at_index(node.index);
-        for (const glm::ivec2& offset : kNeighbours) {
-            const glm::ivec2 next = current + offset;
-            if (!grid.can_step(current, next)) {
-                continue;
-            }
+        const auto visit = [&](glm::ivec2 next, float distance) {
             const std::size_t next_index = grid.index_of(next);
             if (closed[next_index]) {
-                continue;
+                return;
             }
-            const bool diagonal = offset.x != 0 && offset.y != 0;
             const float weight = !busy.empty() && busy[next_index] ? 2.0f : 1.0f;
-            const float next_cost = cost[index] + (diagonal ? kSqrt2 : 1.0f) * cell * weight;
+            const float next_cost = cost[index] + distance * weight;
             if (next_cost < cost[next_index]) {
                 cost[next_index] = next_cost;
                 parent[next_index] = node.index;
-                const float h = heuristic(next, goal, cell);
+                const float h = grid.estimate_cost(next, goal);
                 open.push({next_cost + h, h, next_index});
+            }
+        };
+        if (const auto* link = grid.link_from(current)) {
+            visit(link->destination, link->cost);
+            continue;
+        }
+        for (const glm::ivec2& offset : kNeighbours) {
+            const glm::ivec2 next = current + offset;
+            if (grid.can_step(current, next)) {
+                const bool diagonal = offset.x != 0 && offset.y != 0;
+                visit(next, (diagonal ? kSqrt2 : 1.0f) * cell);
             }
         }
     }
@@ -582,10 +648,10 @@ std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, con
     if (*start == *goal) {
         return {grid.center_of(*goal)};
     }
-    // Different patches of floor never meet, and the search would prove it
+    // Without links different patches never meet, and the search would prove it
     // only by visiting every cell of the start's patch -- every half second,
     // for as long as an enemy stands on top of a crate.
-    if (grid.region(*start) != grid.region(*goal)) {
+    if (!grid.has_links() && grid.region(*start) != grid.region(*goal)) {
         return {};
     }
     const auto busy = teammate_cells(grid, teammates);
@@ -600,11 +666,22 @@ std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, con
     std::vector<glm::vec3> points;
     std::size_t anchor = 0;
     while (anchor + 1 < cells.size()) {
+        // Pull the walking stretches independently. Even if there is a
+        // clear line all the way to the goal, the bot needs the trigger.
+        if (const auto* link = grid.link_from(cells[anchor])) {
+            points.push_back(link->entry);
+            points.push_back(link->exit);
+            ++anchor;
+            continue;
+        }
         std::size_t far = anchor + 1;
-        while (far + 1 < cells.size() && clear_leg(grid, cells[anchor], cells[far + 1], busy)) {
+        while (far + 1 < cells.size() && !grid.link_from(cells[far]) &&
+               clear_leg(grid, cells[anchor], cells[far + 1], busy)) {
             ++far;
         }
-        points.push_back(grid.center_of(cells[far]));
+        if (far + 1 == cells.size() || !grid.link_from(cells[far])) {
+            points.push_back(grid.center_of(cells[far]));
+        }
         anchor = far;
     }
     return points;

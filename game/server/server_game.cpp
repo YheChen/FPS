@@ -74,8 +74,9 @@ NavParams nav_params() {
 }
 
 NavGrid build_nav(const std::vector<std::pair<eng::MeshData, glm::mat4>>& meshes,
-                  std::string_view map_name) {
+                  std::string_view map_name, const Traversal& traversal) {
     NavGrid grid = build_nav_grid(meshes, nav_params());
+    add_traversal_links(grid, traversal);
     eng::log::info("Nav grid for '{}': {}x{} cells, {} walkable", map_name, grid.width(),
                    grid.depth(), grid.walkable_count());
     return grid;
@@ -96,7 +97,7 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup)
         world_.add_static_mesh(mesh, transform);
     }
     world_.optimize();
-    nav_ = build_nav(map.meshes, map_name_);
+    nav_ = build_nav(map.meshes, map_name_, markers_.traversal);
     objectives_.reset(map.mode, markers_.objectives);
     pickup_ticks_.resize(markers_.pickups.size());
     if (arsenal_.empty()) {
@@ -754,7 +755,22 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
 
         const auto before = player.state.position;
-        advance_player(player.state, command, kTickSeconds, *player.controller, world_);
+        const auto traversal =
+            advance_player(player.state, command, kTickSeconds, *player.controller, world_, kMove,
+                           markers_.traversal);
+        if (traversal.launched && player.is_bot)
+            player.bot_state.pad_flight = true;
+        if (traversal.exit_yaw) {
+            // The input recorder above needs the incoming angle. Combat
+            // and a starved input on the next tick use the exit angle.
+            player.view_yaw = command.yaw = player.last_command.yaw = *traversal.exit_yaw;
+            if (player.is_bot)
+                player.bot_state.aim_yaw = command.yaw;
+        }
+        if (traversal.launched || traversal.exit_yaw) {
+            eng::log::debug("Traversal: player {} used {} at tick {}", id,
+                            traversal.launched ? "jump pad" : "teleporter", tick_);
+        }
         bot_step(id, before);
         player.history.push(tick_, player.state.position, player.state.crouching);
         // At the snapshot rate, not the tick rate: 60 Hz would triple the
@@ -2103,7 +2119,9 @@ void ServerGame::set_map_rotation(std::vector<MapGeometry> rotation) {
         // The current map's grid already exists; the rest are built now, so
         // the handover tick does not pay for them.
         rotation_nav_.push_back(
-            geometry.name == map_name_ ? nav_ : build_nav(geometry.meshes, geometry.name));
+            geometry.name == map_name_
+                ? nav_
+                : build_nav(geometry.meshes, geometry.name, geometry.markers.traversal));
     }
     if (rotation_.size() > 1) {
         eng::log::info("Map rotation: {} maps, currently {}", rotation_.size(), map_name_);

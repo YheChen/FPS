@@ -1,9 +1,12 @@
 #include "game/shared/map_markers.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <string>
@@ -12,6 +15,7 @@
 
 #include "engine/assets/gltf_loader.h"
 #include "engine/assets/paths.h"
+#include "game/shared/player_movement.h"
 #include "tests/game/arena_markers.h"
 
 namespace {
@@ -35,6 +39,8 @@ TEST_CASE("shipped map markers exactly match the expected arena layouts", "[mark
         CHECK(parsed->objectives.points == expected.objectives.points);
         CHECK(parsed->objectives.hills == expected.objectives.hills);
         CHECK(parsed->sites == expected.sites);
+        CHECK(parsed->traversal.pads.empty());
+        CHECK(parsed->traversal.teleporters.empty());
         REQUIRE(parsed->pickups.size() == expected.pickups.size());
         for (std::size_t i = 0; i < expected.pickups.size(); ++i) {
             CAPTURE(i);
@@ -108,7 +114,8 @@ TEST_CASE("a map needs a spawn and only the objective markers used by its mode",
 TEST_CASE("duplicate markers fail even when two different pickup kinds share an index",
           "[markers]") {
     for (const auto* name :
-         {"spawn_0", "flag_a", "flag_b", "point_2", "hill_0", "site_b", "pickup_ammo_0"}) {
+         {"spawn_0", "flag_a", "flag_b", "point_2", "hill_0", "site_b", "pickup_ammo_0",
+          "jumppad_0", "jumppad_0_target", "teleport_0_in", "teleport_0_out"}) {
         CAPTURE(name);
         const std::array nodes{marker(name), marker(name, {2, 0, 0})};
         std::string error;
@@ -145,6 +152,14 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
                              "spawn_0bad",
                              "spawn_00",
                              "spawn_999999999999999999999",
+                             "jumppad_",
+                             "jumppad_00",
+                             "jumppad_0_targets",
+                             "jumppad_9999999999999999999",
+                             "teleport_0",
+                             "teleport_-1_in",
+                             "teleport_00_in",
+                             "teleport_0_out_extra",
                              "pickup_ammo_1",
                              "pickup_small_health_",
                              "pickup_test_0",
@@ -158,6 +173,106 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
         CHECK_FALSE(game::parse_map_markers(std::span{&node, 1}, error));
         CHECK_FALSE(error.empty());
     }
+}
+
+TEST_CASE("traversal markers pair by number and use the exit's world facing",
+          "[markers][traversal]") {
+    auto east = marker("teleport_0_out", {7, 0, 1});
+    east.transform[2] = {-3, 1, 0, 0};  // local -Z points east and down
+    const std::array nodes{marker("jumppad_1_target", {6, 2, 7}),
+                           east,
+                           marker("jumppad_0"),
+                           marker("teleport_1_in", {4, 0, 0}),
+                           marker("jumppad_1", {2, 0, 0}),
+                           marker("teleport_0_in", {-3, 0, 1}),
+                           marker("teleport_1_out", {1, 0, 7}),
+                           marker("jumppad_0_target", {-5, 2, 5})};
+    std::string error;
+    const auto parsed = game::parse_map_markers(nodes, error);
+    INFO(error);
+    REQUIRE(parsed);
+    const auto& routes = parsed->traversal;
+    REQUIRE(routes.pads.size() == 2);
+    CHECK(routes.pads[0].position == glm::vec3(0));
+    CHECK(routes.pads[0].target == glm::vec3(-5, 2, 5));
+    CHECK(routes.pads[0].velocity.x < 0.0f);
+    CHECK(routes.pads[1].position == glm::vec3(2, 0, 0));
+    CHECK(routes.pads[1].target == glm::vec3(6, 2, 7));
+    CHECK(routes.pads[1].velocity.x > 0.0f);
+    REQUIRE(routes.teleporters.size() == 2);
+    CHECK(routes.teleporters[0].entry == glm::vec3(-3, 0, 1));
+    CHECK(routes.teleporters[0].exit == glm::vec3(7, 0, 1));
+    CHECK(routes.teleporters[0].yaw == Catch::Approx(glm::radians(90.0f)));
+    CHECK(routes.teleporters[1].yaw == 0.0f);
+}
+
+TEST_CASE("traversal pairs reject gaps, missing ends, invalid transforms and unreachable values",
+          "[markers][traversal]") {
+    const auto reject = [](const std::vector<eng::GltfNode>& nodes, const char* expected) {
+        CAPTURE(expected);
+        std::string error;
+        CHECK_FALSE(game::parse_map_markers(nodes, error));
+        CHECK(error.contains(expected));
+    };
+    reject({marker("jumppad_0")}, "jumppad_0_target");
+    reject({marker("jumppad_0_target")}, "jumppad_0");
+    reject({marker("teleport_0_in")}, "teleport_0_out");
+    reject({marker("teleport_0_out")}, "teleport_0_in");
+    reject({marker("jumppad_1"), marker("jumppad_1_target", {4, 2, 0})}, "jumppad_0");
+    reject({marker("teleport_1_in"), marker("teleport_1_out", {4, 0, 0})}, "teleport_0_in");
+    reject({marker("jumppad_0"), marker("jumppad_0_target")}, "overlaps");
+    reject({marker("teleport_0_in"), marker("teleport_0_out", {0, 1, 0})}, "overlaps");
+    reject({marker("teleport_0_in"), marker("teleport_0_out", {128, 0, 0})}, "teleport_0_out");
+    reject({marker("jumppad_0", {-100, 0, 0}), marker("jumppad_0_target", {100, 0, 0})},
+           "velocity");
+    auto exit = marker("teleport_0_out", {6, 0, 0});
+    exit.transform[2] = {0, 1, 0, 0};
+    reject({marker("teleport_0_in"), exit}, "facing");
+    exit.transform[2].x = std::numeric_limits<float>::quiet_NaN();
+    reject({marker("teleport_0_in"), exit}, "facing");
+}
+
+TEST_CASE("arena03 has two routes to B and a walk-through portal between the outside lanes",
+          "[markers][assets][traversal]") {
+    const auto arena = test::load_arena("arena03.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    const auto& routes = markers.traversal;
+    REQUIRE(routes.pads.size() == 2);
+    CHECK(routes.pads[0].position == glm::vec3(-2.5f, 0.025f, -16.5f));
+    CHECK(routes.pads[0].target == glm::vec3(-1.0f, 1.5f, -1.5f));
+    CHECK(routes.pads[1].position == glm::vec3(2.5f, 0.025f, 16.5f));
+    CHECK(routes.pads[1].target == glm::vec3(1.0f, 1.5f, 1.5f));
+    REQUIRE(routes.teleporters.size() == 1);
+    const auto& gate = routes.teleporters.front();
+    CHECK(gate.entry == glm::vec3(0.0f, 0.025f, 16.5f));
+    CHECK(gate.exit == glm::vec3(0.0f, 0.025f, -16.5f));
+
+    eng::PhysicsWorld world;
+    for (const auto& [mesh, transform] : meshes)
+        world.add_static_mesh(mesh, transform);
+    world.optimize();
+    game::PlayerState state;
+    state.position = {0.0f, 0.0f, 14.0f};
+    eng::CharacterController controller{world, state.position};
+    game::InputCommand input;
+    input.buttons = static_cast<std::uint16_t>(game::Button::Forward);
+    input.yaw = glm::radians(180.0f);
+    int crossings = 0;
+    for (int i = 0; i < 60; ++i) {
+        const auto event = game::advance_player(state, input, game::kTickSeconds, controller, world,
+                                                game::kMove, routes);
+        if (event.exit_yaw) {
+            ++crossings;
+            CHECK(state.position == gate.exit);
+            input.yaw = *event.exit_yaw;
+            CHECK(std::cos(input.yaw) == Catch::Approx(-1.0f));
+        }
+    }
+    CHECK(crossings == 1);
+    CHECK(state.on_ground);
+    CHECK(state.position.z > gate.exit.z + 2.0f);
+    CHECK(state.position.z < 0.0f);
 }
 
 TEST_CASE("Hardpoint requires at least two hills and rotates by consecutive numeric suffix",

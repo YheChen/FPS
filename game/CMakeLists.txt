@@ -6,6 +6,8 @@ add_library(game_shared STATIC
     shared/bot_tactics.h
     shared/footsteps.cpp
     shared/footsteps.h
+    shared/traversal.cpp
+    shared/traversal.h
     shared/surface.cpp
     shared/surface.h
     shared/health.h
@@ -156,6 +158,8 @@ add_executable(fps_client
     client/sound_cues.cpp
     client/ping_hud.cpp
     client/ping_hud.h
+    client/traversal_effects.h
+    client/traversal_effects.cpp
     client/class_ui.h
     client/objective_models.h
     client/profile_ui.cpp
@@ -247,7 +251,9 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/assets/weapons/*.cfg"
         "${CMAKE_SOURCE_DIR}/assets/sounds/fire_*.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/step*.wav"
-        "${CMAKE_SOURCE_DIR}/assets/sounds/land*.wav")
+        "${CMAKE_SOURCE_DIR}/assets/sounds/land*.wav"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/jumppad.wav"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/teleport.wav")
     file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}

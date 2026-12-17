@@ -7,9 +7,8 @@ as its own mesh so UVs can be scaled to WORLD size - that keeps texel density
 constant, instead of stretching one 0..1 UV square across a 40 m floor.
 
 Textures (from tools/gen_textures.py) are embedded in the .glb as PNG buffer
-views, so each map is a single self-contained file. Each material carries an
-albedo and a normal map; that is also why every byte a texture gains is paid
-for once per map plus once loose under assets/textures/.
+views, so each map is a single self-contained file. Shared materials carry an
+albedo and a normal map. Traversal signs are generated only where used.
 
 Conventions: meters, +Y up, -Z forward (glTF standard). Floor top at y = 0.
 Every layout must be fully enclosed by walls: nothing stops a player who
@@ -29,6 +28,9 @@ The translation of each marker is a world position at the player's feet.
 * `pickup_<kind>_<n>` places a `small_health`, `large_health`, `armor` or
   `ammo` pickup. Number all pickups together from zero without gaps, up to
   16 per map. The number identifies its timer in the network snapshot.
+* `jumppad_N` launches toward `jumppad_N_target`. The pair
+  `teleport_N_in` and `teleport_N_out` defines a one-way shortcut. The exit
+  looks down local -Z. Number each kind from zero without gaps.
 
 Usage:
     python3 tools/gen_arena.py                    # regenerate every map
@@ -43,6 +45,8 @@ import struct
 import sys
 from pathlib import Path
 
+from gen_textures import png_bytes
+
 # Texels per meter: how densely textures tile across surfaces.
 TEXTURE_SCALE = 0.5
 
@@ -53,7 +57,6 @@ MATERIALS = [
     ("mat_pillar", "metal.png", "metal_normal.png", [0.85, 0.9, 1.0, 1.0]),
     ("mat_platform", "platform.png", "platform_normal.png", [0.9, 1.0, 0.9, 1.0]),
 ]
-MATERIAL_INDEX = {name: i for i, (name, _, _, _) in enumerate(MATERIALS)}
 
 # Raised decks and loading platforms are wood. Ramp treads are metal even
 # where they share the deck's paint, so the approach sounds distinct.
@@ -62,6 +65,9 @@ SURFACES = {
     "mat_wall": "concrete",
     "mat_pillar": "metal",
     "mat_platform": "wood",
+    "mat_launch": "metal",
+    "mat_entry": "metal",
+    "mat_exit": "metal",
 }
 
 # arena01 - a symmetric 40x40 box around a raised centre platform. Fights
@@ -225,6 +231,30 @@ ARENA03_MARKERS = [
     ("pickup_ammo_7", (19, 0, -13)),
 ]
 
+# Cross the four-metre lane partitions to land on B. Each sign is a two-metre
+# square of metal inset in the floor. The top sits just above the concrete.
+PLATE_TOP = 0.025
+ARENA03_YAWS = {"teleport_0_out": 180}  # +Z into the north lane
+for i, sign in enumerate((-1, 1)):
+    x, z = 2.5 * sign, 16.5 * sign
+    ARENA03_MARKERS.extend([
+        (f"jumppad_{i}", (x, PLATE_TOP, z)),
+        (f"jumppad_{i}_target", (sign, 1.5, 1.5 * sign)),
+    ])
+    ARENA03_BOXES.append((f"launch_{i}", "mat_launch", (x, 0, z),
+                          (2, PLATE_TOP * 2, 2), None))
+    ARENA03_YAWS[f"launch_{i}"] = math.degrees(math.atan2(sign - x, z - 1.5 * sign))
+
+# The teleporter connects the south and north lanes. Matching wall signs
+# make its direction readable even at a grazing angle to the floor.
+for suffix, sign, material in (("in", 1, "mat_entry"), ("out", -1, "mat_exit")):
+    z = 16.5 * sign
+    ARENA03_MARKERS.append((f"teleport_0_{suffix}", (0, PLATE_TOP, z)))
+    ARENA03_BOXES.extend([
+        (f"portal_{suffix}", material, (0, 0, z), (2, PLATE_TOP * 2, 2), None),
+        (f"sign_{suffix}", material, (0, 1.35, 18 * sign), (2, 2, 0.1), None),
+    ])
+
 # arena04 - a freight yard. Attackers split around two warehouses, or
 # gamble on the narrower alley between them to flank via the connector.
 # Each site has a gate from its yard and a door onto the connector.
@@ -271,16 +301,53 @@ ARENA04_MARKERS = [
 ]
 
 LAYOUTS = {
-    "arena01": (ARENA01_BOXES, ARENA01_SPAWNS, ARENA01_MARKERS),
-    "arena02": (ARENA02_BOXES, ARENA02_SPAWNS, ARENA02_MARKERS),
-    "arena03": (ARENA03_BOXES, ARENA03_SPAWNS, ARENA03_MARKERS),
-    "arena04": (ARENA04_BOXES, ARENA04_SPAWNS, ARENA04_MARKERS),
+    "arena01": (ARENA01_BOXES, ARENA01_SPAWNS, ARENA01_MARKERS, {}),
+    "arena02": (ARENA02_BOXES, ARENA02_SPAWNS, ARENA02_MARKERS, {}),
+    "arena03": (ARENA03_BOXES, ARENA03_SPAWNS, ARENA03_MARKERS, ARENA03_YAWS),
+    "arena04": (ARENA04_BOXES, ARENA04_SPAWNS, ARENA04_MARKERS, {}),
 }
 
 
 def zrot_quat(degrees):
     a = math.radians(degrees) * 0.5
     return [0.0, 0.0, math.sin(a), math.cos(a)]  # glTF order: x, y, z, w
+
+
+def sign_pixel(material, x, y):
+    """One pixel in metres from the plate centre. The trigger radius is 0.9 m."""
+    launch = material == "mat_launch"
+    accent = (255, 178, 16) if launch else (245, 64, 255)
+    white = (252, 248, 225)
+    ax, ay = abs(x), abs(y)
+    r = math.hypot(x, y)
+    edge = max(ax, ay)
+    # Recessed steel rim, corner bolts and a striped safety band.
+    if edge >= 0.96:
+        return (77, 87, 103)
+    if math.hypot(ax - 0.85, ay - 0.85) < 0.04:
+        return (163, 186, 203)
+    if 1.25 < ax + ay < 1.48 and int((ax - ay + 1) * 6) % 2:
+        return accent
+    if 0.82 < r < 0.90 or 0.755 < r < 0.77:
+        return accent
+    if launch:
+        # Stacked chevrons point along the launch, with -Z up the texture.
+        level = y + 0.72 * ax
+        if ax < 0.54:
+            if 0.34 < level < 0.60:
+                return white
+            if -0.06 < level < 0.20:
+                return accent
+    else:
+        # Inward arrows at the entrance and outward arrows at the exit.
+        offset = edge - 0.48
+        if material == "mat_exit":
+            offset = -offset
+        if min(ax, ay) < 0.22 and abs(offset - min(ax, ay) + 0.11) < 0.095:
+            return white
+        if 0.12 < r < 0.20:
+            return accent
+    return (22, 28, 41)
 
 
 def box_geometry(scale):
@@ -350,7 +417,7 @@ class GlbBuilder:
 def build_glb(texture_dir: Path, map_name: str):
     # Not `name`: the box loop below binds that per box, and shadowing this
     # silently named the scene after the last box.
-    boxes, spawns, markers = LAYOUTS[map_name]
+    boxes, spawns, markers, yaws = LAYOUTS[map_name]
     b = GlbBuilder()
 
     # --- textures (embedded PNG bytes) ---
@@ -376,6 +443,19 @@ def build_glb(texture_dir: Path, map_name: str):
         }
         for i, (name, _, _, color) in enumerate(MATERIALS)
     ]
+    for sign in ("mat_launch", "mat_entry", "mat_exit"):
+        if not any(box[1] == sign for box in boxes):
+            continue
+        size = 256
+        coords = [(i + 0.5) * 2 / size - 1 for i in range(size)]
+        pixels = [sign_pixel(sign, x, y) for y in coords for x in coords]
+        view = b.add_view(png_bytes(pixels, size))
+        images.append({"name": f"{sign}.png", "mimeType": "image/png", "bufferView": view})
+        textures.append({"source": len(images) - 1, "sampler": 0})
+        materials.append({"name": sign, "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": len(textures) - 1}, "metallicFactor": 0.0,
+        }})
+    material_index = {material["name"]: i for i, material in enumerate(materials)}
 
     # --- one mesh per box, with world-scaled UVs ---
     meshes, nodes = [], []
@@ -399,7 +479,7 @@ def build_glb(texture_dir: Path, map_name: str):
             "primitives": [{
                 "attributes": {"POSITION": pos_acc, "NORMAL": nrm_acc, "TEXCOORD_0": uv_acc},
                 "indices": idx_acc,
-                "material": MATERIAL_INDEX[material],
+                "material": material_index[material],
             }],
         })
         surface = "metal" if name.startswith("ramp_") else SURFACES[material]
@@ -417,6 +497,12 @@ def build_glb(texture_dir: Path, map_name: str):
         nodes.append({"name": f"spawn_{i}", "translation": list(position)})
     for name, position in markers:
         nodes.append({"name": name, "translation": list(position)})
+    for node in nodes:
+        name = node["name"].split(":")[0]
+        if name in yaws:
+            # Positive yaw in the game turns -Z toward +X, i.e. around -Y.
+            a = math.radians(yaws[name]) * 0.5
+            node["rotation"] = [0, -math.sin(a), 0, math.cos(a)]
 
     gltf = {
         "asset": {"version": "2.0", "generator": "fps-engine gen_arena.py"},

@@ -53,10 +53,17 @@ std::vector<glm::vec3> ServerGame::teammate_paths(std::uint8_t id) const {
     for (const auto& mate : players_) {
         if (!mate || !mate->is_bot || !mate->alive || &*mate == &self || mate->team != self.team)
             continue;
+        if (mate->bot_state.pad_flight)
+            continue;
         const auto& path = mate->bot_state.route;
         auto from = mate->state.position;
         int remaining = 12;
         for (std::size_t i = path.next; i < path.points.size() && remaining > 0; ++i) {
+            // A shortcut does not occupy a walking lane between its ends.
+            if (i > path.next && nav_.is_link(from, path.points[i])) {
+                from = path.points[i];
+                continue;
+            }
             const auto delta = path.points[i] - from;
             const float length = glm::length(delta);
             for (float d = 1.0f; d <= length && remaining > 0; d += 1.0f, --remaining)

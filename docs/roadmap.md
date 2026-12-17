@@ -55,7 +55,7 @@ and goals that keep players coming back.
 | [x] | [M87 — 16-player matches](#m87--16-player-matches-with-compact-snapshots) | L | M66 |
 | [x] | [M88 — Ambient occlusion, soft shadows and fog](#m88--graphics-ambient-occlusion-soft-shadows-and-fog) | L | M73 |
 | [x] | [M89 — Sound you can read](#m89--sound-you-can-read-occlusion-surfaces-and-on-screen-cues) | M | M73 |
-| [ ] | [M90 — Jump pads and teleporters](#m90--jump-pads-and-teleporters) | M | M65 |
+| [x] | [M90 — Jump pads and teleporters](#m90--jump-pads-and-teleporters) | M | M65 |
 | [ ] | [M91 — Co-op survival against waves of bots](#m91--co-op-survival-hold-out-against-waves-of-bots) | L | M87 helps |
 | [ ] | [M92 — A map editor](#m92--a-map-editor-build-test-and-share-maps) | XL | M65, M78 |
 | [ ] | [M93 — Replay theater](#m93--replay-theater-rewatch-recent-matches-from-anyones-view) | L | M75, M78 |

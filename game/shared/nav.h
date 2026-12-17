@@ -36,6 +36,16 @@
 // physics world, no server, no file I/O: a test hands it a few boxes.
 namespace game {
 
+struct Traversal;
+
+// Every cell covered by the same trigger leads to the same landing.
+struct NavLink {
+    glm::vec3 entry;
+    glm::vec3 exit;
+    glm::ivec2 destination;
+    float cost;  // travel time in equivalent metres of walking
+};
+
 // What counts as standing room. Defaults match eng::CharacterConfig and the
 // controller's stair step, which is the point: a cell the grid calls walkable
 // is one the controller can actually stand on.
@@ -93,6 +103,12 @@ public:
     // route never clips the edge of a wall.
     bool can_step(glm::ivec2 from, glm::ivec2 to) const;
 
+    // A trigger replaces the ordinary outgoing steps on its footprint.
+    bool has_links() const { return !links_.empty(); }
+    const NavLink* link_from(glm::ivec2 cell) const;
+    bool is_link(glm::vec3 from, glm::vec3 to) const;
+    float estimate_cost(glm::ivec2 from, glm::ivec2 goal) const;
+
     // Every walkable cell, in index order, and the walkable cells of one
     // region. Exposed for random choice and for tests that want to assert on
     // the whole grid.
@@ -110,6 +126,7 @@ public:
 private:
     friend NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
                                   const NavParams& params);
+    friend void add_traversal_links(NavGrid& grid, const Traversal& traversal);
 
     glm::vec2 origin_{0.0f};  // world X/Z of the corner of cell (0, 0)
     float cell_size_ = 0.5f;
@@ -122,6 +139,10 @@ private:
     std::vector<std::size_t> walkable_cells_;
     // region_cells_[r] is the cells of region r + 1 (region 0 is "none").
     std::vector<std::vector<std::size_t>> region_cells_;
+    std::vector<NavLink> links_;
+    // Only allocated on maps with traversal. Zero means no trigger.
+    std::vector<std::size_t> trigger_;
+    std::vector<float> link_lower_bound_;
 };
 
 // Rasterizes the collision geometry into a grid. The grid covers the
@@ -133,6 +154,9 @@ private:
 // steer the way they did before this existed.
 NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
                        const NavParams& params = {});
+
+// Attach the map's directed routes after rasterizing the walking regions.
+void add_traversal_links(NavGrid& grid, const Traversal& traversal);
 
 // Separating-axis test between a triangle and an axis-aligned box. Public
 // because it is the one piece of geometry in here worth testing on its own:
@@ -155,7 +179,8 @@ std::optional<glm::ivec2> nearest_walkable(const NavGrid& grid, const glm::vec3&
 bool straight_walk_clear(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to);
 
 // A* from `from` to `to`. Returns the points to walk through in order, not
-// including where the bot already is and ending at `to`'s cell; empty when
+// including where the bot already is and ending at `to`'s cell. A link
+// contributes its exact entry and exit as consecutive points. Empty when
 // either end is off the grid or there is no route. Pass samples along the
 // remaining legs of teammates' routes (about a metre apart) to favour a
 // different lane. A shared doorway or destination is still reachable.

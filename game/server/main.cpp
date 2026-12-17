@@ -210,18 +210,14 @@ ServerArgs parse_args(int argc, char** argv) {
 // no positions were recorded. So a replay that lands somewhere different is
 // not a replay bug, it is a determinism bug in the simulation, which is
 // exactly what makes this worth having as a tool.
-int run_replay(const std::filesystem::path& path,
-               const std::vector<std::pair<eng::MeshData, glm::mat4>>& collision) {
-    const auto replay = game::read_replay_file(path);
-    if (!replay) {
-        return 1;
-    }
+int run_replay(const std::filesystem::path& path, const game::Replay& replay,
+               const game::MapGeometry& map) {
     eng::log::info("Replay '{}': map '{}', {} players, {} frames at {} Hz", path.string(),
-                   replay->map_path, replay->players.size(), replay->frames.size(),
-                   replay->tick_rate_hz);
+                   replay.map_path, replay.players.size(), replay.frames.size(),
+                   replay.tick_rate_hz);
 
     eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : collision) {
+    for (const auto& [mesh, transform] : map.meshes) {
         world.add_static_mesh(mesh, transform);
     }
     world.optimize();
@@ -231,26 +227,26 @@ int run_replay(const std::filesystem::path& path,
         std::unique_ptr<eng::CharacterController> controller;
     };
     std::array<std::optional<Simulated>, game::kMaxPlayers> players;
-    for (const game::ReplayPlayer& recorded : replay->players) {
+    for (const game::ReplayPlayer& recorded : replay.players) {
         Simulated simulated;
         simulated.state.position = recorded.spawn;
         simulated.controller = std::make_unique<eng::CharacterController>(world, recorded.spawn);
         players[recorded.id] = std::move(simulated);
     }
 
-    for (const game::ReplayFrame& frame : replay->frames) {
+    for (const game::ReplayFrame& frame : replay.frames) {
         for (const game::ReplayCommand& entry : frame.commands) {
             auto& player = players[entry.player_id];
             if (!player) {
                 continue;  // a command for a player the header never declared
             }
             game::advance_player(player->state, entry.command, game::kTickSeconds,
-                                 *player->controller, world);
+                                 *player->controller, world, game::kMove, map.markers.traversal);
             game::apply_impulse(player->state, entry.impulse);
         }
     }
 
-    for (const game::ReplayPlayer& recorded : replay->players) {
+    for (const game::ReplayPlayer& recorded : replay.players) {
         const auto& player = players[recorded.id];
         if (!player) {
             continue;
@@ -324,10 +320,17 @@ int main(int argc, char** argv) try {
     // Parse the first map and every subsequent entry the same way. Only
     // collision and markers are needed on the headless server.
     eng::AssetCache assets{*assets_root, /*decode_images=*/false};
+    // The recording selects the map, including its paired traversal markers.
+    std::optional<game::Replay> replay;
+    if (args.replay_path) {
+        replay = game::read_replay_file(*args.replay_path);
+        if (!replay)
+            return 1;
+    }
     std::vector<game::MapGeometry> rotation;
     for (const auto& entry : args.map_rotation) {
         game::MapGeometry geometry;
-        geometry.name = eng::normalize_asset_path(entry.path);
+        geometry.name = eng::normalize_asset_path(replay ? replay->map_path : entry.path);
         geometry.mode = entry.mode.value_or(args.mode);
         if (geometry.name.empty() || eng::asset_path_escapes_root(geometry.name)) {
             eng::log::error("Map '{}' is not a path inside assets/", entry.path);
@@ -355,7 +358,7 @@ int main(int argc, char** argv) try {
             }
         }
         if (args.replay_path) {
-            return run_replay(*args.replay_path, geometry.meshes);
+            return run_replay(*args.replay_path, *replay, geometry);
         }
         eng::log::info("Map '{}': {} spawns, {} pickups", geometry.name,
                        geometry.markers.spawns.size(), geometry.markers.pickups.size());

@@ -25,6 +25,7 @@ add_executable(engine_tests
     game/interpolation_tests.cpp
     game/kill_cam_tests.cpp
     game/lag_comp_tests.cpp
+    game/map_markers_tests.cpp
     game/nav_tests.cpp
     game/objectives_tests.cpp
     game/player_color_tests.cpp

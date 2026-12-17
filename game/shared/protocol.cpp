@@ -319,8 +319,10 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
         w.u8(p.armor);
     }
     write_objectives(w, m.objectives);
-    for (const auto ticks : m.pickup_ticks) {
-        w.u16(ticks);
+    const auto pickup_count = std::min(m.pickup_ticks.size(), kMaxPickups);
+    w.u8(static_cast<std::uint8_t>(pickup_count));
+    for (std::size_t i = 0; i < pickup_count; ++i) {
+        w.u16(m.pickup_ticks[i]);
     }
     w.u8(m.streak);
     w.u8(m.rewards);
@@ -677,6 +679,11 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
     if (!read_objectives(r, m.objectives)) {
         return std::nullopt;
     }
+    const auto pickup_count = r.u8();
+    if (!pickup_count || *pickup_count > kMaxPickups) {
+        return std::nullopt;
+    }
+    m.pickup_ticks.resize(*pickup_count);
     for (auto& timer : m.pickup_ticks) {
         const auto ticks = r.u16();
         if (!ticks || *ticks > 1800) {

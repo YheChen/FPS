@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 19, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 20, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,7 +30,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 47 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 33 + 40·players + 12·mantles + objectives + 19·strikes + 20·sentries + round B | full state |
+| 7  | Snapshot        | S→C | U | 20/s | 18 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + round B | full state |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry) |
@@ -111,7 +111,8 @@ Ten malformed messages (`kMaxBadMessages`) also kick.
 | · armor                   | u8   | 0–100 |
 | mode                      | u8   | follows all players, determines the next fields |
 | objectives                | varies | 32 B in CTF, 51 B in Domination, 0 B otherwise |
-| pickup_ticks              | 8×u16 | 0 available, 1–1800 ticks until respawn, in map layout order |
+| pickup_count              | u8   | 0–16 |
+| pickup_ticks              | pickup_count × u16 | 0 available, 1–1800 ticks until respawn, in marker index order |
 | streak                    | u8   | recipient's kills this life |
 | rewards                   | u8   | recipient's earned rewards, bits 0 UAV, 1 airstrike, 2 sentry, other bits zero |
 | uav_ticks                 | u16  | recipient's radar time left, 0–600 ticks |
@@ -125,9 +126,12 @@ Protocol 15 (M60) adds the movement timers and sprint state to the server's
 snapshot so prediction can resume partway through a slide or mantle.
 Players trigger these moves with existing crouch, sprint and jump inputs.
 
-Protocol 17 (M62) adds health, armor and pickup timers. The server resolves
-touches and updates each timer. Both peers use the arena layout for item
-types and positions, so the eight timers take 16 bytes in every mode.
+Protocol 17 (M62) introduced health, armor and pickup timers. The server
+resolves touches and updates each timer. Protocol 20 (M65) replaces the
+fixed eight timers with a counted list. Both peers read the item type and
+position from the map's `pickup_<kind>_<n>` nodes. Timer index `n` is the
+numeric suffix across all kinds. The list costs one byte on a map without
+pickups, 17 bytes on either shipped arena and 33 bytes at the limit.
 
 Protocol 18 (M63) adds killstreaks. The client requests activation through
 the streak button. The server determines placement from the player's view.

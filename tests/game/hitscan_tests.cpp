@@ -5,10 +5,12 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include "game/shared/health.h"
 #include "game/shared/penetration.h"
 #include "game/shared/pickups.h"
+#include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
 namespace {
@@ -164,9 +166,9 @@ TEST_CASE("one ammo pickup tops up every magazine without canceling a cooldown",
 }
 
 TEST_CASE("bots route to available supplies they can use on each arena", "[bot][pickup]") {
-    for (const auto* map : {"maps/arena01.glb", "maps/arena02.glb"}) {
-        const auto spawns = game::pickup_layout(map);
-        std::array<std::uint16_t, game::kPickupCount> timers{};
+    for (const auto& markers : {test::arena01_markers(), test::arena02_markers()}) {
+        const auto& spawns = markers.pickups;
+        std::vector<std::uint16_t> timers(spawns.size());
         const game::Arsenal arsenal{{game::WeaponConfig{}}};
         game::Health health;
         game::Loadout loadout;

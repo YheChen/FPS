@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "engine/animation/skeleton.h"
@@ -67,6 +68,7 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/penetration.h"
 #include "game/shared/player_color.h"
 #include "game/shared/player_movement.h"
@@ -1806,10 +1808,10 @@ int main(int argc, char** argv) {
     std::unordered_map<std::uint8_t, glm::mat4> remote_hand_transforms;
 
     eng::Scene scene;
-    std::vector<glm::vec3> spawn_points;
+    game::MapMarkers arena_markers;
     glm::mat4 light_view_projection{1.0f};
     eng::PhysicsWorld world;
-    glm::vec3 spawn{0.0f, 1.0f, 0.0f};
+    glm::vec3 spawn{};
     // Optional because the map can change under it: a CharacterController
     // holds Jolt bodies belonging to ONE PhysicsWorld, and rebuilding the
     // world leaves the old controller pointing at freed memory.
@@ -1833,6 +1835,19 @@ int main(int argc, char** argv) {
             eng::log::error("Could not load map '{}'", path);
             return false;
         }
+        std::string parse_error;
+        auto parsed = game::parse_map_markers(loaded->nodes, parse_error);
+        if (!parsed) {
+            eng::log::error("Invalid markers in '{}': {}", path, parse_error);
+            return false;
+        }
+        // Even practice needs a spawn. The online mode arrives separately
+        // with MatchState and can change when the server rotates the map.
+        if (const auto issue = game::marker_error(*parsed, game::MatchMode::Tdm)) {
+            eng::log::error("Invalid markers in '{}': {}", path, *issue);
+            return false;
+        }
+        arena_markers = std::move(*parsed);
         arena = loaded;
         map_path = path;
         eng::log::info("Map: {}", map_path);
@@ -1886,15 +1901,11 @@ int main(int argc, char** argv) {
             render_meshes.push_back(std::move(primitives));
         }
         scene = eng::Scene{};
-        spawn_points.clear();
         for (const eng::GltfNode& node : arena->nodes) {
             const eng::EntityId id = scene.create(node.name);
             eng::Entity* entity = scene.get(id);
             entity->transform = eng::Transform::from_matrix(node.transform);
             entity->mesh = node.mesh;
-            if (node.name.starts_with("spawn_")) {
-                spawn_points.push_back(entity->transform.position);
-            }
         }
 
         // The sun's shadow projection is fitted to the static geometry once:
@@ -1932,7 +1943,7 @@ int main(int argc, char** argv) {
         world.optimize();
         eng::log::info("Physics: {} static bodies", world.body_count());
 
-        spawn = spawn_points.empty() ? glm::vec3{0.0f, 1.0f, 0.0f} : spawn_points[0];
+        spawn = arena_markers.spawns.front();
         // Rebuilt LAST: it binds to the world above.
         controller.emplace(world, spawn);
         return true;
@@ -2542,14 +2553,23 @@ int main(int argc, char** argv) {
             // no argv, and its query string takes only `connect` and `name`.
             const bool map_differs = net->state() == game::NetClient::State::InGame &&
                                      !net->server_map().empty() && net->server_map() != map_path;
-            bool wrong_map = false;
+            std::optional<std::string> map_error;
             if (map_differs) {
                 const std::string wanted = net->server_map();
                 if (load_arena(wanted)) {
                     rebuild_after_map_load();
                     eng::log::info("Server is on '{}'; loaded it and joined", wanted);
                 } else {
-                    wrong_map = true;
+                    map_error = "server is on " + wanted + ", which this client cannot load";
+                }
+            }
+            // A snapshot can cross the reliable map/mode change in flight.
+            // Only compare markers once the two channels agree on a mode.
+            if (!map_error && net->state() == game::NetClient::State::InGame &&
+                net->match_phase() == game::MatchPhase::Playing &&
+                net->match_mode() == net->objectives().mode) {
+                if (const auto issue = game::marker_error(arena_markers, net->match_mode())) {
+                    map_error = map_path + ": " + *issue;
                 }
             }
             // Made it in: whatever we were waiting out is over.
@@ -2561,14 +2581,12 @@ int main(int argc, char** argv) {
                 net->state() == game::NetClient::State::Rejected &&
                 net->reject_reason() == game::RejectReason::VersionMismatch;
             // Server gone or refused us: back to the menu.
-            if (wrong_map || net->state() == game::NetClient::State::Disconnected ||
+            if (map_error || net->state() == game::NetClient::State::Disconnected ||
                 net->state() == game::NetClient::State::Rejected) {
-                if (wrong_map) {
+                if (map_error) {
                     reconnect.stop_waiting();
-                    eng::log::error("Server runs '{}', which this client cannot load",
-                                    net->server_map());
-                    menu_error =
-                        "server is on " + net->server_map() + ", which this client cannot load";
+                    eng::log::error("{}", *map_error);
+                    menu_error = *map_error;
                 } else if (net->state() == game::NetClient::State::Rejected && !version_mismatch) {
                     // Full, or a bad name. Neither gets better by waiting.
                     reconnect.stop_waiting();
@@ -3617,7 +3635,7 @@ int main(int argc, char** argv) {
             game::submit_sentries(*net, [&](const glm::mat4& model, const glm::vec3& tint) {
                 draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
             });
-            game::submit_pickups(*net, static_cast<float>(clock.elapsed()),
+            game::submit_pickups(*net, arena_markers.pickups, static_cast<float>(clock.elapsed()),
                                  [&](const glm::mat4& model, const glm::vec3& tint) {
                                      draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
                                  });
@@ -4203,10 +4221,11 @@ int main(int argc, char** argv) {
         if (online && !in_menu) {
             if (!scores_open) {
                 if (net->match_mode() == game::MatchMode::Search) {
-                    game::draw_search_hud(*net, camera, watching);
+                    game::draw_search_hud(*net, camera, watching, arena_markers.sites);
                 } else {
-                    game::draw_match_hud(*net, camera, remote_render_tick);
-                    game::draw_pickup_hud(*net, camera);
+                    game::draw_match_hud(*net, camera, remote_render_tick,
+                                         arena_markers.objectives);
+                    game::draw_pickup_hud(*net, camera, arena_markers.pickups);
                 }
                 game::draw_streak_hud(*net, camera);
             }

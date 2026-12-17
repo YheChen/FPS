@@ -7,13 +7,15 @@
 
 #include "engine/rendering/camera.h"
 #include "game/client/net_client.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/weapon.h"
 
 namespace game {
 
 std::string objective_event_text(const ObjectiveEventMsg& event, std::string_view actor);
 
-void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick);
+void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,
+                    const ObjectiveLayout& layout);
 
 // The local loadout includes prediction. Only health, scores and grenades come
 // from the network. Practice has no connection and keeps a local tally.

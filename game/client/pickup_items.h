@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <format>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -16,7 +17,7 @@
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/shared/health.h"
-#include "game/shared/pickups.h"
+#include "game/shared/map_markers.h"
 
 namespace game {
 
@@ -69,11 +70,11 @@ inline void draw_armor(const NetClient& net) {
 // Render time affects only the hover and spin. Both visibility and cooldown
 // come directly from the latest snapshot.
 template <class Cube>
-void submit_pickups(const NetClient& net, float seconds, Cube cube) {
-    if (!net.has_pickup_state()) {
+void submit_pickups(const NetClient& net, std::span<const PickupSpawn> layout, float seconds,
+                    Cube cube) {
+    if (!net.has_pickup_state(layout.size())) {
         return;
     }
-    const auto layout = pickup_layout(net.server_map());
     constexpr glm::vec3 dark{0.04f, 0.06f, 0.10f};
     constexpr glm::vec3 light{0.90f, 0.94f, 1.0f};
     for (std::size_t i = 0; i < layout.size(); ++i) {
@@ -128,11 +129,11 @@ void submit_pickups(const NetClient& net, float seconds, Cube cube) {
     }
 }
 
-inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera) {
-    if (!net.has_pickup_state() || net.match_phase() != MatchPhase::Playing) {
+inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera,
+                            std::span<const PickupSpawn> layout) {
+    if (!net.has_pickup_state(layout.size()) || net.match_phase() != MatchPhase::Playing) {
         return;
     }
-    const auto layout = pickup_layout(net.server_map());
     for (std::size_t i = 0; i < layout.size(); ++i) {
         const auto& item = layout[i];
         const auto ticks = net.pickup_ticks()[i];

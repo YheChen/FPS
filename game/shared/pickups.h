@@ -1,55 +1,19 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <string_view>
+#include <span>
 
 #include <glm/glm.hpp>
 
 #include "game/shared/health.h"
-#include "game/shared/protocol.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/weapon.h"
 
 namespace game {
-
-enum class PickupKind : std::uint8_t { SmallHealth, LargeHealth, Armor, Ammo };
-
-struct PickupSpawn {
-    PickupKind kind;
-    glm::vec3 position;  // feet on the walkable surface
-    std::uint16_t respawn_ticks;
-};
-
-// Index is the wire identity. Each side has one of each, mirrored around
-// the arena centre, with the second arena's armor up on the galleries.
-inline std::array<PickupSpawn, kPickupCount> pickup_layout(std::string_view map) {
-    constexpr std::uint16_t armor = 20 * 60;
-    constexpr std::uint16_t small = 10 * 60;
-    constexpr std::uint16_t large = 20 * 60;
-    constexpr std::uint16_t ammo = 12 * 60;
-    if (map.ends_with("arena02.glb")) {
-        return {{{PickupKind::Armor, {-17, 1.5f, 6}, armor},
-                 {PickupKind::Armor, {17, 1.5f, -6}, armor},
-                 {PickupKind::SmallHealth, {-16, 0, -12}, small},
-                 {PickupKind::SmallHealth, {16, 0, 12}, small},
-                 {PickupKind::LargeHealth, {-6, 0, 11}, large},
-                 {PickupKind::LargeHealth, {6, 0, -11}, large},
-                 {PickupKind::Ammo, {-7, 0, -4}, ammo},
-                 {PickupKind::Ammo, {7, 0, 4}, ammo}}};
-    }
-    return {{{PickupKind::Armor, {-12, 0, -6}, armor},
-             {PickupKind::Armor, {12, 0, 6}, armor},
-             {PickupKind::SmallHealth, {-14, 0, 8}, small},
-             {PickupKind::SmallHealth, {14, 0, -8}, small},
-             {PickupKind::LargeHealth, {-5, 0, -12}, large},
-             {PickupKind::LargeHealth, {5, 0, 12}, large},
-             {PickupKind::Ammo, {-7, 0, 4}, ammo},
-             {PickupKind::Ammo, {7, 0, -4}, ammo}}};
-}
 
 // Only a successful collection starts a respawn timer. A full player can
 // walk across the item and leave it for a teammate on the same tick.
@@ -94,9 +58,9 @@ inline bool collect_pickup(PickupKind kind, Health& health, Loadout& loadout,
 // distance ties, and the zero timer is the same availability the HUD sees.
 inline std::optional<glm::vec3> pickup_goal(glm::vec3 position, const Health& health,
                                             const Loadout& loadout, const Arsenal& arsenal,
-                                            const std::array<PickupSpawn, kPickupCount>& spawns,
-                                            const std::array<std::uint16_t, kPickupCount>& timers) {
-    if (!health.alive()) {
+                                            std::span<const PickupSpawn> spawns,
+                                            std::span<const std::uint16_t> timers) {
+    if (!health.alive() || timers.size() != spawns.size()) {
         return std::nullopt;
     }
     const bool hurt = health.current <= 0.75f * health.max;

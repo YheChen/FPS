@@ -3,26 +3,17 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <string_view>
 
 #include <glm/glm.hpp>
 
 #include "game/shared/health.h"
 #include "game/shared/input_command.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
 
 namespace game {
-
-using Sites = std::array<glm::vec3, 2>;
-
-inline Sites bomb_sites(std::string_view map) {
-    if (map.ends_with("arena02.glb")) {
-        return {{{7, 0, -5}, {7, 0, 5}}};
-    }
-    return {{{10, 0, -10}, {10, 0, 10}}};
-}
 
 struct Interaction {
     bool use = false;

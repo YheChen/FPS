@@ -19,6 +19,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
 #include "game/shared/lag_comp.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
 #include "game/shared/pickups.h"
@@ -52,23 +53,19 @@ inline constexpr float kMatchRestartSeconds = 8.0f;
 struct MapGeometry {
     std::string name;  // asset path, e.g. "maps/arena02.glb"
     std::vector<std::pair<eng::MeshData, glm::mat4>> meshes;
-    std::vector<glm::vec3> spawns;
+    MapMarkers markers;
     MatchMode mode = MatchMode::Tdm;
 };
 
 class ServerGame {
 public:
-    // `map_meshes` are (mesh, world transform) pairs for static collision;
-    // `spawns` are the map's spawn points.
-    ServerGame(std::vector<std::pair<eng::MeshData, glm::mat4>> map_meshes,
-               std::vector<glm::vec3> spawns, std::string map_name, Arsenal arsenal,
-               MatchMode mode = MatchMode::Tdm);
+    // Reject invalid mode/marker combinations before a player can join.
+    // Both construction and set_map_rotation throw std::invalid_argument.
+    ServerGame(const MapGeometry& map, Arsenal arsenal);
     MatchMode mode() const { return objectives_.state.mode; }
 
-    // The maps to cycle through at match end, in order. The FIRST entry must
-    // be the map this was constructed with -- the rotation advances from
-    // wherever it currently is, and a list that does not contain the current
-    // map would jump on the very first handover.
+    // Supply the current map and its successors in rotation order.
+    // The current geometry stays loaded until the first handover.
     //
     // Fewer than two entries means no rotation, which is the default and what
     // every existing deployment does.
@@ -245,7 +242,7 @@ private:
     // be a stall on the tick everyone is being respawned.
     NavGrid nav_;
     std::vector<NavGrid> rotation_nav_;
-    std::vector<glm::vec3> spawns_;
+    MapMarkers markers_;
     std::string map_name_;
     std::vector<MapGeometry> rotation_;
     std::size_t rotation_index_ = 0;
@@ -264,8 +261,7 @@ private:
     std::vector<GrenadeState> grenades_;
     std::uint8_t next_grenade_id_ = 1;
 
-    std::array<PickupSpawn, kPickupCount> pickups_;
-    std::array<std::uint16_t, kPickupCount> pickup_ticks_{};
+    std::vector<std::uint16_t> pickup_ticks_;
     std::array<std::optional<StrikeView>, kMaxPlayers> strikes_{};
     std::array<std::optional<Sentry>, kMaxPlayers> sentries_{};
     RoundView round_{};

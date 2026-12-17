@@ -1,8 +1,11 @@
 #include "game/shared/protocol.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -399,11 +402,13 @@ TEST_CASE("streak snapshots reject invalid deployments and timers", "[protocol][
         snapshot.sentries[0].health = 101;
     }
     auto bytes = encode(snapshot);
+    // The two deployment counts terminate an otherwise empty TDM snapshot.
+    const auto strike_count_offset = encode(game::Snapshot{}).size() - 2;
     SECTION("excess strike count") {
-        bytes.at(31) = 9;
+        bytes.at(strike_count_offset) = 9;
     }
     SECTION("excess sentry count") {
-        bytes.at(31 + 1 + 19) = 9;
+        bytes.at(strike_count_offset + 1 + 19) = 9;
     }
     CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
 }
@@ -473,8 +478,46 @@ TEST_CASE("snapshots carry health, armor and every pickup's remaining ticks",
     check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
 }
 
+TEST_CASE("snapshot pickup lists cover every supported map size", "[protocol][pickup]") {
+    game::Snapshot snapshot;
+    snapshot.streak = 4;
+    for (std::size_t count = 0; count <= game::kMaxPickups; ++count) {
+        CAPTURE(count);
+        snapshot.pickup_ticks.assign(count, 0x0123);
+        const auto bytes = encode(snapshot);
+        REQUIRE(bytes.size() == 18 + 2 * count);
+        CHECK(bytes[11] == count);
+        if (count > 0) {
+            CHECK(bytes[12] == 0x23);
+            CHECK(bytes[13] == 0x01);
+        }
+        const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
+        REQUIRE(packet);
+        CHECK(packet->pickup_ticks == snapshot.pickup_ticks);
+        CHECK(packet->streak == snapshot.streak);
+    }
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+}
+
+TEST_CASE("snapshots reject invalid pickup counts", "[protocol][pickup]") {
+    // An empty TDM snapshot has a ten-byte header, then the mode and pickup count.
+    auto bytes = encode(game::Snapshot{});
+    SECTION("seventeen timers even when the entire payload is present") {
+        bytes.at(11) = 17;
+        bytes.insert(bytes.begin() + 12, 34, 0);
+    }
+    SECTION("more timers than the packet contains") {
+        bytes.at(11) = 16;
+    }
+    SECTION("unreported timer before the streak") {
+        bytes.insert(bytes.begin() + 12, 2, 0);
+    }
+    CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
+}
+
 TEST_CASE("snapshots reject invalid health, armor and respawn timers", "[protocol][pickup]") {
     game::Snapshot snapshot;
+    snapshot.pickup_ticks.resize(game::kMaxPickups);
     auto& player = snapshot.players.emplace_back();
     SECTION("health") {
         player.health = 101;

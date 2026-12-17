@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates the deathmatch maps in assets/maps/.
+"""Generates the multiplayer maps in assets/maps/.
 
 Pure-python GLB (glTF 2.0 binary) writer: no external dependencies, so the
 maps can be regenerated anywhere. Each map is built from boxes, each emitted
@@ -15,9 +15,16 @@ Conventions: meters, +Y up, -Z forward (glTF standard). Floor top at y = 0.
 Every layout must be fully enclosed by walls: nothing stops a player who
 walks off an edge, because there is no kill volume.
 
-A layout is just boxes and spawn points, so a new map is data here rather
-than an art pipeline. The engine finds spawns by node name (`spawn_N`) and
-collision from every mesh, so nothing downstream needs to know a map exists.
+Each layout supplies boxes for collision and named, empty nodes for gameplay.
+The translation of each marker is a world position at the player's feet.
+
+* `spawn_N` gives a player spawn, numbered from zero.
+* `flag_a` and `flag_b` are the two flag bases.
+* `point_0`, `point_1` and `point_2` are Domination points A, B and C.
+* `site_a` and `site_b` are the two bomb sites.
+* `pickup_<kind>_<n>` places a `small_health`, `large_health`, `armor` or
+  `ammo` pickup. Number all pickups together from zero without gaps, up to
+  16 per map. The number identifies its timer in the network snapshot.
 
 Usage:
     python3 tools/gen_arena.py                    # regenerate every map
@@ -70,6 +77,24 @@ ARENA01_SPAWNS = [
     (0, 0.1, 16), (0, 0.1, -16), (16, 0.1, 0), (-16, 0.1, 0),
 ]
 
+ARENA01_MARKERS = [
+    ("flag_a", (-18, 0, 0)),
+    ("flag_b", (18, 0, 0)),
+    ("point_0", (-12, 0, -10)),
+    ("point_1", (0, 1.5, 0)),
+    ("point_2", (12, 0, 10)),
+    ("site_a", (10, 0, -10)),
+    ("site_b", (10, 0, 10)),
+    ("pickup_armor_0", (-12, 0, -6)),
+    ("pickup_armor_1", (12, 0, 6)),
+    ("pickup_small_health_2", (-14, 0, 8)),
+    ("pickup_small_health_3", (14, 0, -8)),
+    ("pickup_large_health_4", (-5, 0, -12)),
+    ("pickup_large_health_5", (5, 0, 12)),
+    ("pickup_ammo_6", (-7, 0, 4)),
+    ("pickup_ammo_7", (7, 0, -4)),
+]
+
 # arena02 - a 48x32 hall with the high ground pushed to opposite ENDS instead
 # of the middle. That inverts arena01's shape of fight: holding height means
 # giving up the centre rather than owning it, and the long axis gives the
@@ -112,9 +137,27 @@ ARENA02_SPAWNS = [
     (0, 0.1, -14), (0, 0.1, 14), (10, 0.1, 0), (-10, 0.1, 0),
 ]
 
+ARENA02_MARKERS = [
+    ("flag_a", (-20, 1.5, 0)),
+    ("flag_b", (20, 1.5, 0)),
+    ("point_0", (-16, 1.5, -6)),
+    ("point_1", (0, 0, 5)),
+    ("point_2", (16, 1.5, 6)),
+    ("site_a", (7, 0, -5)),
+    ("site_b", (7, 0, 5)),
+    ("pickup_armor_0", (-17, 1.5, 6)),
+    ("pickup_armor_1", (17, 1.5, -6)),
+    ("pickup_small_health_2", (-16, 0, -12)),
+    ("pickup_small_health_3", (16, 0, 12)),
+    ("pickup_large_health_4", (-6, 0, 11)),
+    ("pickup_large_health_5", (6, 0, -11)),
+    ("pickup_ammo_6", (-7, 0, -4)),
+    ("pickup_ammo_7", (7, 0, 4)),
+]
+
 LAYOUTS = {
-    "arena01": (ARENA01_BOXES, ARENA01_SPAWNS),
-    "arena02": (ARENA02_BOXES, ARENA02_SPAWNS),
+    "arena01": (ARENA01_BOXES, ARENA01_SPAWNS, ARENA01_MARKERS),
+    "arena02": (ARENA02_BOXES, ARENA02_SPAWNS, ARENA02_MARKERS),
 }
 
 
@@ -190,7 +233,7 @@ class GlbBuilder:
 def build_glb(texture_dir: Path, map_name: str):
     # Not `name`: the box loop below binds that per box, and shadowing this
     # silently named the scene after the last box.
-    boxes, spawns = LAYOUTS[map_name]
+    boxes, spawns, markers = LAYOUTS[map_name]
     b = GlbBuilder()
 
     # --- textures (embedded PNG bytes) ---
@@ -254,6 +297,8 @@ def build_glb(texture_dir: Path, map_name: str):
 
     for i, position in enumerate(spawns):
         nodes.append({"name": f"spawn_{i}", "translation": list(position)})
+    for name, position in markers:
+        nodes.append({"name": name, "translation": list(position)})
 
     gltf = {
         "asset": {"version": "2.0", "generator": "fps-engine gen_arena.py"},

@@ -12,6 +12,8 @@ add_library(game_shared STATIC
     shared/input_command.h
     shared/interpolation.cpp
     shared/interpolation.h
+    shared/map_markers.cpp
+    shared/map_markers.h
     shared/nav.cpp
     shared/nav.h
     shared/objectives.cpp

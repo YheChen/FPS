@@ -9,6 +9,7 @@
 
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/weapon.h"
 
 namespace {
@@ -23,10 +24,10 @@ TEST_CASE("arena01.glb loads with expected structure", "[gltf]") {
     REQUIRE(model != nullptr);
 
     // One mesh per box (so UVs can be scaled to each box's world size),
-    // plus 8 spawn markers among the nodes.
+    // plus 8 spawns, 7 objective markers and 8 pickups.
     CHECK(model->materials.size() == 4);
     CHECK(model->meshes.size() == 14);
-    CHECK(model->nodes.size() == 22);
+    CHECK(model->nodes.size() == 37);
 
     // Every mesh is an indexed cube: 24 vertices, 36 indices, valid indices.
     for (const eng::GltfMesh& mesh : model->meshes) {
@@ -54,14 +55,15 @@ TEST_CASE("every shipped map satisfies what the server relies on", "[gltf]") {
         const eng::GltfModel* model = cache.model(name);
         REQUIRE(model != nullptr);
 
-        std::vector<glm::vec3> spawns;
+        std::string error;
+        const auto markers = game::parse_map_markers(model->nodes, error);
+        INFO(error);
+        REQUIRE(markers);
+        const auto& spawns = markers->spawns;
         std::size_t collision_primitives = 0;
         glm::vec3 lo{1e9f};
         glm::vec3 hi{-1e9f};
         for (const eng::GltfNode& node : model->nodes) {
-            if (node.name.starts_with("spawn_")) {
-                spawns.emplace_back(node.transform[3]);
-            }
             if (node.mesh < 0) {
                 continue;
             }
@@ -77,8 +79,7 @@ TEST_CASE("every shipped map satisfies what the server relies on", "[gltf]") {
             }
         }
 
-        // The server picks spawn positions purely by node name. With none,
-        // every player materializes at the origin -- inside whatever is there.
+        // Shipped maps offer multiple starts on each side.
         CHECK(spawns.size() >= 4);
         // Geometry is what the server turns into collision; a map with none
         // is a void players fall through forever.

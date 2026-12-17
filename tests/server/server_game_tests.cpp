@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,6 +30,7 @@
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
 #include "game/shared/weapon.h"
+#include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 #include "tests/server/fake_transport.h"
 #include "tests/server/temp_dir.h"
@@ -121,10 +123,8 @@ game::Arsenal test_arsenal() {
 }
 
 // The map, built in memory. game/server/main.cpp walks a loaded .glb and
-// collects (primitive mesh, node transform) pairs plus the translation of
-// every node named "spawn_"; ServerGame never sees the file, only those two
-// vectors. So a floor is one unit cube stretched flat, and spawns are just
-// positions.
+// collects collision meshes and markers. Give the boxes explicit fixtures
+// so the tests exercise the same rules without loading a file.
 std::vector<std::pair<eng::MeshData, glm::mat4>> flat_floor(float half_extent) {
     const glm::mat4 transform =
         glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, -0.5f, 0.0f}) *
@@ -158,20 +158,27 @@ game::InputCommand aim_at(const glm::vec3& shooter_feet, const glm::vec3& target
     return command;
 }
 
+game::MapGeometry box_map(test::BoxMeshes meshes, std::vector<glm::vec3> spawns) {
+    auto markers = test::arena01_markers();
+    markers.spawns = std::move(spawns);
+    return {std::string{kMapName}, std::move(meshes), std::move(markers), game::MatchMode::Tdm};
+}
+
 struct Harness {
     LogQuiet quiet;
     test::FakeTransport net;
     game::ServerGame game;
 
+    explicit Harness(const game::MapGeometry& map) : game(map, test_arsenal()) {}
+
     explicit Harness(float floor_half_extent = 60.0f,
                      std::vector<glm::vec3> spawns = default_spawns())
-        : game(flat_floor(floor_half_extent), std::move(spawns), std::string{kMapName},
-               test_arsenal()) {}
+        : game(box_map(flat_floor(floor_half_extent), std::move(spawns)), test_arsenal()) {}
 
     // A map with something in it besides a floor (tests/game/boxes.h).
     Harness(test::BoxMeshes meshes, std::vector<glm::vec3> spawns,
             game::Arsenal arsenal = test_arsenal())
-        : game(std::move(meshes), std::move(spawns), std::string{kMapName}, std::move(arsenal)) {}
+        : game(box_map(std::move(meshes), std::move(spawns)), std::move(arsenal)) {}
 
     // Delivers everything the transport has queued, exactly as the real run
     // loop in game/server/main.cpp does.
@@ -1487,7 +1494,8 @@ game::MapGeometry rotation_entry(std::string_view name, float half_extent) {
     game::MapGeometry geometry;
     geometry.name = std::string(name);
     geometry.meshes = flat_floor(half_extent);
-    geometry.spawns = default_spawns();
+    geometry.markers = test::arena01_markers();
+    geometry.markers.spawns = default_spawns();
     return geometry;
 }
 
@@ -1502,6 +1510,94 @@ void play_out_a_match(Harness& h) {
 }
 
 }  // namespace
+
+TEST_CASE("the server refuses a flagless box at startup or later in a rotation",
+          "[server][markers]") {
+    auto box = rotation_entry("maps/box.glb", 25);
+    box.markers = {};
+    box.markers.spawns = default_spawns();
+    box.mode = game::MatchMode::Ctf;
+    CHECK_THROWS_AS(Harness{box}, std::invalid_argument);
+    Harness h;
+    try {
+        h.game.set_map_rotation({rotation_entry(kMapName, 25), box});
+        FAIL("accepted a CTF map without flag bases");
+    } catch (const std::invalid_argument& error) {
+        const std::string_view reason = error.what();
+        CHECK(reason.contains("maps/box.glb"));
+        CHECK(reason.contains("flag_a"));
+        CHECK(reason.contains("flag_b"));
+    }
+    CHECK(h.game.mode() == game::MatchMode::Tdm);
+    CHECK(h.game.map_name() == kMapName);
+}
+
+TEST_CASE("a new map supplies its own objectives and pickup count on handover",
+          "[server][markers]") {
+    auto first = rotation_entry(kMapName, 25);
+    first.markers.pickups.clear();
+    auto second = rotation_entry("maps/custom.glb", 25);
+    second.mode = game::MatchMode::Ctf;
+    second.markers.objectives.bases = {{{-22, 0, 2}, {21, 0, 3}}};
+    second.markers.spawns = {{-15, 0.1f, 2}, {15, 0.1f, 3}};
+    second.markers.pickups = {{game::PickupKind::Armor, {-15, 0, 2}, 1200}};
+    Harness h(first);
+    h.game.set_map_rotation({first, second});
+    REQUIRE(h.join(1, "alice"));
+    h.tick(3);
+    const auto initial = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(initial.empty());
+    CHECK(initial.back().pickup_ticks.empty());
+    play_out_a_match(h);
+    REQUIRE(h.game.map_name() == second.name);
+    h.net.clear();
+    h.tick(3);
+    const auto next = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(next.empty());
+    const auto& snapshot = next.back();
+    REQUIRE(snapshot.objectives.mode == game::MatchMode::Ctf);
+    CHECK(snapshot.objectives.flags[0].position == second.markers.objectives.bases[0]);
+    CHECK(snapshot.objectives.flags[1].position == second.markers.objectives.bases[1]);
+    REQUIRE(snapshot.pickup_ticks.size() == 1);
+    CHECK(snapshot.pickup_ticks[0] > 0);
+    REQUIRE(snapshot.players.size() == 1);
+    CHECK(snapshot.players[0].armor == 50);
+}
+
+TEST_CASE("a map without flags can host a mode with its own complete markers",
+          "[server][markers]") {
+    auto box = rotation_entry("maps/custom.glb", 25);
+    box.markers.flags_present.reset();
+    box.markers.objectives.bases = {};
+    box.markers.spawns = {{3, 0.1f, 2}, {-9, 0.1f, 6}};
+    SECTION("domination") {
+        box.mode = game::MatchMode::Domination;
+        box.markers.sites_present.reset();
+        box.markers.objectives.points[0] = {3, 0, 2};
+        Harness h(box);
+        REQUIRE(h.join(1, "holder"));
+        h.tick(183);
+        const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        CHECK(frames.back().objectives.points[0].owner == 0);
+    }
+    SECTION("search") {
+        box.mode = game::MatchMode::Search;
+        box.markers.points_present.reset();
+        box.markers.sites[0] = {3, 0, 2};
+        Harness h(box);
+        REQUIRE(h.join(1, "carrier"));
+        REQUIRE(h.join(2, "guard"));
+        h.tick(600);
+        game::InputCommand plant;
+        game::set_button(plant, game::Button::Use, true);
+        h.drive(1, plant, 180);
+        const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        CHECK(frames.back().round.phase == game::RoundPhase::Planted);
+        CHECK(frames.back().round.site == 0);
+    }
+}
 
 TEST_CASE("with no rotation configured the map never changes", "[server][rotation]") {
     Harness h;
@@ -2123,6 +2219,7 @@ TEST_CASE("Domination ends at 200, then rotation starts a fresh CTF game", "[ser
     Harness h(25, {{-12, 0.1f, -10}});
     auto first = rotation_entry(kMapName, 25);
     auto second = rotation_entry("maps/arena02.glb", 25);
+    second.markers = test::arena02_markers();
     first.mode = game::MatchMode::Domination;
     second.mode = game::MatchMode::Ctf;
     h.game.set_map_rotation({first, second});

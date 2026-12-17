@@ -1,0 +1,155 @@
+#include "game/shared/map_markers.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <cstddef>
+#include <limits>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "engine/assets/gltf_loader.h"
+#include "engine/assets/paths.h"
+#include "tests/game/arena_markers.h"
+
+namespace {
+
+TEST_CASE("shipped map markers exactly reproduce the original arena layouts", "[markers][assets]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    const auto check = [&](const char* name, const game::MapMarkers& expected) {
+        INFO(name);
+        const auto model = eng::load_gltf(*root / "maps" / name, false);
+        REQUIRE(model);
+        std::string error;
+        const auto parsed = game::parse_map_markers(model->nodes, error);
+        INFO(error);
+        REQUIRE(parsed);
+        CHECK(parsed->spawns == expected.spawns);
+        CHECK(parsed->flags_present.all());
+        CHECK(parsed->points_present.all());
+        CHECK(parsed->sites_present.all());
+        CHECK(parsed->objectives.bases == expected.objectives.bases);
+        CHECK(parsed->objectives.points == expected.objectives.points);
+        CHECK(parsed->sites == expected.sites);
+        REQUIRE(parsed->pickups.size() == expected.pickups.size());
+        for (std::size_t i = 0; i < expected.pickups.size(); ++i) {
+            CAPTURE(i);
+            CHECK(parsed->pickups[i].kind == expected.pickups[i].kind);
+            CHECK(parsed->pickups[i].position == expected.pickups[i].position);
+            CHECK(parsed->pickups[i].respawn_ticks == expected.pickups[i].respawn_ticks);
+        }
+    };
+    check("arena01.glb", test::arena01_markers());
+    check("arena02.glb", test::arena02_markers());
+}
+
+eng::GltfNode marker(std::string name, glm::vec3 position = {}) {
+    eng::GltfNode node;
+    node.name = std::move(name);
+    node.transform[3] = glm::vec4{position, 1.0f};
+    return node;
+}
+
+TEST_CASE("markers use world transforms and numeric indices, independent of node order",
+          "[markers]") {
+    const std::array nodes{marker("pickup_ammo_1", {4, 0, 0}),
+                           marker("spawn_1", {1, 3, 6}),
+                           marker("point_1"),
+                           marker("wall_north"),
+                           marker("flag_b", {2, 3, -1}),
+                           marker("spawn_0", {0, 1, 2}),
+                           marker("pickup_large_health_0"),
+                           marker("site_a")};
+    std::string error;
+    const auto m = game::parse_map_markers(nodes, error);
+    REQUIRE(m);
+    REQUIRE(m->spawns.size() == 2);
+    CHECK(m->spawns[0] == glm::vec3(0, 1, 2));
+    CHECK(m->spawns[1] == glm::vec3(1, 3, 6));
+    REQUIRE(m->pickups.size() == 2);
+    CHECK(m->pickups[0].kind == game::PickupKind::LargeHealth);
+    CHECK(m->pickups[1].position == glm::vec3(4, 0, 0));
+    CHECK(m->objectives.bases[1] == glm::vec3(2, 3, -1));
+    CHECK_FALSE(game::marker_error(*m, game::MatchMode::Ffa));
+    CHECK_FALSE(game::marker_error(*m, game::MatchMode::Tdm));
+    const auto ctf = game::marker_error(*m, game::MatchMode::Ctf);
+    const auto dom = game::marker_error(*m, game::MatchMode::Domination);
+    const auto search = game::marker_error(*m, game::MatchMode::Search);
+    REQUIRE(ctf);
+    REQUIRE(dom);
+    REQUIRE(search);
+    CHECK(ctf->contains("flag_a"));
+    CHECK_FALSE(ctf->contains("flag_b"));
+    CHECK(dom->contains("point_0"));
+    CHECK(dom->contains("point_2"));
+    CHECK_FALSE(dom->contains("point_1"));
+    CHECK(search->contains("site_b"));
+    CHECK_FALSE(search->contains("site_a"));
+}
+
+TEST_CASE("a map needs a spawn and only the objective markers used by its mode", "[markers]") {
+    const std::array nodes{marker("spawn_0"), marker("site_b"), marker("site_a")};
+    std::string error;
+    const auto m = game::parse_map_markers(nodes, error);
+    REQUIRE(m);
+    CHECK_FALSE(game::marker_error(*m, game::MatchMode::Search));
+    CHECK(m->pickups.empty());
+    CHECK(game::marker_error({}, game::MatchMode::Tdm));
+    CHECK(game::marker_error(*m, game::MatchMode::Domination));
+}
+
+TEST_CASE("duplicate markers fail even when two different pickup kinds share an index",
+          "[markers]") {
+    for (const auto* name : {"spawn_0", "flag_a", "flag_b", "point_2", "site_b", "pickup_ammo_0"}) {
+        CAPTURE(name);
+        const std::array nodes{marker(name), marker(name, {2, 0, 0})};
+        std::string error;
+        CHECK_FALSE(game::parse_map_markers(nodes, error));
+        CHECK(error.contains(name));
+    }
+    const std::array nodes{marker("pickup_armor_0"), marker("pickup_ammo_0")};
+    std::string error;
+    CHECK_FALSE(game::parse_map_markers(nodes, error));
+}
+
+TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fail", "[markers]") {
+    const std::array gap{marker("spawn_0"), marker("spawn_2"), marker("wall")};
+    std::string gap_error;
+    CHECK_FALSE(game::parse_map_markers(gap, gap_error));
+    CHECK(gap_error.contains("spawn_1"));
+
+    std::vector<eng::GltfNode> bad{
+        marker("flag_a", {0, std::numeric_limits<float>::infinity(), 0}),
+        marker("spawn_0", {0, 0, std::numeric_limits<float>::quiet_NaN()}), marker("site_a")};
+    bad.back().mesh = 0;
+    for (const auto* name :
+         {"flag_c", "flag_A", "point_3", "point_-1", "point_01", "site_", "spawn_", "spawn_1",
+          "spawn_0bad", "spawn_00", "spawn_999999999999999999999", "pickup_ammo_1",
+          "pickup_small_health_", "pickup_test_0", "pickup_armor_-1", "pickup_ammo_0foo"}) {
+        bad.push_back(marker(name));
+    }
+    for (const auto& node : bad) {
+        CAPTURE(node.name);
+        std::string error;
+        CHECK_FALSE(game::parse_map_markers(std::span{&node, 1}, error));
+        CHECK_FALSE(error.empty());
+    }
+}
+
+TEST_CASE("a map supports sixteen numbered pickup slots and rejects a seventeenth", "[markers]") {
+    std::vector<eng::GltfNode> nodes{marker("spawn_0")};
+    for (std::size_t i = 0; i < 16; ++i)
+        nodes.push_back(marker("pickup_small_health_" + std::to_string(i)));
+    std::string error;
+    const auto full = game::parse_map_markers(nodes, error);
+    REQUIRE(full);
+    CHECK(full->pickups.size() == 16);
+    nodes.push_back(marker("pickup_armor_16"));
+    CHECK_FALSE(game::parse_map_markers(nodes, error));
+    CHECK(error.contains("pickup_armor_16"));
+}
+
+}  // namespace

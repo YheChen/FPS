@@ -37,6 +37,7 @@
 #include "game/shared/replay.h"
 #include "game/shared/rocket.h"
 #include "game/shared/search.h"
+#include "game/shared/snapshot_history.h"
 #include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
 
@@ -243,6 +244,7 @@ private:
         bool has_chatted = false;
         VoiceState voice;
         PingBudget ping_budget;
+        SnapshotHistory snapshots;
     };
 
     // Disconnected players leave the world, objectives and visibility

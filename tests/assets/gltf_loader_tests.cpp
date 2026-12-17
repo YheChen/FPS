@@ -1,6 +1,8 @@
 #include "engine/assets/gltf_loader.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -10,6 +12,7 @@
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
 #include "game/shared/map_markers.h"
+#include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
 
 namespace {
@@ -24,10 +27,10 @@ TEST_CASE("arena01.glb loads with expected structure", "[gltf]") {
     REQUIRE(model != nullptr);
 
     // One mesh per box (so UVs can be scaled to each box's world size),
-    // plus 8 spawns, 10 objective markers and 8 pickups.
+    // plus 16 spawns, 10 objective markers and 8 pickups.
     CHECK(model->materials.size() == 4);
     CHECK(model->meshes.size() == 14);
-    CHECK(model->nodes.size() == 40);
+    CHECK(model->nodes.size() == 48);
 
     // Every mesh is an indexed cube: 24 vertices, 36 indices, valid indices.
     for (const eng::GltfMesh& mesh : model->meshes) {
@@ -80,8 +83,17 @@ TEST_CASE("every shipped map satisfies what the server relies on", "[gltf]") {
             }
         }
 
-        // Shipped maps offer multiple starts on each side.
-        CHECK(spawns.size() >= 4);
+        // Each side can field a full team. Either side can use a midfield start.
+        REQUIRE(spawns.size() == game::kMaxPlayers);
+        REQUIRE(markers->flags_present.all());
+        const auto& bases = markers->objectives.bases;
+        for (std::size_t side = 0; side < bases.size(); ++side) {
+            CAPTURE(side);
+            const auto starts = std::count_if(spawns.begin(), spawns.end(), [&](const auto& spawn) {
+                return glm::distance(spawn, bases[side]) <= glm::distance(spawn, bases[1 - side]);
+            });
+            CHECK(starts >= game::kMaxPlayers / 2);
+        }
         // Geometry is what the server turns into collision; a map with none
         // is a void players fall through forever.
         CHECK(collision_primitives > 0);
@@ -316,7 +328,7 @@ TEST_CASE("arena node transforms and markers are imported", "[gltf]") {
         }
     }
     REQUIRE(floor != nullptr);
-    CHECK(spawn_count == 8);
+    CHECK(spawn_count == game::kMaxPlayers);
 
     // floor: translation (0,-0.5,0), scale (40,1,40).
     CHECK(floor->transform[3][1] == Catch::Approx(-0.5f));

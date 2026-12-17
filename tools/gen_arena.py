@@ -18,7 +18,8 @@ walks off an edge, because there is no kill volume.
 Each layout supplies boxes for collision and named, empty nodes for gameplay.
 The translation of each marker is a world position at the player's feet.
 
-* `spawn_N` gives a player spawn, numbered from zero.
+* `spawn_N` gives a player spawn, numbered from zero. Keep the first eight
+  starts in order and space all sixteen at least two metres apart.
 * `flag_a` and `flag_b` are the two flag bases.
 * `point_0`, `point_1` and `point_2` are Domination points A, B and C.
 * `hill_N` gives a Hardpoint zone. Number 2 to 16 hills from zero without
@@ -77,6 +78,8 @@ ARENA01_BOXES = [
 ARENA01_SPAWNS = [
     (15, 0.1, 15), (-15, 0.1, 15), (15, 0.1, -15), (-15, 0.1, -15),
     (0, 0.1, 16), (0, 0.1, -16), (16, 0.1, 0), (-16, 0.1, 0),
+    (17, 0.1, 7), (-17, 0.1, 7), (17, 0.1, -7), (-17, 0.1, -7),
+    (7, 0.1, 17), (-7, 0.1, 17), (7, 0.1, -17), (-7, 0.1, -17),
 ]
 
 ARENA01_MARKERS = [
@@ -134,12 +137,13 @@ ARENA02_BOXES = [
     ("cover_se", "mat_pillar", (6, 0.6, 8), (4, 1.2, 1.2), None),
 ]
 
-# Four on the galleries (y clears the 1.5 m platform top), four on the floor.
-# None sits inside a box: the pillars are at z = +-12 and the spawns behind
-# them at +-14, and the x = +-10 pair is clear of the ramps at z = +-6.
+# Four on the galleries, four near the middle and eight in the ground-level
+# lanes between the gallery edges at z = +-10 and the walls at +-16.
 ARENA02_SPAWNS = [
     (20, 1.6, -7), (20, 1.6, 7), (-20, 1.6, -7), (-20, 1.6, 7),
     (0, 0.1, -14), (0, 0.1, 14), (10, 0.1, 0), (-10, 0.1, 0),
+    (21, 0.1, -13), (21, 0.1, 13), (-21, 0.1, -13), (-21, 0.1, 13),
+    (11, 0.1, -13), (11, 0.1, 13), (-11, 0.1, -13), (-11, 0.1, 13),
 ]
 
 ARENA02_MARKERS = [
@@ -190,6 +194,8 @@ for end, z in (("north", -1), ("south", 1)):
     ARENA03_BOXES.append((f"wall_{end}", "mat_wall", (0, 3, 18.5*z), (60, 6, 1), None))
 
 ARENA03_SPAWNS = [(28*x, 0.1, z) for x in (-1, 1) for z in (-4, -1, 1, 4)]
+# Line up the extra players with the two doors, leaving the flags clear.
+ARENA03_SPAWNS.extend((x, 0.1, z) for x in (-25, -22, 22, 25) for z in (-4, 4))
 ARENA03_MARKERS = [
     ("flag_a", (-24, 0, 0)),
     ("flag_b", (24, 0, 0)),
@@ -243,6 +249,7 @@ for side, sign in (("a", -1), ("b", 1)):
 # Search switches the attacking team at halftime. Flag markers identify
 # the spawn groups for each role, even though no flags appear in Search.
 ARENA04_SPAWNS = [(x, 0.1, z) for z in (60, -54) for x in (-1, 1, -3, 3)]
+ARENA04_SPAWNS.extend((x, 0.1, z) for z in (60, -54) for x in (-5, 5, -7, 7))
 ARENA04_MARKERS = [
     ("flag_a", (0, 0, 62)),
     ("flag_b", (0, 0, -56)),

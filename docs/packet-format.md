@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 31, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 32, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -29,8 +29,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join | 21 B | id, name, team, bot (u8, 0 or 1) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
-| 6  | Input           | C→S | U | 60/s | 50 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 21 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + 29·rockets + round B | included players, live rockets, recipient's weapon mask and perk |
+| 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
+| 7  | Snapshot        | S→C | U | 20/s | 2,615 B | full or delta against this recipient's acknowledged snapshot |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket) |
@@ -46,15 +46,15 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 20 | ChatSend        | C→S | R | rate limited to 1 per 45 ticks (M50) | 122 B | player-supplied text |
 | 21 | ChatMessage     | S→C | R | on relay (M50) | 123 B | sender is the server's answer, not the client's claim |
 | 22 | MapChange       | S→C | R | at match end, with rotation (M51) | 66 B | rebuild the world before the next snapshot describes it |
-| 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 15·grenades B, ≤ 16 | id, thrower, position, kind |
+| 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 15·grenades B, ≤ 32 | id, thrower, position, kind |
 | 24 | GrenadeExploded | S→C | R | on blast (M55) | 20 B | id, thrower, burst position, kind, tick |
 | 25 | ObjectiveEvent  | S→C | R | on transition | 5 B | event kind, objective index, player, team |
 | 26 | HitConfirm      | S→**shooter** | R | on confirmed hit (M61) | 3 B | hit kind and victim |
-| 27 | MatchSummary    | S→C | R | match end | 6 + 43·rows B, ≤ 8 rows | winner, player stats and awards |
+| 27 | MatchSummary    | S→C | R | match end | 6 + 43·rows B, ≤ 16 rows | winner, player stats and awards |
 | 28 | VoteCast        | C→S | R | rate limited to 1 per 45 ticks | 2 B | option index |
 | 29 | VoteTally       | S→C | R | voting opens and on change | 2 + 67·choices B, ≤ 3 choices | maps, modes and counts |
 | 30 | Flashed         | S→**affected player** | R | on flash | 5 B | intensity |
-| 31 | Highlight       | S→C | R | at most once at match end, before the summary | 32,746 B | one Play of the Game clip |
+| 31 | Highlight       | S→C | R | at most once at match end, before the summary | 53,386 B | one Play of the Game clip |
 | 32 | VoiceFrame      | C↔S | U | 50/s while talking | 105 B | one Opus packet, speaker ID set by the server |
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | between matches | 69 B | private room creator requests map, mode and bots |
@@ -128,7 +128,7 @@ after the welcome so that the local scoreboard shows the assigned name.
 
 | Field            | Type | Notes |
 |------------------|------|-------|
-| player_id        | u8   | 0–7 |
+| player_id        | u8   | 0–15 |
 | tick_rate        | u8   | 60 |
 | snapshot_rate    | u8   | 20 |
 | server_tick      | u32  | client seeds its tick estimate from this |
@@ -139,7 +139,7 @@ after the welcome so that the local scoreboard shows the assigned name.
 
 | Field | Type | Validation |
 |-------|------|------------|
-| player_id | u8 | 0–7, the slot in this room |
+| player_id | u8 | 0–15, the slot in this room |
 | xp | u32 | total career XP, including any award just earned |
 | level_up | u8 | 1 when an award raised the player's level, otherwise 0 |
 
@@ -160,7 +160,7 @@ that the map and mode are available and the bots fit alongside the human players
 |-------|------|------------|
 | map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
 | mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint |
-| bots  | u8 | 0–7 |
+| bots  | u8 | 0–15 |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 
 **RoomInfo** starts with a `string` code using the same alphabet and length
@@ -190,6 +190,7 @@ Carries the newest command plus the previous 2 (loss redundancy):
 | · buttons            | u16  | bits 0–13 in order are fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, frag, streak, use, tactical. Bits 14–15 must be zero |
 | · weapon_slot        | u8   | desired weapon 0–7, sent as state every tick so a lost packet cannot drop a switch |
 | · purchase           | u8   | 0–10 as listed under Search & Destroy |
+| snapshot_ack         | u32  | once after all commands, newest successfully reconstructed snapshot tick, 0 requests a full frame |
 
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
 connection on the packet that crosses it; the counter resets every 60 ticks.
@@ -208,40 +209,81 @@ are zeroed. Enemy respawn notifications omit the precise spawn by writing
 zero coordinates. Damage events report zero remaining health to recipients
 who lack the victim's state. Use the death event to identify a kill.
 
-| Field                     | Type | Notes |
-|---------------------------|------|-------|
-| server_tick               | u32  | must be > last accepted, else drop |
-| last_processed_input_seq  | u32  | for the recipient; drives reconciliation |
-| player_count              | u8   | ≤ 8 |
-| per player:               |      | |
-| · player_id               | u8   | |
-| · position                | 3×f32| feet |
-| · velocity                | 3×f32| lets the client extrapolate and keeps reconciliation exact |
-| · yaw, pitch              | 2×f32| |
-| · state flags             | u8   | bit0 on_ground, bit1 alive, bit2 crouching, bit3 team B, bit4 sprinting, bit5 Light Step, other bits zero |
-| · slide_ticks             | u8   | 0–36 ticks remaining |
-| · slide_cooldown          | u8   | 0–90 ticks before another slide |
-| · mantle_ticks            | u8   | 0–12 ticks remaining |
-| · jump_held               | u8   | 0 or 1, preserves jump edges through reconciliation |
-| · mantle_target           | 3×f32 | finite target feet position, present only when mantle_ticks > 0 |
-| · health                  | u8   | 0–100 |
-| · armor                   | u8   | 0–100 |
-| mode                      | u8   | follows all players, determines the next fields |
-| objectives                | varies | CTF 32 B, Domination 51 B, Gun Game 8 B, Kill Confirmed 17 + 15·tags B, Hardpoint 33 or 45 B, otherwise 0 B |
-| pickup_count              | u8   | 0–16 |
-| pickup_ticks              | pickup_count × u16 | 0 available, 1–1800 ticks until respawn, in marker index order |
-| streak                    | u8   | recipient's kills this life |
-| rewards                   | u8   | recipient's earned rewards, bits 0 UAV, 1 airstrike, 2 sentry, other bits zero |
-| uav_ticks                 | u16  | recipient's radar time left, 0–600 ticks |
-| owned                     | u8   | recipient's current weapon mask in slot order, bits 0–7 |
-| perk                      | u8   | 4 (none) in Gun Game, otherwise 0–3 as in ClassChoice |
-| strike_count              | u8   | 0–8 |
-| strikes                   | records | one 19-byte record per strike |
-| sentry_count              | u8   | 0–8 |
-| sentries                  | records | one 20-byte record per sentry |
-| rocket_count              | u8   | 0–16 |
-| rockets                   | records | one 29-byte record per live rocket |
-| round                     | varies | 26 B in Search & Destroy, 0 B otherwise |
+In protocol 32 (M87) the client acknowledges its newest **decoded** snapshot.
+The server keeps the last 32 frames sent to that client after visibility
+filtering. The client keeps the last 32 it reconstructed. Only a fresh input
+sequence can advance the acknowledgement to a tick in the server's history.
+A stale or unknown nonzero acknowledgement cannot displace a usable one.
+Zero clears it. An absent or expired baseline, or a mode change, requires
+a full frame. The client drops a delta whose baseline it lacks and never
+acknowledges a partially decoded frame.
+
+#### Snapshot header
+
+| Field | Type | Notes |
+|---|---|---|
+| server_tick | u32 | newer than the last accepted tick |
+| last_processed_input_seq | u32 | recipient's reconciliation point |
+| baseline_tick | u32 | 0 for a full frame, otherwise a retained tick strictly before server_tick |
+| recipient | u8 | receiving player's ID, 0–15, required in the presence mask |
+| present | u16 | bit i set when slot i is visible now |
+| changed | u16 | deltas only, a subset of present including every newly visible slot |
+| sections | u8 | deltas only, bits 0–6 select replacement sections below, bit 7 reserved |
+
+The complete header including message type is 16 bytes for a full frame
+and 19 for a delta. A full frame sets no explicit change masks. It carries
+every present row and every applicable section. The standalone test codec
+can use recipient 255 to encode every row as remote. A connected client
+requires its own ID.
+
+#### Player rows
+
+Rows arrive in ascending slot order. A slot absent from `present` disappears
+immediately, even if it was present at the baseline. A present slot absent
+from `changed` inherits its entire baseline row. A new slot carries a full
+row. A changed slot that existed at the baseline starts with a nonzero u16
+field mask followed by the selected fields in bit order. Bits 12–15 must be
+zero. Each update gives an absolute replacement value.
+
+| Mask bit | Field | Encoding and limits |
+|---|---|---|
+| 0–2 | position x, y, z | one bit per coordinate, feet in metres |
+| 3–5 | velocity x, y, z | one bit per component in metres per second |
+| 6 | yaw | radians |
+| 7 | pitch | radians within ±π/2 |
+| 8 | state flags | u8, bit 0 on ground, 1 alive, 2 crouching, 3 team B, 4 sprinting, 5 Light Step, other bits zero |
+| 9 | movement | slide ticks (u8, 0–36), slide cooldown (u8, 0–90), mantle ticks (u8, 0–12), jump held (u8, 0 or 1), then a finite 3×f32 target only while mantling |
+| 10 | health | u8, 0–100 |
+| 11 | armor | u8, 0–100 |
+
+For the recipient, bits 0–7 carry finite f32 values for exact reconciliation.
+For everyone else each value takes two bytes, a signed little-endian integer
+in two's complement. Position and velocity use the nearest 1/256 step,
+saturating at −128 and 32767/256. Yaw wraps to ±π. Yaw and pitch map
+their respective ranges ±π and ±π/2 to −32767 through 32767, rounded to
+the nearest integer. An angle of −32768 is invalid. The server compares
+encoded values, so motion within a rounding interval sends no change and
+crossing an interval always sends the new absolute value.
+
+A full player costs 39 bytes for the recipient and 23 for a remote player,
+plus 12 while mantling. A delta with all 16 players changing all eight
+pose components and everything else unchanged takes 323 bytes.
+
+#### Remaining sections
+
+A set bit replaces the entire section, including its counts. Zero counts
+clear previous lists. An unset bit retains the baseline's section. The
+mode cannot change in a delta. Round state is legal only in Search.
+
+| Mask bit | Section | Contents in wire order |
+|---|---|---|
+| 0 | mode and objectives | u8 mode followed by CTF 32 B, Domination 51 B, Gun Game 16 B, Kill Confirmed 33 + 15·tags B, Hardpoint 49 or 61 B, otherwise 0 B |
+| 1 | pickups | u8 count 0–16, then one u16 timer per marker in index order, 0 available or 1–1800 ticks until respawn |
+| 2 | private state | streak (u8), rewards (u8, bits 0 UAV, 1 airstrike, 2 sentry, others zero), UAV ticks (u16, 0–600), owned weapon mask (u8), perk (u8, 4 in Gun Game, 0–3 otherwise) |
+| 3 | strikes | u8 count 0–16, then 19 bytes per strike |
+| 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
+| 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
+| 6 | round | 26 bytes in Search & Destroy |
 
 The owner's class mask has exactly one primary, one secondary and the knife.
 Search snapshots also accept a shop mask with a knife and any subset of
@@ -266,7 +308,7 @@ pickups, 17 bytes on either shipped arena and 33 bytes at the limit.
 
 Protocol 18 (M63) adds killstreaks. The client requests activation through
 the streak button. The server determines placement from the player's view.
-Each public strike or sentry record carries owner (u8, 0–7), position
+Each public strike or sentry record carries owner (u8, 0–15), position
 (3×f32), yaw (f32, ±3.15 radians) and ticks remaining (u16, 1–120 for a
 strike warning, 1–1800 for a sentry). A sentry also carries health (u8,
 1–100). Each owner can appear once in each list.
@@ -289,7 +331,7 @@ A snapshot rejects duplicate pairs. Each rocket record and each reliable
 
 | Field | Type | Validation |
 |---|---|---|
-| shooter | u8 | player 0–7 |
+| shooter | u8 | player 0–15 |
 | input_sequence | u32 | launch command |
 | position | 3×f32 | finite, rocket centre in flight or at impact |
 | velocity, snapshots only | 3×f32 | finite, speed checked as above |
@@ -301,15 +343,16 @@ reconciliation, including the shooter's own rocket jump.
 
 ### Match modes and objectives (M59, extended in M84, protocol 30)
 
-`MatchState` ends with a mode byte after the two u16 scores. Every snapshot
-also includes its own mode so the receiver can parse it even when packets on
-the two channels arrive in a different order. Modes are 0 FFA, 1 team
+`MatchState` ends with a mode byte after the two u16 scores. Full snapshots
+include their own mode and deltas inherit it. This lets the receiver parse
+snapshots even when packets on the two channels arrive in a different
+order. Modes are 0 FFA, 1 team
 deathmatch, 2 capture the flag, 3 Domination, 4 Search & Destroy, 5 Gun Game,
 6 Kill Confirmed and 7 Hardpoint. Room settings and votes use the same codes.
 Other values are invalid.
 
 * **CTF** sends two flags in team order. Each carries status (u8, 0 home,
-  1 carried, 2 dropped), carrier (u8, player 0–7 if carried, 255 otherwise),
+  1 carried, 2 dropped), carrier (u8, player 0–15 if carried, 255 otherwise),
   position (3×f32) and return timer (u16, 1–1200 ticks if dropped, 0 otherwise).
 * **Domination** sends three points in A/B/C order. Each carries position
   (3×f32), owner and capturing team (two u8, each 0/1 or 255 for none),
@@ -318,18 +361,18 @@ Other values are invalid.
   Rungs correspond to weapon slots 5, 1, 0, 2, 6, 3, 7 and 4 in that order.
 * **Kill Confirmed** sends a tag count (u8, 0–24) followed by the live tags
   in drop order. Each tag carries the victim's team (u8, 0 or 1), position
-  (3×f32, finite) and lifetime remaining (u16, 1–1800 ticks). Eight u16
+  (3×f32, finite) and lifetime remaining (u16, 1–1800 ticks). Sixteen u16
   scores follow in player ID order. Each counts confirmations plus denials.
   Only confirmations increase the team score.
 * **Hardpoint** sends the active hill index (u8, 0–15 in marker order),
   position (3×f32, finite), owner (u8, 0 or 1 for the sole team, 255 for
   none), contested (u8, 0 or 1) and ticks until rotation (u16, 1–3600).
   A contested hill must have owner 255. At 600 ticks or fewer, the next
-  hill's position (3×f32, finite) follows. The block ends with eight u16
+  hill's position (3×f32, finite) follows. The block ends with sixteen u16
   scores in player ID order, counting seconds each player held a scoring hill.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
-0 or 1. A player is 0–7, with 255 for no individual actor. Reliable delivery
+0 or 1. A player is 0–15, with 255 for no individual actor. Reliable delivery
 preserves transitions that happen between snapshots.
 
 | Kind | Index | Player | Team |
@@ -365,10 +408,10 @@ Only Search snapshots carry these fields after the rockets.
 | attackers, winner | two u8 | 0 team A or 1 team B each |
 | round number | u8 | 1–13 |
 | remaining ticks | u16 | 0–600 buy, 0–6900 live, 0–2400 planted, 0–180 result |
-| carrier | u8 | 0–7 or 255 for none |
+| carrier | u8 | 0–15 or 255 for none |
 | bomb | 3×f32 | finite position |
 | site | u8 | 0 A, 1 B, 255 none |
-| actor | u8 | 0–7 or 255 for none |
+| actor | u8 | 0–15 or 255 for none |
 | progress | u16 | 0–420 interaction ticks |
 | money | u16 | recipient's funds, 0–16000 |
 
@@ -422,7 +465,7 @@ past the caller's own limit rather than allocating on the claim.
 | **ChatSend** (client -> server) | | |
 | text | str | u8 length prefix, <= 120 bytes |
 | **ChatMessage** (server -> everyone) | | |
-| sender | u8 | 0–7 for a player or 255 for a server announcement (M80) |
+| sender | u8 | 0–15 for a player or 255 for a server announcement (M80) |
 | text | str | u8 length prefix, <= 120 bytes, already sanitized |
 
 `ChatSend` carries **no sender field**. There is nothing to forge: the server
@@ -490,7 +533,7 @@ to be zero. A knife alone is also legal in Search.
 
 The server sends `HitConfirm` reliably to the shooter. The first u8 selects
 the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
-the victim (0–7). A lethal hit takes precedence over its hit zone. The
+the victim (0–15). A lethal hit takes precedence over its hit zone. The
 client waits for this message before showing the marker.
 
 ## Warmup, results and voting (M67, protocol 21)
@@ -504,8 +547,8 @@ reused player slot cannot change the results. Fields appear in this order.
 | Field | Type | Validation |
 |---|---|---|
 | winner | u8 | player ID in FFA or Gun Game, otherwise team 0–1, 255 for a draw |
-| count | u8 | 0–8 rows |
-| per row, id | u8 | unique, 0–7 |
+| count | u8 | 0–16 rows |
+| per row, id | u8 | unique, 0–15 |
 | name | str | 1–16 bytes |
 | team | u8 | 0–1 |
 | kills, deaths, assists | 3 × u16 | match totals |
@@ -516,7 +559,7 @@ reused player slot cannot change the results. Fields appear in this order.
 
 `VoteTally` begins with a u8 count of 1–3 distinct map and mode pairs.
 Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–7) and
-vote count (u8). The total cannot exceed eight. Entry zero is next in the
+vote count (u8). The total cannot exceed sixteen. Entry zero is next in the
 rotation and wins ties and empty ballots.
 
 `VoteCast` carries a single u8 from 0 to 2. The server checks that this
@@ -529,7 +572,7 @@ Grenade kinds use a u8. Values are 0 frag, 1 smoke and 2 flash. The tactical
 byte in `WeaponStatus` follows aim progress, with 0 for an empty slot.
 The frag count remains separate.
 
-`GrenadeState` starts with a u8 count of up to 16 live grenades. Each
+`GrenadeState` starts with a u8 count of up to 32 live grenades. Each
 entry carries id (u8), thrower (u8 player id or 255), position (3 × f32)
 and kind. A reliable `GrenadeExploded` carries a single such entry followed
 by the u32 server tick at detonation. Clients use the burst tick and
@@ -548,25 +591,25 @@ client can skip playback without changing the server's end timer.
 | Field in wire order | Encoding | Limits |
 |---|---|---|
 | hero, score, duration | u8, u32, u16 | hero must have a track, positive score, 1–480 ticks |
-| track count | u8 | 1–8 |
-| each track's id, name, team, sample count | u8, str, u8, u8 | unique id 0–7, 1–16 bytes, team 0 or 1, 1–160 samples |
-| each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, f32, f32, u8, u8 | strictly increasing ticks per track, yaw within ±π, pitch within ±π/2, snapshot pose flags (bits 0–4 only), slot 0–7 |
+| track count | u8 | 1–16 |
+| each track's id, name, team, sample count | u8, str, u8, u8 | unique id 0–15, 1–16 bytes, team 0 or 1, 1–160 samples |
+| each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, i16, i16, u8, u8 | strictly increasing ticks per track, same quantized yaw and pitch as a remote snapshot player, snapshot pose flags (bits 0–4 only), slot 0–7 |
 | event count | u8 | 0–64 |
 | each event's tick, actor, victim, weapon, from, to | u16, u8, u8, u8, 3×f32, 3×f32 | nondecreasing ticks, actor has a track, victim is a different tracked player or 255 for a tracer, slot 0–7 |
 
 Every tick lies between zero and duration inclusive. Tracers and kills can
-share a tick. At maximum size, the clip uses 10 fixed bytes, 8 tracks of
-20 + 160 × 24 bytes and 64 events of 29 bytes. All floats must be finite.
+share a tick. At maximum size, the clip uses 10 fixed bytes, 16 tracks of
+20 + 160 × 20 bytes and 64 events of 29 bytes. All floats must be finite.
 
 ## Proximity voice (M77, protocol 24)
 
 | Field in wire order | Encoding | Limits |
 |---|---|---|
-| **VoiceFrame** speaker | u8 | 255 on upload, 0–7 on relay |
+| **VoiceFrame** speaker | u8 | 255 on upload, 0–15 on relay |
 | sequence | u16 | per speaker, wraps from 65535 to 0 |
 | length | u8 | 1–100 bytes, exactly the remaining payload |
 | audio | length bytes | one binary Opus packet, 20 ms at 48 kHz mono, target 20 kbit/s |
-| **VoiceMute** speaker | u8 | player slot 0–7 |
+| **VoiceMute** speaker | u8 | player slot 0–15 |
 | muted | u8 | 1 to mute, 0 to unmute |
 
 The server checks the frame envelope, requires 255 on upload and stamps
@@ -587,7 +630,7 @@ releases the slot immediately.
 | Field in wire order | Encoding | Accepted values |
 |---|---|---|
 | **PingRequest** callout | u8 | 0 automatic, 1 Enemy here, 2 Defend here, 3 Need help, 4 On my way |
-| **Ping** player | u8 | sender's slot, 0–7 |
+| **Ping** player | u8 | sender's slot, 0–15 |
 | callout | u8 | same choices as PingRequest |
 | kind | u8 | 0 location, 1 enemy, 2 pickup, 3 objective |
 | position | 3 × f32 | finite world coordinates x, y, z |

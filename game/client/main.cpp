@@ -73,6 +73,7 @@
 #include "game/client/practice_range.h"
 #include "game/client/ragdolls.h"
 #include "game/client/rocket_view.h"
+#include "game/client/scoreboard.h"
 #include "game/client/search_hud.h"
 #include "game/client/settings_store.h"
 #include "game/client/streak_hud.h"
@@ -1559,9 +1560,8 @@ int main(int argc, char** argv) {
     // figure resets to the start of its cycle every frame and never moves.
     std::unordered_map<std::uint8_t, CharacterAnimation> remote_animations;
     // Which weapon each remote player is drawn holding. A snapshot does not
-    // carry a slot -- adding one is a protocol break for a cosmetic, and the
-    // packet is the thing 32 players a tick are paying for -- so this is
-    // inferred from the fire events, which already say who shot with what.
+    // carry a slot for other players. Infer it from the fire events, which
+    // already say who shot with what.
     // The limitation is honest and visible: a player who has not fired since
     // they spawned is drawn with slot 0, and someone who switches to the
     // sniper and never pulls the trigger keeps carrying the rifle. Every
@@ -2246,13 +2246,12 @@ int main(int argc, char** argv) {
         if (input.was_pressed(eng::Key::F3)) {
             draw_physics = !draw_physics;
         }
-        // Weapon selection is state, not an edge: we keep sending the chosen
-        // slot every tick so a dropped packet cannot lose the switch.
+        const bool scoreboard_held =
+            args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
         if (!blocked && !chat_open && !highlight.active() && online &&
-            net->match_phase() != game::MatchPhase::Ended &&
-            (touch.scoreboard || settings.held(input, game::Action::Scoreboard))) {
+            net->match_phase() != game::MatchPhase::Ended && scoreboard_held) {
             for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
-                if (input.was_pressed(static_cast<eng::Key>(static_cast<int>(eng::Key::Num1) + id)))
+                if (game::MuteShortcut{id}.pressed(input))
                     net->toggle_mute(id);
             }
         } else if (!blocked && !chat_open && !highlight.active()) {
@@ -2265,6 +2264,8 @@ int main(int argc, char** argv) {
                 if (item != game::BuyItem::None)
                     pending_buy = item;
             } else {
+                // Keep sending the chosen slot every tick so a dropped packet
+                // cannot lose the switch.
                 for (std::uint8_t i = 0; i < game::kWeaponActions.size(); ++i) {
                     if (!settings.pressed(input, game::kWeaponActions[i])) {
                         continue;
@@ -2301,9 +2302,7 @@ int main(int argc, char** argv) {
         }
 #endif
         const bool ping_enabled = online && !blocked && !chat_open && !fly_mode &&
-                                  !highlight.active() && !touch.scoreboard &&
-                                  !settings.held(input, game::Action::Scoreboard) &&
-                                  game::can_ping(*net);
+                                  !highlight.active() && !scoreboard_held && game::can_ping(*net);
         if (const auto request = ping_wheel.update(ping_input, clock.elapsed(), ping_enabled))
             net->send_ping(*request);
 
@@ -2331,9 +2330,8 @@ int main(int argc, char** argv) {
                                : mouse_ready            ? -input.mouse_wheel()
                                                         : 0;
             if (!ping_wheel.captures_look() && cycle &&
-                (!online ||
-                 (!net->search_frozen() && net->match_phase() != game::MatchPhase::Ended &&
-                  !settings.held(input, game::Action::Scoreboard)))) {
+                (!online || (!net->search_frozen() &&
+                             net->match_phase() != game::MatchPhase::Ended && !scoreboard_held))) {
                 const auto owned = online ? net->owned() : loadout.owned;
                 desired_slot = game::cycle_weapon(desired_slot, cycle, owned);
             }
@@ -4384,8 +4382,7 @@ int main(int argc, char** argv) {
         }
 
         const bool scores_open =
-            online && (touch.scoreboard || settings.held(input, game::Action::Scoreboard) ||
-                       net->match_phase() == game::MatchPhase::Ended);
+            online && (scoreboard_held || net->match_phase() == game::MatchPhase::Ended);
         if (showing_highlight && !in_menu) {
             highlight.draw_card();
         } else if (online && !in_menu) {

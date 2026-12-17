@@ -2014,3 +2014,44 @@ the browser smoke test passed.
 
 - No minimap, tracking of moving enemies or identification through walls.
 - Team pings are disabled in free-for-all and Gun Game.
+
+## M87 — play eight a side with smaller updates and a full scoreboard ✅
+
+Protocol 32 adds a snapshot acknowledgement independent of rewind.
+Both ends retain 32 frames. The server compares the recipient's filtered
+state against an acknowledged frame and sends presence, changed fields
+and changed sections. Missing baselines trigger full updates. The owner
+keeps exact floats. Other positions and velocities use signed Q8.8, and
+angles use 16 bits. Highlight angles use the same encoding to keep a
+16-track clip below 60 KB. Each arena gained eight starts without
+changing existing geometry. The server prefers a free start over stacking
+teammates. Updated scoreboards and eight new colours cover all slots.
+
+**What went wrong.** A changed spawn exposed a team targeting test in which
+a grenade could legitimately hit its thrower. That test now isolates
+rifle fire. The full-lobby test checks every pair of spawns and visibility
+from each seat on open ground.
+
+**Measured results.** All 720 headless and 723 client-enabled tests passed.
+Debug TDM on arena02 used the shipped weapons and a temporary harness
+that sent each bot its own view. After 300 ticks it measured 1,800 ticks
+and 600 snapshots per client. The new receiver acknowledged each update
+before the next one. Payloads exclude framing, events and voice.
+
+| Format | Bots | Bytes/s per client | Mean tick | Snapshot tick p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Protocol 31 | 8 | 7,121 | 0.798 ms | 2.323 ms |
+| Protocol 32 | 8 | 2,735 | 0.868 ms | 2.692 ms |
+| Protocol 32 | 15 | 4,299 | 2.114 ms | 5.579 ms |
+| Protocol 32 | 16 | 4,598 | 2.652 ms | 7.830 ms |
+
+Sixteen bots used 35% fewer snapshot bytes per viewer than eight before.
+A live 15-bot server ran at 59.9–60.0 ticks/s. A real WebSocket client
+in seat 16 paused acknowledgements and received a full frame on tick 162
+after its tick-63 baseline expired, then resumed deltas on tick 165.
+The native scoreboard and Chrome smoke and UI checks passed.
+
+**Not done, deliberately**
+
+- No change to movement, weapon prediction, rewind or send frequency.
+- No transport or voice traffic is included in the bandwidth figures.

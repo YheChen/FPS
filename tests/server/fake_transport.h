@@ -199,11 +199,13 @@ inline std::vector<std::uint8_t> hello_bytes(std::uint16_t version, std::string_
 
 inline std::vector<std::uint8_t> input_bytes(std::uint32_t sequence,
                                              const game::InputCommand& command,
-                                             std::uint32_t view_tick = 0) {
+                                             std::uint32_t view_tick = 0,
+                                             std::uint32_t snapshot_ack = 0) {
     game::InputPacket packet;
     packet.newest_sequence = sequence;
     packet.client_tick = sequence;
     packet.view_tick = view_tick;
+    packet.snapshot_ack = snapshot_ack;
     packet.commands.push_back(command);
     eng::ByteWriter writer;
     game::write(writer, packet);

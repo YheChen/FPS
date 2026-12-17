@@ -190,6 +190,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 perk_ = hello_.player_class.perk;
                 quickdraw_ = perk_ == Perk::Quickdraw;
                 self_slot_ = hello_.player_class.primary;
+                snapshots_ = {};
                 latest_server_tick_ = welcome->server_tick;
                 server_map_ = welcome->map;
                 my_team_ = welcome->team;
@@ -238,6 +239,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // frame using the map named in a welcome from ago.
                 server_map_ = change->map;
                 pending_map_change_ = change->map;
+                snapshots_ = {};
                 highlight_.reset();
                 for (auto& [id, player] : players_) {
                     player.seen_in_snapshot = false;
@@ -373,10 +375,15 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::Snapshot: {
-            auto snapshot = read_snapshot(reader);
+            if (state_ != State::InGame)
+                return;
+            auto snapshot = read_snapshot_delta(reader, snapshots_.frames(), my_id_);
             if (!snapshot || snapshot->server_tick <= latest_server_tick_) {
                 return;  // stale, duplicate, or malformed
             }
+            // Copy the complete reconstructed frame before presentation
+            // takes ownership of its lists.
+            snapshots_.remember(*snapshot);
             latest_server_tick_ = snapshot->server_tick;
             rockets_.snapshot(std::move(snapshot->rockets), latest_server_tick_);
             objectives_ = std::move(snapshot->objectives);
@@ -725,6 +732,7 @@ void NetClient::send_input(const std::deque<InputCommand>& recent_newest_first,
     packet.newest_sequence = recent_newest_first.front().sequence;
     packet.client_tick = client_tick;
     packet.view_tick = view_tick;
+    packet.snapshot_ack = snapshots_.latest();
     const std::size_t count = std::min(recent_newest_first.size(), kInputRedundancy);
     // Wire order is oldest -> newest.
     for (std::size_t i = count; i-- > 0;) {

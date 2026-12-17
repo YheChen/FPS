@@ -55,6 +55,7 @@ TEST_CASE("a loopback client plays 30 seconds of TDM with five active bots", "[s
     CHECK(welcome->snapshot_rate == 20);
     CHECK(welcome->tick_rate == 60);
 
+    game::SnapshotHistory history;
     std::uint32_t count = 0;
     bool moved = false;
     bool fired = false;
@@ -63,7 +64,8 @@ TEST_CASE("a loopback client plays 30 seconds of TDM with five active bots", "[s
     for (std::uint32_t tick = 1; tick <= ticks; ++tick) {
         game::InputCommand command;
         game::set_button(command, game::Button::Forward, tick % 120 < 60);
-        link.client->send(test::input_bytes(tick, command), eng::NetChannel::Sequenced, false);
+        link.client->send(test::input_bytes(tick, command, 0, history.latest()),
+                          eng::NetChannel::Sequenced, false);
         pump();
         server.tick(*link.server);
         events.clear();
@@ -73,8 +75,10 @@ TEST_CASE("a loopback client plays 30 seconds of TDM with five active bots", "[s
             eng::ByteReader reader{event.data};
             const auto type = game::read_message_type(reader);
             if (type == game::MessageType::Snapshot) {
-                const auto snapshot = game::read_snapshot(reader);
+                const auto snapshot =
+                    game::read_snapshot_delta(reader, history.frames(), welcome->player_id);
                 REQUIRE(snapshot);
+                history.remember(*snapshot);
                 ++count;
                 CHECK(event.channel == eng::NetChannel::Sequenced);
                 CHECK(snapshot->server_tick == tick);

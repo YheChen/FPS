@@ -272,9 +272,13 @@ struct Column {
         const auto mode = static_cast<std::size_t>(setup.mode);
         setup.mode =
             static_cast<MatchMode>(choice(296, "Mode", kModes[mode].menu, mode, kModes.size()));
+        const int seats = kMaxPlayers - setup.bots;
+        const auto count = min_bots == 0
+                               ? std::format("{}   ({} human {})", setup.bots, seats,
+                                             seats == 1 ? "seat" : "seats")
+                               : std::format("{}   ({} players total)", setup.bots, setup.bots + 1);
         setup.bots = static_cast<std::uint8_t>(
-            min_bots + choice(354, "Bots", std::to_string(setup.bots), setup.bots - min_bots,
-                              kMaxPlayers - min_bots));
+            min_bots + choice(354, "Bots", count, setup.bots - min_bots, kMaxPlayers - min_bots));
         segments(412, "Skill", setup.skill, std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
     }
 

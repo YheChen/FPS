@@ -2226,7 +2226,12 @@ TEST_CASE("a team match with bots actually fights", "[server][team]") {
     // where it can be asserted instead of measured.
     Harness h{60.0f,
               {{0.0f, 1.0f, 0.0f}, {8.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 8.0f}, {8.0f, 1.0f, 8.0f}}};
-    h.game.set_bot_config(game::bot_config_for(game::BotSkill::Deadly));
+    // Isolate hitscan targeting. A grenade can legitimately hurt the
+    // thrower, especially now that teammates take separate starts.
+    auto config = game::bot_config_for(game::BotSkill::Deadly);
+    config.grenade_chance_per_second = 0;
+    config.weapon_slot = game::kRifleSlot;
+    h.game.set_bot_config(config);
     for (int i = 0; i < 4; ++i) {
         REQUIRE(h.game.add_bot("bot" + std::to_string(i + 1)));
     }
@@ -4079,4 +4084,74 @@ TEST_CASE("a human location directs a friendly bot beyond the marker lifetime",
     const auto released = h.observed(1, 2);
     REQUIRE(released);
     CHECK(glm::distance(released->position, location) > 2.0f);
+}
+
+TEST_CASE("Sixteen players spawn separately and see every slot on open ground",
+          "[server][capacity]") {
+    // Use the shipped starts without the intervening walls. The server
+    // should not need to bypass visibility to replicate a full lobby.
+    auto map = rotation_entry(kMapName, 30);
+    map.markers.spawns = test::arena01_markers().spawns;
+    REQUIRE(map.markers.spawns.size() == 16);
+    Harness h(map);
+    for (std::uint32_t id = 0; id < 16; ++id)
+        REQUIRE(h.join(id + 1, "guest" + std::to_string(id)) == id);
+    h.net.clear();
+    h.tick(3);
+    for (std::uint32_t peer = 1; peer <= 16; ++peer) {
+        const auto frames = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE(frames.size() == 1);
+        const auto& players = frames.front().players;
+        REQUIRE(players.size() == 16);
+        for (std::size_t id = 0; id < players.size(); ++id) {
+            CHECK(players[id].player_id == id);
+            for (std::size_t earlier = 0; earlier < id; ++earlier)
+                CHECK(glm::distance(players[id].position, players[earlier].position) > 1.5f);
+        }
+    }
+}
+
+TEST_CASE("each recipient gets deltas only against its own acknowledged history",
+          "[server][snapshot]") {
+    Harness h;
+    REQUIRE(h.join(1, "ack") == 0);
+    REQUIRE(h.join(2, "silent") == 1);
+    h.tick(60);
+    const auto full = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE(full.size() == 20);
+    game::SnapshotHistory history;
+    history.remember(full.back());
+    const auto ack = [&](std::uint32_t sequence, std::uint32_t tick) {
+        h.net.clear();
+        h.net.queue_message(1, test::input_bytes(sequence, {}, 0, tick),
+                            eng::NetChannel::Sequenced);
+        h.pump();
+        h.tick(3);
+    };
+    const auto delta = [&]() {
+        CHECK(decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot).empty());
+        CHECK(decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot).size() == 1);
+        const auto frames =
+            decode_to(h.net.sent, 1, MsgType::Snapshot, [&](eng::ByteReader& reader) {
+                return game::read_snapshot_delta(reader, history.frames(), 0);
+            });
+        REQUIRE(frames.size() == 1);
+        CHECK(frames.back().server_tick == h.game.current_tick());
+        CHECK(frames.back().players.size() == 2);
+    };
+    ack(1, 60);
+    delta();
+    // Drop the latest frame. A delayed acknowledgement must not shift
+    // the base back to an older tick that is still in server history.
+    ack(2, 54);
+    delta();
+    h.tick(32 * 3);
+    ack(3, 60);
+    const auto recovered = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE(recovered.size() == 1);
+    history.remember(recovered.front());
+    ack(4, history.latest());
+    delta();
+    ack(5, 0);
+    CHECK(decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot).size() == 1);
 }

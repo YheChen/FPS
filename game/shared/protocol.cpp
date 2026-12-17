@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -393,6 +394,270 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
     return true;
 }
 
+// M87. Index by slot, never by row order: two consecutive visibility masks
+// can refer to entirely different sets of players.
+static_assert(kMaxPlayers <= 16);
+constexpr std::uint16_t bit(std::size_t index) {
+    return static_cast<std::uint16_t>(1u << index);
+}
+
+using PlayerIndex = std::array<const SnapshotPlayer*, kMaxPlayers>;
+
+bool index_players(const Snapshot& snapshot, PlayerIndex& index) {
+    for (const auto& p : snapshot.players) {
+        if (p.player_id >= kMaxPlayers || index[p.player_id]) {
+            return false;
+        }
+        index[p.player_id] = &p;
+    }
+    return true;
+}
+
+// The first eight changes are independent scalar components. The remaining
+// bits describe small groups that tend to change together.
+constexpr std::uint16_t kPoseFlags = bit(8);
+constexpr std::uint16_t kMovement = bit(9);
+constexpr std::uint16_t kHealth = bit(10);
+constexpr std::uint16_t kArmor = bit(11);
+constexpr std::uint16_t kAllPlayerFields = 0xffu | kPoseFlags | kMovement | kHealth | kArmor;
+
+using Pose = std::array<float, 8>;
+Pose pose_values(const SnapshotPlayer& p) {
+    return {p.position.x, p.position.y, p.position.z, p.velocity.x,
+            p.velocity.y, p.velocity.z, p.yaw,        p.pitch};
+}
+
+// Map each symmetric range to [-32767, 32767]. Bot yaw can span many turns.
+enum class Angle { Yaw, Pitch };
+constexpr std::uint16_t kInvalidAngle = 0x8000u;
+
+std::uint16_t angle_word(float value, Angle axis) {
+    if (!std::isfinite(value) || (axis == Angle::Pitch && std::abs(value) > kPi / 2.0f)) {
+        return kInvalidAngle;
+    }
+    const float unit =
+        axis == Angle::Yaw ? std::remainder(value, 2.0f * kPi) / kPi : value / (kPi / 2.0f);
+    return static_cast<std::uint16_t>(std::lround(unit * 32767.0f));
+}
+
+std::optional<float> read_angle(eng::ByteReader& r, Angle axis) {
+    const auto word = r.u16();
+    if (!word || *word == kInvalidAngle) {
+        return std::nullopt;
+    }
+    const float unit = static_cast<float>(std::bit_cast<std::int16_t>(*word)) / 32767.0f;
+    return unit * (axis == Angle::Yaw ? kPi : kPi / 2.0f);
+}
+
+// Compare the actual wire words. In particular the server can keep raw
+// snapshots, even though the client keeps only reconstructed ones. A long
+// series of sub-step moves can never accumulate error.
+using PoseWords = std::array<std::uint32_t, 8>;
+bool encode_pose(const SnapshotPlayer& p, bool exact, PoseWords& words) {
+    const Pose pose = pose_values(p);
+    for (std::size_t i = 0; i < pose.size(); ++i) {
+        const float value = pose[i];
+        if (!std::isfinite(value) || (i == 7 && std::abs(value) > kPi / 2.0f)) {
+            return false;
+        }
+        if (exact) {
+            words[i] = std::bit_cast<std::uint32_t>(value);
+        } else if (i < 6) {
+            // Signed Q8.8 for metres and metres/second.
+            const float bounded = std::clamp(value, -128.0f, 32767.0f / 256.0f);
+            words[i] = static_cast<std::uint16_t>(std::lround(bounded * 256.0f));
+        } else {
+            words[i] = angle_word(value, i == 6 ? Angle::Yaw : Angle::Pitch);
+        }
+    }
+    return true;
+}
+
+struct PlayerDelta {
+    PoseWords words{};
+    std::uint16_t fields = 0;
+};
+
+bool compare_player(PlayerDelta& delta, const SnapshotPlayer& p, const SnapshotPlayer* old,
+                    bool exact) {
+    if (!encode_pose(p, exact, delta.words)) {
+        return false;
+    }
+    if (!old) {
+        delta.fields = kAllPlayerFields;
+        return true;
+    }
+    PoseWords previous{};
+    if (!encode_pose(*old, exact, previous)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < previous.size(); ++i) {
+        if (delta.words[i] != previous[i]) {
+            delta.fields |= bit(i);
+        }
+    }
+    if (p.flags != old->flags || p.light_step != old->light_step) {
+        delta.fields |= kPoseFlags;
+    }
+    const auto& a = p.tech;
+    const auto& b = old->tech;
+    if (a.slide_ticks != b.slide_ticks || a.slide_cooldown != b.slide_cooldown ||
+        a.mantle_ticks != b.mantle_ticks || a.jump_held != b.jump_held ||
+        (a.mantle_ticks && a.mantle_target != b.mantle_target)) {
+        delta.fields |= kMovement;
+    }
+    if (p.health != old->health) {
+        delta.fields |= kHealth;
+    }
+    if (p.armor != old->armor) {
+        delta.fields |= kArmor;
+    }
+    return true;
+}
+
+void write_player(eng::ByteWriter& w, const SnapshotPlayer& p, const PlayerDelta& delta,
+                  bool exact) {
+    for (std::size_t i = 0; i < delta.words.size(); ++i) {
+        if (delta.fields & bit(i)) {
+            if (exact) {
+                w.u32(delta.words[i]);
+            } else {
+                w.u16(static_cast<std::uint16_t>(delta.words[i]));
+            }
+        }
+    }
+    if (delta.fields & kPoseFlags) {
+        w.u8(static_cast<std::uint8_t>(p.flags | (p.light_step ? kSnapshotLightStep : 0u)));
+    }
+    if (delta.fields & kMovement) {
+        w.u8(p.tech.slide_ticks);
+        w.u8(p.tech.slide_cooldown);
+        w.u8(p.tech.mantle_ticks);
+        w.u8(p.tech.jump_held ? 1u : 0u);
+        if (p.tech.mantle_ticks > 0) {
+            write_position(w, p.tech.mantle_target);
+        }
+    }
+    if (delta.fields & kHealth) {
+        w.u8(p.health);
+    }
+    if (delta.fields & kArmor) {
+        w.u8(p.armor);
+    }
+}
+
+bool read_player(eng::ByteReader& r, SnapshotPlayer& p, std::uint16_t fields, bool exact) {
+    Pose pose = pose_values(p);
+    for (std::size_t i = 0; i < pose.size(); ++i) {
+        if (!(fields & bit(i))) {
+            continue;
+        }
+        if (exact) {
+            const auto value = r.f32();
+            if (!value || (i == 7 && std::abs(*value) > kPi / 2.0f)) {
+                return false;
+            }
+            pose[i] = *value;
+        } else if (i < 6) {
+            const auto word = r.u16();
+            if (!word) {
+                return false;
+            }
+            pose[i] = static_cast<float>(std::bit_cast<std::int16_t>(*word)) / 256.0f;
+        } else {
+            const auto angle = read_angle(r, i == 6 ? Angle::Yaw : Angle::Pitch);
+            if (!angle) {
+                return false;
+            }
+            pose[i] = *angle;
+        }
+    }
+    p.position = {pose[0], pose[1], pose[2]};
+    p.velocity = {pose[3], pose[4], pose[5]};
+    p.yaw = pose[6];
+    p.pitch = pose[7];
+    if (fields & kPoseFlags) {
+        const auto flags = r.u8();
+        if (!flags || (*flags & ~(kKnownPlayerFlags | kSnapshotLightStep)) != 0) {
+            return false;
+        }
+        p.flags = *flags & kKnownPlayerFlags;
+        p.light_step = (*flags & kSnapshotLightStep) != 0;
+    }
+    if (fields & kMovement) {
+        const auto slide = r.u8();
+        const auto cooldown = r.u8();
+        const auto mantle = r.u8();
+        const auto jump = r.u8();
+        if (!slide || *slide > kSlideTicks || !cooldown || *cooldown > kSlideCooldownTicks ||
+            !mantle || *mantle > kMantleTicks || !jump || *jump > 1) {
+            return false;
+        }
+        p.tech = {*slide, *cooldown, *mantle, *jump == 1};
+        if (*mantle > 0) {
+            const auto target = read_position(r);
+            if (!target) {
+                return false;
+            }
+            p.tech.mantle_target = *target;
+        }
+    }
+    if (fields & kHealth) {
+        const auto health = r.u8();
+        if (!health || *health > 100) {
+            return false;
+        }
+        p.health = *health;
+    }
+    if (fields & kArmor) {
+        const auto armor = r.u8();
+        if (!armor || *armor > 100) {
+            return false;
+        }
+        p.armor = *armor;
+    }
+    return true;
+}
+
+// The first six sections are present in every full frame. The seventh is
+// Search-only. Deltas replace entire sections so empty lists clear old data.
+constexpr std::uint8_t kObjectives = 1u << 0;
+constexpr std::uint8_t kPickups = 1u << 1;
+constexpr std::uint8_t kInventory = 1u << 2;
+constexpr std::uint8_t kStrikes = 1u << 3;
+constexpr std::uint8_t kSentries = 1u << 4;
+constexpr std::uint8_t kRockets = 1u << 5;
+constexpr std::uint8_t kRound = 1u << 6;
+constexpr std::uint8_t kAllSections =
+    kObjectives | kPickups | kInventory | kStrikes | kSentries | kRockets | kRound;
+
+std::uint8_t changed_sections(const Snapshot& m, const Snapshot& old) {
+    std::uint8_t mask = 0;
+    if (m.objectives != old.objectives) {
+        mask |= kObjectives;
+    }
+    if (m.pickup_ticks != old.pickup_ticks) {
+        mask |= kPickups;
+    }
+    if (m.streak != old.streak || m.rewards != old.rewards || m.uav_ticks != old.uav_ticks ||
+        m.owned != old.owned || m.perk != old.perk) {
+        mask |= kInventory;
+    }
+    if (m.strikes != old.strikes) {
+        mask |= kStrikes;
+    }
+    if (m.sentries != old.sentries) {
+        mask |= kSentries;
+    }
+    if (m.rockets != old.rockets) {
+        mask |= kRockets;
+    }
+    if (m.objectives.mode == MatchMode::Search && (m.round != old.round || m.money != old.money)) {
+        mask |= kRound;
+    }
+    return mask;
+}
+
 void write_command_body(eng::ByteWriter& w, const InputCommand& c) {
     w.f32(c.yaw);
     w.f32(c.pitch);
@@ -522,57 +787,92 @@ void write(eng::ByteWriter& w, const InputPacket& m) {
     for (const InputCommand& c : m.commands) {
         write_command_body(w, c);
     }
+    w.u32(m.snapshot_ack);
 }
 
 void write(eng::ByteWriter& w, const Snapshot& m) {
+    write_snapshot(w, m, kNoPlayer, nullptr);
+}
+
+void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipient,
+                    const Snapshot* baseline) {
     w.u8(static_cast<std::uint8_t>(MessageType::Snapshot));
+    if (baseline && (!baseline->server_tick || baseline->server_tick >= m.server_tick ||
+                     baseline->objectives.mode != m.objectives.mode)) {
+        baseline = nullptr;
+    }
+    PlayerIndex current{};
+    PlayerIndex old{};
+    if (!index_players(m, current) || (baseline && !index_players(*baseline, old))) {
+        return;  // invalid server state, leave an undecodable packet
+    }
+    std::uint16_t present = 0;
+    std::uint16_t changed = 0;
+    std::array<PlayerDelta, kMaxPlayers> deltas{};
+    for (std::size_t id = 0; id < current.size(); ++id) {
+        if (current[id]) {
+            present |= bit(id);
+            if (!compare_player(deltas[id], *current[id], old[id], id == recipient)) {
+                return;
+            }
+            if (deltas[id].fields) {
+                changed |= bit(id);
+            }
+        }
+    }
     w.u32(m.server_tick);
     w.u32(m.last_processed_input);
-    w.u8(static_cast<std::uint8_t>(m.players.size()));
-    for (const SnapshotPlayer& p : m.players) {
-        w.u8(p.player_id);
-        w.f32(p.position.x);
-        w.f32(p.position.y);
-        w.f32(p.position.z);
-        w.f32(p.velocity.x);
-        w.f32(p.velocity.y);
-        w.f32(p.velocity.z);
-        w.f32(p.yaw);
-        w.f32(p.pitch);
-        w.u8(static_cast<std::uint8_t>(p.flags | (p.light_step ? kSnapshotLightStep : 0u)));
-        w.u8(p.tech.slide_ticks);
-        w.u8(p.tech.slide_cooldown);
-        w.u8(p.tech.mantle_ticks);
-        w.u8(p.tech.jump_held ? 1u : 0u);
-        if (p.tech.mantle_ticks > 0) {
-            write_position(w, p.tech.mantle_target);
+    w.u32(baseline ? baseline->server_tick : 0);
+    w.u8(recipient);
+    w.u16(present);
+    const auto sections = baseline ? changed_sections(m, *baseline) : kAllSections;
+    if (baseline) {
+        w.u16(changed);
+        w.u8(sections);
+    }
+    for (std::size_t id = 0; id < current.size(); ++id) {
+        if (changed & bit(id)) {
+            if (old[id]) {
+                w.u16(deltas[id].fields);
+            }
+            write_player(w, *current[id], deltas[id], id == recipient);
         }
-        w.u8(p.health);
-        w.u8(p.armor);
     }
-    write_objectives(w, m.objectives);
-    const auto pickup_count = std::min(m.pickup_ticks.size(), kMaxPickups);
-    w.u8(static_cast<std::uint8_t>(pickup_count));
-    for (std::size_t i = 0; i < pickup_count; ++i) {
-        w.u16(m.pickup_ticks[i]);
+    if (sections & kObjectives) {
+        write_objectives(w, m.objectives);
     }
-    w.u8(m.streak);
-    w.u8(m.rewards);
-    w.u16(m.uav_ticks);
-    w.u8(m.owned);
-    w.u8(static_cast<std::uint8_t>(m.perk));
-    write_deployments(w, m.strikes);
-    write_deployments(w, m.sentries);
-    const auto rocket_count = std::min(m.rockets.size(), kMaxRockets);
-    w.u8(static_cast<std::uint8_t>(rocket_count));
-    for (std::size_t i = 0; i < rocket_count; ++i) {
-        const auto& rocket = m.rockets[i];
-        w.u8(rocket.shooter);
-        w.u32(rocket.input_sequence);
-        write_position(w, rocket.position);
-        write_position(w, rocket.velocity);
+    if (sections & kPickups) {
+        const auto pickup_count = std::min(m.pickup_ticks.size(), kMaxPickups);
+        w.u8(static_cast<std::uint8_t>(pickup_count));
+        for (std::size_t i = 0; i < pickup_count; ++i) {
+            w.u16(m.pickup_ticks[i]);
+        }
     }
-    if (m.objectives.mode == MatchMode::Search) {
+    if (sections & kInventory) {
+        w.u8(m.streak);
+        w.u8(m.rewards);
+        w.u16(m.uav_ticks);
+        w.u8(m.owned);
+        w.u8(static_cast<std::uint8_t>(m.perk));
+    }
+    if (sections & kStrikes) {
+        write_deployments(w, m.strikes);
+    }
+    if (sections & kSentries) {
+        write_deployments(w, m.sentries);
+    }
+    if (sections & kRockets) {
+        const auto rocket_count = std::min(m.rockets.size(), kMaxRockets);
+        w.u8(static_cast<std::uint8_t>(rocket_count));
+        for (std::size_t i = 0; i < rocket_count; ++i) {
+            const auto& rocket = m.rockets[i];
+            w.u8(rocket.shooter);
+            w.u32(rocket.input_sequence);
+            write_position(w, rocket.position);
+            write_position(w, rocket.velocity);
+        }
+    }
+    if ((sections & kRound) && m.objectives.mode == MatchMode::Search) {
         write_round(w, m);
     }
 }
@@ -693,9 +993,9 @@ void write(eng::ByteWriter& w, const HighlightMsg& m) {
             const auto& sample = track.samples[j];
             w.u16(sample.tick);
             write_position(w, sample.position);
-            // Bot yaw accumulates full turns over the course of a match.
-            w.f32(std::remainder(sample.yaw, 2.0f * kPi));
-            w.f32(sample.pitch);
+            // The same 16-bit angles keep a 16-track clip below 60 KB.
+            w.u16(angle_word(sample.yaw, Angle::Yaw));
+            w.u16(angle_word(sample.pitch, Angle::Pitch));
             w.u8(sample.flags);
             w.u8(sample.slot);
         }
@@ -1066,111 +1366,147 @@ std::optional<InputPacket> read_input_packet(eng::ByteReader& r) {
         command->sequence = *newest - (*count - 1u - i);
         m.commands.push_back(*command);
     }
-    if (!r.finished()) {
+    const auto ack = r.u32();
+    if (!ack || !r.finished()) {
         return std::nullopt;
     }
+    m.snapshot_ack = *ack;
     return m;
 }
 
 std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
-    Snapshot m;
+    return read_snapshot_delta(r, {}, kNoPlayer);
+}
+
+std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
+                                            std::uint8_t recipient) {
     const auto tick = r.u32();
     const auto last_input = r.u32();
-    const auto count = r.u8();
-    if (!tick || !last_input || !count || *count > kMaxPlayers) {
+    const auto base_tick = r.u32();
+    const auto owner = r.u8();
+    const auto present = r.u16();
+    if (!tick || !last_input || !base_tick || !owner || !valid_player_or_none(*owner) || !present ||
+        (recipient != kNoPlayer && recipient != *owner) ||
+        (*owner != kNoPlayer && !(*present & bit(*owner)))) {
         return std::nullopt;
+    }
+
+    PlayerIndex old{};
+    Snapshot m;
+    std::uint16_t changed = *present;
+    std::uint8_t sections = kAllSections;
+    if (*base_tick) {
+        const auto base = std::find_if(history.begin(), history.end(), [&](const Snapshot& s) {
+            return s.server_tick == *base_tick;
+        });
+        const auto players = r.u16();
+        const auto mask = r.u8();
+        if (*base_tick >= *tick || base == history.end() || !index_players(*base, old) ||
+            !players || (*players & ~*present) || !mask || (*mask & ~kAllSections) ||
+            ((*mask & kRound) && base->objectives.mode != MatchMode::Search)) {
+            return std::nullopt;
+        }
+        changed = *players;
+        sections = *mask;
+        m = *base;
+        m.players.clear();
     }
     m.server_tick = *tick;
     m.last_processed_input = *last_input;
-    for (std::uint8_t i = 0; i < *count; ++i) {
-        SnapshotPlayer p;
-        const auto id = r.u8();
-        const auto px = r.f32();
-        const auto py = r.f32();
-        const auto pz = r.f32();
-        const auto vx = r.f32();
-        const auto vy = r.f32();
-        const auto vz = r.f32();
-        const auto yaw = r.f32();
-        const auto pitch = r.f32();
-        const auto flags = r.u8();
-        if (!id || *id >= kMaxPlayers || !px || !py || !pz || !vx || !vy || !vz || !yaw || !pitch ||
-            !flags || (*flags & ~(kKnownPlayerFlags | kSnapshotLightStep)) != 0) {
-            return std::nullopt;
+    m.players.reserve(static_cast<std::size_t>(std::popcount(*present)));
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!(*present & bit(id))) {
+            continue;  // hidden and departed players never survive a delta
         }
-        p.player_id = *id;
-        p.position = {*px, *py, *pz};
-        p.velocity = {*vx, *vy, *vz};
-        p.yaw = *yaw;
-        p.pitch = *pitch;
-        p.flags = *flags & kKnownPlayerFlags;
-        p.light_step = (*flags & kSnapshotLightStep) != 0;
-        const auto slide = r.u8();
-        const auto cooldown = r.u8();
-        const auto mantle = r.u8();
-        const auto jump = r.u8();
-        if (!slide || *slide > kSlideTicks || !cooldown || *cooldown > kSlideCooldownTicks ||
-            !mantle || *mantle > kMantleTicks || !jump || *jump > 1) {
-            return std::nullopt;
+        auto& p = m.players.emplace_back();
+        if (old[id]) {
+            p = *old[id];
         }
-        p.tech = {*slide, *cooldown, *mantle, *jump == 1};
-        if (*mantle > 0) {
-            const auto target = read_position(r);
-            if (!target) {
+        p.player_id = id;
+        if (!(changed & bit(id))) {
+            if (!old[id]) {
+                return std::nullopt;  // cannot inherit an absent player
+            }
+            continue;
+        }
+        std::uint16_t fields = kAllPlayerFields;
+        if (old[id]) {
+            const auto mask = r.u16();
+            if (!mask || !*mask || (*mask & ~kAllPlayerFields)) {
                 return std::nullopt;
             }
-            p.tech.mantle_target = *target;
+            fields = *mask;
         }
-        const auto health = r.u8();
-        const auto armor = r.u8();
-        if (!health || *health > 100 || !armor || *armor > 100) {
+        if (!read_player(r, p, fields, id == *owner)) {
             return std::nullopt;
         }
-        p.health = *health;
-        p.armor = *armor;
-        m.players.push_back(p);
     }
-    if (!read_objectives(r, m.objectives)) {
-        return std::nullopt;
-    }
-    const auto pickup_count = r.u8();
-    if (!pickup_count || *pickup_count > kMaxPickups) {
-        return std::nullopt;
-    }
-    m.pickup_ticks.resize(*pickup_count);
-    for (auto& timer : m.pickup_ticks) {
-        const auto ticks = r.u16();
-        if (!ticks || *ticks > 1800) {
+    if (sections & kObjectives) {
+        const auto previous_mode = m.objectives.mode;
+        m.objectives = {};
+        if (!read_objectives(r, m.objectives) ||
+            (*base_tick && m.objectives.mode != previous_mode)) {
             return std::nullopt;
         }
-        timer = *ticks;
     }
-    const auto streak = r.u8();
-    const auto rewards = r.u8();
-    const auto uav = r.u16();
-    const auto owned = r.u8();
-    const auto perk = r.u8();
+    if (sections & kPickups) {
+        const auto pickup_count = r.u8();
+        if (!pickup_count || *pickup_count > kMaxPickups) {
+            return std::nullopt;
+        }
+        m.pickup_ticks.resize(*pickup_count);
+        for (auto& timer : m.pickup_ticks) {
+            const auto ticks = r.u16();
+            if (!ticks || *ticks > 1800) {
+                return std::nullopt;
+            }
+            timer = *ticks;
+        }
+    }
     const auto mode = m.objectives.mode;
-    if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned ||
-        !valid_ownership(*owned, mode) || !perk ||
-        (mode == MatchMode::GunGame ? static_cast<Perk>(*perk) != Perk::None
-                                    : !valid_perk(static_cast<Perk>(*perk))) ||
-        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries) ||
-        !read_rockets(r, m.rockets)) {
-        return std::nullopt;
+    if (sections & kInventory) {
+        const auto streak = r.u8();
+        const auto rewards = r.u8();
+        const auto uav = r.u16();
+        const auto owned = r.u8();
+        const auto perk = r.u8();
+        if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned ||
+            !valid_ownership(*owned, mode) || !perk ||
+            (mode == MatchMode::GunGame ? static_cast<Perk>(*perk) != Perk::None
+                                        : !valid_perk(static_cast<Perk>(*perk)))) {
+            return std::nullopt;
+        }
+        m.streak = *streak;
+        m.rewards = *rewards;
+        m.uav_ticks = *uav;
+        m.owned = *owned;
+        m.perk = static_cast<Perk>(*perk);
     }
-    m.streak = *streak;
-    m.rewards = *rewards;
-    m.uav_ticks = *uav;
-    m.owned = *owned;
-    m.perk = static_cast<Perk>(*perk);
+    if (sections & kStrikes) {
+        m.strikes.clear();
+        if (!read_deployments(r, m.strikes)) {
+            return std::nullopt;
+        }
+    }
+    if (sections & kSentries) {
+        m.sentries.clear();
+        if (!read_deployments(r, m.sentries)) {
+            return std::nullopt;
+        }
+    }
+    if (sections & kRockets) {
+        m.rockets.clear();
+        if (!read_rockets(r, m.rockets)) {
+            return std::nullopt;
+        }
+    }
     if (mode == MatchMode::GunGame &&
         (m.rewards != 0 || m.uav_ticks != 0 || !m.strikes.empty() || !m.sentries.empty() ||
          std::any_of(m.players.begin(), m.players.end(),
                      [](const SnapshotPlayer& p) { return p.light_step; }))) {
         return std::nullopt;
     }
-    if ((mode == MatchMode::Search && !read_round(r, m)) || !r.finished()) {
+    if (((sections & kRound) && mode == MatchMode::Search && !read_round(r, m)) || !r.finished()) {
         return std::nullopt;
     }
     return m;
@@ -1397,13 +1733,12 @@ std::optional<HighlightMsg> read_highlight(eng::ByteReader& r) {
         for (std::uint8_t j = 0; j < *count; ++j) {
             const auto tick = r.u16();
             const auto position = read_position(r);
-            const auto yaw = r.f32();
-            const auto pitch = r.f32();
+            const auto yaw = read_angle(r, Angle::Yaw);
+            const auto pitch = read_angle(r, Angle::Pitch);
             const auto flags = r.u8();
             const auto slot = r.u8();
             if (!tick || *tick > *duration || (j && *tick <= track.samples.back().tick) ||
-                !position || !yaw || std::abs(*yaw) > kPi || !pitch ||
-                std::abs(*pitch) > kPi * 0.5f || !flags || (*flags & ~kKnownPlayerFlags) != 0 ||
+                !position || !yaw || !pitch || !flags || (*flags & ~kKnownPlayerFlags) != 0 ||
                 !slot || *slot >= kMaxWeapons) {
                 return std::nullopt;
             }

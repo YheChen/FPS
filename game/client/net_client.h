@@ -23,6 +23,7 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/profile.h"
 #include "game/shared/protocol.h"
+#include "game/shared/snapshot_history.h"
 
 // Client-side connection state machine (networking stage 2: remote players
 // carry snapshot-interpolation history; the local player's authoritative
@@ -281,6 +282,7 @@ private:
     RejectReason reject_reason_ = RejectReason::VersionMismatch;
     std::uint8_t my_id_ = 0;
     std::uint32_t latest_server_tick_ = 0;
+    SnapshotHistory snapshots_;
     std::string server_map_;
     std::vector<LeaderboardEntry> leaderboard_;
     std::vector<ViewSample> kill_cam_;

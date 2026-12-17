@@ -446,6 +446,9 @@ void ServerGame::handle_input(Player& player, eng::ByteReader& reader, eng::ISer
         return;
     }
 
+    if (packet->newest_sequence > player.last_processed_input)
+        player.snapshots.acknowledge(packet->newest_sequence, packet->snapshot_ack);
+
     for (const InputCommand& command : packet->commands) {
         if (command.sequence > player.last_processed_input &&
             !player.pending.contains(command.sequence)) {
@@ -1122,7 +1125,12 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         for (const auto& sentry : sentries_)
             if (sentry)
                 snapshot.sentries.push_back(sentry->view);
-        net.send(slot->peer, encode(snapshot), eng::NetChannel::Sequenced, false);
+        // Histories are private, after visibility and carrier filtering.
+        // Never take a baseline from another viewer or the global pose list.
+        eng::ByteWriter writer;
+        write_snapshot(writer, snapshot, recipient, slot->snapshots.baseline());
+        net.send(slot->peer, writer.data(), eng::NetChannel::Sequenced, false);
+        slot->snapshots.remember(std::move(snapshot));
     }
     if (tick_ % 300 == 0)
         eng::log::info("Visibility: {} rays in snapshot tick {}", last_snapshot_rays_, tick_);
@@ -1210,6 +1218,17 @@ Team ServerGame::assign_team() const {
 }
 
 glm::vec3 ServerGame::pick_spawn(Team team) {
+    const auto occupied = [&](glm::vec3 spawn) {
+        for (const auto& p : players_) {
+            if (p && p->alive && glm::distance(spawn, p->state.position) < 1.5f)
+                return true;
+        }
+        return false;
+    };
+    // Small custom maps can run out of free starts. Only then allow
+    // sharing a point, retaining the ordinary enemy-distance rule.
+    const bool free_start = std::any_of(markers_.spawns.begin(), markers_.spawns.end(),
+                                        [&](glm::vec3 spawn) { return !occupied(spawn); });
     // Objective modes use the side's own end of the arena. Prefer an empty
     // spawn near home, then fall back to the ordinary rule on custom maps.
     if (markers_.flags_present.all() &&
@@ -1222,13 +1241,9 @@ glm::vec3 ServerGame::pick_spawn(Team team) {
         const glm::vec3* choice = nullptr;
         float best_distance = std::numeric_limits<float>::max();
         for (const auto& spawn : markers_.spawns) {
-            float distance = glm::distance(home, spawn);
-            if (distance > glm::distance(away, spawn))
+            const float distance = glm::distance(home, spawn);
+            if ((free_start && occupied(spawn)) || distance > glm::distance(away, spawn))
                 continue;
-            for (const auto& p : players_) {
-                if (p && p->alive && glm::distance(spawn, p->state.position) < 1.5f)
-                    distance += 50.0f;
-            }
             if (distance < best_distance) {
                 best_distance = distance;
                 choice = &spawn;
@@ -1243,6 +1258,8 @@ glm::vec3 ServerGame::pick_spawn(Team team) {
     float best_score = -1.0f;
     const glm::vec3* best = nullptr;
     for (const glm::vec3& candidate : markers_.spawns) {
+        if (free_start && occupied(candidate))
+            continue;
         float nearest_enemy = std::numeric_limits<float>::max();
         for (const auto& slot : players_) {
             if (!slot || !slot->alive || (!free_for_all(mode()) && slot->team == team)) {
@@ -1263,7 +1280,11 @@ glm::vec3 ServerGame::pick_spawn(Team team) {
     }
     // Nobody to avoid. Round-robin, which is exactly what every spawn did
     // before teams existed, so a one-team server behaves as it always has.
-    return markers_.spawns[next_spawn_++ % markers_.spawns.size()];
+    for (;;) {
+        const auto spawn = markers_.spawns[next_spawn_++ % markers_.spawns.size()];
+        if (!free_start || !occupied(spawn))
+            return spawn;
+    }
 }
 
 void ServerGame::rebalance_teams() {
@@ -1749,6 +1770,7 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     player.bot_state.route = BotRoute{};
     player.memory = {};
     player.stride = 0.0f;
+    player.alive = false;  // The old life cannot occupy its own spawn.
     const glm::vec3 spawn = pick_spawn(player.team);
     player.state = {};
     player.state.position = spawn;
@@ -2183,6 +2205,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         player.streak = {};
         player.stats = {};
         player.ping_budget = {};
+        player.snapshots = {};
         player.damage_dealt = 0;
         player.vote.reset();
         player.last_command = {};

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,11 +25,12 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 31;
-inline constexpr std::uint8_t kMaxPlayers = 8;
+inline constexpr std::uint16_t kProtocolVersion = 32;
+inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
-inline constexpr int kSnapshotDivisor = 3;  // 60 Hz ticks -> 20 Hz snapshots
+inline constexpr int kSnapshotDivisor = 3;           // 60 Hz ticks -> 20 Hz snapshots
+inline constexpr std::size_t kSnapshotHistory = 32;  // per recipient, after visibility filtering
 inline constexpr std::size_t kInputRedundancy = 3;
 inline constexpr std::uint32_t kMaxInputAhead = 64;  // seq window
 
@@ -254,6 +256,7 @@ struct FlagState {
     std::uint8_t carrier = kNoPlayer;
     glm::vec3 position{0.0f};
     std::uint16_t return_ticks = 0;
+    bool operator==(const FlagState&) const = default;
 };
 
 struct PointState {
@@ -263,12 +266,14 @@ struct PointState {
     std::uint8_t capturing = kNoPlayer;
     std::uint16_t progress = 0;
     bool contested = false;
+    bool operator==(const PointState&) const = default;
 };
 
 struct KillTag {
     Team team = Team::A;  // The victim's team can deny this tag.
     glm::vec3 position{0.0f};
     std::uint16_t ticks = kTagLifetimeTicks;
+    bool operator==(const KillTag&) const = default;
 };
 
 // The snapshot carries only the fields used by its mode.
@@ -283,6 +288,7 @@ struct ObjectiveState {
     std::uint16_t hill_ticks = kHillTicks;
     glm::vec3 next_hill{0.0f};  // Only sent in the last ten seconds.
     std::array<std::uint16_t, kMaxPlayers> objective_counts{};  // Kill Confirmed and Hardpoint.
+    bool operator==(const ObjectiveState&) const = default;
 };
 
 enum class ObjectiveKind : std::uint8_t {
@@ -497,6 +503,7 @@ struct InputPacket {
     // [current - kMaxRewindTicks, current]. 0 = no estimate yet.
     std::uint32_t view_tick = 0;
     std::vector<InputCommand> commands;  // 1..kInputRedundancy, seq filled on read
+    std::uint32_t snapshot_ack = 0;      // newest reconstructed snapshot, 0 requests a full one
 };
 
 struct SnapshotPlayer {
@@ -517,6 +524,7 @@ struct StrikeView {
     glm::vec3 position{0.0f};
     float yaw = 0.0f;
     std::uint16_t ticks = 0;
+    bool operator==(const StrikeView&) const = default;
 };
 
 struct SentryView {
@@ -525,6 +533,7 @@ struct SentryView {
     float yaw = 0.0f;
     std::uint16_t ticks = 0;
     std::uint8_t health = 0;
+    bool operator==(const SentryView&) const = default;
 };
 
 // Match a launch, its in-flight snapshots and its impact across channels.
@@ -536,6 +545,7 @@ struct RocketView {
     std::uint32_t input_sequence = 0;
     glm::vec3 position{0.0f};
     glm::vec3 velocity{0.0f};
+    bool operator==(const RocketView&) const = default;
 };
 
 struct RocketExplodedMsg {
@@ -560,6 +570,7 @@ struct RoundView {
     std::uint8_t site = kNoPlayer;
     std::uint8_t actor = kNoPlayer;
     std::uint16_t progress = 0;
+    bool operator==(const RoundView&) const = default;
 };
 
 struct Snapshot {
@@ -786,6 +797,9 @@ void write(eng::ByteWriter& w, const PlayerJoined& m);
 void write(eng::ByteWriter& w, const PlayerLeft& m);
 void write(eng::ByteWriter& w, const InputPacket& m);
 void write(eng::ByteWriter& w, const Snapshot& m);
+// Supply the recipient's acknowledged, visibility-filtered frame or nullptr for a full one.
+void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipient,
+                    const Snapshot* baseline);
 void write(eng::ByteWriter& w, const ObjectiveEventMsg& m);
 void write(eng::ByteWriter& w, const FireEventMsg& m);
 void write(eng::ByteWriter& w, const PlayerDamagedMsg& m);
@@ -829,6 +843,9 @@ std::optional<PlayerJoined> read_player_joined(eng::ByteReader& r);
 std::optional<PlayerLeft> read_player_left(eng::ByteReader& r);
 std::optional<InputPacket> read_input_packet(eng::ByteReader& r);
 std::optional<Snapshot> read_snapshot(eng::ByteReader& r);
+// History contains only successfully reconstructed snapshots for this recipient.
+std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
+                                            std::uint8_t recipient);
 std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r);
 std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r);
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r);

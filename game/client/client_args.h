@@ -24,8 +24,9 @@ struct ClientArgs {
                                 // block on swap (macOS throttles occluded windows)
     eng::NetSimConfig net_sim;  // --fake-latency/--fake-jitter/--fake-loss
     // Automated-verification hooks (harmless in normal play):
-    bool auto_fire = false;  // pull the trigger every other tick
-    bool auto_ping = false;  // hold the wheel from 1 to 3 s and release on Defend here
+    bool auto_fire = false;   // pull the trigger every other tick
+    bool auto_ping = false;   // hold the wheel from 1 to 3 s and release on Defend here
+    bool scoreboard = false;  // hold the scoreboard open for a screenshot
     // --aim: hold the sights up. Exists for the same reason --auto-fire
     // does: aim down sights changes the FOV, the cone and the reticle,
     // and none of that could be captured in a screenshot without a way

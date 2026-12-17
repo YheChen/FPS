@@ -3,12 +3,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "engine/net/transport.h"
@@ -39,8 +41,10 @@ public:
     static constexpr std::chrono::milliseconds kDefaultHandshakeTimeout{10'000};
 
     // Ordinary GETs are served during poll, before a peer is announced.
-    // The handler receives only the path and returns JSON, or nullopt for 404.
-    using GetHandler = std::function<std::optional<std::string>(std::string_view path)>;
+    // Return JSON, a binary stream positioned at its validated length
+    // (opened with std::ios::ate), or nullopt for 404.
+    using GetResponse = std::variant<std::string, std::ifstream>;
+    using GetHandler = std::function<std::optional<GetResponse>(std::string_view path)>;
     void set_get_handler(GetHandler handler);
     static constexpr unsigned kGetsPerTenSeconds = 60;
 

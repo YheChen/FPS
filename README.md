@@ -154,10 +154,10 @@ server, the build and the deployment pipeline are the project.
 - **Latency, jitter and packet-loss simulation** — built into the transport
   layer, driven either by CLI flags or by live ImGui sliders, alongside a
   prediction-error plot.
-- **Deterministic replays** — [`game/shared/replay.cpp`](game/shared/replay.cpp):
-  matches record inputs, spawn resets and external impulses, then replay through the same movement
-  code, so a divergent replay is a determinism bug. There is a viewer with
-  scrubbing, speed control and per-player cameras.
+- **Replay theater** — watch a recent public match from any player's
+  perspective. The viewer runs the same server simulation for shots,
+  deaths, bot decisions and scoring. Jump to a kill or an objective
+  on the timeline or fly around the map.
 - **Bots** — [`game/shared/bot.cpp`](game/shared/bot.cpp): a pure
   `decide(state, senses, config, seed)` function producing ordinary
   `InputCommand`s, so bots exercise the real movement, hit detection, scoring
@@ -360,7 +360,7 @@ state can be re-simulated. The same requirement rules out convenient
 non-determinism everywhere else — weapon spread is a hash of
 `(tick, shooter, pellet)` rather than a PRNG with state
 ([`rng.h`](game/shared/rng.h)), and bot decisions are a pure function of
-senses plus a seed. Replays store positions only at a spawn or revive.
+senses plus a seed. Replays store the starting roster and the events the server processed.
 If movement lands somewhere different, the determinism test fails.
 
 **2. Rewinding time without trusting the client.** Lag compensation means
@@ -438,7 +438,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            795 Catch2 test cases (792 with client off) + a shell test suite
+tests/            803 Catch2 test cases (800 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -592,6 +592,17 @@ in the working directory, or browser localStorage. Copy a code to share
 a draft. In a private match, the host can choose SEND EDITOR MAP during
 warmup or between matches. Choose a mode enabled on that draft.
 
+Choose RECENT MATCHES in the lobby. The browser loads the selected
+server's archive. Native clients look in `./replays` or open a file
+with `--replay PATH`. Space pauses. Use Q/E to change players, 1/2/3
+for eyes, third person or free flight, and right-drag to look around
+in flight. Up/down change speed from 0.25× to 4×. Left/right jump
+five seconds. Click the timeline to seek or STEP to advance one tick.
+
+The server keeps replays beside the stats file or in `./replays`.
+Override with `--replay-dir PATH`. Run `fps_server --replay PATH` to
+check a recording against its original checksum.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -695,8 +706,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**795 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 792, omitting just the three Opus codec tests. Coverage includes
+**803 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 800, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -771,10 +782,10 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 4 records new spawns and revives.** A reset before the
-  next input lets multiple raiders reuse one slot. After movement, each
-  affected player receives the combined impulse for that tick. Replaying
-  the same order lets us compare every snapshot with the live simulation.
+- **Replay version 5 runs the whole match.** A fresh server consumes the
+  recorded inputs at their original ticks. The command-line player checks
+  a rolling checksum of movement, combat and match results. Older files
+  and files for a different protocol require their original viewer.
 - **`ServerGame` as a library, not just an executable.** Combat, scoring and
   match rules were the least-tested code in the project while they lived in
   `main.cpp` — nothing in `tests/` could construct one. The executable now
@@ -787,6 +798,11 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+The archive keeps the 20 most recent completed public matches across
+rooms. Recordings stop at 32 MiB, two hours or one million events.
+Player names are visible. Voice, text chat and profile secrets stay out
+of the recording. Reconnects use aliases local to that match.
 
 Editor maps can contain up to 400 boxes and 128 markers within a
 200 × 200 m footprint and 64 KiB file. Validation checks enclosure and
@@ -831,8 +847,7 @@ The practice range keeps every weapon available for testing.
 
 The server resolves rocket contact, splash and knockback at 60 Hz. The
 client draws a launch from the fire event and corrects flight from snapshots.
-Movement after a blast arrives with the authoritative update. The viewer also reads
-version 3. Earlier files require their original viewer.
+Movement after a blast arrives with the authoritative update.
 
 Career records belong to a profile on one server. The recovery code is a
 **bearer token**. Anyone who reads it can use your profile. ENet sends it
@@ -843,8 +858,8 @@ The dedicated server uses addresses for bans. Players behind the same NAT
 can share a ban. Only loopback proxies can forward an address. Protect the
 console logs and ban file because they can contain IP addresses.
 
-Quick Play favours the busiest public room with a free slot. The first
-public room owns replay recording. Private rooms have no career stats.
+Quick Play favours the busiest public room with a free slot. Every public
+room shares one replay archive. Private rooms have no career stats.
 
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.

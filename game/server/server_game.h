@@ -4,6 +4,7 @@
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -100,8 +101,6 @@ public:
     std::uint32_t current_tick() const { return tick_; }
     std::uint32_t last_snapshot_rays() const { return last_snapshot_rays_; }
 
-    // Starts recording every input the simulation actually consumes. Must be
-    // called before the first tick; the file is written by write_replay().
     // Adds a bot in a normal player slot. Returns false when the server is
     // full. Bots are ordinary players whose commands are synthesized, so
     // snapshots, hit detection, scoring and replay recording need no special
@@ -117,7 +116,7 @@ public:
 
     // Applies to every bot, including ones already in the match. Difficulty
     // is a property of the server, not of an individual bot.
-    void set_bot_config(const BotConfig& config) { bot_config_ = config; }
+    void set_bot_config(const BotConfig& config);
 
     // Career stats that outlive the process. Optional: with no store the
     // server behaves exactly as it did before, which is what keeps the
@@ -130,7 +129,11 @@ public:
     void save_stats() const;
 
     void start_recording(std::filesystem::path path);
-    bool recording() const { return recorder_.recording(); }
+    // The sink receives only complete matches. An explicit path also
+    // captures a partial match for local debugging.
+    void set_replay_sink(std::function<void(const Replay&)> sink);
+    bool recording() const { return recording_.has_value(); }
+    std::uint32_t replay_checksum() const { return checksum_; }
     // Writes the recording started by start_recording(). No-op (returning
     // true) when not recording.
     bool write_replay() const;
@@ -376,7 +379,22 @@ private:
     };
     std::array<std::optional<RallyPoint>, 2> rally_{};
     StatsStore* stats_ = nullptr;
-    ReplayRecorder recorder_;
+    friend class MatchReplay;
+    void begin_replay(bool restarted);
+    void record_input(const eng::NetEvent& event);
+    void record_event(ReplayEvent event);
+    void record_broadcast(const std::vector<std::uint8_t>& bytes);
+    void record_mark(bool kill, std::uint8_t id);
+    void finish_replay_tick();
+    std::string replay_alias(const std::string& profile);
+    std::function<void(const Replay&)> replay_sink_;
+    std::optional<Replay> recording_;
+    std::map<std::string, std::string> aliases_;
+    std::size_t replay_bytes_ = 0;
+    std::uint32_t checksum_ = 0;
+    bool replaying_ = false;
+    bool replay_first_tick_ = false;
+    bool replay_complete_ = false;
     HighlightRecorder highlight_;
     bool highlight_kill_ = false;
     std::filesystem::path replay_path_;

@@ -70,7 +70,7 @@ inline void draw_armor(const NetClient& net) {
 // Render time affects only the hover and spin. Both visibility and cooldown
 // come directly from the latest snapshot.
 template <class Cube>
-void submit_pickups(const NetClient& net, std::span<const PickupSpawn> layout, float seconds,
+void submit_pickups(const auto& net, std::span<const PickupSpawn> layout, float seconds,
                     Cube cube) {
     if (!net.has_pickup_state(layout.size())) {
         return;

@@ -1,370 +1,465 @@
 #include "game/shared/replay.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
-#include <iterator>
+#include <ios>
 #include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
-#include "engine/core/log.h"
+#include "engine/assets/paths.h"
 #include "engine/net/byte_buffer.h"
-#include "game/shared/rocket.h"
 
 namespace game {
-
 namespace {
 
-// "FPSR". Written as four bytes so the file is recognisable in a hex dump and
-// so endianness plays no part in identifying it.
-constexpr std::uint8_t kMagic[4] = {'F', 'P', 'S', 'R'};
+constexpr std::uint8_t kMagic[] = {'F', 'P', 'S', 'R'};
+constexpr std::size_t kMaxMapPath = 128;
+constexpr std::size_t kMaxWeaponText = 64;
+constexpr std::size_t kMaxMessage = 64;  // Three redundant commands fit in 54 bytes.
+constexpr std::uint8_t kBotEvent = 3;    // Follows the three NetEvent types.
 
-constexpr std::size_t kMaxMapPathLength = 128;
-constexpr std::uint8_t kImpulse = 1;
-constexpr std::uint8_t kReset = 2;
-
-void write_vec3(eng::ByteWriter& writer, glm::vec3 value) {
-    writer.f32(value.x);
-    writer.f32(value.y);
-    writer.f32(value.z);
+bool plain_text(std::string_view text, std::size_t limit) {
+    return !text.empty() && text.size() <= limit && std::ranges::none_of(text, [](char c) {
+        return static_cast<unsigned char>(c) < 32 || c == 127;
+    });
 }
 
-std::optional<glm::vec3> read_vec3(eng::ByteReader& reader) {
-    const auto x = reader.f32();
-    const auto y = reader.f32();
-    const auto z = reader.f32();
-    if (!x || !y || !z)
-        return std::nullopt;
-    return glm::vec3{*x, *y, *z};
+bool safe_asset(std::string_view path, std::size_t limit) {
+    return plain_text(path, limit) && !path.contains(':') &&
+           eng::normalize_asset_path(path) == path && !eng::asset_path_escapes_root(path);
 }
 
-void write_command(eng::ByteWriter& writer, const ReplayCommand& entry) {
-    writer.u8(entry.player_id);
-    writer.u32(entry.command.sequence);
-    writer.f32(entry.command.yaw);
-    writer.f32(entry.command.pitch);
-    writer.u16(entry.command.buttons);
-    writer.u8(entry.command.weapon_slot);
-    writer.u8(static_cast<std::uint8_t>(entry.command.purchase));
-    const bool pushed = entry.impulse != glm::vec3{0.0f};
-    std::uint8_t flags = pushed ? kImpulse : 0;
-    if (entry.reset_position)
-        flags |= kReset;
-    writer.u8(flags);
-    if (pushed)
-        write_vec3(writer, entry.impulse);
-    if (entry.reset_position)
-        write_vec3(writer, *entry.reset_position);
+// A single field order for both directions. Keep the actual floating-point
+// values, including custom tuning and the Deadly preset's 1e9-second burst.
+constexpr std::array kBotFields{&BotConfig::turn_speed,
+                                &BotConfig::sight_range,
+                                &BotConfig::fire_cone_radians,
+                                &BotConfig::preferred_range,
+                                &BotConfig::engage_range,
+                                &BotConfig::strafe_seconds,
+                                &BotConfig::wander_seconds,
+                                &BotConfig::jump_chance,
+                                &BotConfig::wall_avoid_distance,
+                                &BotConfig::grenade_chance_per_second,
+                                &BotConfig::grenade_min_range,
+                                &BotConfig::grenade_cook_chance,
+                                &BotConfig::grenade_cook_max_seconds,
+                                &BotConfig::reaction_seconds,
+                                &BotConfig::aim_error_radians,
+                                &BotConfig::aim_drift_hz,
+                                &BotConfig::burst_seconds,
+                                &BotConfig::burst_pause_seconds,
+                                &BotConfig::route_repath_seconds,
+                                &BotConfig::route_waypoint_radius,
+                                &BotConfig::route_stuck_seconds,
+                                &BotConfig::route_stuck_distance,
+                                &BotConfig::route_roam_min_distance};
+
+constexpr std::array kWeaponFields{&WeaponConfig::damage,
+                                   &WeaponConfig::rounds_per_minute,
+                                   &WeaponConfig::reload_seconds,
+                                   &WeaponConfig::range,
+                                   &WeaponConfig::spread_degrees,
+                                   &WeaponConfig::head_multiplier,
+                                   &WeaponConfig::limb_multiplier,
+                                   &WeaponConfig::falloff_start_meters,
+                                   &WeaponConfig::falloff_end_meters,
+                                   &WeaponConfig::falloff_min_fraction,
+                                   &WeaponConfig::ads_fov_scale,
+                                   &WeaponConfig::ads_spread_scale,
+                                   &WeaponConfig::ads_seconds,
+                                   &WeaponConfig::switch_seconds};
+
+bool valid_bots(const BotConfig& config) {
+    for (auto field : kBotFields) {
+        const float maximum = field == &BotConfig::burst_seconds ? 1e9f : 10000.0f;
+        if (!(config.*field >= 0.0f && config.*field <= maximum))
+            return false;
+    }
+    return (!config.weapon_slot || *config.weapon_slot < kMaxWeapons) &&
+           config.jump_chance <= 1.0f && config.grenade_cook_chance <= 1.0f;
 }
 
-std::optional<ReplayCommand> read_command(eng::ByteReader& reader, std::uint16_t version) {
-    const auto player_id = reader.u8();
-    const auto sequence = reader.u32();
-    const auto yaw = reader.f32();
-    const auto pitch = reader.f32();
-    const auto buttons = reader.u16();
-    const auto weapon_slot = reader.u8();
-    const auto purchase = reader.u8();
-    const auto flags = reader.u8();
-    // A poisoned reader means the file ran out mid-command; checking ok()
-    // once is enough, because the first failed read poisons every read after
-    // it (see byte_buffer.h).
-    if (!reader.ok()) {
-        return std::nullopt;
+bool valid_weapon(const WeaponConfig& gun) {
+    if (!plain_text(gun.name, kMaxWeaponText) || !safe_asset(gun.fire_sound, kMaxWeaponText) ||
+        gun.fire_sound.contains('/'))
+        return false;
+    for (auto field : kWeaponFields) {
+        if (!(gun.*field >= 0.0f && gun.*field <= 10000.0f))
+            return false;
     }
+    return gun.rounds_per_minute >= 1.0f && gun.range > 0.0f && gun.spread_degrees <= 45.0f &&
+           gun.head_multiplier <= 100.0f && gun.limb_multiplier <= 100.0f &&
+           gun.magazine_size >= (gun.melee ? 0 : 1) && gun.magazine_size <= 65535 &&
+           gun.pellets > 0 && gun.pellets <= 32 &&
+           (gun.falloff_end_meters == 0.0f || gun.falloff_end_meters > gun.falloff_start_meters) &&
+           gun.falloff_min_fraction <= 1.0f && gun.ads_spread_scale <= 1.0f &&
+           gun.ads_fov_scale > 0.0f && gun.ads_fov_scale <= 1.0f &&
+           (!gun.rocket || (!gun.melee && gun.pellets == 1 && gun.magazine_size == 1 &&
+                            gun.reload_seconds > 0.0f));
+}
 
-    ReplayCommand entry;
-    // Version 3 stored just the impulse bit in this byte.
-    if (*flags > (version == 3 ? kImpulse : kImpulse | kReset))
-        return std::nullopt;
-    if (*flags & kImpulse) {
-        const auto impulse = read_vec3(reader);
-        if (!impulse || std::abs(impulse->x) > 512.0f || std::abs(impulse->y) > 512.0f ||
-            std::abs(impulse->z) > 512.0f)
-            return std::nullopt;
-        entry.impulse = *impulse;
-    }
-    if (*flags & kReset) {
-        entry.reset_position = read_vec3(reader);
-        if (!entry.reset_position)
-            return std::nullopt;
-    }
-    entry.player_id = *player_id;
-    entry.command.sequence = *sequence;
-    entry.command.yaw = *yaw;
-    entry.command.pitch = *pitch;
-    entry.command.buttons = *buttons;
-    entry.command.weapon_slot = *weapon_slot;
-    entry.command.purchase = static_cast<BuyItem>(*purchase);
+void write_weapon(eng::ByteWriter& w, const WeaponConfig& gun) {
+    w.str(gun.name);
+    w.str(gun.fire_sound);
+    w.u16(static_cast<std::uint16_t>(gun.magazine_size));
+    w.u8(static_cast<std::uint8_t>(gun.pellets));
+    w.u8(gun.automatic);
+    w.u8(gun.melee);
+    w.u8(gun.rocket);
+    for (auto field : kWeaponFields)
+        w.f32(gun.*field);
+}
 
-    // Same validation the wire protocol applies: a replay file is just as
-    // untrusted as a packet.
-    if (entry.player_id >= kMaxPlayers || entry.command.weapon_slot >= kMaxWeapons ||
-        entry.command.buttons > kButtonMask || entry.command.purchase > BuyItem::Lmg) {
-        return std::nullopt;
+bool read_weapon(eng::ByteReader& r, WeaponConfig& gun) {
+    auto name = r.str(kMaxWeaponText);
+    auto sound = r.str(kMaxWeaponText);
+    const auto magazine = r.u16();
+    const auto pellets = r.u8();
+    const auto automatic = r.u8();
+    const auto melee = r.u8();
+    const auto rocket = r.u8();
+    if (!name || !sound || !magazine || !pellets || !automatic || *automatic > 1 || !melee ||
+        *melee > 1 || !rocket || *rocket > 1)
+        return false;
+    gun.name = std::move(*name);
+    gun.fire_sound = std::move(*sound);
+    gun.magazine_size = *magazine;
+    gun.pellets = *pellets;
+    gun.automatic = *automatic != 0;
+    gun.melee = *melee != 0;
+    gun.rocket = *rocket != 0;
+    for (auto field : kWeaponFields)
+        gun.*field = r.f32().value_or(0.0f);
+    return r.ok() && valid_weapon(gun);
+}
+
+bool valid_players(std::span<const ReplayPlayer> players) {
+    std::array<bool, kMaxPlayers> seen{};
+    for (std::size_t i = 0; i < players.size(); ++i) {
+        const auto& p = players[i];
+        if (p.id >= kMaxPlayers || seen[p.id] || !plain_text(p.name, kMaxNameLength) ||
+            p.team > Team::B || !valid_class(p.selected) ||
+            (!p.alias.empty() && !valid_profile_secret(p.alias)) ||
+            (p.bot && (!p.alias.empty() || p.peer != 0)))
+            return false;
+        seen[p.id] = true;
+        for (float axis : {p.spawn.x, p.spawn.y, p.spawn.z}) {
+            if (!std::isfinite(axis) || std::abs(axis) > 10000.0f)
+                return false;
+        }
+        for (const auto& prev : players.first(i)) {
+            if ((!p.bot && !prev.bot && p.peer == prev.peer) ||
+                (!p.alias.empty() && p.alias == prev.alias))
+                return false;
+        }
     }
-    return entry;
+    return true;
+}
+
+void write_player(eng::ByteWriter& w, const ReplayPlayer& p) {
+    w.u8(p.id);
+    w.str(p.name);
+    w.f32(p.spawn.x);
+    w.f32(p.spawn.y);
+    w.f32(p.spawn.z);
+    w.u8(p.bot);
+    w.u32(p.peer);
+    w.u8(static_cast<std::uint8_t>(p.team));
+    w.u8(p.selected.primary);
+    w.u8(p.selected.secondary);
+    w.u8(static_cast<std::uint8_t>(p.selected.tactical));
+    w.u8(static_cast<std::uint8_t>(p.selected.perk));
+    w.u32(p.sequence);
+    w.u8(!p.alias.empty());
+    if (!p.alias.empty())
+        w.str(p.alias);
+}
+
+bool read_player(eng::ByteReader& r, ReplayPlayer& p) {
+    p.id = r.u8().value_or(kNoPlayer);
+    p.name = r.str(kMaxNameLength).value_or("");
+    p.spawn.x = r.f32().value_or(0.0f);
+    p.spawn.y = r.f32().value_or(0.0f);
+    p.spawn.z = r.f32().value_or(0.0f);
+    const auto bot = r.u8();
+    p.peer = r.u32().value_or(0);
+    p.team = static_cast<Team>(r.u8().value_or(0));
+    p.selected.primary = r.u8().value_or(0);
+    p.selected.secondary = r.u8().value_or(0);
+    p.selected.tactical = static_cast<GrenadeKind>(r.u8().value_or(0));
+    p.selected.perk = static_cast<Perk>(r.u8().value_or(0));
+    p.sequence = r.u32().value_or(0);
+    const auto alias = r.u8();
+    if (!bot || *bot > 1 || !alias || *alias > 1)
+        return false;
+    p.bot = *bot != 0;
+    if (*alias)
+        p.alias = r.str(kProfileSecretLength).value_or("");
+    return r.ok();
+}
+
+bool valid_event(const ReplayEvent& entry) {
+    const auto& event = entry.event;
+    if (!entry.add_bot.empty())
+        return plain_text(entry.add_bot, kMaxNameLength) && event.data.empty() &&
+               (entry.add_bot == "-" ? event.peer < kMaxPlayers : event.peer == 0);
+    if (event.type > eng::NetEvent::Type::Message || event.channel > eng::NetChannel::Sequenced)
+        return false;
+    return event.type == eng::NetEvent::Type::Message ? valid_replay_message(event.data)
+                                                      : event.data.empty();
+}
+
+void write_event(eng::ByteWriter& w, const ReplayEvent& entry) {
+    w.u32(entry.tick);
+    w.u32(entry.event.peer);
+    if (!entry.add_bot.empty()) {
+        w.u8(kBotEvent);
+        w.str(entry.add_bot);
+        return;
+    }
+    w.u8(static_cast<std::uint8_t>(entry.event.type));
+    w.u8(static_cast<std::uint8_t>(entry.event.channel));
+    w.u8(static_cast<std::uint8_t>(entry.event.data.size()));
+    for (auto byte : entry.event.data)
+        w.u8(byte);
+}
+
+bool read_event(eng::ByteReader& r, ReplayEvent& entry) {
+    entry.tick = r.u32().value_or(0);
+    entry.event.peer = r.u32().value_or(0);
+    const auto type = r.u8();
+    if (!type)
+        return false;
+    if (*type == kBotEvent) {
+        entry.add_bot = r.str(kMaxNameLength).value_or("");
+    } else {
+        entry.event.type = static_cast<eng::NetEvent::Type>(*type);
+        entry.event.channel = static_cast<eng::NetChannel>(r.u8().value_or(0));
+        const auto size = r.u8();
+        if (!size || *size > kMaxMessage || *size > r.remaining())
+            return false;
+        entry.event.data.resize(*size);
+        for (auto& byte : entry.event.data)
+            byte = r.u8().value_or(0);
+    }
+    return r.ok() && valid_event(entry);
+}
+
+bool valid_mark(const ReplayMark& mark) {
+    return mark.player < kMaxPlayers || (!mark.kill && mark.player == kNoPlayer);
+}
+
+bool valid_header(const Replay& replay, std::size_t weapons) {
+    return valid_replay_map(replay.map_path) && replay.mode <= MatchMode::Survival && weapons > 0 &&
+           weapons <= kMaxWeapons &&
+           (replay.mode != MatchMode::GunGame || weapons == kMaxWeapons) &&
+           replay.end_tick >= replay.start_tick &&
+           replay.end_tick - replay.start_tick <= kMaxReplayTicks &&
+           std::in_range<std::uint32_t>(replay.next_spawn);
 }
 
 }  // namespace
 
-void apply_impulse(PlayerState& player, const glm::vec3& impulse) {
-    apply_rocket_impulse(player, impulse);
+bool valid_replay_map(std::string_view path) {
+    return safe_asset(path, kMaxMapPath);
 }
 
-TraversalEvent advance_replay_player(PlayerState& player, const ReplayCommand& entry,
-                                     eng::CharacterController& controller, eng::PhysicsWorld& world,
-                                     const Traversal& traversal) {
-    if (entry.reset_position) {
-        player = {};
-        player.position = *entry.reset_position;
-    }
-    const auto event =
-        advance_player(player, entry.command, kTickSeconds, controller, world, kMove, traversal);
-    apply_impulse(player, entry.impulse);
-    return event;
-}
-
-void ReplayRecorder::record_impulse(std::uint32_t tick, std::uint8_t player_id,
-                                    const glm::vec3& impulse) {
-    if (!recording_ || replay_.frames.empty() || replay_.frames.back().tick != tick)
-        return;
-    for (auto& entry : replay_.frames.back().commands) {
-        if (entry.player_id == player_id) {
-            entry.impulse += impulse;
-            return;
+bool valid_replay_message(std::span<const std::uint8_t> data) {
+    if (data.size() > kMaxMessage)
+        return false;
+    eng::ByteReader r{data};
+    const auto type = read_message_type(r);
+    if (!type)
+        return false;
+    switch (*type) {
+        case MessageType::ClientHello: {
+            const auto hello = read_client_hello(r);
+            return hello && plain_text(hello->name, kMaxNameLength);
         }
+        case MessageType::Input:
+            return read_input_packet(r).has_value();
+        case MessageType::ClassChoice:
+            return read_class_choice(r).has_value();
+        case MessageType::PingRequest:
+            return read_ping_request(r).has_value();
+        case MessageType::VoteCast:
+            return read_vote_cast(r).has_value();
+        default:
+            return false;
     }
-}
-
-const ReplayPlayer* Replay::find_player(std::uint8_t id) const {
-    const auto found = std::find_if(players.begin(), players.end(),
-                                    [id](const ReplayPlayer& p) { return p.id == id; });
-    return found == players.end() ? nullptr : &*found;
 }
 
 std::vector<std::uint8_t> encode_replay(const Replay& replay) {
-    eng::ByteWriter writer;
-    for (const std::uint8_t byte : kMagic) {
-        writer.u8(byte);
+    if (!valid_header(replay, replay.arsenal.size()) || !valid_bots(replay.bots) ||
+        replay.players.size() > kMaxPlayers || !valid_players(replay.players) ||
+        replay.events.size() > kMaxReplayEvents || replay.marks.size() > kMaxReplayMarks)
+        return {};
+    eng::ByteWriter w;
+    for (auto byte : kMagic)
+        w.u8(byte);
+    w.u16(kReplayVersion);
+    w.u16(kProtocolVersion);
+    w.str(replay.map_path);
+    w.u8(static_cast<std::uint8_t>(replay.mode));
+    w.u8(replay.warmup);
+    w.u8(replay.restarted);
+    w.u32(replay.start_tick);
+    w.u32(replay.end_tick);
+    w.u32(static_cast<std::uint32_t>(replay.next_spawn));
+    w.u32(replay.checksum);
+    w.u8(static_cast<std::uint8_t>(replay.arsenal.size()));
+    for (const auto& gun : replay.arsenal.weapons) {
+        if (!valid_weapon(gun))
+            return {};
+        write_weapon(w, gun);
     }
-    writer.u16(kReplayVersion);
-    writer.u16(replay.tick_rate_hz);
-    writer.str(replay.map_path);
+    for (auto field : kBotFields)
+        w.f32(replay.bots.*field);
+    w.u8(replay.bots.weapon_slot.value_or(kNoPlayer));
+    w.u8(static_cast<std::uint8_t>(replay.players.size()));
+    for (const auto& player : replay.players)
+        write_player(w, player);
 
-    writer.u8(static_cast<std::uint8_t>(std::min<std::size_t>(replay.players.size(), kMaxPlayers)));
-    for (std::size_t i = 0; i < replay.players.size() && i < kMaxPlayers; ++i) {
-        const ReplayPlayer& player = replay.players[i];
-        writer.u8(player.id);
-        writer.str(player.name);
-        write_vec3(writer, player.spawn);
+    w.u32(static_cast<std::uint32_t>(replay.marks.size()));
+    auto previous = replay.start_tick;
+    for (const auto& mark : replay.marks) {
+        if (mark.tick < previous || mark.tick > replay.end_tick || !valid_mark(mark))
+            return {};
+        w.u32(mark.tick);
+        w.u8(mark.kill);
+        w.u8(mark.player);
+        previous = mark.tick;
     }
-
-    writer.u32(static_cast<std::uint32_t>(replay.frames.size()));
-    for (const ReplayFrame& frame : replay.frames) {
-        writer.u32(frame.tick);
-        writer.u8(
-            static_cast<std::uint8_t>(std::min<std::size_t>(frame.commands.size(), kMaxPlayers)));
-        for (std::size_t i = 0; i < frame.commands.size() && i < kMaxPlayers; ++i) {
-            write_command(writer, frame.commands[i]);
-        }
+    w.u32(static_cast<std::uint32_t>(replay.events.size()));
+    previous = replay.start_tick;
+    for (const auto& entry : replay.events) {
+        if (entry.tick < previous || entry.tick > replay.end_tick || !valid_event(entry) ||
+            w.size() + 11 + entry.event.data.size() + entry.add_bot.size() > kMaxReplayBytes)
+            return {};
+        write_event(w, entry);
+        previous = entry.tick;
     }
-
-    const std::span<const std::uint8_t> data = writer.data();
-    return {data.begin(), data.end()};
+    return {w.data().begin(), w.data().end()};
 }
 
 std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
-    eng::ByteReader reader{bytes};
-
-    for (const std::uint8_t expected : kMagic) {
-        const auto byte = reader.u8();
-        if (!byte || *byte != expected) {
-            eng::log::error("Replay: bad magic; not a replay file");
+    if (bytes.size() > kMaxReplayBytes)
+        return std::nullopt;
+    eng::ByteReader r{bytes};
+    for (auto byte : kMagic) {
+        if (r.u8() != byte)
             return std::nullopt;
-        }
     }
-
-    const auto version = reader.u16();
-    if (!version) {
+    if (r.u16() != kReplayVersion || r.u16() != kProtocolVersion)
         return std::nullopt;
-    }
-    if (*version != 3 && *version != kReplayVersion) {
-        eng::log::error("Replay: version {} is not supported (expected 3 or {})", *version,
-                        kReplayVersion);
-        return std::nullopt;
-    }
-
     Replay replay;
-    const auto tick_rate = reader.u16();
-    auto map_path = reader.str(kMaxMapPathLength);
-    if (!tick_rate || *tick_rate == 0 || !map_path) {
-        eng::log::error("Replay: invalid header");
+    replay.map_path = r.str(kMaxMapPath).value_or("");
+    replay.mode = static_cast<MatchMode>(r.u8().value_or(0));
+    const auto warmup = r.u8();
+    const auto restarted = r.u8();
+    replay.start_tick = r.u32().value_or(0);
+    replay.end_tick = r.u32().value_or(0);
+    replay.next_spawn = r.u32().value_or(0);
+    replay.checksum = r.u32().value_or(0);
+    const auto weapons = r.u8();
+    if (!warmup || *warmup > 1 || !restarted || *restarted > 1 || !weapons ||
+        !valid_header(replay, *weapons))
         return std::nullopt;
-    }
-    replay.tick_rate_hz = *tick_rate;
-    replay.map_path = std::move(*map_path);
-
-    const auto player_count = reader.u8();
-    if (!player_count || *player_count > kMaxPlayers) {
-        eng::log::error("Replay: invalid player count");
-        return std::nullopt;
-    }
-    replay.players.reserve(*player_count);
-    for (std::uint8_t i = 0; i < *player_count; ++i) {
-        ReplayPlayer player;
-        const auto id = reader.u8();
-        auto name = reader.str(kMaxNameLength);
-        const auto spawn = read_vec3(reader);
-        if (!id || *id >= kMaxPlayers || !name || !spawn) {
-            eng::log::error("Replay: invalid player entry {}", i);
+    replay.warmup = *warmup != 0;
+    replay.restarted = *restarted != 0;
+    replay.arsenal.weapons.resize(*weapons);
+    for (auto& gun : replay.arsenal.weapons) {
+        if (!read_weapon(r, gun))
             return std::nullopt;
-        }
-        player.id = *id;
-        player.name = std::move(*name);
-        player.spawn = *spawn;
-        replay.players.push_back(std::move(player));
     }
-
-    const auto frame_count = reader.u32();
-    if (!frame_count || *frame_count > kMaxReplayFrames) {
-        eng::log::error("Replay: invalid frame count");
+    for (auto field : kBotFields)
+        replay.bots.*field = r.f32().value_or(0.0f);
+    const auto slot = r.u8();
+    if (!slot)
         return std::nullopt;
-    }
-    replay.frames.reserve(*frame_count);
-
-    bool first_frame = true;
-    std::uint32_t previous_tick = 0;
-    for (std::uint32_t f = 0; f < *frame_count; ++f) {
-        ReplayFrame frame;
-        const auto tick = reader.u32();
-        const auto command_count = reader.u8();
-        if (!tick || !command_count || *command_count > kMaxPlayers) {
-            eng::log::error("Replay: invalid frame {}", f);
-            return std::nullopt;
-        }
-        // Ticks must advance. A file whose ticks jump backwards cannot be
-        // replayed in order, so it is rejected rather than sorted silently.
-        if (!first_frame && *tick <= previous_tick) {
-            eng::log::error("Replay: frame {} tick {} does not follow {}", f, *tick, previous_tick);
-            return std::nullopt;
-        }
-        first_frame = false;
-        previous_tick = *tick;
-
-        frame.tick = *tick;
-        frame.commands.reserve(*command_count);
-        for (std::uint8_t c = 0; c < *command_count; ++c) {
-            auto entry = read_command(reader, *version);
-            if (!entry) {
-                eng::log::error("Replay: invalid command in frame {}", f);
-                return std::nullopt;
-            }
-            frame.commands.push_back(*entry);
-        }
-        replay.frames.push_back(std::move(frame));
-    }
-
-    if (!reader.finished()) {
-        eng::log::error("Replay: {} trailing bytes", reader.remaining());
+    if (*slot != kNoPlayer)
+        replay.bots.weapon_slot = *slot;
+    const auto players = r.u8();
+    if (!valid_bots(replay.bots) || !players || *players > kMaxPlayers)
         return std::nullopt;
+    replay.players.resize(*players);
+    for (auto& player : replay.players) {
+        if (!read_player(r, player))
+            return std::nullopt;
     }
+    if (!valid_players(replay.players))
+        return std::nullopt;
+
+    const auto marks = r.u32();
+    if (!marks || *marks > kMaxReplayMarks || *marks > r.remaining() / 6)
+        return std::nullopt;
+    replay.marks.reserve(*marks);
+    auto previous = replay.start_tick;
+    for (std::uint32_t i = 0; i < *marks; ++i) {
+        const auto tick = r.u32();
+        const auto kill = r.u8();
+        const auto player = r.u8();
+        if (!tick || *tick < previous || *tick > replay.end_tick || !kill || *kill > 1 || !player)
+            return std::nullopt;
+        replay.marks.push_back({*tick, *kill != 0, *player});
+        if (!valid_mark(replay.marks.back()))
+            return std::nullopt;
+        previous = *tick;
+    }
+    const auto events = r.u32();
+    if (!events || *events > kMaxReplayEvents || *events > r.remaining() / 11)
+        return std::nullopt;
+    replay.events.reserve(*events);
+    previous = replay.start_tick;
+    for (std::uint32_t i = 0; i < *events; ++i) {
+        auto& entry = replay.events.emplace_back();
+        if (!read_event(r, entry) || entry.tick < previous || entry.tick > replay.end_tick)
+            return std::nullopt;
+        previous = entry.tick;
+    }
+    if (!r.finished())
+        return std::nullopt;
     return replay;
 }
 
 bool write_replay_file(const std::filesystem::path& path, const Replay& replay) {
-    const std::vector<std::uint8_t> bytes = encode_replay(replay);
-
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-    std::ofstream stream(path, std::ios::binary);
-    if (!stream) {
-        eng::log::error("Replay: cannot open '{}' for writing", path.string());
+    const auto bytes = encode_replay(replay);
+    if (bytes.empty())
         return false;
-    }
+    std::error_code error;
+    if (path.has_parent_path())
+        std::filesystem::create_directories(path.parent_path(), error);
+    if (error)
+        return false;
+    std::ofstream stream(path, std::ios::binary);
     stream.write(reinterpret_cast<const char*>(bytes.data()),
                  static_cast<std::streamsize>(bytes.size()));
-    if (!stream) {
-        eng::log::error("Replay: write to '{}' failed", path.string());
-        return false;
-    }
-    eng::log::info("Replay: wrote {} ({} frames, {} bytes)", path.string(), replay.frames.size(),
-                   bytes.size());
-    return true;
+    stream.close();
+    return stream.good();
 }
 
 std::optional<Replay> read_replay_file(const std::filesystem::path& path) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        eng::log::error("Replay: cannot open '{}'", path.string());
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = stream.tellg();
+    if (size <= 0 || size > static_cast<std::streamoff>(kMaxReplayBytes))
         return std::nullopt;
-    }
-    const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(stream),
-                                          std::istreambuf_iterator<char>()};
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    stream.seekg(0);
+    if (!stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)) ||
+        stream.peek() != std::ifstream::traits_type::eof())
+        return std::nullopt;
     return decode_replay(bytes);
-}
-
-void ReplayRecorder::begin(std::string map_path, std::uint16_t tick_rate_hz) {
-    replay_ = Replay{};
-    started_.fill(false);
-    pending_reset_.fill(std::nullopt);
-    replay_.map_path = std::move(map_path);
-    replay_.tick_rate_hz = tick_rate_hz;
-    recording_ = true;
-}
-
-void ReplayRecorder::add_player(std::uint8_t id, std::string name, const glm::vec3& spawn) {
-    if (!recording_ || id >= kMaxPlayers) {
-        return;
-    }
-    const auto found = std::find_if(replay_.players.begin(), replay_.players.end(),
-                                    [id](const ReplayPlayer& p) { return p.id == id; });
-    if (found != replay_.players.end()) {
-        if (started_[id]) {
-            reset_player(id, spawn);
-            return;
-        }
-        found->name = std::move(name);
-        found->spawn = spawn;
-        pending_reset_[id].reset();
-        return;
-    }
-    if (replay_.players.size() >= kMaxPlayers) {
-        return;
-    }
-    replay_.players.push_back({id, std::move(name), spawn});
-}
-
-void ReplayRecorder::reset_player(std::uint8_t id, glm::vec3 position) {
-    if (recording_ && id < kMaxPlayers)
-        pending_reset_[id] = position;
-}
-
-void ReplayRecorder::record(std::uint32_t tick, std::uint8_t player_id,
-                            const InputCommand& command) {
-    if (!recording_ || player_id >= kMaxPlayers) {
-        return;
-    }
-    if (!replay_.frames.empty() && tick < replay_.frames.back().tick) {
-        return;  // out of order; replaying it would not match what ran
-    }
-    if (replay_.frames.empty() || replay_.frames.back().tick != tick) {
-        if (replay_.frames.size() >= kMaxReplayFrames) {
-            return;
-        }
-        replay_.frames.push_back(ReplayFrame{tick, {}});
-    }
-    ReplayFrame& frame = replay_.frames.back();
-    if (frame.commands.size() >= kMaxPlayers) {
-        return;
-    }
-    frame.commands.push_back(
-        {player_id, command, {}, std::exchange(pending_reset_[player_id], std::nullopt)});
-    started_[player_id] = true;
 }
 
 }  // namespace game

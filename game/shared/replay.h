@@ -1,117 +1,86 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <glm/glm.hpp>
 
-#include "game/shared/input_command.h"
-#include "game/shared/player_movement.h"
+#include "engine/net/transport.h"
+#include "game/shared/bot.h"
+#include "game/shared/player_class.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
 
-// Match recording and playback.
-//
-// A replay stores consumed inputs, spawns and external impulses. The simulation is
-// already deterministic (advance_player is a pure function of state + command,
-// and game/shared/rng.h is a pure hash), so replaying the same inputs through
-// the same code reproduces the match exactly. Recording every position would be
-// larger, would drift out of sync with the code that produced them, and would
-// quietly stop being a check on determinism at all.
-//
-// That property is the point: a replay that diverges is a determinism bug, and
-// the test suite uses one as exactly that regression test.
-//
-// Cosmetic systems (particles, character animation) deliberately run on the
-// render clock with their own RNG, so they are neither recorded nor replayed.
 namespace game {
 
-// Version 4 adds an optional spawn reset to the v3 command flags.
-inline constexpr std::uint16_t kReplayVersion = 4;
+// Version 5 replays the inputs to ServerGame. Earlier files only describe
+// movement and cannot reproduce a match. Embedded packets also require the
+// current wire protocol.
+inline constexpr std::uint16_t kReplayVersion = 5;
+inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
+inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
+inline constexpr std::size_t kMaxReplayEvents = 1'000'000;
+inline constexpr std::size_t kMaxReplayMarks = 65'536;
 
-// Guards against a corrupt header asking for a huge allocation.
-inline constexpr std::uint32_t kMaxReplayFrames = 60u * 60u * 60u;  // one hour at 60 Hz
-
+// Players already in the room at the match boundary. Later arrivals are
+// events. An alias is a replay-local stand-in for a profile secret.
 struct ReplayPlayer {
     std::uint8_t id = 0;
     std::string name;
     glm::vec3 spawn{0.0f};
+    bool bot = false;
+    std::uint32_t peer = 0;
+    Team team = Team::A;
+    PlayerClass selected{};
+    std::uint32_t sequence = 0;
+    std::string alias{};
 };
 
-struct ReplayCommand {
-    std::uint8_t player_id = 0;
-    InputCommand command;
-    // The server resolves impacts after every player has moved this tick.
-    glm::vec3 impulse{0.0f};
-    // Reinitialise movement before this command, e.g. on a revive or when
-    // a new enemy joins a wave through an earlier enemy's slot.
-    std::optional<glm::vec3> reset_position = std::nullopt;
+struct ReplayEvent {
+    std::uint32_t tick = 0;  // Last completed tick. Preserve arrival order within a tick.
+    eng::NetEvent event;
+    // Empty for network events, a name to add a bot, or "-" to remove the
+    // bot in the slot indicated by event.peer.
+    std::string add_bot{};
 };
 
-void apply_impulse(PlayerState& player, const glm::vec3& impulse);
-TraversalEvent advance_replay_player(PlayerState& player, const ReplayCommand& entry,
-                                     eng::CharacterController& controller, eng::PhysicsWorld& world,
-                                     const Traversal& traversal = {});
-
-// Every input the server applied on one tick. Ticks are stored explicitly
-// rather than implied by position, so a frame where nobody sent input is
-// still representable and gaps are detectable.
-struct ReplayFrame {
+// Timeline hints only. The simulation computes its own kills and objectives.
+struct ReplayMark {
     std::uint32_t tick = 0;
-    std::vector<ReplayCommand> commands;
+    bool kill = false;
+    std::uint8_t player = kNoPlayer;
 };
 
 struct Replay {
     std::string map_path;
-    std::uint16_t tick_rate_hz = 60;
+    MatchMode mode = MatchMode::Tdm;
+    bool warmup = false;
+    std::uint32_t start_tick = 0;
+    std::uint32_t end_tick = 0;
+    Arsenal arsenal;
+    BotConfig bots;
     std::vector<ReplayPlayer> players;
-    std::vector<ReplayFrame> frames;
-
-    const ReplayPlayer* find_player(std::uint8_t id) const;
+    std::vector<ReplayEvent> events;
+    std::vector<ReplayMark> marks;
+    std::uint32_t checksum = 0;
+    std::size_t next_spawn = 0;
+    bool restarted = false;  // The first tick has already run update_match().
 };
 
-// Same explicit little-endian encoding as the wire protocol, and decoded with
-// the same hostile-input discipline: a truncated, corrupt or hand-edited file
-// yields nullopt rather than a half-built Replay.
+bool valid_replay_map(std::string_view path);
+bool valid_replay_message(std::span<const std::uint8_t> data);
+
+// Invalid or oversized recordings yield an empty buffer on encode and
+// nullopt on decode. Never return a partial match.
 std::vector<std::uint8_t> encode_replay(const Replay& replay);
 std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes);
-
 bool write_replay_file(const std::filesystem::path& path, const Replay& replay);
 std::optional<Replay> read_replay_file(const std::filesystem::path& path);
-
-// Accumulates a Replay while a match runs. Inert until begin() is called, so
-// the server can construct one unconditionally and only arm it when asked.
-class ReplayRecorder {
-public:
-    void begin(std::string map_path, std::uint16_t tick_rate_hz);
-    bool recording() const { return recording_; }
-
-    // A repeated id updates its header only until its first command. After
-    // that, preserve the original spawn and record a reset for the new life.
-    void add_player(std::uint8_t id, std::string name, const glm::vec3& spawn);
-    void reset_player(std::uint8_t id, glm::vec3 position);
-
-    // Records one applied input. Commands for the same tick are grouped;
-    // ticks must not go backwards (an out-of-order tick is dropped, since
-    // replaying it would not reproduce what the server actually did).
-    void record(std::uint32_t tick, std::uint8_t player_id, const InputCommand& command);
-
-    void record_impulse(std::uint32_t tick, std::uint8_t player_id, const glm::vec3& impulse);
-
-    const Replay& replay() const { return replay_; }
-    std::size_t frame_count() const { return replay_.frames.size(); }
-
-private:
-    Replay replay_;
-    std::array<bool, kMaxPlayers> started_{};
-    std::array<std::optional<glm::vec3>, kMaxPlayers> pending_reset_{};
-    bool recording_ = false;
-};
 
 }  // namespace game

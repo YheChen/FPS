@@ -530,11 +530,13 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
         game::set_buy_item(command, item);
         const auto decoded =
             decode(encode(packet), game::MessageType::Input, game::read_input_packet);
-        game::ReplayRecorder recorder;
-        recorder.begin("maps/arena01.glb", 60);
-        recorder.add_player(0, "alice", {});
-        recorder.record(1, 0, command);
-        const auto replay = game::decode_replay(game::encode_replay(recorder.replay()));
+        game::Replay recording;
+        recording.map_path = "maps/arena01.glb";
+        recording.arsenal.weapons.emplace_back();
+        recording.end_tick = 1;
+        recording.events.push_back(
+            {0, {eng::NetEvent::Type::Message, 1, eng::NetChannel::Sequenced, encode(packet)}});
+        const auto replay = game::decode_replay(game::encode_replay(recording));
         if (item == static_cast<Item>(11)) {
             CHECK_FALSE(decoded);
             CHECK_FALSE(replay);
@@ -543,13 +545,16 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
         REQUIRE(decoded);
         REQUIRE(decoded->commands.size() == 1);
         REQUIRE(replay);
-        REQUIRE(replay->frames.size() == 1);
-        REQUIRE(replay->frames[0].commands.size() == 1);
+        REQUIRE(replay->events.size() == 1);
+        const auto played = decode(replay->events.front().event.data, game::MessageType::Input,
+                                   game::read_input_packet);
+        REQUIRE(played);
+        REQUIRE(played->commands.size() == 1);
         const auto& received = decoded->commands.front();
         CHECK(game::buy_item(received) == item);
         CHECK(received.buttons == actions);
-        CHECK(game::buy_item(replay->frames[0].commands[0].command) == item);
-        CHECK(received.buttons == replay->frames[0].commands[0].command.buttons);
+        CHECK(game::buy_item(played->commands.front()) == item);
+        CHECK(received.buttons == played->commands.front().buttons);
     }
 }
 

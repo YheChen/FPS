@@ -77,6 +77,7 @@
 #include "game/client/ping_hud.h"
 #include "game/client/practice_range.h"
 #include "game/client/ragdolls.h"
+#include "game/client/replay_session.h"
 #include "game/client/rocket_view.h"
 #include "game/client/scoreboard.h"
 #include "game/client/search_hud.h"
@@ -86,6 +87,7 @@
 #include "game/client/streak_hud.h"
 #include "game/client/survival_hud.h"
 #include "game/client/tactical_effects.h"
+#include "game/client/theater_hud.h"
 #include "game/client/touch.h"
 #include "game/client/touch_hud.h"
 #include "game/client/traversal_effects.h"
@@ -370,92 +372,6 @@ float shortest_yaw_delta(float from, float to) {
 // (kKillCamTickStride against the 60 Hz tick), or the replay runs fast or
 // slow and the moment of the shot lands somewhere other than the end.
 constexpr float kKillCamPlaybackHz = 60.0f / static_cast<float>(game::kKillCamTickStride);
-
-// Re-simulate each player from recorded inputs, resetting at respawns.
-struct ReplayActor {
-    bool active = false;
-    std::string name;
-    game::PlayerState state;
-    game::TraversalEvent crossing;
-    // Facing is not part of PlayerState (the server keeps it on the command),
-    // so it is carried alongside for rendering.
-    float yaw = 0.0f;
-    float pitch = 0.0f;
-    // Likewise the weapon, for the model in the hand. This is the slot the
-    // command ASKED for rather than the one a switch has finished raising --
-    // the recording holds inputs, not loadouts -- so a replayed figure swaps
-    // weapons a switch time early. Nothing but the model depends on it.
-    std::uint8_t weapon_slot = 0;
-    std::unique_ptr<eng::CharacterController> controller;
-};
-
-// Playback cursor over a loaded replay.
-struct ReplayPlayback {
-    game::Replay replay;
-    std::array<ReplayActor, game::kMaxPlayers> actors;
-    std::size_t next_frame = 0;
-    bool paused = false;
-    float speed = 1.0f;
-    // Fractional frames carried between ticks so speeds below 1x work
-    // without stuttering.
-    float frame_debt = 0.0f;
-    int follow = -1;  // player id to chase, -1 = free camera
-
-    bool finished() const { return next_frame >= replay.frames.size(); }
-    std::uint32_t current_tick() const {
-        return next_frame == 0 ? 0u : replay.frames[next_frame - 1].tick;
-    }
-};
-
-// Rebuilds every actor at its recorded spawn and rewinds to the first frame.
-void reset_playback(ReplayPlayback& playback, eng::PhysicsWorld& world) {
-    for (ReplayActor& actor : playback.actors) {
-        actor = ReplayActor{};
-    }
-    for (const game::ReplayPlayer& recorded : playback.replay.players) {
-        ReplayActor& actor = playback.actors[recorded.id];
-        actor.name = recorded.name;
-        actor.state = game::PlayerState{};
-        actor.state.position = recorded.spawn;
-        actor.controller = std::make_unique<eng::CharacterController>(world, recorded.spawn);
-    }
-    if (!playback.replay.frames.empty()) {
-        for (const auto& entry : playback.replay.frames.front().commands)
-            playback.actors[entry.player_id].active = true;
-    }
-    playback.next_frame = 0;
-    playback.frame_debt = 0.0f;
-}
-
-// Applies one recorded frame through the SAME advance_player the server runs.
-void step_playback(ReplayPlayback& playback, eng::PhysicsWorld& world,
-                   const game::Traversal& traversal) {
-    if (playback.finished()) {
-        return;
-    }
-    const game::ReplayFrame& frame = playback.replay.frames[playback.next_frame++];
-    // A Survival slot may be empty between two waves. Only draw actors
-    // that the server actually simulated on this tick.
-    for (auto& actor : playback.actors)
-        actor.active = false;
-    for (const game::ReplayCommand& entry : frame.commands) {
-        ReplayActor& actor = playback.actors[entry.player_id];
-        if (!actor.controller) {
-            continue;  // a command for a player the header never declared
-        }
-        actor.active = true;
-        if (entry.reset_position)
-            actor.crossing = {};
-        actor.yaw = entry.command.yaw;
-        actor.pitch = entry.command.pitch;
-        actor.weapon_slot = entry.command.weapon_slot;
-        const auto event =
-            game::advance_replay_player(actor.state, entry, *actor.controller, world, traversal);
-        if (event.exit_yaw || event.launched)
-            actor.crossing = event;
-        actor.yaw = event.exit_yaw.value_or(actor.yaw);
-    }
-}
 
 // What the animation state machine needs to know about a figure this frame.
 // Bundled because the same facts arrive from three unrelated places --
@@ -1887,7 +1803,8 @@ int main(int argc, char** argv) {
     game::LocalMatch local;
     std::optional<game::NetClient> net;
     std::optional<game::Prediction> prediction;
-    std::optional<ReplayPlayback> playback;
+    std::optional<game::ReplaySession> playback;
+    auto& theater = menu.theater;
     game::HighlightPlayback highlight;
     std::unordered_map<std::uint8_t, CharacterAnimation> replay_animations;
     Mode mode = Mode::Menu;
@@ -1976,6 +1893,20 @@ int main(int argc, char** argv) {
         prediction.emplace(world, spawn, arena_markers.traversal);
         return true;
     };
+    const auto watch = [&](game::Replay recording) {
+        if (!game::valid_replay_map(recording.map_path) || !recording.map_path.ends_with(".glb") ||
+            (recording.map_path != map_path && !load_arena(recording.map_path)) ||
+            game::marker_error(arena_markers, recording.mode) ||
+            (recording.mode == game::MatchMode::GunGame &&
+             recording.arsenal.size() != game::kMaxWeapons)) {
+            menu_error = "This recording needs an unavailable map or mode.";
+            return false;
+        }
+        theater.reset();
+        playback.emplace(std::move(recording), *arena, arena_markers);
+        eng::log::info("Replay: '{}', {} events", map_path, playback->replay.events.size());
+        return true;
+    };
     if (!args.error.empty()) {
         menu_error = args.error;
         eng::log::warn("{}", menu_error);
@@ -1999,41 +1930,10 @@ int main(int argc, char** argv) {
         }
     } else if (args.replay_path) {
         auto loaded = game::read_replay_file(*args.replay_path);
-        if (!loaded) {
-            return 1;
-        }
-        const auto recorded_map = eng::normalize_asset_path(loaded->map_path);
-        if (recorded_map != map_path && !load_arena(recorded_map))
-            return 1;
-        playback.emplace();
-        playback->replay = std::move(*loaded);
-        reset_playback(*playback, world);
-        mode = Mode::Replay;
-        // Park the free camera looking at the first recorded spawn. The
-        // default fly position is arbitrary, and a replay that opens facing a
-        // wall reads as broken.
-        if (!playback->replay.players.empty()) {
-            // Default to chasing the first recorded player. Watching someone
-            // is what a replay is for; the free camera is one click away and
-            // framing an empty arena well is guesswork.
-            playback->follow = playback->replay.players[0].id;
-
-            const glm::vec3 target = playback->replay.players[0].spawn;
-            // Behind the spawn relative to the arena centre and raised, so
-            // the opening shot looks inward across the map rather than over
-            // a wall.
-            const glm::vec3 outward =
-                glm::length(target) > 0.1f ? glm::normalize(target) : glm::vec3{0.0f, 0.0f, 1.0f};
-            fly.camera.position = target + outward * 4.0f + glm::vec3{0.0f, 6.0f, 0.0f};
-            // Aimed at the middle of the map rather than at the spawn itself,
-            // so the opening shot frames the arena the player will move into.
-            const glm::vec3 to_target =
-                glm::normalize(glm::vec3{0.0f, 1.0f, 0.0f} - fly.camera.position);
-            fly.camera.yaw = std::atan2(to_target.x, -to_target.z);
-            fly.camera.pitch = std::asin(to_target.y);
-        }
-        eng::log::info("Replay: '{}', {} players, {} frames", args.replay_path.value(),
-                       playback->replay.players.size(), playback->replay.frames.size());
+        if (!loaded)
+            menu_error = "Recording is damaged or from an older game version.";
+        else if (watch(std::move(*loaded)))
+            mode = Mode::Replay;
     } else if (args.run_seconds) {
         mode = Mode::Offline;  // automated runs go straight to the range
     }
@@ -2144,8 +2044,8 @@ int main(int argc, char** argv) {
     const auto sync_cursor = [&] {
         const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
                               !connecting() && !session_menu && !show_debug &&
-                              (mode != Mode::Replay ||
-                               (playback->follow < 0 && input.is_down(eng::MouseButton::Right)));
+                              (mode != Mode::Replay || (theater.view == game::ReplayView::Free &&
+                                                        input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
             window->set_relative_mouse(captured);
         }
@@ -2654,6 +2554,15 @@ int main(int argc, char** argv) {
         }
 
         // Only remote matches send neutral commands through the pause menu.
+        if (playback) {
+            if (theater.seek && *theater.seek != playback->cursor.tick() + 1) {
+                replay_animations.clear();
+                tracers.clear();
+                decals.clear();
+                viewmodel = {};
+            }
+            playback->advance(theater, paused ? 0.0 : dt);
+        }
         if (!paused) {
             step.advance(dt);
         }
@@ -2662,20 +2571,8 @@ int main(int argc, char** argv) {
             ++client_tick;
             previous_player = player;
 
-            if (mode == Mode::Replay) {
-                // One recorded frame per simulation tick at 1x. The debt
-                // accumulator lets fractional speeds run smoothly instead of
-                // stepping in bursts.
-                if (!playback->paused) {
-                    playback->frame_debt += playback->speed;
-                    while (playback->frame_debt >= 1.0f && !playback->finished()) {
-                        playback->frame_debt -= 1.0f;
-                        step_playback(*playback, world, arena_markers.traversal);
-                    }
-                }
-                continue;  // no local player to simulate
-            }
-
+            if (mode == Mode::Replay)
+                continue;
             if (fly_mode || mode == Mode::Menu || mode == Mode::Editor) {
                 continue;
             }
@@ -3390,17 +3287,8 @@ int main(int argc, char** argv) {
             const glm::vec3 to_center = glm::normalize(-camera.position);
             camera.yaw = std::atan2(to_center.x, -to_center.z);
             camera.pitch = std::asin(to_center.y);
-        } else if (mode == Mode::Replay && playback->follow >= 0 &&
-                   playback->actors[static_cast<std::size_t>(playback->follow)].active) {
-            // Chase cam: behind and above the followed player, looking along
-            // their facing. Not a first-person view -- the point of watching a
-            // replay is usually to see what the player's own view could not.
-            const ReplayActor& actor = playback->actors[static_cast<std::size_t>(playback->follow)];
-            const glm::vec3 forward{std::sin(actor.yaw), 0.0f, -std::cos(actor.yaw)};
-            const glm::vec3 head = actor.state.position + glm::vec3{0.0f, 1.7f, 0.0f};
-            camera.position = head - forward * 5.5f + glm::vec3{0.0f, 1.3f, 0.0f};
-            camera.yaw = actor.yaw;
-            camera.pitch = -0.18f;
+        } else if (playback && playback->camera(theater, world, camera)) {
+            // The viewed actor supplies its live stance and recoil.
         } else if (fly_mode || mode == Mode::Replay) {
             // A replay has no local player, so the free camera is the default
             // rather than a debug toggle.
@@ -3463,9 +3351,12 @@ int main(int argc, char** argv) {
         // in your hands on this very tick -- the HUD, the viewmodel and the
         // sights all read the same copy. (Before M57 the online slot had to
         // come from the server, because the local one was never advanced.)
-        const float view_ads = showing_highlight ? 0.0f : loadout.ads_fraction;
-        const std::uint8_t viewmodel_slot =
-            showing_highlight ? arsenal.clamp_slot(highlight.hero().slot) : loadout.slot;
+        const bool replay_eye = playback && playback->first_person(theater);
+        const auto& equipped = replay_eye ? playback->subject().loadout : loadout;
+        const float view_ads = showing_highlight ? 0.0f : equipped.ads_fraction;
+        const std::uint8_t viewmodel_slot = showing_highlight
+                                                ? arsenal.clamp_slot(highlight.hero().slot)
+                                                : arsenal.clamp_slot(equipped.slot);
         const game::WeaponConfig& viewmodel_config = arsenal.at(viewmodel_slot);
         if (mode != Mode::Editor)
             camera.fov_y_degrees =
@@ -3497,6 +3388,33 @@ int main(int argc, char** argv) {
         // the fly camera, the replay chase cam and the killcam are all looking
         // through someone else's head (or nobody's), and a gun pinned to the
         // corner of those frames would belong to no one.
+        if (playback && !paused) {
+            for (const auto& fire : playback->shots) {
+                if (fire.slot >= arsenal.size())
+                    continue;
+                const auto& gun = arsenal.at(fire.slot);
+                if (!gun.rocket)
+                    for (const auto& ray : fire.rays) {
+                        decals.shot(world, fire.from, ray.to, ray.hit_player != game::kNoPlayer);
+                        tracers.push_back({fire.from + glm::vec3{0, -0.06f, 0}, ray.to, 0.08f});
+                    }
+                if (replay_eye && fire.shooter == playback->follow) {
+                    fire_viewmodel(viewmodel, gun);
+                    muzzle_flash_armed = true;
+                    sound(fire_sound_for(fire.slot), 0.9f);
+                } else
+                    sound_at(fire_sound_for(fire.slot), fire.from, 0.9f);
+            }
+            for (const auto& impact : playback->rockets)
+                rocket_burst(impact.position,
+                             game::hash_combine(impact.shooter, impact.input_sequence));
+            for (const auto& blast : playback->blasts) {
+                if (blast.kind == game::GrenadeKind::Frag)
+                    rocket_burst(blast.position, blast.id);
+                else
+                    sound_at("explosion.wav", blast.position, 0.6f);
+            }
+        }
         for (const auto& event : highlight.events()) {
             if (event.victim != game::kNoPlayer)
                 continue;
@@ -3519,15 +3437,18 @@ int main(int argc, char** argv) {
         const bool scoped_away =
             viewmodel_config.ads_fov_scale <= 0.5f && view_ads > kScopeHidesModelAbove;
         const bool viewmodel_visible =
-            showing_highlight ||
+            showing_highlight || (replay_eye && !scoped_away) ||
             (!fly_mode && !scoped_away && (mode == Mode::Offline || (online && net->self_alive())));
         const WeaponModel* held = weapon_model_for(arsenal.clamp_slot(viewmodel_slot));
         glm::mat4 viewmodel_model{1.0f};
         if (viewmodel_visible) {
-            const auto& view_actor = showing_highlight ? highlight.hero().state : player;
-            const bool reloading = !showing_highlight && loadout.weapons[loadout.slot].reloading();
+            const auto& view_actor = showing_highlight ? highlight.hero().state
+                                     : replay_eye      ? playback->subject().state
+                                                       : player;
+            const bool reloading =
+                !showing_highlight && equipped.weapons[equipped.slot].reloading();
             update_viewmodel(viewmodel, viewmodel_config, viewmodel_slot, reloading,
-                             !showing_highlight && loadout.quickdraw, view_actor.position,
+                             !showing_highlight && equipped.quickdraw, view_actor.position,
                              view_actor.velocity, view_actor.on_ground, game::kMove.max_speed,
                              camera.yaw, camera.pitch, static_cast<float>(dt));
             viewmodel_model = viewmodel_transform(
@@ -3664,16 +3585,9 @@ int main(int argc, char** argv) {
                         draw_recorded(id, actor.state, actor.yaw, actor.alive, actor.slot,
                                       actor.color);
                 } else {
-                    auto& actor = playback->actors[id];
-                    if (actor.crossing.launched || actor.crossing.exit_yaw) {
-                        traversal_fx.burst(particles, actor.state.position,
-                                           actor.crossing.exit_yaw.has_value());
-                        sound_at(actor.crossing.launched ? "jumppad.wav" : "teleport.wav",
-                                 actor.state.position);
-                        actor.crossing = {};
-                    }
-                    if (actor.active)
-                        draw_recorded(id, actor.state, actor.yaw, true, actor.weapon_slot,
+                    const auto& actor = playback->actors[id];
+                    if (actor.active && !(replay_eye && id == playback->follow))
+                        draw_recorded(id, actor.state, actor.yaw, actor.alive, actor.loadout.slot,
                                       game::player_color(id));
                 }
             }
@@ -3842,6 +3756,22 @@ int main(int argc, char** argv) {
         } else if (online && !showing_highlight) {
             for (const auto& rocket : net->rockets().active())
                 draw_rocket(rocket);
+        }
+        if (playback) {
+            const auto& match = playback->cursor;
+            const auto seconds = static_cast<float>(match.tick()) * game::kTickSeconds;
+            const auto submit = [&](const glm::mat4& model, const glm::vec3& tint) {
+                draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
+            };
+            game::submit_sentries(*playback, submit);
+            game::submit_objectives(match, seconds, submit);
+            game::submit_pickups(match, arena_markers.pickups, seconds, submit);
+            for (const auto& rocket : match.rockets())
+                draw_rocket(rocket.view);
+            for (const auto& g : match.grenades())
+                submit(glm::scale(glm::translate(glm::mat4{1}, g.position),
+                                  glm::vec3{2 * game::kGrenadeRadius}),
+                       glm::vec3{0.12f});
         }
         // Grenades in the air (M55). A small dark cube: the arena is boxes and
         // so is everything in it, and at 12 cm it is the SILHOUETTE against a
@@ -4129,6 +4059,11 @@ int main(int argc, char** argv) {
                                      camera.position, static_cast<float>(clock.elapsed()));
         }
 
+        if (playback)
+            draw_calls += smoke.draw(
+                playback->cursor.smoke_clouds(), playback->cursor.tick(), view_projection,
+                camera.position, static_cast<float>(playback->cursor.tick()) * game::kTickSeconds);
+
         // Particles after the opaque scene so they blend against it, and
         // before the debug lines so tracers stay readable through smoke.
         particle_renderer->draw(particles, view_projection, camera.right(),
@@ -4342,6 +4277,10 @@ int main(int argc, char** argv) {
                 leave_session();
             } else if (action == MenuAction::Quit) {
                 running = false;
+            } else if (action == MenuAction::Replay) {
+                reconnect.stop_waiting();
+                if (watch(theater.take_replay()))
+                    start_session(Mode::Replay);
             } else if (action == MenuAction::Edit) {
                 reconnect.stop_waiting();
                 start_session(Mode::Editor);
@@ -4462,69 +4401,10 @@ int main(int argc, char** argv) {
         }
 
         if (mode == Mode::Replay && !in_menu && !show_debug) {
-            const auto display = ImGui::GetIO().DisplaySize;
-            const float dock_scale = std::min(game::ui::scale(), display.x / 506.0f);
-            if (dock_scale > 0) {
-                ImGui::SetNextWindowPos({display.x * 0.5f, display.y - 22 * dock_scale},
-                                        ImGuiCond_Always, {0.5f, 1});
-                ImGui::SetNextWindowSize({480 * dock_scale, 0});
-                ImGui::Begin("##replay", nullptr,
-                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDecoration);
-                ImGui::SetWindowFontScale(dock_scale);
-                const std::size_t total = playback->replay.frames.size();
-                ImGui::TextColored({1, 0.81f, 0.27f, 1}, "REPLAY");
-                ImGui::SameLine();
-                ImGui::Text("  %zu / %zu     Tick %u", playback->next_frame, total,
-                            playback->current_tick());
-                ImGui::ProgressBar(total == 0 ? 0.0f
-                                              : static_cast<float>(playback->next_frame) /
-                                                    static_cast<float>(total),
-                                   {-1, 3 * dock_scale}, "");
-                const int previous_follow = playback->follow;
-                if (ImGui::Button(playback->paused ? "play" : "pause")) {
-                    playback->paused = !playback->paused;
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("restart")) {
-                    reset_playback(*playback, world);
-                    replay_animations.clear();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("step") && playback->paused) {
-                    step_playback(*playback, world, arena_markers.traversal);
-                }
-                ImGui::SliderFloat("speed", &playback->speed, 0.1f, 4.0f);
-
-                // Follow list. -1 is the free camera.
-                if (ImGui::BeginCombo(
-                        "camera", playback->follow < 0
-                                      ? "free"
-                                      : playback->actors[static_cast<std::size_t>(playback->follow)]
-                                            .name.c_str())) {
-                    if (ImGui::Selectable("free", playback->follow < 0)) {
-                        playback->follow = -1;
-                    }
-                    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
-                        if (!playback->actors[id].active) {
-                            continue;
-                        }
-                        const bool selected = playback->follow == static_cast<int>(id);
-                        if (ImGui::Selectable(playback->actors[id].name.c_str(), selected)) {
-                            playback->follow = static_cast<int>(id);
-                        }
-                    }
-                    ImGui::EndCombo();
-                }
-                if (playback->finished()) {
-                    ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f}, "end of replay");
-                }
-                if (playback->follow < 0) {
-                    ImGui::TextDisabled("Hold right mouse to fly");
-                }
-                if (previous_follow != playback->follow) {
-                    sync_cursor();
-                }
-                ImGui::End();
+            game::draw_theater_hud(playback->cursor, theater, playback->feed, settings);
+            if (theater.draw(playback->replay, playback->cursor.tick(), playback->names, input)) {
+                session_menu = true;
+                sync_cursor();
             }
         }
 

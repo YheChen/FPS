@@ -2229,3 +2229,36 @@ opened the editor, played a bot match and returned to the same draft.
 - No public uploads, external textures or arbitrary meshes.
 - The nav grid models one walkable floor per cell. Validation cannot
   prove containment for stacked walkways or every airborne trajectory.
+
+## M93 — rewatch public matches from any player's perspective ✅
+
+Replay v5 stores the starting lineup, map, rules, arsenal and bots,
+then records simulation events at server ticks. Reconnects use per-match
+aliases. Chat and voice are excluded. Playback drives a fresh ServerGame
+over loopback. The CLI checks a rolling hash of movement, combat and
+the score. Old or truncated files fail validation before playback.
+
+Public rooms share a 20-match archive. The theater reads it from disk
+or via the rate-limited /replays.json and /replays/<id> endpoints.
+Follow players, fly, change speed or seek by a kill or objective.
+Rewinding restarts the simulation in frame-sized batches.
+
+**What went wrong.** Bot aim and character controller state survived
+the end of warmup. Recreating the controller and resetting aim at match
+start made the recorded bot match repeatable. Pending inputs and the
+spawn counter also have to survive that boundary.
+
+**Measured results.** All 800 headless and 803 client-enabled tests passed.
+A ten-minute Arena01 Search & Destroy match with six bots and two
+scripted clients produced 72,008 events in 2,953,289 bytes. Seeking from
+zero through 36,000 ticks in the native debug simulator without drawing
+took 14.291 s. Score 6–5 and checksum a2fd72b7 matched. A live CTF file
+round-tripped byte for byte. Request 61 in ten seconds returned HTTP 429.
+Chrome passed smoke and UI tests. A browser also downloaded the long
+match from a local server, switched cameras and exercised timeline seeks.
+
+**Not done, deliberately**
+
+- No migration of movement-only files or recording of private rooms.
+- No periodic state snapshots. Backward seek time depends on the hardware,
+  simulation cost and target tick. The timing above excludes rendering.

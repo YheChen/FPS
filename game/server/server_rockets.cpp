@@ -42,8 +42,8 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
     if (rockets_.empty())
         return;
 
-    // Sum simultaneous impulses once in flight order. Replay adds exactly
-    // the same vector after movement, even with several blasts on one tick.
+    // Sum simultaneous impulses once in flight order. Replays also run
+    // this step, including when several blasts land on one tick.
     std::array<glm::vec3, kMaxPlayers> impulses{};
     std::vector<RocketTarget> targets;
     targets.reserve(2 * kMaxPlayers);
@@ -100,9 +100,7 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id] || impulses[id] == glm::vec3{0.0f})
             continue;
-        apply_impulse(players_[id]->state, impulses[id]);
-        if (phase_ == MatchPhase::Playing)
-            recorder_.record_impulse(tick_, id, impulses[id]);
+        apply_rocket_impulse(players_[id]->state, impulses[id]);
     }
 }
 

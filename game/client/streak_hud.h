@@ -182,7 +182,7 @@ inline void warnings(const NetClient& net, const eng::Camera& camera, ImDrawList
 }  // namespace streak_ui
 
 template <class Cube>
-void submit_sentries(const NetClient& net, Cube cube) {
+void submit_sentries(const auto& net, Cube cube) {
     constexpr glm::vec3 steel{0.12f, 0.16f, 0.22f};
     for (const auto& sentry : net.sentries()) {
         const bool friendly = sentry.owner == net.my_id() || net.same_team(sentry.owner);

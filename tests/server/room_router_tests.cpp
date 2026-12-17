@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -51,8 +52,9 @@ struct Rooms {
     game::RoomRouter router;
 
     explicit Rooms(std::size_t cap = 4, int bots = 0,
-                   std::optional<std::filesystem::path> record = std::nullopt)
-        : router(maps(), {}, cap, bots, {}, &stats, std::move(record)) {}
+                   std::optional<std::filesystem::path> record = std::nullopt,
+                   std::function<void(const game::Replay&)> sink = {})
+        : router(maps(), {}, cap, bots, {}, &stats, std::move(record), std::move(sink)) {}
 
     void pump() {
         std::vector<eng::NetEvent> events;
@@ -506,12 +508,41 @@ TEST_CASE("Recording belongs to the permanent public room, including its initial
     h.join(1, "first");
     h.join(2, "overflow");
     h.create_private(3);
+    h.tick(1);
     REQUIRE(h.router.first().write_replay());
     const auto replay = game::read_replay_file(path);
     REQUIRE(replay);
-    REQUIRE(replay->players.size() == game::kMaxPlayers);
-    CHECK(replay->players.front().name == "bot1");
-    CHECK(replay->players.back().name == "first");
+    REQUIRE(replay->events.size() == game::kMaxPlayers);
+    CHECK(replay->events.front().add_bot == "bot1");
+    eng::ByteReader reader{replay->events.back().event.data};
+    REQUIRE(game::read_message_type(reader) == Type::ClientHello);
+    const auto hello = game::read_client_hello(reader);
+    REQUIRE(hello);
+    CHECK(hello->name == "first");
+}
+
+TEST_CASE("Completed matches from both public rooms enter the archive, private matches stay out",
+          "[server][rooms][replay]") {
+    std::vector<std::string> names;
+    Rooms h{3, 0, std::nullopt, [&](const game::Replay& replay) {
+                for (const auto& player : replay.players)
+                    names.push_back(player.name);
+            }};
+    for (std::uint32_t peer = 1; peer <= game::kMaxPlayers; ++peer)
+        h.join(peer, "first");
+    h.join(20, "overflow");
+    h.join(21, "overflow");
+    for (std::uint32_t peer = 3; peer <= game::kMaxPlayers; ++peer)
+        h.leave(peer);
+    const auto code = h.create_private(30);
+    h.join(31, "guest", code);
+    for (int i = 0; i < 31; ++i) {
+        h.net.clear();
+        h.tick(600);
+    }
+    h.tick(100);
+    REQUIRE(h.last(30, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Ended);
+    CHECK(names == std::vector<std::string>{"first", "first", "overflow", "overflow"});
 }
 
 TEST_CASE("A successful vote blocks both the target's address and profile",

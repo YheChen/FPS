@@ -659,6 +659,8 @@ const char* Menu::page_name(bool paused) const {
             return "bots";
         case Page::JoinRoom:
             return "join-room";
+        case Page::Recent:
+            return "recent";
         case Page::Play:
             if (paused && !room_.code.empty())
                 return "room";
@@ -721,6 +723,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const auto tab = [&](float center, float width, const char* label, Page page) {
             ImGui::SetCursorScreenPos(bar.at(center - width * 0.5f, 6));
             if (ImGui::InvisibleButton(label, {width * s, 74 * s}, ImGuiButtonFlags_EnableNav)) {
+                if (page_ == Page::Recent)
+                    theater.cancel();
                 page_ = page;
             }
             const bool hot = ImGui::IsItemHovered();
@@ -729,7 +733,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             }
             const bool selected =
                 page_ == page ||
-                ((page_ == Page::Bots || page_ == Page::JoinRoom) && page == Page::Play);
+                ((page_ == Page::Bots || page_ == Page::JoinRoom || page_ == Page::Recent) &&
+                 page == Page::Play);
             if (selected) {
                 const float half = width * 0.43f;
                 draw->AddRectFilledMultiColor(bar.at(center - half, 12), bar.at(center + half, 80),
@@ -754,6 +759,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             ImGui::SetCursorScreenPos(bar.at(right - (narrow ? 42 : 86), 14));
             if (ImGui::InvisibleButton("quit", {(narrow ? 42 : 86) * s, 52 * s},
                                        ImGuiButtonFlags_EnableNav)) {
+                if (page_ == Page::Recent)
+                    theater.cancel();
                 page_ = Page::Confirm;
             }
             const bool hot = ImGui::IsItemHovered();
@@ -801,6 +808,17 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         body.settings(settings, preferences_, status.touch, profile_, lobby);
     } else if (page_ == Page::Classes) {
         body.classes(settings);
+    } else if (page_ == Page::Recent && lobby) {
+        body.title("RECENT MATCHES", 133, 56);
+        if (theater.library(body.x, body.y, s)) {
+            reset();
+            action = MenuAction::Replay;
+        } else {
+            if (body.half_button(615, false, "BACK"))
+                reset();
+            if (body.half_button(615, true, "REFRESH"))
+                theater.refresh(address.data());
+        }
     } else if (page_ == Page::Bots && lobby) {
         body.title("PLAY VS BOTS", 143, 67);
         text(draw, body.at(0, 191), 18 * s, muted, "Offline match   /   No leaderboard stats",
@@ -841,8 +859,13 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             page_ = Page::JoinRoom;
             action = MenuAction::CancelRetry;
         }
-        if (body.button(527, "PLAY VS BOTS", Icon::Play, false, 48)) {
+        if (body.half_button(527, false, "PLAY VS BOTS")) {
             page_ = Page::Bots;
+            action = MenuAction::CancelRetry;
+        }
+        if (body.half_button(527, true, "RECENT MATCHES")) {
+            page_ = Page::Recent;
+            theater.refresh(address.data());
             action = MenuAction::CancelRetry;
         }
         if (body.half_button(583, false, "OFFLINE PRACTICE"))

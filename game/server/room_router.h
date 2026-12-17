@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 #include "game/server/vote_kick.h"
 #include "game/shared/bot.h"
 #include "game/shared/protocol.h"
+#include "game/shared/replay.h"
 #include "game/shared/weapon.h"
 
 namespace game {
@@ -28,7 +30,8 @@ class RoomRouter {
 public:
     RoomRouter(std::vector<MapGeometry> rotation, Arsenal arsenal, std::size_t max_rooms = 4,
                int bots = 0, BotConfig config = {}, StatsStore* stats = nullptr,
-               std::optional<std::filesystem::path> record = std::nullopt);
+               std::optional<std::filesystem::path> record = std::nullopt,
+               std::function<void(const Replay&)> replay_sink = {});
 
     void enable_moderation(const std::filesystem::path& bans, const std::filesystem::path& words);
     bool admin(std::string_view line, eng::IServerTransport& net);
@@ -37,7 +40,7 @@ public:
     std::string status_json() const;
     std::size_t player_count() const;
 
-    // The permanent public room owns the recording and supplies the process tick.
+    // The permanent public room owns --record and supplies the process tick.
     ServerGame& first() { return *rooms_.front().game; }
 
 private:
@@ -79,6 +82,7 @@ private:
     int bots_;
     BotConfig config_;
     StatsStore* stats_;
+    std::function<void(const Replay&)> replay_sink_;
     std::size_t next_number_ = 1;
     std::vector<Room> rooms_;
     std::set<std::uint32_t> awaiting_hello_;

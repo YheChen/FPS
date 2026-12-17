@@ -1,3 +1,4 @@
+#include "game/server/match_replay.h"
 #include "game/server/server_game.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -3734,6 +3735,84 @@ TEST_CASE("An authoritative rocket has flight time and explodes on a player", "[
     CHECK(kills.front().victim == 1);
 }
 
+TEST_CASE("a public replay repeats kills, scores, dropped inputs and positions without credentials",
+          "[server][replay]") {
+    const auto map = box_map(flat_floor(60), default_spawns());
+    Harness h(map);
+    std::optional<game::Replay> captured;
+    h.game.set_replay_sink([&](const auto& r) { captured = r; });
+    const auto duel = set_up_duel(h, true);
+    REQUIRE(h.drive_until(1, duel.fire, MsgType::PlayerDied, 180) > 0);
+    h.drive_tick(1, duel.hold_still);
+    h.net.queue_disconnect(2);
+    h.pump();
+    h.tick(15);
+    REQUIRE(h.join(3, "victim", code_b) == 1);
+    h.tick_until(17999);
+    while (!captured && h.game.current_tick() < 18030)
+        h.tick();
+    REQUIRE(captured);
+    const auto bytes = game::encode_replay(*captured);
+    REQUIRE_FALSE(bytes.empty());
+    const std::string body(bytes.begin(), bytes.end());
+    CHECK_FALSE(body.contains(code_a));
+    CHECK_FALSE(body.contains(code_b));
+    CHECK_FALSE(body.contains(eng::sha1_hex(code_a)));
+    const auto copy = game::decode_replay(bytes);
+    REQUIRE(copy);
+    REQUIRE_FALSE(copy->marks.empty());
+    CHECK(copy->marks.front().kill);
+    const auto final = h.game.status_json();
+    game::MatchReplay player(map, *copy);
+    for (int pass = 0; pass < 2; ++pass) {
+        int fire = 0;
+        player.restart();
+        while (!player.finished()) {
+            player.step();
+            for (const auto& event : player.messages())
+                if (!event.data.empty() &&
+                    event.data.front() == static_cast<std::uint8_t>(MsgType::FireEvent))
+                    ++fire;
+        }
+        CHECK(fire >= 4);
+        CHECK(player.actor(0).stats.kills == 1);
+        CHECK(player.actor(1).stats.deaths == 1);
+        CHECK(player.score().score_a == 1);
+        CHECK(player.game().status_json() == final);
+        CHECK(player.checksum() == copy->checksum);
+    }
+}
+
+TEST_CASE("the replay resets at the end of warmup with queued inputs and bot skill",
+          "[server][replay]") {
+    auto map = box_map(flat_floor(50), default_spawns());
+    Harness h(map, test_arsenal(), true);
+    TempDir dir;
+    const auto file = dir.file("match.replay");
+    h.game.start_recording(file);
+    h.game.set_bot_config(game::bot_config_for(game::BotSkill::Hard));
+    REQUIRE(h.join(1, "captain", code_a) == 0);
+    REQUIRE(h.join(2, "challenger", code_b) == 1);
+    REQUIRE(h.game.add_bot("support"));
+    game::InputCommand walk;
+    game::set_button(walk, game::Button::Forward, true);
+    for (int i = 0; i < 700 && h.game.phase() == game::MatchPhase::Warmup; ++i)
+        h.drive_tick(1, walk);
+    REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+    h.drive(1, walk, 300);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(file);
+    REQUIRE(replay);
+    CHECK(replay->players.size() == 3);
+    CHECK(replay->restarted);
+    CHECK(replay->start_tick > 0);
+    game::MatchReplay player(map, *replay);
+    while (!player.finished())
+        player.step();
+    CHECK(player.game().status_json() == h.game.status_json());
+    CHECK(player.checksum() == h.game.replay_checksum());
+}
+
 TEST_CASE("A rocket jump records the impulse and reproduces every authoritative snapshot",
           "[server][rocket][replay]") {
     auto arsenal = search_arsenal();
@@ -3758,31 +3837,24 @@ TEST_CASE("A rocket jump records the impulse and reproduces every authoritative 
     REQUIRE(replay);
     const auto snapshots = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
     REQUIRE(snapshots.size() == 57);
-    eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : flat_floor(40))
-        world.add_static_mesh(mesh, transform);
-    world.optimize();
-    game::PlayerState state;
-    state.position = replay->players.front().spawn;
-    eng::CharacterController controller(world, state.position);
+    const auto map = box_map(flat_floor(40), default_spawns());
+    game::MatchReplay player(map, *replay);
     std::size_t frame_index = 0;
-    int launches = 0;
-    for (const auto& frame : replay->frames) {
-        REQUIRE(frame.commands.size() == 1);
-        const auto& entry = frame.commands.front();
-        game::advance_player(state, entry.command, game::kTickSeconds, controller, world);
-        game::apply_impulse(state, entry.impulse);
-        if (entry.impulse.y > game::kMove.jump_speed)
-            ++launches;
-        if (frame.tick % game::kSnapshotDivisor != 0)
+    bool launched = false;
+    while (!player.finished()) {
+        player.step();
+        const auto state = player.actor(0).state;
+        launched |= state.velocity.y > game::kMove.jump_speed;
+        if (player.tick() % game::kSnapshotDivisor != 0)
             continue;
         const auto& snapshot = snapshots.at(frame_index++);
-        CAPTURE(frame.tick);
+        CAPTURE(player.tick());
         REQUIRE(snapshot.players.size() == 1);
         CHECK(snapshot.players.front().position == state.position);
         CHECK(snapshot.players.front().velocity == state.velocity);
     }
-    CHECK(launches == 1);
+    CHECK(launched);
+    CHECK(player.checksum() == replay->checksum);
     CHECK(snapshots.back().players.front().health == 50);
 }
 

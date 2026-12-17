@@ -812,6 +812,10 @@ TEST_CASE("Authoritative display names, filtered chat and server mutes reach roo
     h.send(1, game::ChatSendMsg{"hey"});
     h.send(1, game::VoiceFrameMsg{game::kNoPlayer, 1, {1, 2}});
     CHECK_FALSE(h.net.anything_sent_to(2));
+    h.net.clear();
+    REQUIRE(h.router.admin("suspects", h.net));
+    CHECK(h.net.sent.empty());
+    CHECK(h.net.disconnected.empty());
     REQUIRE(h.router.admin("say news", h.net));
     CHECK(h.last(2, Type::ChatMessage, game::read_chat_message).sender == game::kNoPlayer);
 }

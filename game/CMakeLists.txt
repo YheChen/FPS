@@ -1,6 +1,8 @@
 # Simulation code shared verbatim by client (prediction) and server
 # (authority). Headless-safe: links engine core only, never SDL/GL.
 add_library(game_shared STATIC
+    shared/aim_review.cpp
+    shared/aim_review.h
     shared/box_geometry.cpp
     shared/map_share.cpp
     shared/map_share.h
@@ -69,6 +71,7 @@ fps_enable_sanitizers(game_shared)
 # The client and the dedicated executable run the same authoritative
 # game. Only the dedicated executable opens network listeners.
 add_library(game_server STATIC
+    server/server_aim.cpp
     server/server_game.cpp
     server/spectator_stream.cpp
     server/spectator_stream.h

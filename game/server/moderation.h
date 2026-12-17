@@ -13,7 +13,7 @@
 
 namespace game {
 
-enum class AdminAction { Status, Kick, Ban, Unban, Mute, Say, Map, Bots };
+enum class AdminAction { Status, Suspects, Kick, Ban, Unban, Mute, Say, Map, Bots };
 
 struct AdminCommand {
     AdminAction action = AdminAction::Status;

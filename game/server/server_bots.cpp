@@ -80,6 +80,8 @@ std::vector<glm::vec3> ServerGame::teammate_paths(std::uint8_t id) const {
 BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config) {
     Player& bot = *players_[bot_id];
     BotSenses senses;
+    const auto previous_sight = bot.visible_since;
+    bot.visible_since = {};
     senses.position = bot.state.position;
     senses.weapon_count = arsenal_.size();
     senses.held_slot = bot.loadout.slot;
@@ -144,6 +146,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
             spotted_bomb_ = position;
             bomb_spotted_ = true;
         }
+        bot.visible_since[id] = previous_sight[id] ? previous_sight[id] : tick_;
         candidates[id] = {position, other_team(bot.team), true};
         ++threats;
     }

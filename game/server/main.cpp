@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -32,6 +33,7 @@
 #include "game/server/signalling_router.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
+#include "game/shared/box_map.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
@@ -210,9 +212,9 @@ ServerArgs parse_args(int argc, char** argv) {
 // Headless determinism check using the same simulation as the theater.
 int run_replay(const std::filesystem::path& path, const game::Replay& replay,
                const game::MapGeometry& map) {
-    eng::log::info("Replay '{}': {} {}, {} ticks, {} events", path.string(), replay.map_path,
-                   game::match_mode_name(replay.mode), replay.end_tick - replay.start_tick,
-                   replay.events.size());
+    eng::log::info("Replay '{}': {} {}, start tick {}, {} ticks, {} events", path.string(),
+                   replay.map_path, game::match_mode_name(replay.mode), replay.start_tick,
+                   replay.end_tick - replay.start_tick, replay.events.size());
 
     const auto start = std::chrono::steady_clock::now();
     game::MatchReplay player(map, replay);
@@ -308,6 +310,27 @@ int main(int argc, char** argv) try {
             eng::log::error("Map '{}' is not a path inside assets/", entry.path);
             return 1;
         }
+        if (replay && geometry.name.starts_with(game::kCustomMapPrefix)) {
+            // Only read the bounded sibling file. Do not follow arbitrary
+            // paths supplied by the recording. Verify its content ID too.
+            const auto file = std::filesystem::path(*args.replay_path).parent_path() / "map.json";
+            std::ifstream layout(file, std::ios::binary);
+            std::string json(game::kBoxMapBytes + 1, ' ');
+            layout.read(json.data(), static_cast<std::streamsize>(json.size()));
+            json.resize(static_cast<std::size_t>(layout.gcount()));
+            std::string error;
+            const auto map = game::read_box_map(json, error);
+            if (!map || game::custom_map_path(json) != geometry.name ||
+                !game::validate_box_map(*map, &geometry.markers).empty() ||
+                std::find(map->modes.begin(), map->modes.end(), geometry.mode) ==
+                    map->modes.end()) {
+                eng::log::error("Missing or invalid review map beside the replay");
+                return 1;
+            }
+            geometry.custom = std::make_shared<game::BoxMap>(*map);
+            geometry.meshes = game::box_meshes(*map);
+            return run_replay(*args.replay_path, *replay, geometry);
+        }
         const auto* model = assets.model(geometry.name);
         if (!model) {
             eng::log::error("Could not load map '{}'", geometry.name);
@@ -375,6 +398,7 @@ int main(int argc, char** argv) try {
             if (!archive.save(match))
                 eng::log::warn("Failed to archive public match on '{}'", match.map_path);
         });
+    server.enable_reviews(archive);
     server.enable_moderation(data_dir / "fps_bans.txt", *assets_root / "moderation.txt");
     game::AdminConsole console;
     // One spare handshake gets a reasoned rejection even when games are full.
@@ -516,6 +540,7 @@ int main(int argc, char** argv) try {
     if (args.stats_path)
         stats.save();
 
+    server.flush_reviews();
     // --record also captures a match interrupted by a clean shutdown.
     if (!server.first().write_replay()) {
         eng::log::error("Failed to write the replay");

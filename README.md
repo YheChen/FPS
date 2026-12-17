@@ -78,6 +78,9 @@ server, the build and the deployment pipeline are the project.
 - **Live spectating** — choose WATCH on a room. See every player,
   switch cameras or fly around, and chat with other viewers. The
   broadcast runs 30 seconds behind the match.
+- **Aim review** — the server records repeated aim and trigger patterns
+  for the operator to review. Reports include tick ranges and a replay.
+  A flag never kicks, mutes or bans anyone.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -441,7 +444,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            817 Catch2 test cases (814 with client off) + a shell test suite
+tests/            831 Catch2 test cases (828 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -616,6 +619,11 @@ Shift+1–8. Q/E cycle players, V switches perspective and F toggles
 flight. Fly with mouse, WASD, Space and Left Shift. Hold Tab for the
 scoreboard or use Enter for spectator chat.
 
+Type `suspects` in the server console for the current and previous
+match in each room. Check `evidence.txt` and `match.replay` under
+`<replay-dir>/reviews/<id>/`. Keep the directory private. See the
+[console guide](docs/deploy.md#server-console) for playback.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -719,8 +727,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**817 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 814, omitting just the three Opus codec tests. Coverage includes
+**831 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 828, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -811,6 +819,11 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Aim review covers authoritative hitscan inputs during play. A score
+of 60 prompts review. The latest 100 flagged recordings stay local to
+the server, including private rooms. They share the replay format and
+size limits. Operators decide what to do with the evidence.
 
 Up to 16 spectators can watch each room without taking any of its 16
 player slots. They can see both teams, including players behind cover.

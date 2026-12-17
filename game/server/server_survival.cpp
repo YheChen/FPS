@@ -96,6 +96,7 @@ bool ServerGame::send_invader(eng::IServerTransport& net) {
     p.grenades = 0;
     p.wallet.tactical = GrenadeKind::Frag;
     players_[slot] = std::move(p);
+    reset_aim(slot, true);
     ++spawned_;
     forget_visibility(slot);
     const auto& bot = *players_[slot];

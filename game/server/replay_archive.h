@@ -21,6 +21,9 @@ public:
     explicit ReplayArchive(std::filesystem::path directory, Access access = Access::ReadOnly);
 
     bool save(const Replay& replay);
+    // Local operator evidence lives outside the public index and retention limit.
+    bool save_review(const Replay& replay, std::string_view evidence,
+                     std::string_view map_json = {});
     std::string list_json() const;
     // Only an exact ID in this index can be opened. The server streams
     // the file, while the native theater needs its bytes all at once.

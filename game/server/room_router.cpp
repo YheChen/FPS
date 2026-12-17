@@ -18,6 +18,7 @@
 #include "engine/core/log.h"
 #include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
+#include "game/server/replay_archive.h"
 #include "game/shared/box_map.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
@@ -115,6 +116,21 @@ RoomRouter::RoomRouter(std::vector<MapGeometry> rotation, Arsenal arsenal, std::
     open_public(record);
 }
 
+void RoomRouter::enable_reviews(ReplayArchive& archive) {
+    review_archive_ = &archive;
+    review_sink_ = [&archive](const Replay& recording, std::string_view evidence) {
+        if (!archive.save_review(recording, evidence))
+            eng::log::warn("Unable to store aim review for '{}'", recording.map_path);
+    };
+    for (auto& room : rooms_)
+        room.game->set_review_sink(review_sink_);
+}
+
+void RoomRouter::flush_reviews() {
+    for (auto& room : rooms_)
+        room.game->flush_review();
+}
+
 RoomRouter::Room& RoomRouter::open_public(const std::optional<std::filesystem::path>& record) {
     auto& room = rooms_.emplace_back();
     room.number = next_number_++;
@@ -125,6 +141,8 @@ RoomRouter::Room& RoomRouter::open_public(const std::optional<std::filesystem::p
     room.game->set_bot_config(config_);
     if (replay_sink_)
         room.game->set_replay_sink(replay_sink_);
+    if (review_sink_)
+        room.game->set_review_sink(review_sink_);
     if (record)
         room.game->start_recording(*record);
     // An all-bot first room is useful for headless runs. A new Quick Play
@@ -173,8 +191,10 @@ RoomRouter::Room* RoomRouter::select_room(const ClientHello& hello, std::uint32_
         room.code = *code;
         room.owner = peer;
         room.settings = {rotation_.front().name, rotation_.front().mode};
-        // No rotation, recording or career stats in a private room.
+        // Private rooms have local operator review, no public archive or stats.
         room.game = std::make_unique<ServerGame>(rotation_.front(), arsenal_);
+        if (review_sink_)
+            room.game->set_review_sink(review_sink_);
         return &room;
     }
     eng::log::error("Could not generate a unique private room code");
@@ -282,7 +302,15 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     replacement->set_bot_config(bot_config_for(static_cast<BotSkill>(settings.skill)));
     add_bots(*replacement, settings.bots);
     // Reliable order makes the new geometry available before its welcome.
+    room.game->flush_review();
     room.custom_json = std::move(json);
+    if (review_archive_) {
+        replacement->set_review_sink([archive = review_archive_, layout = room.custom_json](
+                                         const Replay& recording, std::string_view evidence) {
+            if (!archive->save_review(recording, evidence, layout))
+                eng::log::warn("Unable to store private aim review");
+        });
+    }
     for (const auto peer : room.peers)
         room.send_map(peer, net);
     if (settings.spectators)
@@ -457,6 +485,7 @@ void RoomRouter::tick(eng::IServerTransport& net) {
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         if (it != rooms_.begin() && it->peers.empty() && ++it->empty_ticks >= kEmptyTicks) {
             eng::log::info("Room {} closed after 60 seconds without human players", it->number);
+            it->game->flush_review();
             it->close_spectators(RejectReason::RoomNotFound, net);
             it = rooms_.erase(it);
             continue;

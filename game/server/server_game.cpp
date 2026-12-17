@@ -280,6 +280,7 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     }
     player.controller = std::make_unique<eng::CharacterController>(world_, player.state.position);
     players_[slot] = std::move(player);
+    reset_aim(slot, !returning);
 
     eng::log::info("Player {} '{}' joined (peer {})", slot, name, peer);
 
@@ -559,6 +560,7 @@ bool ServerGame::add_bot(std::string name) {
         }
     }
     players_[*slot] = std::move(player);
+    reset_aim(*slot, true);
     if (recording_)
         record_event({tick_, {}, players_[*slot]->name});
 
@@ -593,6 +595,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     // A replacement in the same slot cannot own an earlier player's shot.
     std::erase_if(rockets_,
                   [player_id](const auto& rocket) { return rocket.view.shooter == player_id; });
+    check_aim(player_id);
     const auto vote = players_[player_id]->vote;
     forget_visibility(player_id);
     highlight_.forget(player_id);
@@ -771,6 +774,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
         if (traversal.exit_yaw) {
             // The input recorder above needs the incoming angle. Combat
             // and a starved input on the next tick use the exit angle.
+            reset_aim(id, false);
             player.view_yaw = command.yaw = player.last_command.yaw = *traversal.exit_yaw;
             if (player.is_bot)
                 player.bot_state.aim_yaw = command.yaw;
@@ -815,6 +819,9 @@ void ServerGame::tick(eng::IServerTransport& net) {
             }
             update_grenade_button(id, command, net);
             const bool aim = wants_ads(command, player.state.sprinting);
+            const auto before_kick = player.loadout.recoil;
+            const bool reviewing = phase_ == MatchPhase::Playing && !replaying_;
+            auto sample = reviewing ? aim_sample(id, command, fire_held) : AimSample{};
             const WeaponTickResult shot =
                 update_loadout(player.loadout, arsenal_, command.weapon_slot, fire_held, reload,
                                kTickSeconds, aim, player.state.crouching);
@@ -825,7 +832,17 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 if (arsenal_.at(player.loadout.slot).rocket)
                     launch(id, command, net);
                 else
-                    fire_hitscan(id, command, net);
+                    fire_hitscan(id, command, sample, net);
+            }
+            if (reviewing) {
+                const auto& gun = arsenal_.at(player.loadout.slot);
+                sample.fired = shot.fired && !gun.melee && !gun.rocket;
+                if (gun.melee || gun.rocket)
+                    sample.trigger = sample.hit = sample.head = false;
+                aim_[id].sample(sample);
+                player.kick_yaw = sample.fired ? player.loadout.recoil.yaw - before_kick.yaw : 0;
+                player.kick_pitch =
+                    sample.fired ? player.loadout.recoil.pitch - before_kick.pitch : 0;
             }
             if (shot.fired || shot.reload_started || shot.reload_finished || shot.switched) {
                 send_weapon_status(player, net);
@@ -869,8 +886,14 @@ void ServerGame::tick(eng::IServerTransport& net) {
     if (!replaying_ && tick_ % kSnapshotDivisor == 0) {
         send_snapshots(net);
     }
+    if (!replaying_ && phase_ == MatchPhase::Playing && tick_ % 60 == 0) {
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+            check_aim(id);
+    }
     if (recording_ || replaying_)
         finish_replay_tick();
+    if (!reviewed_ && phase_ == MatchPhase::Ended)
+        flush_review();
 }
 
 Contestants ServerGame::contestants() const {
@@ -1011,9 +1034,11 @@ void ServerGame::forget_visibility(std::uint8_t id) {
     for (auto& player : players_) {
         if (player) {
             player->last_visible[id].reset();
+            player->visible_since[id] = 0;
             player->replicated.reset(id);
         }
     }
+    reset_aim(id, false);
     players_[id]->last_visible = {};
     players_[id]->replicated.reset();
 }
@@ -1128,8 +1153,13 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
                                                 false,         uav > 0,   false};
                     auto& last = viewer.last_visible[id];
                     // Only a fresh reason to send can renew the hold.
-                    if (should_replicate(query, world_, smoke_, last_snapshot_rays_))
+                    if (should_replicate(query, world_, smoke_, last_snapshot_rays_)) {
                         last = tick_;
+                        if (!viewer.visible_since[id])
+                            viewer.visible_since[id] = tick_ + 1;  // First possible response.
+                    } else {
+                        viewer.visible_since[id] = 0;
+                    }
                     if (recently_visible(tick_, last))
                         viewer.replicated.set(id);
                 }
@@ -1562,7 +1592,7 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
 }
 
 void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
-                              eng::IServerTransport& net) {
+                              AimSample& sample, eng::IServerTransport& net) {
     Player& shooter = *players_[shooter_id];
     const WeaponConfig& weapon = arsenal_.at(shooter.loadout.slot);
     const glm::vec3 eye =
@@ -1682,6 +1712,10 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             if (!hit_any[hit_id] || zone_rank(zone) > zone_rank(zone_by_victim[hit_id])) {
                 zone_by_victim[hit_id] = zone;
             }
+            if (!sample.hit || hit_t < sample.distance)
+                sample.distance = hit_t;
+            sample.hit = true;
+            sample.head = sample.head || zone == HitZone::Head;
             hit_any[hit_id] = true;
         }
     }
@@ -2272,6 +2306,12 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     highlight_.clear();
     highlight_kill_ = false;
     const bool rotate = phase_ == MatchPhase::Ended;
+    if (rotate)
+        previous_reports_ = reports_;
+    reports_.clear();
+    reviewed_ = false;
+    aim_ = {};
+    reported_.reset();
     if (rotate) {
         const auto& winner = tally_.choices[winning_option(tally_)];
         eng::log::info("Vote won by {}:{} with {} votes", winner.map, match_mode_name(winner.mode),
@@ -2350,7 +2390,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     broadcast_reliable(encode(match_state()), net);
     if (stats_ && next_survival != was_survival)
         broadcast_reliable(encode(leaderboard()), net);
-    if (phase_ == MatchPhase::Playing && (replay_sink_ || !replay_path_.empty()))
+    if (phase_ == MatchPhase::Playing && (replay_sink_ || review_sink_ || !replay_path_.empty()))
         begin_replay(true);
     summary_ = {};
     tally_ = {};

@@ -109,6 +109,7 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
         return false;
     if (!room.game->write_replay())
         return false;
+    room.game->flush_review();
     room.game->save_stats();
     auto replacement = std::make_unique<ServerGame>(map, arsenal_);
     replacement->set_stats(stats_);
@@ -117,6 +118,8 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
         replacement->set_map_rotation(rotation_);
     if (replay_sink_)
         replacement->set_replay_sink(replay_sink_);
+    if (review_sink_)
+        replacement->set_review_sink(review_sink_);
     const auto count = map.mode == MatchMode::Survival || room.game->mode() == MatchMode::Survival
                            ? 0u
                            : room.game->player_count() - room.peers.size();
@@ -143,6 +146,12 @@ bool RoomRouter::admin(std::string_view line, eng::IServerTransport& net) {
                     eng::log::info("  id {} '{}' {}", peer, name, net.remote_address(peer));
                 for (const auto& [peer, name] : room.spectator_names)
                     eng::log::info("  spectator {} '{}' {}", peer, name, net.remote_address(peer));
+            }
+            return true;
+        case AdminAction::Suspects:
+            for (const auto& room : rooms_) {
+                if (const auto report = room.game->suspects(); !report.empty())
+                    eng::log::info("room {} suspects: {}", room.number, report);
             }
             return true;
         case AdminAction::Unban:

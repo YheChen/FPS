@@ -2409,13 +2409,15 @@ int main(int argc, char** argv) {
         if (!blocked && !chat_open) {
             const std::array<eng::Key, 5> slot_keys = {
                 eng::Key::Num1, eng::Key::Num2, eng::Key::Num3, eng::Key::Num4, eng::Key::Num5};
-            const bool buying = online && net->match_mode() == game::MatchMode::Search &&
+            const bool buying = online && net->search_frozen() &&
                                 net->round().phase == game::RoundPhase::Buy && net->self_alive();
             for (std::uint8_t i = 0; i < slot_keys.size(); ++i) {
                 if (!input.was_pressed(slot_keys[i])) {
                     continue;
                 }
-                if (buying) {
+                if (online && net->match_phase() == game::MatchPhase::Ended) {
+                    net->cast_vote(i);
+                } else if (buying) {
                     pending_buy = static_cast<game::BuyItem>(i + 1u);
                 } else if (i < arsenal.size() && (!online || net->owns_slot(i))) {
                     desired_slot = i;
@@ -2720,7 +2722,7 @@ int main(int argc, char** argv) {
                 if (args.auto_walk) {
                     game::set_button(command, game::Button::Forward, true);
                 }
-                if (chat_open || blocked) {
+                if (chat_open || blocked || net->match_phase() == game::MatchPhase::Ended) {
                     command.buttons = 0;
                 }
                 // Queue the key edge until a simulation tick, then include
@@ -2783,7 +2785,7 @@ int main(int argc, char** argv) {
                     weapon_history.record(weapon_input);
                 }
                 const bool tick_weapon = net->self_alive() && !net->search_frozen() &&
-                                         net->match_phase() == game::MatchPhase::Playing;
+                                         net->match_phase() != game::MatchPhase::Ended;
                 if (!tick_weapon) {
                     // Frozen, as on the server -- except the sights, which are
                     // a picture rather than a rule and must still settle.
@@ -4220,7 +4222,10 @@ int main(int argc, char** argv) {
                                             net->match_phase() == game::MatchPhase::Ended);
         if (online && !in_menu) {
             if (!scores_open) {
-                if (net->match_mode() == game::MatchMode::Search) {
+                if (net->match_phase() == game::MatchPhase::Warmup) {
+                    game::draw_match_hud(*net, camera, remote_render_tick,
+                                         arena_markers.objectives);
+                } else if (net->match_mode() == game::MatchMode::Search) {
                     game::draw_search_hud(*net, camera, watching, arena_markers.sites);
                 } else {
                     game::draw_match_hud(*net, camera, remote_render_tick,

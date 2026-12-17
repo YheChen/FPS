@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 20, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 21, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -50,6 +50,9 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 24 | GrenadeExploded | S→C | R | on blast (M55) | 15 B | id, thrower, where it went off; the one frame that matters, so reliable |
 | 25 | ObjectiveEvent  | S→C | R | on transition (M59) | 5 B | event kind, flag or point index, player, team |
 | 26 | HitConfirm      | S→**shooter** | R | on confirmed hit (M61) | 3 B | hit kind and victim |
+| 27 | MatchSummary    | S→C | R | match end | 6 + 43·rows B, ≤ 8 rows | winner, player stats and awards |
+| 28 | VoteCast        | C→S | R | rate limited to 1 per 45 ticks | 2 B | option index |
+| 29 | VoteTally       | S→C | R | voting opens and on change | 2 + 67·choices B, ≤ 3 choices | maps, modes and counts |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -297,4 +300,34 @@ The server sends `HitConfirm` reliably to the shooter. The first u8 selects
 the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
 the victim (0–7). A lethal hit takes precedence over its hit zone. The
 client waits for this message before showing the marker.
+
+## Warmup, results and voting (M67, protocol 21)
+
+The first payload byte of `MatchState` is the phase. Values are 0 for
+warmup, 1 for play and 2 for the 20-second results and voting period.
+
+`MatchSummary` freezes names and stats together so a disconnect or a
+reused player slot cannot change the results. Fields appear in this order.
+
+| Field | Type | Validation |
+|---|---|---|
+| winner | u8 | team 0–1 or FFA player id, 255 for a draw |
+| count | u8 | 0–8 rows |
+| per row, id | u8 | unique, 0–7 |
+| name | str | 1–16 bytes |
+| team | u8 | 0–1 |
+| kills, deaths, assists | 3 × u16 | match totals |
+| damage, shots fired, shots hit | 3 × u32 | hits ≤ shots |
+| objective score | u16 | match total |
+| longest life | u32 | ticks at 60 Hz |
+| after the rows, most damage, best accuracy, most objectives | 3 × u8 | row ids, or 255 for no award. Accuracy requires at least 20 shots |
+
+`VoteTally` begins with a u8 count of 1–3 distinct map and mode pairs.
+Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–4) and
+vote count (u8). The total cannot exceed eight. Entry zero is next in the
+rotation and wins ties and empty ballots.
+
+`VoteCast` carries a single u8 from 0 to 2. The server checks that this
+option is on the open ballot and uses the sending connection to identify
+the player. A later vote replaces that player's earlier choice.
 

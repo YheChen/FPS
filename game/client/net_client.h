@@ -127,8 +127,9 @@ public:
     // A snapshot can arrive before the matching map change. Never pair a
     // partial set of timers with the current arena's marker indices.
     bool has_pickup_state(std::size_t count) const {
-        return state_ == State::InGame && match_mode_ != MatchMode::Search &&
-               objectives_.mode == match_mode_ && pickup_ticks_.size() == count;
+        return state_ == State::InGame && match_phase_ == MatchPhase::Playing &&
+               match_mode_ != MatchMode::Search && objectives_.mode == match_mode_ &&
+               pickup_ticks_.size() == count;
     }
     const std::vector<std::uint16_t>& pickup_ticks() const { return pickup_ticks_; }
     std::uint8_t streak() const { return streak_; }
@@ -158,7 +159,7 @@ public:
                (match_mode_ != MatchMode::Search || (owned_ & (1u << slot)) != 0);
     }
     bool search_frozen() const {
-        return match_mode_ == MatchMode::Search &&
+        return match_phase_ == MatchPhase::Playing && match_mode_ == MatchMode::Search &&
                (round_.phase == RoundPhase::Buy || round_.phase == RoundPhase::Result);
     }
     const ObjectiveState& objectives() const { return objectives_; }
@@ -167,6 +168,9 @@ public:
     }
     MatchPhase match_phase() const { return match_phase_; }
     std::uint16_t match_seconds() const { return match_seconds_; }
+    const std::optional<MatchSummaryMsg>& summary() const { return summary_; }
+    const std::vector<VoteChoice>& vote_choices() const { return vote_choices_; }
+    void cast_vote(std::uint8_t index);
     // Team scores come off the wire rather than being summed from scores():
     // a team keeps the kills of players who have since disconnected, and the
     // client only knows about the ones still here.
@@ -257,6 +261,8 @@ private:
     ObjectiveState objectives_;
     std::vector<ObjectiveEventMsg> objective_events_;
     MatchPhase match_phase_ = MatchPhase::Playing;
+    std::optional<MatchSummaryMsg> summary_;
+    std::vector<VoteChoice> vote_choices_;
     std::uint16_t match_seconds_ = 0;
     std::uint16_t team_score_a_ = 0;
     std::uint16_t team_score_b_ = 0;

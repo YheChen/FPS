@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -1039,6 +1040,139 @@ TEST_CASE("hostile combat messages are rejected", "[protocol]") {
         game::read_message_type(r);
         CHECK(game::read_match_state(r) == std::nullopt);
     }
+}
+
+TEST_CASE("warmup uses its own match phase", "[protocol][match]") {
+    game::MatchStateMsg state{game::MatchPhase::Warmup, 60};
+    const auto packet =
+        decode(encode(state), game::MessageType::MatchState, game::read_match_state);
+    REQUIRE(packet);
+    CHECK(packet->phase == game::MatchPhase::Warmup);
+    CHECK(packet->seconds_remaining == 60);
+    state.phase = static_cast<game::MatchPhase>(3);
+    CHECK_FALSE(decode(encode(state), game::MessageType::MatchState, game::read_match_state));
+}
+
+TEST_CASE("a summary carries final rows and eligible accolades", "[protocol][match]") {
+    game::MatchSummaryMsg summary;
+    summary.winner = 6;
+    summary.rows = {{6, "winner", game::Team::B, 9, 3, 2, 1034, 81, 32, 4, 4017},
+                    {1, "ally", game::Team::A, 4, 3, 6, 720, 19, 11, 7, 820}};
+    summary.most_damage = 6;
+    summary.best_accuracy = 6;
+    summary.most_objectives = 1;
+    constexpr auto type = game::MessageType::MatchSummary;
+    const auto read = [&] { return decode(encode(summary), type, game::read_match_summary); };
+    check_framing(summary, type, game::read_match_summary);
+    const auto packet = read();
+    REQUIRE(packet);
+    CHECK(packet->winner == 6);
+    REQUIRE(packet->rows.size() == 2);
+    const auto& row = packet->rows[0];
+    CHECK(row.id == 6);
+    CHECK(row.name == "winner");
+    CHECK(row.team == game::Team::B);
+    CHECK(row.kills == 9);
+    CHECK(row.deaths == 3);
+    CHECK(row.assists == 2);
+    CHECK(row.damage == 1034);
+    CHECK(row.shots == 81);
+    CHECK(row.hits == 32);
+    CHECK(row.objectives == 4);
+    CHECK(row.longest_ticks == 4017);
+    CHECK(packet->most_damage == 6);
+    CHECK(packet->best_accuracy == 6);
+    CHECK(packet->most_objectives == 1);
+
+    SECTION("winner must identify a player or a side") {
+        summary.winner = 5;
+        CHECK_FALSE(read());
+        summary.winner = 8;
+        CHECK_FALSE(read());
+        summary.winner = game::kNoPlayer;
+        CHECK(read());
+    }
+    SECTION("duplicate and invalid ids") {
+        summary.rows[1].id = 6;
+        summary.most_objectives = 6;
+        CHECK_FALSE(read());
+        summary.rows[1].id = game::kMaxPlayers;
+        CHECK_FALSE(read());
+    }
+    SECTION("unrecognized team") {
+        summary.rows[0].team = static_cast<game::Team>(2);
+        CHECK_FALSE(read());
+    }
+    SECTION("oversize name") {
+        summary.rows[0].name.assign(game::kMaxNameLength + 1, 'x');
+        CHECK_FALSE(read());
+    }
+    SECTION("impossible accuracy or ineligible player") {
+        summary.best_accuracy = 1;
+        CHECK_FALSE(read());
+        summary.best_accuracy = game::kNoPlayer;
+        CHECK(read());
+        summary.rows[1].hits = 20;
+        CHECK_FALSE(read());
+    }
+    SECTION("unknown award recipient") {
+        summary.most_damage = 7;
+        CHECK_FALSE(read());
+        summary.most_damage = 1;
+        summary.most_objectives = 254;
+        CHECK_FALSE(read());
+    }
+    SECTION("bounded player count") {
+        auto bytes = encode(summary);
+        bytes[2] = game::kMaxPlayers + 1;
+        CHECK_FALSE(decode(bytes, type, game::read_match_summary));
+    }
+}
+
+TEST_CASE("a vote contains just a zero-based index", "[protocol][vote]") {
+    constexpr auto type = game::MessageType::VoteCast;
+    check_framing(game::VoteCastMsg{2}, type, game::read_vote_cast);
+    for (std::uint8_t index = 0; index < 4; ++index) {
+        const auto packet = decode(encode(game::VoteCastMsg{index}), type, game::read_vote_cast);
+        if (index == 3) {
+            CHECK_FALSE(packet);
+        } else {
+            REQUIRE(packet);
+            CHECK(packet->index == index);
+        }
+    }
+}
+
+TEST_CASE("vote tallies bound the ballot and total votes", "[protocol][vote]") {
+    constexpr auto type = game::MessageType::VoteTally;
+    game::VoteTallyMsg tally;
+    tally.choices = {{"maps/arena03.glb", game::MatchMode::Ctf, 1},
+                     {"maps/arena04.glb", game::MatchMode::Search, 2},
+                     {"maps/arena03.glb", game::MatchMode::Domination, 5}};
+    const auto read = [&] { return decode(encode(tally), type, game::read_vote_tally); };
+    check_framing(tally, type, game::read_vote_tally);
+    const auto packet = read();
+    REQUIRE(packet);
+    REQUIRE(packet->choices.size() == 3);
+    CHECK(packet->choices[0].map == "maps/arena03.glb");
+    CHECK(packet->choices[1].mode == game::MatchMode::Search);
+    CHECK(packet->choices[2].votes == 5);
+    auto bytes = encode(tally);
+    bytes[1] = 4;
+    CHECK_FALSE(decode(bytes, type, game::read_vote_tally));
+    tally.choices.back().votes = 6;
+    CHECK_FALSE(read());
+    tally.choices.back() = tally.choices.front();
+    CHECK_FALSE(read());
+    tally.choices.resize(1);
+    CHECK(read());
+    tally.choices[0].mode = static_cast<game::MatchMode>(5);
+    CHECK_FALSE(read());
+    tally.choices[0].mode = game::MatchMode::Tdm;
+    tally.choices[0].map = std::string(65, 'x');
+    CHECK_FALSE(read());
+    tally.choices.clear();
+    CHECK_FALSE(read());
 }
 
 TEST_CASE("hostile packets are rejected", "[protocol]") {

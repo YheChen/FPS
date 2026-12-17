@@ -23,7 +23,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 20;
+inline constexpr std::uint16_t kProtocolVersion = 21;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -92,6 +92,9 @@ enum class MessageType : std::uint8_t {
     GrenadeExploded = 24,
     ObjectiveEvent = 25,
     HitConfirm = 26,
+    MatchSummary = 27,
+    VoteCast = 28,
+    VoteTally = 29,
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -106,7 +109,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::HitConfirm;
+inline constexpr MessageType kLastMessageType = MessageType::VoteTally;
 
 // An SDP session description runs to a couple of kilobytes -- by far the
 // largest thing on this wire, and the reason long_str exists. A candidate
@@ -448,6 +451,7 @@ struct ScoreUpdateMsg {
 };
 
 enum class MatchPhase : std::uint8_t {
+    Warmup = 0,
     Playing = 1,
     Ended = 2,
 };
@@ -462,6 +466,43 @@ struct MatchStateMsg {
     std::uint16_t score_a = 0;
     std::uint16_t score_b = 0;
     MatchMode mode = MatchMode::Tdm;
+};
+
+struct MatchRow {
+    std::uint8_t id = 0;
+    std::string name;
+    Team team = Team::A;
+    std::uint16_t kills = 0;
+    std::uint16_t deaths = 0;
+    std::uint16_t assists = 0;
+    std::uint32_t damage = 0;
+    std::uint32_t shots = 0;
+    std::uint32_t hits = 0;
+    std::uint16_t objectives = 0;
+    std::uint32_t longest_ticks = 0;
+};
+
+struct MatchSummaryMsg {
+    // Team index, or a player id in free-for-all. kNoPlayer means a draw.
+    std::uint8_t winner = kNoPlayer;
+    std::vector<MatchRow> rows;
+    std::uint8_t most_damage = kNoPlayer;
+    std::uint8_t best_accuracy = kNoPlayer;
+    std::uint8_t most_objectives = kNoPlayer;
+};
+
+struct VoteCastMsg {
+    std::uint8_t index = 0;  // zero-based, never includes a player id
+};
+
+struct VoteChoice {
+    std::string map;
+    MatchMode mode = MatchMode::Tdm;
+    std::uint8_t votes = 0;
+};
+
+struct VoteTallyMsg {
+    std::vector<VoteChoice> choices;  // 1–3 distinct pairs, rotation's next entry first
 };
 
 // One weapon's state machine exactly as the server holds it (M57): every
@@ -535,6 +576,9 @@ void write(eng::ByteWriter& w, const PlayerDiedMsg& m);
 void write(eng::ByteWriter& w, const PlayerRespawnedMsg& m);
 void write(eng::ByteWriter& w, const ScoreUpdateMsg& m);
 void write(eng::ByteWriter& w, const MatchStateMsg& m);
+void write(eng::ByteWriter& w, const MatchSummaryMsg& m);
+void write(eng::ByteWriter& w, const VoteCastMsg& m);
+void write(eng::ByteWriter& w, const VoteTallyMsg& m);
 void write(eng::ByteWriter& w, const LeaderboardMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m);
@@ -563,6 +607,9 @@ std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r);
 std::optional<PlayerRespawnedMsg> read_player_respawned(eng::ByteReader& r);
 std::optional<ScoreUpdateMsg> read_score_update(eng::ByteReader& r);
 std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r);
+std::optional<MatchSummaryMsg> read_match_summary(eng::ByteReader& r);
+std::optional<VoteCastMsg> read_vote_cast(eng::ByteReader& r);
+std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r);
 std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);

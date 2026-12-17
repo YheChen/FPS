@@ -222,8 +222,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             latest_server_tick_ = snapshot->server_tick;
             objectives_ = snapshot->objectives;
             round_ = snapshot->round;
-            if (snapshot->objectives.mode == MatchMode::Search &&
-                (round_.phase == RoundPhase::Result || round_.phase == RoundPhase::Buy)) {
+            if (snapshot->objectives.mode == MatchMode::Search && search_frozen()) {
                 grenades_.clear();
             }
             money_ = snapshot->money;
@@ -348,10 +347,30 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::MatchState: {
             if (const auto m = read_match_state(reader)) {
                 match_mode_ = m->mode;
+                if (match_phase_ != m->phase) {
+                    // A reset discards live grenades without a blast event.
+                    grenades_.clear();
+                }
                 match_phase_ = m->phase;
+                if (match_phase_ != MatchPhase::Ended) {
+                    summary_.reset();
+                    vote_choices_.clear();
+                }
                 match_seconds_ = m->seconds_remaining;
                 team_score_a_ = m->score_a;
                 team_score_b_ = m->score_b;
+            }
+            break;
+        }
+        case MessageType::MatchSummary: {
+            if (auto summary = read_match_summary(reader)) {
+                summary_ = std::move(summary);
+            }
+            break;
+        }
+        case MessageType::VoteTally: {
+            if (auto tally = read_vote_tally(reader)) {
+                vote_choices_ = std::move(tally->choices);
             }
             break;
         }
@@ -368,6 +387,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::VoteCast:
         case MessageType::ClientHello:
         case MessageType::Input:
             break;  // client-to-server only; a server sending these is broken
@@ -380,6 +400,16 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             // signalling down a connection that was not negotiating.
             break;
     }
+}
+
+void NetClient::cast_vote(std::uint8_t index) {
+    if (state_ != State::InGame || match_phase_ != MatchPhase::Ended ||
+        index >= vote_choices_.size()) {
+        return;
+    }
+    eng::ByteWriter writer;
+    write(writer, VoteCastMsg{index});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 
 void NetClient::send_chat(std::string_view text) {

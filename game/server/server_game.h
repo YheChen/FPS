@@ -20,6 +20,7 @@
 #include "game/shared/kill_cam.h"
 #include "game/shared/lag_comp.h"
 #include "game/shared/map_markers.h"
+#include "game/shared/match_flow.h"
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
 #include "game/shared/pickups.h"
@@ -40,7 +41,7 @@ namespace game {
 
 inline constexpr float kMatchSeconds = 300.0f;
 inline constexpr float kRespawnSeconds = 3.0f;
-inline constexpr float kMatchRestartSeconds = 8.0f;
+inline constexpr float kMatchRestartSeconds = 20.0f;
 
 // One map's collision geometry, ready to become the world. Held rather than
 // loaded on demand because ServerGame does no file I/O -- that is main.cpp's
@@ -61,7 +62,7 @@ class ServerGame {
 public:
     // Reject invalid mode/marker combinations before a player can join.
     // Both construction and set_map_rotation throw std::invalid_argument.
-    ServerGame(const MapGeometry& map, Arsenal arsenal);
+    ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup = true);
     MatchMode mode() const { return objectives_.state.mode; }
 
     // Supply the current map and its successors in rotation order.
@@ -148,8 +149,12 @@ private:
         std::uint32_t weapon_sequence = 0;
         bool alive = true;
         float respawn_remaining = 0.0f;
-        std::uint16_t kills = 0;
-        std::uint16_t deaths = 0;
+        MatchRow stats{};
+        float damage_dealt = 0.0f;
+        std::uint32_t life_ticks = 0;
+        AssistTracker assists;
+        std::optional<std::uint8_t> vote;
+        std::uint32_t last_vote_tick = 0;
 
         std::uint32_t last_processed_input = 0;
         std::map<std::uint32_t, InputCommand> pending;  // seq -> command
@@ -183,6 +188,8 @@ private:
     // player's controller in it, and tells the clients. Returns false when
     // there is no rotation to advance.
     bool advance_map(eng::IServerTransport& net);
+    void open_vote();
+    void handle_vote(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_chat(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_input(Player& player, eng::ByteReader& reader, eng::IServerTransport& net);
     // Gathers what a bot can perceive. Lives here, not in decide(), so the
@@ -266,9 +273,14 @@ private:
     std::array<std::optional<Sentry>, kMaxPlayers> sentries_{};
     RoundView round_{};
     Objectives objectives_;
-    MatchPhase phase_ = MatchPhase::Playing;
+    bool warmup_enabled_;
+    Warmup warmup_{};
+    MatchPhase phase_;
     float match_remaining_ = kMatchSeconds;
-    float restart_remaining_ = 0.0f;
+    std::uint32_t restart_ticks_ = 0;
+    MatchSummaryMsg summary_;
+    VoteTallyMsg tally_;
+    std::array<std::size_t, 3> vote_maps_{};
 };
 
 }  // namespace game

@@ -433,6 +433,47 @@ void write(eng::ByteWriter& w, const MatchStateMsg& m) {
     w.u8(static_cast<std::uint8_t>(m.mode));
 }
 
+void write(eng::ByteWriter& w, const MatchSummaryMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::MatchSummary));
+    w.u8(m.winner);
+    const auto count = std::min<std::size_t>(m.rows.size(), kMaxPlayers);
+    w.u8(static_cast<std::uint8_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& row = m.rows[i];
+        w.u8(row.id);
+        w.str(row.name);
+        w.u8(static_cast<std::uint8_t>(row.team));
+        w.u16(row.kills);
+        w.u16(row.deaths);
+        w.u16(row.assists);
+        w.u32(row.damage);
+        w.u32(row.shots);
+        w.u32(row.hits);
+        w.u16(row.objectives);
+        w.u32(row.longest_ticks);
+    }
+    w.u8(m.most_damage);
+    w.u8(m.best_accuracy);
+    w.u8(m.most_objectives);
+}
+
+void write(eng::ByteWriter& w, const VoteCastMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::VoteCast));
+    w.u8(m.index);
+}
+
+void write(eng::ByteWriter& w, const VoteTallyMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::VoteTally));
+    const auto count = std::min<std::size_t>(m.choices.size(), 3);
+    w.u8(static_cast<std::uint8_t>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& choice = m.choices[i];
+        w.str(choice.map);
+        w.u8(static_cast<std::uint8_t>(choice.mode));
+        w.u8(choice.votes);
+    }
+}
+
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::WeaponStatus));
     w.u8(m.ammo);
@@ -872,11 +913,98 @@ std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r) {
     const auto score_a = r.u16();
     const auto score_b = r.u16();
     const auto mode = read_mode(r);
-    if (!phase || *phase < 1 || *phase > 2 || !seconds || !score_a || !score_b || !mode ||
-        !r.finished()) {
+    if (!phase || *phase > static_cast<std::uint8_t>(MatchPhase::Ended) || !seconds || !score_a ||
+        !score_b || !mode || !r.finished()) {
         return std::nullopt;
     }
     return MatchStateMsg{static_cast<MatchPhase>(*phase), *seconds, *score_a, *score_b, *mode};
+}
+
+std::optional<MatchSummaryMsg> read_match_summary(eng::ByteReader& r) {
+    const auto winner = r.u8();
+    const auto count = r.u8();
+    if (!winner || !valid_player_or_none(*winner) || !count || *count > kMaxPlayers) {
+        return std::nullopt;
+    }
+    MatchSummaryMsg m;
+    m.winner = *winner;
+    std::array<bool, kMaxPlayers> seen{};
+    std::array<bool, kMaxPlayers> qualified{};
+    for (std::uint8_t i = 0; i < *count; ++i) {
+        const auto id = r.u8();
+        const auto name = r.str(kMaxNameLength);
+        const auto team = r.u8();
+        const auto kills = r.u16();
+        const auto deaths = r.u16();
+        const auto assists = r.u16();
+        const auto damage = r.u32();
+        const auto shots = r.u32();
+        const auto hits = r.u32();
+        const auto objectives = r.u16();
+        const auto longest = r.u32();
+        if (!id || *id >= kMaxPlayers || seen[*id] || !name || !team || *team > 1 || !kills ||
+            !deaths || !assists || !damage || !shots || !hits || *hits > *shots || !objectives ||
+            !longest) {
+            return std::nullopt;
+        }
+        seen[*id] = true;
+        qualified[*id] = *shots >= 20;
+        m.rows.push_back({*id, *name, static_cast<Team>(*team), *kills, *deaths, *assists, *damage,
+                          *shots, *hits, *objectives, *longest});
+    }
+
+    // In team modes the winning side may have no one left connected.
+    const auto present = [&](std::uint8_t id) {
+        return id == kNoPlayer || (id < kMaxPlayers && seen[id]);
+    };
+    const auto damage_id = r.u8();
+    const auto accuracy_id = r.u8();
+    const auto objective_id = r.u8();
+    if ((*winner > 1 && !present(*winner)) || !damage_id || !present(*damage_id) || !accuracy_id ||
+        !present(*accuracy_id) || (*accuracy_id != kNoPlayer && !qualified[*accuracy_id]) ||
+        !objective_id || !present(*objective_id) || !r.finished()) {
+        return std::nullopt;
+    }
+    m.most_damage = *damage_id;
+    m.best_accuracy = *accuracy_id;
+    m.most_objectives = *objective_id;
+    return m;
+}
+
+std::optional<VoteCastMsg> read_vote_cast(eng::ByteReader& r) {
+    const auto index = r.u8();
+    if (!index || *index >= 3 || !r.finished()) {
+        return std::nullopt;
+    }
+    return VoteCastMsg{*index};
+}
+
+std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r) {
+    const auto count = r.u8();
+    if (!count || *count == 0 || *count > 3) {
+        return std::nullopt;
+    }
+    VoteTallyMsg m;
+    int total = 0;
+    for (std::uint8_t i = 0; i < *count; ++i) {
+        const auto map = r.str(64);
+        const auto mode = read_mode(r);
+        const auto votes = r.u8();
+        if (!map || !mode || !votes || total + *votes > kMaxPlayers) {
+            return std::nullopt;
+        }
+        for (const auto& previous : m.choices) {
+            if (previous.map == *map && previous.mode == *mode) {
+                return std::nullopt;
+            }
+        }
+        total += *votes;
+        m.choices.push_back({*map, *mode, *votes});
+    }
+    if (!r.finished()) {
+        return std::nullopt;
+    }
+    return m;
 }
 
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {

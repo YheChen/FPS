@@ -93,3 +93,45 @@ TEST_CASE("the launch arc reaches, and says when it cannot", "[grenade]") {
 }
 
 }  // namespace
+
+TEST_CASE("tactical fuses and smoke radius follow the server clock", "[grenade][smoke]") {
+    CHECK(game::grenade_fuse(game::GrenadeKind::Smoke) == Approx(1.5));
+    CHECK(game::grenade_fuse(game::GrenadeKind::Flash) == Approx(1.2));
+    const game::SmokeCloud cloud{{0, 0, 0}, 100};
+    CHECK(game::smoke_radius(cloud, 99) == 0.0f);
+    CHECK(game::smoke_radius(cloud, 100) == 0.0f);
+    CHECK(game::smoke_radius(cloud, 145) == Approx(2.5));
+    CHECK(game::smoke_radius(cloud, 190) == Approx(5));
+    CHECK(game::smoke_radius(cloud, 910) == Approx(5));
+    CHECK(game::smoke_radius(cloud, 970) == Approx(2.5));
+    CHECK(game::smoke_radius(cloud, 1030) == 0.0f);
+}
+
+TEST_CASE("smoke intersects a finite segment including either endpoint", "[grenade][smoke]") {
+    const game::SmokeCloud clouds[] = {{{0, 0, 0}, 0}};
+    const auto blocked = [&](std::uint32_t tick) {
+        return game::smoke_blocks(clouds, {-10, 3, 0}, {10, 3, 0}, tick);
+    };
+    CHECK_FALSE(blocked(45));
+    CHECK(blocked(60));
+    CHECK(blocked(800));
+    CHECK(blocked(830));
+    CHECK_FALSE(blocked(870));
+    CHECK_FALSE(game::smoke_blocks(clouds, {6, 0, 0}, {7, 0, 0}, 90));
+    CHECK(game::smoke_blocks(clouds, {0, 0, 0}, {0, 0, 0}, 90));
+    CHECK(game::smoke_blocks(clouds, {8, 0, 0}, {0, 0, 0}, 90));
+    CHECK_FALSE(game::smoke_blocks(clouds, {8, 0, 0}, {0, 0, 0}, 930));
+}
+
+TEST_CASE("flash exposure depends on view, range and occlusion", "[grenade][flash]") {
+    const auto intensity = [](glm::vec3 burst, bool blocked = false) {
+        return game::flash_intensity({0, 0, 0}, {0, 0, -1}, burst, blocked);
+    };
+    CHECK(intensity({0, 0, -10}) == Approx(0.5));
+    CHECK(intensity({10, 0, 0}) == Approx(0.25));
+    CHECK(intensity({0, 0, 10}) == Approx(0.075));
+    CHECK(intensity({0, 0, -1}) > intensity({0, 0, -10}));
+    CHECK(intensity({0, 0, -20}) == 0.0f);
+    CHECK(intensity({0, 0, -1}, true) == 0.0f);
+    CHECK(intensity({0, 0, 0}) == 1.0f);
+}

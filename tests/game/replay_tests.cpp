@@ -41,6 +41,8 @@ game::Replay small_replay() {
         {11, {{0, make_command(2, 0.6f, 0x0011, 1)}}},
         {14, {{3, make_command(10, 2.0f, 0x0000, 3)}}},
     };
+    game::set_buy_item(replay.frames[0].commands[0].command, game::BuyItem::Smoke);
+    game::set_button(replay.frames[1].commands[0].command, game::Button::Tactical, true);
     return replay;
 }
 
@@ -73,6 +75,7 @@ TEST_CASE("a replay round-trips through encode and decode", "[replay]") {
             CHECK(b.command.pitch == Approx(a.command.pitch));
             CHECK(b.command.buttons == a.command.buttons);
             CHECK(b.command.weapon_slot == a.command.weapon_slot);
+            CHECK(b.command.purchase == a.command.purchase);
         }
     }
 
@@ -118,6 +121,9 @@ TEST_CASE("bad magic and bad version are rejected", "[replay]") {
 TEST_CASE("out-of-range fields in a replay are rejected", "[replay]") {
     // A replay file is as untrusted as a packet: a hand-edited weapon slot or
     // player id must not reach the simulation.
+    auto reserved = small_replay();
+    reserved.frames[0].commands[0].command.buttons |= 0x4000u;
+    CHECK_FALSE(game::decode_replay(game::encode_replay(reserved)));
     game::Replay bad_slot = small_replay();
     bad_slot.frames[0].commands[0].command.weapon_slot = 99;
     CHECK_FALSE(game::decode_replay(game::encode_replay(bad_slot)).has_value());

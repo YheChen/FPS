@@ -195,7 +195,7 @@ struct Column {
                                  {"Fire / aim", "LMB / RMB"},
                                  {"Reload", "R"},
                                  {"Switch weapon", "1 - 5"},
-                                 {"Grenade (online)", "G"},
+                                 {"Frag / tactical (online)", "G / Q"},
                                  {"Streak reward (online)", "K"},
                                  {"Scoreboard", "TAB"},
                                  {"Use objective (online)", "E"},

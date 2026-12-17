@@ -31,13 +31,23 @@ enum class Button : std::uint16_t {
     Grenade = 1u << 10,
     Streak = 1u << 11,  // activation request, resolved from the server's earned rewards
     Use = 1u << 12,     // hold to plant or defuse
+    Tactical = 1u << 13,
 };
 
-// The upper three bits are a single purchase request. Only the server
+// Purchases have their own byte in both inputs and replays. Only the server
 // decides whether it is affordable and allowed in the current phase.
-enum class BuyItem : std::uint8_t { None, Rifle, Smg, Shotgun, Sniper, Armor, Grenade };
-inline constexpr unsigned kBuyShift = 13;
-inline constexpr std::uint16_t kButtonMask = (1u << kBuyShift) - 1u;
+enum class BuyItem : std::uint8_t {
+    None,
+    Rifle,
+    Smg,
+    Shotgun,
+    Sniper,
+    Armor,
+    Grenade,
+    Smoke,
+    Flash
+};
+inline constexpr std::uint16_t kButtonMask = (1u << 14) - 1u;
 
 struct InputCommand {
     std::uint32_t sequence = 0;  // client-assigned, monotonically increasing
@@ -48,6 +58,7 @@ struct InputCommand {
     // lost packet cannot drop a weapon switch: the server simply converges on
     // the newest slot it has seen.
     std::uint8_t weapon_slot = 0;
+    BuyItem purchase = BuyItem::None;
 };
 
 constexpr bool has_button(const InputCommand& command, Button button) {
@@ -55,12 +66,11 @@ constexpr bool has_button(const InputCommand& command, Button button) {
 }
 
 constexpr BuyItem buy_item(const InputCommand& command) {
-    return static_cast<BuyItem>(command.buttons >> kBuyShift);
+    return command.purchase;
 }
 
 constexpr void set_buy_item(InputCommand& command, BuyItem item) {
-    command.buttons = static_cast<std::uint16_t>((command.buttons & kButtonMask) |
-                                                 (static_cast<std::uint16_t>(item) << kBuyShift));
+    command.purchase = item;
 }
 
 constexpr void set_button(InputCommand& command, Button button, bool down) {

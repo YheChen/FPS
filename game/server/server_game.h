@@ -134,7 +134,8 @@ private:
         // Combat (authoritative).
         Health health;
         StreakState streak;
-        Wallet wallet{};
+        Wallet wallet{.tactical = GrenadeKind::Smoke};
+        std::uint32_t blind_ticks = 0;
         bool damaged = false;
         bool observing = false;  // joined after the buy phase
         std::uint32_t last_input_tick = 0;
@@ -229,6 +230,7 @@ private:
     // mid-fight is worse than a 3v2.
     void rebalance_teams();
     // Grenades: the button edge, the flight, and the blast.
+    void throw_grenade(std::uint8_t player_id, GrenadeKind kind, float fuse);
     void update_grenade_button(std::uint8_t player_id, const InputCommand& command,
                                eng::IServerTransport& net);
     void step_pickups(eng::IServerTransport& net);
@@ -266,6 +268,7 @@ private:
     // those disappear when a player leaves and a team's kills do not.
     std::array<std::uint16_t, 2> team_kills_{};
     std::vector<GrenadeState> grenades_;
+    std::vector<SmokeCloud> smoke_;
     std::uint8_t next_grenade_id_ = 1;
 
     std::vector<std::uint16_t> pickup_ticks_;

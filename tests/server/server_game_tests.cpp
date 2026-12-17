@@ -24,6 +24,7 @@
 #include "engine/rendering/mesh_data.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
+#include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
 #include "game/shared/player_movement.h"
@@ -2744,6 +2745,116 @@ struct SearchDuel {
 };
 
 }  // namespace
+
+TEST_CASE("a tactical survives a won Search round but not death", "[server][tactical][search]") {
+    SearchDuel d({{-8, 0.1f, 0}, {8, 0.1f, 0}});
+    d.buy_rifle(1);
+    game::InputCommand buy;
+    game::set_buy_item(buy, game::BuyItem::Flash);
+    d.h.drive(1, buy, 3);
+    d.h.drive(2, buy, 3);
+    CHECK(d.latest().money == 600);
+    CHECK(d.latest(2).money == 2800);
+    d.finish_phase(game::RoundPhase::Live);
+    const auto live = d.latest();
+    const auto fire = aim_at(live.players[0].position, live.players[1].position, true);
+    REQUIRE(d.h.drive_until(1, fire, MsgType::PlayerDied, 45) > 0);
+    while (d.h.game.current_tick() % 3 != 0)
+        d.h.tick();
+    REQUIRE(d.latest().round.phase == game::RoundPhase::Result);
+    d.h.net.clear();
+    // Result lasts three seconds, then loadouts are sent again.
+    d.h.tick(183);
+    REQUIRE(d.latest().round.phase == game::RoundPhase::Buy);
+    const auto survivor =
+        decode_to(d.h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    const auto dead = decode_to(d.h.net.sent, 2, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(survivor.empty());
+    REQUIRE_FALSE(dead.empty());
+    CHECK(survivor.back().tactical == game::GrenadeKind::Flash);
+    CHECK(dead.back().tactical == game::GrenadeKind::Frag);
+}
+
+TEST_CASE("one smoke per life and late joins receive its original burst tick",
+          "[server][tactical]") {
+    Harness h;
+    REQUIRE(h.join(1, "thrower") == 0);
+    h.tick(30);
+    game::InputCommand cmd;
+    game::set_button(cmd, game::Button::Tactical, true);
+    h.drive(1, cmd, 89);
+    CHECK(h.net.count(MsgType::GrenadeExploded) == 0);
+    const auto status = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(status.size() == 2);
+    CHECK(status.front().tactical == game::GrenadeKind::Smoke);
+    CHECK(status.back().tactical == game::GrenadeKind::Frag);
+    CHECK(status.back().grenades == 1);
+    h.tick();
+    const auto blasts =
+        decode_to(h.net.sent, 1, MsgType::GrenadeExploded, game::read_grenade_exploded);
+    REQUIRE(blasts.size() == 1);
+    CHECK(blasts.front().kind == game::GrenadeKind::Smoke);
+    CHECK(blasts.front().tick == 120);
+    h.drive_tick(1, {});
+    h.drive(1, cmd, 100);
+    CHECK(h.net.count(MsgType::GrenadeExploded) == 1);
+    REQUIRE(h.join(2, "watcher") == 1);
+    const auto catchup =
+        decode_to(h.net.sent, 2, MsgType::GrenadeExploded, game::read_grenade_exploded);
+    REQUIRE(catchup.size() == 1);
+    CHECK(catchup.front().tick == 120);
+    CHECK(catchup.front().position == blasts.front().position);
+    h.tick_until(120 + game::kSmokeTicks);
+    REQUIRE(h.join(3, "later") == 2);
+    CHECK(h.net.count_to(3, MsgType::GrenadeExploded) == 0);
+}
+
+TEST_CASE("bots stop shooting through smoke and while flashed", "[server][tactical][bot]") {
+    // Pin the defender at site A. A harmless automatic rifle lets the
+    // attacker stay out in the open before, during and after the burst.
+    auto arsenal = search_arsenal();
+    arsenal.weapons[0].damage = 0;
+    Harness h(test::floor(25), {{-3, 0.1f, -10}, {10, 0.1f, -10}}, std::move(arsenal));
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Search;
+    h.game.set_map_rotation({map});
+    h.game.set_bot_config(game::bot_config_for(game::BotSkill::Deadly));
+    REQUIRE(h.join(1, "alpha") == 0);
+    REQUIRE(h.game.add_bot("guard"));
+    game::BuyItem item = game::BuyItem::Flash;
+    SECTION("flash") {}
+    SECTION("smoke") {
+        item = game::BuyItem::Smoke;
+    }
+    game::InputCommand buy;
+    game::set_buy_item(buy, item);
+    h.drive_tick(1, buy);
+    h.drive_tick(1, {});
+    h.tick_until(600);
+    auto cmd = aim_at({-3, 0, -10}, {10, 0, -10}, false);
+    cmd.pitch = -0.18f;
+    game::set_button(cmd, game::Button::Tactical, true);
+    h.drive_tick(1, cmd);
+    h.tick(item == game::BuyItem::Flash ? 71 : 89);
+    REQUIRE(h.net.count(MsgType::FireEvent) > 0);
+    REQUIRE(h.net.count(MsgType::GrenadeExploded) == 1);
+    if (item == game::BuyItem::Smoke) {
+        CHECK(h.net.count(MsgType::Flashed) == 0);
+        h.tick(90);  // fully grown
+        h.net.clear();
+        h.tick(600);
+        CHECK(h.net.count(MsgType::FireEvent) == 0);
+    } else {
+        const auto flashes = decode_to(h.net.sent, 1, MsgType::Flashed, game::read_flashed);
+        REQUIRE(flashes.size() == 1);
+        CHECK(flashes.front().intensity > 0.0f);
+        h.net.clear();
+        h.tick(15);
+        CHECK(h.net.count(MsgType::FireEvent) == 0);
+    }
+    h.tick(300);
+    CHECK(h.net.count(MsgType::FireEvent) > 0);
+}
 
 TEST_CASE("Search freezes the buy phase and ends after seven wins across the side swap",
           "[server][search]") {

@@ -338,3 +338,33 @@ TEST_CASE("round loss bonuses accumulate to a cap and reset after a win", "[sear
 }
 
 }  // namespace
+
+TEST_CASE("Search limits the tactical slot independently of frag grenades", "[search][tactical]") {
+    game::Wallet wallet;
+    game::Health health;
+    std::uint8_t frags = 1;
+    const game::Arsenal arsenal{};
+    const auto buy = [&](game::BuyItem item) {
+        return game::buy(wallet, item, health, frags, arsenal);
+    };
+    wallet.money = 199;
+    CHECK_FALSE(buy(game::BuyItem::Flash));
+    CHECK(wallet.money == 199);
+    wallet.money = 299;
+    CHECK_FALSE(buy(game::BuyItem::Smoke));
+    CHECK(wallet.money == 299);
+    wallet.money = 1000;
+    SECTION("smoke") {
+        REQUIRE(buy(game::BuyItem::Smoke));
+        CHECK(wallet.tactical == game::GrenadeKind::Smoke);
+        CHECK_FALSE(buy(game::BuyItem::Flash));
+        CHECK(wallet.money == 700);
+    }
+    SECTION("flash") {
+        REQUIRE(buy(game::BuyItem::Flash));
+        CHECK(wallet.tactical == game::GrenadeKind::Flash);
+        CHECK_FALSE(buy(game::BuyItem::Smoke));
+        CHECK(wallet.money == 800);
+    }
+    CHECK(frags == 1);
+}

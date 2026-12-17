@@ -14,6 +14,7 @@
 #include <memory>
 
 #include "engine/net/client_transport.h"
+#include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/player_movement.h"
@@ -184,6 +185,10 @@ public:
         return std::exchange(grenade_blasts_, {});
     }
     std::uint8_t self_grenades() const { return self_grenades_; }
+    GrenadeKind self_tactical() const { return self_tactical_; }
+    const std::vector<SmokeCloud>& smoke_clouds() const { return smoke_clouds_; }
+    void advance_flash(float dt);
+    float flash_strength() const;
     bool self_cooking() const { return self_cooking_; }
     // Nobody's team but your own is known before their first snapshot, so this
     // answers "is that one of mine" for a specific id.
@@ -270,6 +275,10 @@ private:
     std::vector<GrenadeStateMsg::Live> grenades_;
     std::vector<GrenadeExplodedMsg> grenade_blasts_;
     std::uint8_t self_grenades_ = 0;
+    GrenadeKind self_tactical_ = GrenadeKind::Frag;
+    std::vector<SmokeCloud> smoke_clouds_;
+    float flash_left_ = 0.0f;
+    float flash_peak_ = 0.0f;
     bool self_cooking_ = false;
     std::vector<ChatLine> chat_lines_;
     std::optional<std::string> pending_map_change_;

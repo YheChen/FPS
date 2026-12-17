@@ -61,6 +61,7 @@
 #include "game/client/pickup_items.h"
 #include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
+#include "game/client/tactical_effects.h"
 #include "game/client/ui.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -332,6 +333,7 @@ struct ClientArgs {
     // line without this. ONLINE ONLY, and that is not an oversight -- grenades
     // are server-owned and offline practice has no server to own them.
     std::optional<double> grenade_cook;
+    bool tactical = false;                  // --tactical throws one second after joining
     std::optional<std::uint8_t> weapon;     // start on this slot (1-based, as the keys are)
     std::optional<float> fixed_yaw;         // lock the view yaw (radians)
     std::optional<float> fixed_pitch;       // lock the view pitch (radians, + is up)
@@ -465,6 +467,8 @@ ClientArgs parse_args(int argc, char** argv) {
             if (const auto value = next_value()) {
                 args.replay_path = std::string(*value);
             }
+        } else if (arg == "--tactical") {
+            args.tactical = true;
         } else if (arg == "--grenade") {
             if (const auto value = next_value()) {
                 double seconds = 0.0;
@@ -1516,6 +1520,7 @@ game::InputCommand make_command(const eng::InputState& input, float yaw, float p
     // Held, not tapped: the server reads the press as the pin and the release
     // as the throw, so holding G is what cooks it.
     game::set_button(command, game::Button::Grenade, input.is_down(eng::Key::G));
+    game::set_button(command, game::Button::Tactical, input.is_down(eng::Key::Q));
     game::set_button(command, game::Button::Streak, input.is_down(eng::Key::K));
     game::set_button(command, game::Button::Use, input.is_down(eng::Key::E));
     return command;
@@ -1557,9 +1562,10 @@ int main(int argc, char** argv) {
     auto particle_renderer = eng::ParticleRenderer::create(kMaxParticles);
     auto postfx = eng::PostFx::create(window->width_px(), window->height_px());
     auto sky = eng::Sky::create();
+    game::SmokeRenderer smoke;
     auto joint_texture = eng::JointTexture::create(kMaxJoints);
     if (!imgui || !lit_shader || !depth_shader || !debug_draw || !shadow_map ||
-        !particle_renderer || !postfx || !sky || !joint_texture) {
+        !particle_renderer || !postfx || !sky || !smoke.ready() || !joint_texture) {
         return 1;
     }
     eng::ParticlePool particles{kMaxParticles};
@@ -2425,6 +2431,10 @@ int main(int argc, char** argv) {
             }
             if (buying && input.was_pressed(eng::Key::G)) {
                 pending_buy = game::BuyItem::Grenade;
+            } else if (buying && input.was_pressed(eng::Key::Num6)) {
+                pending_buy = game::BuyItem::Smoke;
+            } else if (buying && input.was_pressed(eng::Key::Num7)) {
+                pending_buy = game::BuyItem::Flash;
             }
         }
 
@@ -2465,6 +2475,7 @@ int main(int argc, char** argv) {
         if (online) {
             net->set_simulation(sim_config);
             const bool was_connecting = connecting();
+            net->advance_flash(static_cast<float>(dt));
             net->poll();
             if (was_connecting && !connecting()) {
                 sync_cursor();
@@ -2710,6 +2721,9 @@ int main(int argc, char** argv) {
                 }
                 if (args.aim) {
                     game::set_button(command, game::Button::Aim, true);
+                }
+                if (args.tactical && command.sequence == 60) {
+                    game::set_button(command, game::Button::Tactical, true);
                 }
                 if (args.grenade_cook) {
                     // Pin out at one second, released `grenade_cook` later.
@@ -3035,6 +3049,7 @@ int main(int argc, char** argv) {
         }
         std::erase_if(damage_numbers, [](const DamageNumber& n) { return n.ttl <= 0.0f; });
         if (audio) {
+            audio->set_muffle(online ? net->flash_strength() : 0.0f);
             audio->update();
         }
 
@@ -3431,8 +3446,15 @@ int main(int argc, char** argv) {
         // list would fire the effect for one that merely left the frame.
         if (online) {
             for (const game::GrenadeExplodedMsg& blast : net->take_grenade_blasts()) {
-                emit_grenade_blast(particles, blast.position, blast.id);
-                sound_at("explosion.wav", blast.position, 1.0f);
+                if (blast.kind == game::GrenadeKind::Frag) {
+                    emit_grenade_blast(particles, blast.position, blast.id);
+                    sound_at("explosion.wav", blast.position, 1.0f);
+                } else if (blast.kind == game::GrenadeKind::Flash) {
+                    sound_at("explosion.wav", blast.position, 0.8f, 1.6f);
+                } else if (net->server_tick() <= blast.tick + game::kSnapshotDivisor) {
+                    // Late joiners receive old clouds without replaying their bursts.
+                    sound_at("explosion.wav", blast.position, 0.35f, 0.7f);
+                }
             }
         }
 
@@ -3644,7 +3666,11 @@ int main(int argc, char** argv) {
             for (const game::GrenadeStateMsg::Live& g : net->grenades()) {
                 glm::mat4 model = glm::translate(glm::mat4{1.0f}, g.position);
                 model = glm::scale(model, glm::vec3{game::kGrenadeRadius * 2.0f});
-                draw_items.push_back({model, DrawKind::Cube, -1, {0.10f, 0.11f, 0.09f}, -1, 0});
+                const auto tint =
+                    g.kind == game::GrenadeKind::Smoke   ? glm::vec3{0.16f, 0.34f, 0.42f}
+                    : g.kind == game::GrenadeKind::Flash ? glm::vec3{0.95f, 0.71f, 0.1f}
+                                                         : glm::vec3{0.10f, 0.11f, 0.09f};
+                draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
             }
         }
 
@@ -3854,6 +3880,11 @@ int main(int argc, char** argv) {
         // scene, which is what lets the sun feed bloom.
         sky->draw(view_projection, camera.position, glm::normalize(kSunDirection), sky_params);
         ++draw_calls;
+
+        if (online) {
+            draw_calls += smoke.draw(net->smoke_clouds(), net->server_tick(), view_projection,
+                                     camera.position, static_cast<float>(clock.elapsed()));
+        }
 
         // Particles after the opaque scene so they blend against it, and
         // before the debug lines so tracers stay readable through smoke.
@@ -4354,6 +4385,9 @@ int main(int argc, char** argv) {
         // ImGui and the menu artwork already use display-encoded colors.
         glDisable(GL_FRAMEBUFFER_SRGB);
 #endif
+        if (online && !in_menu) {
+            game::draw_flash(net->flash_strength());
+        }
         imgui->end_frame();
 #if !defined(__EMSCRIPTEN__)
         glEnable(GL_FRAMEBUFFER_SRGB);

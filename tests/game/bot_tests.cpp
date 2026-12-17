@@ -1039,6 +1039,14 @@ TEST_CASE("sentries turn to visible enemies and enforce a firing interval", "[st
     SECTION("free for all still excludes the owner") {
         CHECK(game::step_sentry(sentry, players, game::MatchMode::Ffa, world) == 1);
     }
+    SECTION("smoke prevents tracking until it clears") {
+        const std::array clouds{game::SmokeCloud{{3, 1, 0}, 1}};
+        CHECK_FALSE(game::step_sentry(sentry, players, game::MatchMode::Tdm, world, clouds, 91));
+        CHECK(sentry.view.yaw == 0.0f);
+        CHECK_FALSE(game::step_sentry(sentry, players, game::MatchMode::Tdm, world, clouds,
+                                      1 + game::kSmokeTicks));
+        CHECK(sentry.view.yaw > 0.0f);
+    }
     SECTION("team modes skip friendlies, occluded targets and dead enemies") {
         const auto tick = [&] {
             return game::step_sentry(sentry, players, game::MatchMode::Domination, world);

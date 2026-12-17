@@ -197,6 +197,17 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
 
     InputCommand command;
     command.weapon_slot = senses.equipped.value_or(config.weapon_slot);
+    if (senses.blind_ticks > 0) {
+        // Drop lock immediately. Once sight returns the usual reaction
+        // delay applies even if the old target never moved.
+        state.target_seen_seconds = 0.0f;
+        state.bursting = false;
+        state.burst_timer = 0.0f;
+        state.grenade_hold_seconds = -1.0f;
+        command.yaw = state.aim_yaw;
+        command.pitch = state.aim_pitch;
+        return command;
+    }
     if (senses.purchase != BuyItem::None || senses.interact) {
         command.yaw = senses.yaw;
         set_buy_item(command, senses.purchase);

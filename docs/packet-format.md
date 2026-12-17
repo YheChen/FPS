@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 21, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 22, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -29,7 +29,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
-| 6  | Input           | C→S | U | 60/s | 47 B | redundant window of 3 |
+| 6  | Input           | C→S | U | 60/s | 50 B | redundant window of 3 |
 | 7  | Snapshot        | S→C | U | 20/s | 18 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + round B | full state |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
@@ -37,7 +37,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
-| 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 83 B | weapon state, recoil, aim progress and latest processed weapon input |
+| 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 84 B | tactical inventory, weapon state, recoil, aim progress and latest processed weapon input |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 29·rows B, ≤ 10 rows | career kills/deaths/matches |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
@@ -46,13 +46,14 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 20 | ChatSend        | C→S | R | rate limited to 1 per 45 ticks (M50) | 122 B | the only message whose *contents* a player composes |
 | 21 | ChatMessage     | S→C | R | on relay (M50) | 123 B | sender is the server's answer, not the client's claim |
 | 22 | MapChange       | S→C | R | at match end, with rotation (M51) | 66 B | rebuild the world before the next snapshot describes it |
-| 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 14·grenades B, ≤ 8 | id, thrower, position of every grenade in the air |
-| 24 | GrenadeExploded | S→C | R | on blast (M55) | 15 B | id, thrower, where it went off; the one frame that matters, so reliable |
+| 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 15·grenades B, ≤ 16 | id, thrower, position, kind |
+| 24 | GrenadeExploded | S→C | R | on blast (M55) | 20 B | id, thrower, burst position, kind, tick |
 | 25 | ObjectiveEvent  | S→C | R | on transition (M59) | 5 B | event kind, flag or point index, player, team |
 | 26 | HitConfirm      | S→**shooter** | R | on confirmed hit (M61) | 3 B | hit kind and victim |
 | 27 | MatchSummary    | S→C | R | match end | 6 + 43·rows B, ≤ 8 rows | winner, player stats and awards |
 | 28 | VoteCast        | C→S | R | rate limited to 1 per 45 ticks | 2 B | option index |
 | 29 | VoteTally       | S→C | R | voting opens and on change | 2 + 67·choices B, ≤ 3 choices | maps, modes and counts |
+| 30 | Flashed         | S→**affected player** | R | on flash | 5 B | intensity |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -85,8 +86,9 @@ Carries the newest command plus the previous 2 (loss redundancy):
 | per command (wire order): |  | |
 | · yaw                | f32  | finite and \|yaw\| ≤ 8 rad — a wrapped angle plus slack; the reader rejects, it does not re-wrap |
 | · pitch              | f32  | finite and within ±89° (`kMaxPitch`) plus 0.01 rad of slack |
-| · buttons            | u16  | bits 0–12 in order are fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, grenade, streak, use. Bits 13–15 encode a purchase |
+| · buttons            | u16  | bits 0–13 in order are fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, frag, streak, use, tactical. Bits 14–15 must be zero |
 | · weapon_slot        | u8   | desired weapon, < `kMaxWeapons` (5); sent as state every tick so a lost packet cannot drop a switch |
+| · purchase           | u8   | 0–8 as listed under Search & Destroy |
 
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
 connection on the packet that crosses it; the counter resets every 60 ticks.
@@ -164,10 +166,11 @@ deathmatch, 2 capture the flag, 3 domination, 4 Search & Destroy. Other values a
 
 ### Search & Destroy (M64, protocol 19)
 
-Hold Use (bit 12) to plant or defuse. Bits 13–15 form a single purchase
-request. Codes are 0 none, 1 rifle, 2 SMG, 3 shotgun, 4 sniper, 5 armor and
-6 grenade. Packet and replay readers reject 7. The server checks the buy
-phase and funds, assigns the carrier and resolves all interactions.
+Hold Use (bit 12) to plant or defuse. Protocol 22 and replay version 2
+store the purchase request in its own byte after the weapon slot. Codes
+are 0 none, 1 rifle, 2 SMG, 3 shotgun, 4 sniper, 5 armor, 6 frag, 7 smoke
+and 8 flash. The server checks the buy phase and funds, assigns the
+carrier and resolves all interactions.
 
 The server allows up to five missed ticks during a hold. The sixth stops
 the interaction. A detonation reuses GrenadeExploded with thrower 255.
@@ -331,3 +334,18 @@ rotation and wins ties and empty ballots.
 option is on the open ballot and uses the sending connection to identify
 the player. A later vote replaces that player's earlier choice.
 
+## Tactical grenades (M68, protocol 22)
+
+Grenade kinds use a u8. Values are 0 frag, 1 smoke and 2 flash. The last
+byte of `WeaponStatus` gives the tactical kind, with 0 for an empty slot.
+The frag count remains separate.
+
+`GrenadeState` starts with a u8 count of up to 16 live grenades. Each
+entry carries id (u8), thrower (u8 player id or 255), position (3 × f32)
+and kind. A reliable `GrenadeExploded` carries a single such entry followed
+by the u32 server tick at detonation. Clients use the burst tick and
+position to animate smoke without per-tick cloud updates. Late joiners
+receive a burst with the original tick for each active cloud.
+
+`Flashed` carries a single finite f32 from 0 to 1. The server computes
+each player's intensity independently and sends it only to that player.

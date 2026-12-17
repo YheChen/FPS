@@ -29,6 +29,8 @@ std::optional<Key> translate_scancode(SDL_Scancode scancode) {
             return Key::E;
         case SDL_SCANCODE_K:
             return Key::K;
+        case SDL_SCANCODE_Q:
+            return Key::Q;
         case SDL_SCANCODE_G:
             return Key::G;
         case SDL_SCANCODE_T:
@@ -61,6 +63,10 @@ std::optional<Key> translate_scancode(SDL_Scancode scancode) {
             return Key::Num4;
         case SDL_SCANCODE_5:
             return Key::Num5;
+        case SDL_SCANCODE_6:
+            return Key::Num6;
+        case SDL_SCANCODE_7:
+            return Key::Num7;
         default:
             return std::nullopt;
     }

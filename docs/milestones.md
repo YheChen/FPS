@@ -1452,3 +1452,31 @@ and the two votes. Protocol 21 adds three reliable messages.
 
 - Short rotations offer fewer options. The ballot never invents a new pair.
 - Highlight playback uses part of this same break in M70.
+
+## M68 — Smoke and flash grenades ✅
+
+**Visible result.** Smoke bursts after 1.5 s, grows to five metres over
+1.5 s, holds for 12 s and shrinks over two seconds. One reliable burst
+seeds the sphere, including for late joins. The shader tests the view ray
+against the same radius used by bots and sentries.
+
+Flash bursts after 1.2 s. Exposure falls linearly over 20 metres and lasts
+up to three seconds. Looking sideways halves it, turning away leaves 15%,
+and a wall or smoke blocks it. Affected humans hear filtered audio. Bots lose
+target lock and need to react again after recovering.
+
+**What went wrong.** M64 had already packed purchases into bits 13–15.
+Protocol 22 gives buying its own byte, leaving bit 13 for Q and the last
+two bits reserved. Replay version 2 records the same purchase byte. Earlier
+replays are rejected to avoid interpreting a purchase as a throw.
+
+**Measured results.** 468 tests passed with and without the client. The
+[clear lane](screenshots/lane-clear.png) and [smoke](screenshots/lane-smoke.png)
+show the same stationary opponent at 25 m, with the burst 15.6 m away.
+Native OpenGL caught a collision with the built-in noise3 that Chrome had
+accepted. Renaming the shader function fixed it. The browser smoke test
+then ran at 29.2 fps. A six-bot warmup ran at 60 ticks/s.
+
+**Not done, deliberately**
+
+- Bots still throw only frags. Incendiaries and gas remain out of scope.

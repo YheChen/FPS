@@ -1,10 +1,54 @@
 #include "game/shared/grenade.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <span>
 
 #include "game/shared/hitscan.h"
 
 namespace game {
+
+float smoke_radius(const SmokeCloud& cloud, std::uint32_t tick) {
+    const auto age = tick - cloud.tick;
+    if (age >= kSmokeTicks)
+        return 0;
+    if (age < kSmokeGrowTicks)
+        return kSmokeRadius * static_cast<float>(age) / kSmokeGrowTicks;
+    if (age >= kSmokeTicks - kSmokeFadeTicks)
+        return kSmokeRadius * static_cast<float>(kSmokeTicks - age) / kSmokeFadeTicks;
+    return kSmokeRadius;
+}
+
+bool smoke_blocks(std::span<const SmokeCloud> clouds, glm::vec3 from, glm::vec3 to,
+                  std::uint32_t tick) {
+    const auto segment = to - from;
+    const float length_sq = glm::dot(segment, segment);
+    for (const auto& cloud : clouds) {
+        const float radius = smoke_radius(cloud, tick);
+        if (radius <= 0)
+            continue;
+        const auto offset = cloud.position - from;
+        const float t =
+            length_sq > 0 ? std::clamp(glm::dot(offset, segment) / length_sq, 0.0f, 1.0f) : 0.0f;
+        const auto delta = offset - segment * t;
+        if (glm::dot(delta, delta) <= radius * radius)
+            return true;
+    }
+    return false;
+}
+
+float flash_intensity(glm::vec3 eye, glm::vec3 forward, glm::vec3 burst, bool blocked) {
+    const auto delta = burst - eye;
+    const float distance = glm::length(delta);
+    if (blocked || distance >= kFlashRange)
+        return 0;
+    if (distance == 0)
+        return 1;
+    const float facing = std::clamp(glm::dot(delta / distance, forward), -1.0f, 1.0f);
+    const float scale = 0.5f + facing * (facing > 0 ? 0.5f : 0.35f);
+    return scale * (1.0f - distance / kFlashRange);
+}
 
 glm::vec3 grenade_throw_velocity(float yaw, float pitch, const glm::vec3& thrower_velocity) {
     // Inherits the thrower's motion, so a grenade thrown while running does

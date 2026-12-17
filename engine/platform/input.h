@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <vector>
 
 // Input state as a pure, platform-free state machine. The platform layer
 // (Window) translates SDL events into apply_*() calls; game code reads the
@@ -79,6 +81,16 @@ enum class MouseButton : std::uint8_t {
     kCount,
 };
 
+// A finger keeps its id until released or canceled. Coordinates are fractions
+// of the window from the top left. Losing focus cancels all fingers at once.
+enum class FingerPhase : std::uint8_t { Down, Motion, Up, Cancel, CancelAll };
+
+struct FingerEvent {
+    std::uint64_t id;
+    FingerPhase phase;
+    float x, y;
+};
+
 // Face buttons use their positions on the Xbox layout. Positive stick Y is
 // down. Triggers provide both analog values and hysteretic button edges.
 enum class PadButton : std::uint8_t {
@@ -105,14 +117,15 @@ enum class PadAxis : std::uint8_t { LeftX, LeftY, RightX, RightY, LT, RT, kCount
 
 class InputState {
 public:
-    // Clears per-frame edges (pressed/released) and mouse deltas. Call once
-    // per render frame, before feeding events.
+    // Clears edges, mouse deltas and finger events. Call once per render
+    // frame, before feeding events.
     void begin_frame();
 
     // --- fed by the platform layer -----------------------------------
     void apply_key(Key key, bool down);
     void apply_mouse_button(MouseButton button, bool down);
     void apply_mouse_delta(float dx, float dy);
+    void apply_finger(FingerEvent event) { fingers_.push_back(event); }
     void apply_gamepad(bool connected);
     void apply_button(PadButton button, bool down);
     void apply_axis(PadAxis axis, float value);
@@ -124,6 +137,9 @@ public:
 
     bool is_down(MouseButton button) const;
     bool was_pressed(MouseButton button) const;
+
+    // Preserve event order, including taps that began and ended in one frame.
+    std::span<const FingerEvent> fingers() const { return fingers_; }
 
     bool gamepad_connected() const { return gamepad_connected_; }
     bool is_down(PadButton button) const;
@@ -146,6 +162,7 @@ private:
     std::array<bool, kKeyCount> released_{};
     std::array<bool, kButtonCount> button_down_{};
     std::array<bool, kButtonCount> button_pressed_{};
+    std::vector<FingerEvent> fingers_;
     bool gamepad_connected_ = false;
     std::array<bool, kPadButtons> pad_down_{};
     std::array<bool, kPadButtons> pad_pressed_{};

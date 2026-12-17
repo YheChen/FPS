@@ -14,6 +14,7 @@ using game::Settings;
 TEST_CASE("settings preserve every preference and binding across a save", "[settings]") {
     Settings s;
     s.sensitivity = 0.00346f;
+    s.touch_sensitivity = 1.47f;
     s.ads_multiplier = 0.81f;
     s.invert_y = true;
     s.fov_degrees = 83.0f;
@@ -25,9 +26,13 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.crosshair_colour = game::CrosshairColour::Yellow;
     s.crosshair_size = 2.0f;
     s.colourblind = true;
+    game::apply_touch_defaults(s);
+    CHECK(s.touch_configured);
+    CHECK(s.shadows == game::ShadowQuality::Off);
+    CHECK(s.render_scale == 0.7f);
+    CHECK_FALSE(s.bloom);
+    CHECK_FALSE(s.fxaa);
     s.shadows = game::ShadowQuality::Low;
-    s.bloom = false;
-    s.fxaa = false;
     s.render_scale = 0.75f;
     s.pad_sensitivity = 267.0f;
     s.pad_curve = 2.1f;
@@ -80,9 +85,10 @@ TEST_CASE("controller bindings persist independently from keys with matching lab
 
 TEST_CASE("settings clamp sliders and ignore unknown fields", "[settings]") {
     const Settings s = game::parse_settings(
-        "sensitivity=-2\nads_multiplier=8\nunknown=4\nfov=300\nvolume=-0.2\n"
+        "sensitivity=-2\ntouch_sensitivity=7\nads_multiplier=8\nunknown=4\nfov=300\nvolume=-0.2\n"
         "effects_volume=5\ncrosshair_size=0\nbind.unknown=P\nrender_scale=0.2");
     CHECK(s.sensitivity == 0.0002f);
+    CHECK(s.touch_sensitivity == 3.0f);
     CHECK(s.ads_multiplier == 2.0f);
     CHECK(s.fov_degrees == 120.0f);
     CHECK(s.volume == 0.0f);
@@ -94,6 +100,7 @@ TEST_CASE("settings clamp sliders and ignore unknown fields", "[settings]") {
 
 TEST_CASE("invalid values and reserved keys leave safe defaults", "[settings]") {
     CHECK(game::parse_settings("sensitivity=nan\nads_multiplier=inf\nfov=102abc\nvolume=\n"
+                               "touch_sensitivity=nan\ntouch_configured=2\n"
                                "crosshair_style=16\ncrosshair_colour=-1\nshadows=3\nbloom=2\n"
                                "invert_y=yes\nbind.jump=Escape\nbind.forward=F1\n"
                                "last_ip=\nname=0123456789abcdefg\nno equals sign") == Settings{});
@@ -107,6 +114,8 @@ TEST_CASE("the original five-line fps_settings.cfg still loads", "[settings]") {
     const auto s = game::parse_settings(
         "sensitivity=0.004\r\nfov=99\r\nvolume=0.4\r\nname=player one\r\nlast_ip=10.0.0.5\r\n");
     CHECK(s.sensitivity == 0.004f);
+    CHECK(s.touch_sensitivity == 1.0f);
+    CHECK_FALSE(s.touch_configured);
     CHECK(s.fov_degrees == 99.0f);
     CHECK(s.volume == 0.4f);
     CHECK(s.name == "player one");

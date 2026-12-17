@@ -6,6 +6,8 @@
 #include <numbers>
 #include <span>
 
+#include "game/client/stick.h"
+
 namespace game {
 
 glm::vec2 stick_response(glm::vec2 stick, float inner, float outer, float exponent) {
@@ -77,14 +79,8 @@ void GamepadInput::update(const eng::InputState& input, const Settings& settings
     if (!settings.invert_y)
         look.y = -look.y;
 
-    // The movement protocol has eight directions. Split the circle into eight
-    // equal sectors, independent of how far the stick is tilted.
     held_ = {};
-    const float edge = std::sin(glm::radians(22.5f)) * glm::length(move);
-    set_button(held_, Button::Forward, move.y < -edge);
-    set_button(held_, Button::Back, move.y > edge);
-    set_button(held_, Button::Right, move.x > edge);
-    set_button(held_, Button::Left, move.x < -edge);
+    set_stick_direction(held_, move);
 
     const auto map_button = [&](PadAction action, Button button) {
         set_button(held_, button, settings.held(input, action));

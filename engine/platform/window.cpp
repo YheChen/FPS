@@ -85,6 +85,19 @@ std::optional<MouseButton> translate_mouse_button(Uint8 button) {
     }
 }
 
+FingerPhase finger_phase(Uint32 type) {
+    switch (type) {
+        case SDL_EVENT_FINGER_DOWN:
+            return FingerPhase::Down;
+        case SDL_EVENT_FINGER_MOTION:
+            return FingerPhase::Motion;
+        case SDL_EVENT_FINGER_UP:
+            return FingerPhase::Up;
+        default:
+            return FingerPhase::Cancel;
+    }
+}
+
 constexpr std::array kPadButtons{
     std::pair{SDL_GAMEPAD_BUTTON_SOUTH, PadButton::A},
     std::pair{SDL_GAMEPAD_BUTTON_EAST, PadButton::B},
@@ -214,7 +227,8 @@ Window::Window(Window&& other) noexcept
       gamepad_initialized_(std::exchange(other.gamepad_initialized_, false)),
       gl_context_(std::exchange(other.gl_context_, nullptr)),
       width_px_(other.width_px_),
-      height_px_(other.height_px_) {}
+      height_px_(other.height_px_),
+      touch_controls_(other.touch_controls_) {}
 
 Window& Window::operator=(Window&& other) noexcept {
     if (this != &other) {
@@ -225,6 +239,7 @@ Window& Window::operator=(Window&& other) noexcept {
         std::swap(gl_context_, incoming.gl_context_);
         std::swap(width_px_, incoming.width_px_);
         std::swap(height_px_, incoming.height_px_);
+        std::swap(touch_controls_, incoming.touch_controls_);
     }
     return *this;
 }
@@ -277,13 +292,31 @@ bool Window::poll(InputState& input, ImGuiLayer* imgui) {
                 }
                 break;
             case SDL_EVENT_MOUSE_MOTION:
-                input.apply_mouse_delta(event.motion.xrel, event.motion.yrel);
+                if (!touch_controls_ || event.motion.which != SDL_TOUCH_MOUSEID)
+                    input.apply_mouse_delta(event.motion.xrel, event.motion.yrel);
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (touch_controls_ && event.button.which == SDL_TOUCH_MOUSEID)
+                    break;
                 if (const auto button = translate_mouse_button(event.button.button)) {
                     input.apply_mouse_button(*button, event.button.down);
                 }
+                break;
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_MOTION:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_CANCELED:
+                if (touch_controls_ && event.tfinger.touchID != SDL_MOUSE_TOUCHID) {
+                    const auto& finger = event.tfinger;
+                    input.apply_finger(
+                        {finger.fingerID, finger_phase(event.type), finger.x, finger.y});
+                }
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+            case SDL_EVENT_WINDOW_HIDDEN:
+                if (touch_controls_)
+                    input.apply_finger({0, FingerPhase::CancelAll, 0.0f, 0.0f});
                 break;
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
                 SDL_GetWindowSizeInPixels(window_, &width_px_, &height_px_);
@@ -312,7 +345,7 @@ float Window::aspect() const {
 }
 
 void Window::set_relative_mouse(bool enabled) {
-    if (!SDL_SetWindowRelativeMouseMode(window_, enabled)) {
+    if (!SDL_SetWindowRelativeMouseMode(window_, enabled && !touch_controls_)) {
         log::warn("SDL_SetWindowRelativeMouseMode failed: {}", SDL_GetError());
     }
 }

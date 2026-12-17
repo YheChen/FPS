@@ -14,6 +14,7 @@
 
 #include "engine/core/log.h"
 #include "engine/core/version.h"
+#include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 
 namespace game {
@@ -218,14 +219,19 @@ struct Column {
         draw->AddCircleFilled(at(kWidth - (value ? 13.0f : 41.0f), dy), 9 * s, value ? ink : white);
     }
 
-    void settings(Settings& prefs, int& section) const {
+    void settings(Settings& prefs, int& section, bool touch) const {
         title("SETTINGS", 143, 67);
         segments(205, nullptr, section, std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD"});
         ImGui::PushID(section);
         switch (section) {
             case 0:
-                slider(259, "Mouse sensitivity", prefs.sensitivity, 0.0002f, 0.02f,
-                       std::format("{:.4f}", prefs.sensitivity));
+                if (touch) {
+                    slider(259, "Touch sensitivity", prefs.touch_sensitivity, 0.1f, 3.0f,
+                           std::format("{:.2f}x", prefs.touch_sensitivity));
+                } else {
+                    slider(259, "Mouse sensitivity", prefs.sensitivity, 0.0002f, 0.02f,
+                           std::format("{:.4f}", prefs.sensitivity));
+                }
                 slider(326, "Aim sensitivity", prefs.ads_multiplier, 0.1f, 2.0f,
                        std::format("{:.2f}x", prefs.ads_multiplier));
                 toggle(401, "Invert Y axis", prefs.invert_y);
@@ -280,6 +286,9 @@ struct Column {
         ImGui::PopID();
         if (button(608, "RESTORE DEFAULTS", Icon::Back)) {
             Settings defaults;
+            defaults.touch_configured = prefs.touch_configured;
+            if (touch)
+                apply_touch_defaults(defaults);
             defaults.name = prefs.name;
             defaults.last_ip = prefs.last_ip;
             defaults.bindings = prefs.bindings;
@@ -315,6 +324,28 @@ struct Column {
                         : accent,
              waiting ? prompt : label, kCenter, true);
         ImGui::PopID();
+    }
+
+    void touch_controls() const {
+        title("CONTROLS", 143, 67);
+        text(draw, at(0, 214), 22 * s, white, "Left stick to move. Full tilt to sprint.", kMiddle);
+        text(draw, at(0, 247), 22 * s, white, "Drag on the right or on Fire to look.", kMiddle);
+        draw->AddLine(at(0, 280), at(kWidth, 280), line);
+        const auto key = [&](float dx, float dy, TouchButton button, const char* label) {
+            draw_touch_button(*draw, button, at(dx + 23, dy), 22 * s, false);
+            text(draw, at(dx + 56, dy), 21 * s, white, label, kMiddle);
+        };
+        key(0, 318, TouchButton::Fire, "Hold to fire");
+        key(210, 318, TouchButton::Aim, "Toggle aim");
+        key(0, 374, TouchButton::Jump, "Jump");
+        key(210, 374, TouchButton::Crouch, "Crouch / slide");
+        key(0, 430, TouchButton::Reload, "Reload");
+        key(210, 430, TouchButton::Cycle, "Next weapon");
+        key(0, 486, TouchButton::Use, "Hold to use");
+        key(210, 486, TouchButton::Grenade, "Frag grenade");
+        key(0, 542, TouchButton::Streak, "Use streak");
+        key(210, 542, TouchButton::Scoreboard, "Scoreboard");
+        key(0, 598, TouchButton::Menu, "Menu");
     }
 
     void controls(Settings& prefs, int& section, std::optional<Action>& capture,
@@ -581,10 +612,12 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (body.button(450, lobby ? "QUIT GAME" : "RETURN TO LOBBY", Icon::Power)) {
             action = lobby ? MenuAction::Quit : MenuAction::Leave;
         }
+    } else if (page_ == Page::Controls && status.touch) {
+        body.touch_controls();
     } else if (page_ == Page::Controls) {
         body.controls(settings, controls_, capture_, pad_capture_, input.gamepad_connected());
     } else if (page_ == Page::Settings) {
-        body.settings(settings, preferences_);
+        body.settings(settings, preferences_, status.touch);
     } else if (lobby) {
         body.title("LOBBY", 167);
         body.field(258, "PLAYER NAME", "player", Icon::Player, name);
@@ -650,7 +683,10 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             text(draw, footer.at(dx + w + 10, 31), 16 * s, muted, label, kMiddle);
         };
         const bool gamepad = input.gamepad_connected();
-        if (capturing()) {
+        if (status.touch) {
+            text(draw, footer.at(0, 31), 19 * s, muted,
+                 "Left side to move    /    Right side to look", kMiddle);
+        } else if (capturing()) {
             hint(0, gamepad && capture_ ? "B" : "ESC", "Cancel");
         } else if (joining || page_ != Page::Play || !lobby) {
             hint(0, gamepad ? "B" : "ESC",
@@ -660,7 +696,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         } else {
             hint(0, gamepad ? "D-PAD" : "TAB", "Navigate");
         }
-        if (!capturing())
+        if (!status.touch && !capturing())
             hint(145, gamepad ? "A" : "ENTER", "Select");
         text(draw, {display.x - margin, footer.at(0, 31).y}, 15 * s, muted,
              std::format("V {}", eng::version_string()), {1, 0.5f}, true);

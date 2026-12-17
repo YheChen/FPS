@@ -1,0 +1,213 @@
+#include "game/client/touch.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <numbers>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+namespace {
+
+using Catch::Approx;
+using eng::FingerPhase;
+using game::Button;
+using game::TouchButton;
+
+struct Screen {
+    glm::vec2 display{1800.0f, 1000.0f};
+    eng::InputState input;
+    game::TouchInput touch;
+
+    Screen() { frame(); }
+
+    void finger(std::uint64_t id, FingerPhase phase, glm::vec2 pixels) {
+        input.apply_finger({id, phase, pixels.x / display.x, pixels.y / display.y});
+    }
+    glm::vec2 center(TouchButton button) const {
+        return touch.layout.buttons[static_cast<std::size_t>(button)].center;
+    }
+    void frame() {
+        touch.update(input, display, 1.0f);
+        input.begin_frame();
+    }
+    game::InputCommand tick() {
+        game::InputCommand command;
+        touch.apply(command);
+        return command;
+    }
+};
+
+TEST_CASE("touch targets stay inside the display and never overlap", "[touch]") {
+    for (const glm::vec2 size :
+         {glm::vec2{640, 360}, glm::vec2{844, 390}, glm::vec2{1024, 768}, glm::vec2{360, 640}}) {
+        const auto layout = game::touch_layout(size);
+        for (std::size_t i = 0; i < layout.buttons.size(); ++i) {
+            const auto& circle = layout.buttons[i];
+            CHECK(circle.radius > 0.0f);
+            CHECK(circle.center.x >= circle.radius);
+            CHECK(circle.center.y >= circle.radius);
+            CHECK(circle.center.x + circle.radius <= size.x);
+            CHECK(circle.center.y + circle.radius <= size.y);
+            for (std::size_t j = 0; j < i; ++j) {
+                const auto& other = layout.buttons[j];
+                CHECK(glm::distance(circle.center, other.center) > circle.radius + other.radius);
+            }
+        }
+    }
+}
+
+TEST_CASE("touch stick rejects jitter and clamps diagonals radially", "[touch]") {
+    CHECK(game::touch_stick({4, 6}, 100) == glm::vec2{});
+    CHECK(game::touch_stick({10, 0}, 0) == glm::vec2{});
+    CHECK(game::touch_stick({0, -50}, 100).y == Approx(-0.5f));
+    const auto far = game::touch_stick({120, 160}, 100);
+    CHECK(far.x == Approx(0.6f));
+    CHECK(far.y == Approx(0.8f));
+}
+
+TEST_CASE("touch drag turns by displacement at the selected sensitivity", "[touch]") {
+    constexpr float pi = std::numbers::pi_v<float>;
+    const auto turn = game::touch_drag({200, -100}, 400, 1.0f);
+    CHECK(turn.x == Approx(pi / 2.0f));
+    CHECK(turn.y == Approx(pi / 4.0f));
+    CHECK(game::touch_drag({400, -200}, 800, 1.0f) == turn);
+    CHECK(game::touch_drag({100, -50}, 400, 2.0f) == turn);
+    CHECK(game::touch_drag({100, -50}, 0, 2.0f) == glm::vec2{});
+}
+
+TEST_CASE("a floating stick sprints past 90 percent and permits a crouch slide", "[touch]") {
+    Screen screen;
+    const glm::vec2 origin{320, 750};
+    screen.finger(0, FingerPhase::Down, origin);
+    screen.frame();
+    REQUIRE(screen.touch.moving);
+    CHECK(screen.touch.stick_origin == origin);
+    CHECK(screen.tick().buttons == 0);
+    const float radius = screen.touch.layout.stick_radius;
+    screen.finger(0, FingerPhase::Motion, origin - glm::vec2{0, radius * 0.9f});
+    screen.frame();
+    const auto walk = screen.tick();
+    CHECK(has_button(walk, Button::Forward));
+    CHECK_FALSE(has_button(walk, Button::Sprint));
+    screen.finger(0, FingerPhase::Motion, origin + glm::vec2{110, -110});
+    screen.frame();
+    const auto run = screen.tick();
+    CHECK(has_button(run, Button::Forward));
+    CHECK(has_button(run, Button::Right));
+    CHECK(has_button(run, Button::Sprint));
+    screen.finger(1, FingerPhase::Down, screen.center(TouchButton::Crouch));
+    screen.frame();
+    CHECK(has_button(screen.tick(), Button::Crouch));
+    screen.finger(0, FingerPhase::Up, origin);
+    screen.frame();
+    CHECK_FALSE(screen.touch.moving);
+    CHECK_FALSE(screen.touch.sprint);
+    CHECK_FALSE(has_button(screen.tick(), Button::Forward));
+}
+
+TEST_CASE("moving, firing and dragging keep independent finger ownership", "[touch]") {
+    Screen screen;
+    const auto fire = screen.center(TouchButton::Fire);
+    screen.finger(5, FingerPhase::Down, {220, 650});
+    screen.finger(6, FingerPhase::Down, fire);
+    screen.finger(7, FingerPhase::Down, {950, 400});
+    screen.finger(5, FingerPhase::Motion, {120, 650});
+    screen.finger(6, FingerPhase::Motion, fire + glm::vec2{-100, -50});
+    screen.finger(7, FingerPhase::Motion, {850, 400});
+    screen.frame();
+    const auto command = screen.tick();
+    CHECK(has_button(command, Button::Fire));
+    CHECK(has_button(command, Button::Left));
+    CHECK(screen.touch.look.x == Approx(glm::radians(-36.0f)));
+    CHECK(screen.touch.look.y == Approx(glm::radians(9.0f)));
+    screen.frame();
+    CHECK(screen.touch.look == glm::vec2{});
+    CHECK(has_button(screen.tick(), Button::Fire));
+    screen.finger(6, FingerPhase::Up, screen.center(TouchButton::Reload));
+    screen.finger(7, FingerPhase::Up, {850, 400});
+    screen.frame();
+    const auto released = screen.tick();
+    CHECK_FALSE(has_button(released, Button::Fire));
+    CHECK_FALSE(has_button(released, Button::Reload));
+    CHECK(has_button(released, Button::Left));
+}
+
+TEST_CASE("touch taps survive frames without ticks and merge with existing buttons", "[touch]") {
+    Screen screen;
+    for (auto control :
+         {TouchButton::Jump, TouchButton::Reload, TouchButton::Streak, TouchButton::Fire}) {
+        screen.finger(1, FingerPhase::Down, screen.center(control));
+        screen.finger(1, FingerPhase::Up, screen.center(control));
+    }
+    screen.frame();
+    screen.frame();
+    game::InputCommand command;
+    set_button(command, Button::Back, true);
+    screen.touch.apply(command);
+    CHECK(has_button(command, Button::Back));
+    CHECK(has_button(command, Button::Fire));
+    CHECK(has_button(command, Button::Jump));
+    CHECK(has_button(command, Button::Reload));
+    CHECK(has_button(command, Button::Streak));
+    CHECK(screen.tick().buttons == 0);
+}
+
+TEST_CASE("touch aim toggles, menu and cycle pulse, scores and use stay held", "[touch]") {
+    Screen screen;
+    const auto aim = screen.center(TouchButton::Aim);
+    screen.finger(1, FingerPhase::Down, aim);
+    screen.finger(1, FingerPhase::Up, aim);
+    screen.finger(2, FingerPhase::Down, screen.center(TouchButton::Menu));
+    screen.finger(3, FingerPhase::Down, screen.center(TouchButton::Cycle));
+    screen.finger(4, FingerPhase::Down, screen.center(TouchButton::Scoreboard));
+    screen.finger(5, FingerPhase::Down, screen.center(TouchButton::Use));
+    screen.finger(6, FingerPhase::Down, screen.center(TouchButton::Grenade));
+    screen.frame();
+    CHECK(screen.touch.cycle);
+    CHECK(screen.touch.menu);
+    CHECK(screen.touch.scoreboard);
+    CHECK(screen.touch.aim);
+    CHECK(has_button(screen.tick(), Button::Aim));
+    screen.frame();
+    CHECK_FALSE(screen.touch.cycle);
+    CHECK_FALSE(screen.touch.menu);
+    CHECK(screen.touch.scoreboard);
+    const auto held = screen.tick();
+    CHECK(has_button(held, Button::Use));
+    CHECK(has_button(held, Button::Grenade));
+    CHECK(has_button(held, Button::Aim));
+    screen.finger(1, FingerPhase::Down, aim);
+    screen.finger(4, FingerPhase::Up, screen.center(TouchButton::Scoreboard));
+    screen.finger(5, FingerPhase::Up, screen.center(TouchButton::Use));
+    screen.finger(6, FingerPhase::Up, screen.center(TouchButton::Grenade));
+    screen.frame();
+    CHECK_FALSE(screen.touch.scoreboard);
+    CHECK_FALSE(screen.touch.aim);
+    CHECK(screen.tick().buttons == 0);
+}
+
+TEST_CASE("touch cancellation and rotation cannot strand a held action", "[touch]") {
+    Screen screen;
+    screen.finger(1, FingerPhase::Down, screen.center(TouchButton::Fire));
+    screen.finger(2, FingerPhase::Down, screen.center(TouchButton::Jump));
+    screen.finger(2, FingerPhase::Cancel, {});
+    screen.frame();
+    const auto command = screen.tick();
+    CHECK_FALSE(has_button(command, Button::Jump));
+    CHECK(has_button(command, Button::Fire));
+    screen.finger(3, FingerPhase::Down, screen.center(TouchButton::Grenade));
+    screen.frame();
+    SECTION("focus loss") {
+        screen.finger(0, FingerPhase::CancelAll, {});
+    }
+    SECTION("rotation") {
+        screen.display = {1000, 1800};
+    }
+    screen.finger(1, FingerPhase::Motion, {400, 200});
+    screen.frame();
+    CHECK(screen.touch.look == glm::vec2{});
+    CHECK(screen.tick().buttons == 0);
+}
+
+}  // namespace

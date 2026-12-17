@@ -19,6 +19,7 @@ struct MenuStatus {
     std::string_view message;
     int attempts = 0;
     float retry_seconds = 0;
+    bool touch = false;
 };
 
 class Menu {

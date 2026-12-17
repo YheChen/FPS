@@ -12,6 +12,26 @@ using eng::MouseButton;
 using eng::PadAxis;
 using eng::PadButton;
 
+TEST_CASE("finger events keep ordered taps and simultaneous contacts for one frame", "[input]") {
+    InputState input;
+    input.begin_frame();
+    input.apply_finger({11, eng::FingerPhase::Down, 0.1f, 0.3f});
+    input.apply_finger({37, eng::FingerPhase::Down, 0.7f, 0.9f});
+    input.apply_finger({11, eng::FingerPhase::Motion, 0.2f, 0.4f});
+    input.apply_finger({37, eng::FingerPhase::Up, 0.7f, 0.9f});
+    input.apply_finger({11, eng::FingerPhase::Cancel, 0.2f, 0.4f});
+    const auto events = input.fingers();
+    REQUIRE(events.size() == 5);
+    CHECK(events[0].id == 11);
+    CHECK(events[1].id == 37);
+    CHECK(events[2].x == 0.2f);
+    CHECK(events[2].y == 0.4f);
+    CHECK(events[3].phase == eng::FingerPhase::Up);
+    CHECK(events[4].phase == eng::FingerPhase::Cancel);
+    input.begin_frame();
+    CHECK(input.fingers().empty());
+}
+
 TEST_CASE("key press produces a one-frame edge and a persistent down state", "[input]") {
     InputState input;
 

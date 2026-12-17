@@ -58,11 +58,12 @@ struct Panel {
         const auto state = earned     ? std::format("EARNED {}", challenge_date(earned))
                            : complete ? std::string("COMPLETE")
                                       : std::format("{} / {}", count, def.goal);
-        label(x + pad, mid, large ? 27 : 21, white, def.title, width - 208);
-        label(edge - pad - 78, mid, large ? 21 : 17, complete ? kTitleColor : muted, state, 105, 1);
-        label(edge - pad, mid, large ? 21 : 17, accent, std::format("+{} XP", def.xp), 70, 1);
-        label(x + pad, y + height * 0.66f, large ? 19 : 16, muted, def.description, width - 2 * pad,
-              0, false);
+        label(x + pad, mid, large ? 27.0f : 21.0f, white, def.title, width - 208);
+        label(edge - pad - 78, mid, large ? 21.0f : 17.0f, complete ? kTitleColor : muted, state,
+              105, 1);
+        label(edge - pad, mid, large ? 21.0f : 17.0f, accent, std::format("+{} XP", def.xp), 70, 1);
+        label(x + pad, y + height * 0.66f, large ? 19.0f : 16.0f, muted, def.description,
+              width - 2 * pad, 0, false);
         draw->AddRectFilled(at(x, y + height - bar), at(edge, y + height), line);
         if (count) {
             const float fraction = static_cast<float>(count) / def.goal;
@@ -101,13 +102,14 @@ std::size_t ChallengeScreen::draw(ImVec2 origin, float s, const ChallengeProgres
             const float x = wide && weekly ? next : 0.0f;
             const float y = wide ? 248.0f : weekly ? 419.0f : 236.0f;
             if (row == 0) {
-                p.label(x, y, wide ? 27 : 19, accent, weekly ? "WEEKLY" : "DAILY", 128);
-                p.label(x + width, y, wide ? 17 : 15, muted,
+                p.label(x, y, wide ? 27.0f : 19.0f, accent, weekly ? "WEEKLY" : "DAILY", 128);
+                p.label(x + width, y, wide ? 17.0f : 15.0f, muted,
                         weekly ? "Resets Monday at 00:00 UTC" : "Resets at 00:00 UTC", width - 130,
                         1, false);
             }
-            const float top = y + (wide ? 25 : 14) + (wide ? 105 : 52) * static_cast<float>(row);
-            p.objective(x, top, width, wide ? 94 : 47, challenge_definition(progress.day, i),
+            const float top =
+                y + (wide ? 25.0f : 14.0f) + (wide ? 105.0f : 52.0f) * static_cast<float>(row);
+            p.objective(x, top, width, wide ? 94.0f : 47.0f, challenge_definition(progress.day, i),
                         progress.challenges[i]);
         }
         return 0;

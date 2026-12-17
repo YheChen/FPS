@@ -2427,7 +2427,14 @@ int main(int argc, char** argv) {
         }
         // Weapon selection is state, not an edge: we keep sending the chosen
         // slot every tick so a dropped packet cannot lose the switch.
-        if (!blocked && !chat_open && !highlight.active()) {
+        if (!blocked && !chat_open && !highlight.active() && online &&
+            net->match_phase() != game::MatchPhase::Ended &&
+            (touch.scoreboard || settings.held(input, game::Action::Scoreboard))) {
+            for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+                if (input.was_pressed(static_cast<eng::Key>(static_cast<int>(eng::Key::Num1) + id)))
+                    net->toggle_mute(id);
+            }
+        } else if (!blocked && !chat_open && !highlight.active()) {
             constexpr std::array slot_keys = {game::Action::Weapon1, game::Action::Weapon2,
                                               game::Action::Weapon3, game::Action::Weapon4,
                                               game::Action::Weapon5};
@@ -3505,6 +3512,17 @@ int main(int argc, char** argv) {
             audio->set_listener(camera.position, camera.forward(), glm::vec3{0.0f, 1.0f, 0.0f});
         }
 
+        if (online && net->state() == game::NetClient::State::InGame) {
+            // A pre-voice profile may already bind V to a different action.
+            const bool allow_mic = !blocked && !chat_open && !showing_highlight &&
+                                   net->match_phase() != game::MatchPhase::Ended &&
+                                   !settings.conflict(game::Action::PushToTalk);
+            net->voice().update(*net, audio ? &*audio : nullptr, camera.position,
+                                allow_mic && settings.pressed(input, game::Action::PushToTalk),
+                                allow_mic && settings.held(input, game::Action::PushToTalk),
+                                settings.voice_volume);
+        }
+
         // --- viewmodel ----------------------------------------------------
         // Only where the camera is genuinely the player's eye. The menu orbit,
         // the fly camera, the replay chase cam and the killcam are all looking
@@ -4449,6 +4467,7 @@ int main(int argc, char** argv) {
                     game::draw_pickup_hud(*net, camera, arena_markers.pickups);
                 }
                 game::draw_streak_hud(*net, camera);
+                net->voice().draw(*net, camera, world, remote_render_tick, watching);
             }
             game::draw_match_panels(*net, kill_feed, scores_open);
             game::draw_match_chat(*net, chat_log, sim_time, chat_open, chat_focus_pending,

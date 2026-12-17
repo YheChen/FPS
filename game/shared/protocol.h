@@ -23,7 +23,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 23;
+inline constexpr std::uint16_t kProtocolVersion = 24;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -68,9 +68,7 @@ enum class MessageType : std::uint8_t {
     RtcOffer = 17,      // client -> server, SDP
     RtcAnswer = 18,     // server -> client, SDP
     RtcCandidate = 19,  // both ways, ICE candidate + media id
-    // Text chat (M50). ChatSend is the ONLY message whose payload a player
-    // composes by hand, which makes it the only one where the content -- not
-    // just the framing -- is hostile input.
+    // Text chat (M50). Sanitize the text a player types before relay.
     ChatSend = 20,     // client -> server, what the player typed
     ChatMessage = 21,  // server -> everyone, stamped with who actually sent it
     // Map rotation (M51), server -> everyone, reliable, at match end.
@@ -97,6 +95,8 @@ enum class MessageType : std::uint8_t {
     VoteTally = 29,
     Flashed = 30,
     Highlight = 31,
+    VoiceFrame = 32,  // both ways, unreliable
+    VoiceMute = 33,   // client -> server, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -111,7 +111,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::Highlight;
+inline constexpr MessageType kLastMessageType = MessageType::VoiceMute;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -138,6 +138,21 @@ struct RtcCandidateMsg {
 inline constexpr std::size_t kLeaderboardSize = 10;
 
 inline constexpr std::uint8_t kNoPlayer = 255;  // "no player" id (world/none)
+
+// One 20 ms Opus packet. The server checks the envelope and supplies the
+// speaker ID from the connection. Only the receiving client decodes audio.
+inline constexpr std::size_t kMaxVoiceBytes = 100;
+
+struct VoiceFrameMsg {
+    std::uint8_t player_id = kNoPlayer;  // kNoPlayer on upload, actual speaker on relay
+    std::uint16_t sequence = 0;
+    std::vector<std::uint8_t> opus;
+};
+
+struct VoiceMuteMsg {
+    std::uint8_t player_id = kNoPlayer;
+    bool muted = false;
+};
 
 // Long enough for a sentence, short enough that a full lobby spamming the cap
 // is still a rounding error against one snapshot.
@@ -643,6 +658,8 @@ void write(eng::ByteWriter& w, const RtcAnswerMsg& m);
 void write(eng::ByteWriter& w, const RtcCandidateMsg& m);
 void write(eng::ByteWriter& w, const ChatSendMsg& m);
 void write(eng::ByteWriter& w, const ChatMessageMsg& m);
+void write(eng::ByteWriter& w, const VoiceFrameMsg& m);
+void write(eng::ByteWriter& w, const VoiceMuteMsg& m);
 void write(eng::ByteWriter& w, const MapChangeMsg& m);
 
 // --- decode (after the type byte has been consumed) -------------------------
@@ -676,6 +693,8 @@ std::optional<RtcAnswerMsg> read_rtc_answer(eng::ByteReader& r);
 std::optional<RtcCandidateMsg> read_rtc_candidate(eng::ByteReader& r);
 std::optional<ChatSendMsg> read_chat_send(eng::ByteReader& r);
 std::optional<ChatMessageMsg> read_chat_message(eng::ByteReader& r);
+std::optional<VoiceFrameMsg> read_voice_frame(eng::ByteReader& r);
+std::optional<VoiceMuteMsg> read_voice_mute(eng::ByteReader& r);
 std::optional<MapChangeMsg> read_map_change(eng::ByteReader& r);
 
 // Reads and validates the leading type byte.

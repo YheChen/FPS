@@ -125,6 +125,15 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::VoiceFrame: {
+            if (auto frame = read_voice_frame(reader);
+                frame && frame->player_id != my_id_ && players_.contains(frame->player_id)) {
+                voice_->receive(std::move(*frame));
+            }
+            break;
+        }
+        case MessageType::VoiceMute:
+            break;  // only clients send these
         case MessageType::ChatMessage: {
             if (const auto chat = read_chat_message(reader)) {
                 const auto it = players_.find(chat->sender);
@@ -237,6 +246,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::PlayerLeft: {
             if (const auto left = read_player_left(reader)) {
+                voice_->forget(left->player_id);
                 scores_.erase(left->player_id);
                 if (const auto it = players_.find(left->player_id); it != players_.end()) {
                     eng::log::info("Player {} '{}' left", left->player_id, it->second.name);
@@ -481,6 +491,25 @@ void NetClient::cast_vote(std::uint8_t index) {
     }
     eng::ByteWriter writer;
     write(writer, VoteCastMsg{index});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+void NetClient::send_voice(const VoiceFrameMsg& frame) {
+    if (state_ != State::InGame)
+        return;
+    eng::ByteWriter writer;
+    write(writer, frame);
+    transport_->send(writer.data(), eng::NetChannel::Sequenced, false);
+}
+
+void NetClient::toggle_mute(std::uint8_t id) {
+    if (state_ != State::InGame || id == my_id_ || id >= kMaxPlayers || !players_.contains(id))
+        return;
+    // Flush queued speech locally first. An in-flight packet may still
+    // arrive before the relay receives our preference.
+    voice_->set_muted(id, !muted(id));
+    eng::ByteWriter writer;
+    write(writer, VoiceMuteMsg{id, muted(id)});
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 

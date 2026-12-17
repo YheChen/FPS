@@ -1679,9 +1679,66 @@ TEST_CASE("every message type is inside the accepted type range", "[protocol]") 
     CHECK_FALSE(game::read_message_type(r).has_value());
 }
 
+TEST_CASE("voice frames preserve binary payloads and sequence boundaries in both directions",
+          "[protocol][voice]") {
+    constexpr auto type = game::MessageType::VoiceFrame;
+    game::VoiceFrameMsg frame{game::kNoPlayer, 0, {0x00}};
+    const auto upload = decode(encode(frame), type, game::read_voice_frame);
+    REQUIRE(upload);
+    CHECK(upload->player_id == game::kNoPlayer);
+    CHECK(upload->sequence == 0);
+    CHECK(upload->opus == frame.opus);
+
+    frame.player_id = game::kMaxPlayers - 1;
+    frame.sequence = 65535;
+    frame.opus.resize(game::kMaxVoiceBytes, 0xff);
+    check_framing(frame, type, game::read_voice_frame);
+    const auto bytes = encode(frame);
+    CHECK(bytes.size() == 5 + game::kMaxVoiceBytes);
+    const auto relay = decode(bytes, type, game::read_voice_frame);
+    REQUIRE(relay);
+    CHECK(relay->player_id == frame.player_id);
+    CHECK(relay->sequence == frame.sequence);
+    CHECK(relay->opus == frame.opus);
+}
+
+TEST_CASE("voice frames reject invalid speaker IDs and malformed lengths", "[protocol][voice]") {
+    constexpr auto type = game::MessageType::VoiceFrame;
+    auto bytes = encode(game::VoiceFrameMsg{game::kMaxPlayers, 45, {0x42}});
+    CHECK_FALSE(decode(bytes, type, game::read_voice_frame));
+    bytes[1] = 0;
+    bytes[4] = 0;
+    bytes.resize(5);
+    CHECK_FALSE(decode(bytes, type, game::read_voice_frame));
+    // The declared length matches exactly but is outside the packet cap.
+    bytes[4] = game::kMaxVoiceBytes + 1;
+    bytes.resize(5 + game::kMaxVoiceBytes + 1);
+    CHECK_FALSE(decode(bytes, type, game::read_voice_frame));
+    game::VoiceFrameMsg oversized;
+    oversized.opus.resize(257);
+    CHECK_FALSE(decode(encode(oversized), type, game::read_voice_frame));
+}
+
+TEST_CASE("voice mute accepts only player slots and a single boolean", "[protocol][voice]") {
+    constexpr auto type = game::MessageType::VoiceMute;
+    for (const bool muted : {false, true}) {
+        const game::VoiceMuteMsg message{0, muted};
+        check_framing(message, type, game::read_voice_mute);
+        const auto out = decode(encode(message), type, game::read_voice_mute);
+        REQUIRE(out);
+        CHECK(out->player_id == message.player_id);
+        CHECK(out->muted == muted);
+    }
+    auto bytes = encode(game::VoiceMuteMsg{game::kNoPlayer, true});
+    CHECK_FALSE(decode(bytes, type, game::read_voice_mute));
+    bytes[1] = game::kMaxPlayers;
+    CHECK_FALSE(decode(bytes, type, game::read_voice_mute));
+    bytes[1] = 1;
+    bytes[2] = 2;
+    CHECK_FALSE(decode(bytes, type, game::read_voice_mute));
+}
+
 // --- text chat (M50) --------------------------------------------------------
-// ChatSend is the only message whose PAYLOAD a player composes, so it is the
-// only one where the content, not just the framing, is hostile input.
 
 TEST_CASE("chat messages round-trip", "[protocol][chat]") {
     eng::ByteWriter w;

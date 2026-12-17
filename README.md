@@ -9,7 +9,7 @@ WebAssembly.
 [![CI](https://github.com/YheChen/FPS/actions/workflows/ci.yml/badge.svg)](https://github.com/YheChen/FPS/actions/workflows/ci.yml)
 
 Everything below is implemented in this repository. Third-party code is
-limited to libraries (SDL3, Jolt, ENet, GLM, cgltf, stb, miniaudio, ImGui,
+limited to libraries (SDL3, Jolt, ENet, GLM, cgltf, stb, miniaudio, Opus, ImGui,
 libdatachannel); the engine, the netcode, the wire protocol, the WebSocket
 server, the build and the deployment pipeline are the project.
 
@@ -39,7 +39,7 @@ server, the build and the deployment pipeline are the project.
 - **Ragdolls** — the last animated pose falls with the player’s momentum and
   the direction of the lethal shot or blast. Bodies collide with the map.
 - **Saved settings** — adjust aim, sound, reticle, team colours, shadows,
-  bloom, FXAA, and render scale in the lobby or pause menu. Rebind 23 actions.
+  bloom, FXAA, and render scale in the lobby or pause menu. Rebind 24 actions.
 - **Gamepad** — play on desktop or in the browser, swap sticks, tune
   deadzones and look response, and remap buttons. Aim assist checks the
   current map and smoke before slowing or pulling the view.
@@ -47,6 +47,8 @@ server, the build and the deployment pipeline are the project.
   and ten leading career records before joining.
 - **Phone controls** — drag to move or look and keep firing as you turn.
   The browser offers fullscreen and starts touch devices on low graphics.
+- **Push-to-talk voice** — talk to your team across the map and to anyone
+  within 20 m. See who is talking, mute players and adjust voice volume.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -86,10 +88,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 31 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 33 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 23.
+  Currently protocol 24.
 - **Three interchangeable transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -252,12 +254,11 @@ bit: rate of fire, ammo, reload timing, range, spread cone and hit resolution
 are all decided by the server, which runs the same weapon state machine the
 client uses for its own prediction and offline play.
 
-**Channels.** Two, mirrored across every transport: reliable-ordered for the
-handshake and game events (joins, damage, deaths, scores, chat, map changes),
-unreliable-sequenced for inputs and snapshots. On WebRTC that split is
-`reliable` and an unordered `maxRetransmits: 0` DataChannel; on WebSockets TCP
-makes everything reliable-ordered, which is exactly why the WebRTC transport
-exists.
+**Channels.** Handshakes, game events and mute requests use the reliable
+ordered channel. Inputs, snapshots and voice frames use the unreliable
+sequenced channel. WebRTC uses a reliable DataChannel and an unordered
+one with `maxRetransmits: 0`. WebSockets use TCP, which delivers both
+channels reliably and in order.
 
 **Prediction and reconciliation.** Each `InputCommand` carries a sequence
 number; every snapshot carries `last_processed_input` for its recipient. The
@@ -286,13 +287,12 @@ out-of-order inputs by sequence number. When a player's queue starves, the
 server reuses their last command for a few ticks and then fast-forwards, rather
 than freezing them.
 
-**Hostile input.** Every deserializer returns `nullopt` rather than a partial
-message; one bad read poisons the reader. Per-connection limits cover input
-packet rate (200/s), malformed message count, chat rate, and — on the
-internet-facing WebSocket path — frame size (64 KiB), reassembled message size
-(256 KiB), pre-upgrade buffer (16 KiB) and time-to-upgrade (10 s). That last
-one exists because `max_peers` sockets that send *nothing* is the cheapest way
-to deny every real player a slot.
+**Hostile input.** Every deserializer returns `nullopt` on a bad read.
+The server limits input packets (200/s), malformed messages, chat rate,
+voice bytes and simultaneous speakers per listener. The WebSocket host
+caps frames at 64 KiB, reassembled messages at 256 KiB and pre-upgrade
+buffers at 16 KiB. A 10-second deadline keeps idle connections from
+occupying player slots indefinitely.
 
 **Testing hooks.** `--fake-latency`, `--fake-jitter` and `--fake-loss` apply
 one-way delay and drop packets inside the transport (loss only on the
@@ -384,12 +384,12 @@ game/             The FPS itself (~10.5k lines)
                   hitscan, prediction, interpolation, lag compensation,
                   protocol, replay, bots, navigation grid + A*, footsteps,
                   deterministic RNG
-  client/         Render loop, HUD, menu, killcam, chat, replay viewer,
+  client/         Render loop, HUD, menu, killcam, text and voice chat, replay viewer,
                   connection state machine, browser WebRTC glue
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            525 Catch2 test cases + a shell test suite
+tests/            541 Catch2 test cases (538 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -497,6 +497,16 @@ page explains the icons. Adjust touch sensitivity under Settings. The first
 touch session uses 70% render scale with shadows, bloom and FXAA off. Later
 changes are saved.
 
+**Voice chat** works during online play. Hold `V` to speak. The first
+press in a browser requests microphone permission on HTTPS or localhost.
+Release to stop recording. Your team and **nearby opponents within 20 m**
+can hear you. Free-for-all uses distance alone. Hold the scoreboard
+(default `Tab`) and press the number in a player's **VOICE** column to mute
+or unmute them. Mutes last until either player disconnects. Rebind push to
+talk under **Controls → Combat**. If another action already uses that key,
+choose an unused one to enable the microphone. Adjust playback under
+**Settings → General → Voice volume**.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -506,8 +516,8 @@ cmake --build --preset web --parallel
 python3 -m http.server -d build/web/game 8099   # open /fps_client.html
 ```
 
-**Dedicated server on a headless host** — skips SDL3, ImGui, glad and
-miniaudio entirely (SDL3's CMake hard-errors when no X11/Wayland development
+**Dedicated server on a headless host** — skips SDL3, ImGui, glad, Opus
+and miniaudio entirely (SDL3's CMake hard-errors when no X11/Wayland development
 libraries are present, whether or not the target is built):
 
 ```sh
@@ -525,10 +535,11 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**525 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
-and pull request. They cover the parts where a bug is invisible until someone
-plays: protocol round-trips and malformed-packet handling, the `ByteReader`
-poisoning discipline, prediction and reconciliation, the interpolation buffer,
+**541 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 538, omitting just the three Opus codec tests. Coverage includes
+voice routing, jitter and packet loss, protocol round-trips, malformed
+packets, `ByteReader` error handling, prediction and reconciliation,
+the interpolation buffer,
 rewind clamping, hitscan intersection math and hit zones, the weapon state
 machine, `ServerGame` combat/scoring/match rules, the WebSocket framing and
 DoS limits, the signalling router, replay encode/decode plus a determinism
@@ -616,18 +627,18 @@ the code most:
 
 ## Scope
 
-Touch controls are available in landscape in the browser.
-Public lobby data excludes positions and network addresses.
-Controller assistance affects only local stick input.
-Settings stay on the device, separately for each browser origin.
-Ragdolls are local effects in live matches.
-Impact marks fade after 30 seconds and stay local to the client.
-Highlights are transient and play only after the match ends.
-This personal project supports eight players and five match modes. It ships
-four arenas. Three have eight pickups each, and the Search yard uses the
-buy phase. New arenas can define their objectives and up to 16 pickups
-without a C++ change. The dedicated server owns warmup, voting, tactical
-equipment and visibility decisions. Accounts, matchmaking and
-production anti-cheat are outside the scope of the game. See
-[docs/milestones.md](docs/milestones.md) for what shipped and
-[docs/roadmap.md](docs/roadmap.md) for planned work.
+This personal project supports eight players and five match modes across
+four arenas. Three arenas have eight pickups each. The Search yard uses the
+buy phase. New maps can define objectives and up to 16 pickups without a
+C++ change. The server owns warmup, voting, tactical equipment and
+visibility. Public lobby data excludes positions and network addresses.
+The server relays voice without recording or decoding it.
+
+Settings stay on the device. The browser supports landscape touch controls
+and saves settings separately for each origin. Controller assistance affects
+only stick input. Impact marks fade after 30 seconds and ragdolls stay
+local to live matches. Highlights play once after a match ends.
+
+Accounts, matchmaking and production anti-cheat are outside the scope
+of the game. See [docs/milestones.md](docs/milestones.md) for what shipped
+and [docs/roadmap.md](docs/roadmap.md) for planned work.

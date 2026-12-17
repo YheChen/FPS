@@ -42,6 +42,7 @@ enum class Action : std::uint8_t {
     Weapon5,
     Smoke,
     Flash,
+    PushToTalk,
     Count,
 };
 
@@ -82,6 +83,7 @@ struct Settings {
     float fov_degrees = 70.0f;
     float volume = 1.0f;
     float effects_volume = 1.0f;
+    float voice_volume = 1.0f;
     std::string name = "player";
     std::string last_ip = "127.0.0.1";
     CrosshairStyle crosshair_style = CrosshairStyle::Cross;

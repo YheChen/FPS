@@ -16,6 +16,9 @@ extern "C" void ma_device__on_notification_unlocked(ma_device*);
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -49,6 +52,81 @@ namespace {
 constexpr float kMinDistanceMeters = 5.0f;
 constexpr float kMaxDistanceMeters = 60.0f;
 constexpr float kRolloff = 0.5f;
+
+// A ring buffer alone reports end-of-sound when it runs dry. This data
+// source returns silence instead so the mixer can keep the same spatializer
+// and resampler across successive packets and short network stalls.
+struct VoiceStream {
+    ma_data_source_base source{};  // first member for miniaudio's callbacks
+    ma_pcm_rb ring{};
+    ma_sound sound{};
+    bool ready = false;
+
+    static ma_result read(ma_data_source* data, void* output, ma_uint64 count,
+                          ma_uint64* read_count) {
+        auto& voice = *static_cast<VoiceStream*>(data);
+        ma_uint64 received = 0;
+        ma_data_source_read_pcm_frames(&voice.ring, output, count, &received);
+        if (output && received < count) {
+            auto* tail = ma_offset_pcm_frames_ptr(output, received, ma_format_s16, 1);
+            ma_silence_pcm_frames(tail, count - received, ma_format_s16, 1);
+        }
+        *read_count = count;
+        return MA_SUCCESS;
+    }
+
+    static ma_result format(ma_data_source* data, ma_format* type, ma_uint32* channels,
+                            ma_uint32* rate, ma_channel* map, std::size_t capacity) {
+        auto& voice = *static_cast<VoiceStream*>(data);
+        return ma_data_source_get_data_format(&voice.ring, type, channels, rate, map, capacity);
+    }
+
+    bool open(ma_engine& engine) {
+        static constexpr ma_data_source_vtable callbacks{read,    nullptr, format, nullptr,
+                                                         nullptr, nullptr, 0};
+        // The game thread writes whole blocks. The mixer reads at its own
+        // device rate. Six blocks bound outstanding audio to 120 ms.
+        if (ma_pcm_rb_init(ma_format_s16, 1, 6 * 960, nullptr, nullptr, &ring) != MA_SUCCESS)
+            return false;
+        ma_pcm_rb_set_sample_rate(&ring, 48000);
+        const ma_data_source_config config{&callbacks};
+        if (ma_data_source_init(&config, &source) != MA_SUCCESS) {
+            ma_pcm_rb_uninit(&ring);
+            return false;
+        }
+        if (ma_sound_init_from_data_source(&engine, &source, 0, nullptr, &sound) != MA_SUCCESS) {
+            ma_data_source_uninit(&source);
+            ma_pcm_rb_uninit(&ring);
+            return false;
+        }
+        ready = true;
+        // Keep a distant teammate intelligible even across a large map.
+        ma_sound_set_attenuation_model(&sound, ma_attenuation_model_inverse);
+        ma_sound_set_min_distance(&sound, kMinDistanceMeters);
+        ma_sound_set_max_distance(&sound, 20.0f);
+        ma_sound_set_rolloff(&sound, 0.25f);
+        return true;
+    }
+
+    ~VoiceStream() {
+        if (ready) {
+            ma_sound_uninit(&sound);
+            ma_data_source_uninit(&source);
+            ma_pcm_rb_uninit(&ring);
+        }
+    }
+
+    void enqueue(std::span<const std::int16_t, 960> pcm) {
+        // Capacity and every committed write are whole multiples of a block,
+        // so a write never straddles the end. Drop overflow without blocking.
+        ma_uint32 count = 960;
+        void* destination = nullptr;
+        if (ma_pcm_rb_acquire_write(&ring, &count, &destination) == MA_SUCCESS && count == 960) {
+            std::copy(pcm.begin(), pcm.end(), static_cast<std::int16_t*>(destination));
+            ma_pcm_rb_commit_write(&ring, count);
+        }
+    }
+};
 
 }  // namespace
 
@@ -90,8 +168,10 @@ struct AudioEngine::Impl {
     std::unordered_map<std::string, std::unique_ptr<ma_sound>> templates;
     // Live one-shot instances; culled in update().
     std::vector<std::unique_ptr<ma_sound>> playing;
+    std::unordered_map<std::uint8_t, VoiceStream> voices;
 
     ~Impl() {
+        voices.clear();
         // Instances must die before their templates, templates before engine.
         for (auto& sound : playing) {
             ma_sound_uninit(sound.get());
@@ -149,6 +229,26 @@ void AudioEngine::play(const std::filesystem::path& path, float volume, float pi
 void AudioEngine::play_at(const std::filesystem::path& path, const glm::vec3& position,
                           float volume, float pitch) {
     start(path, volume, pitch, &position);
+}
+
+void AudioEngine::play_voice(std::uint8_t id, std::span<const std::int16_t, 960> pcm,
+                             glm::vec3 position, float volume) {
+    const auto [it, inserted] = impl_->voices.try_emplace(id);
+    auto& voice = it->second;
+    if (inserted && !voice.open(impl_->engine)) {
+        log::warn("Audio: failed to open voice stream {}", id);
+        impl_->voices.erase(it);
+        return;
+    }
+    ma_sound_set_position(&voice.sound, position.x, position.y, position.z);
+    ma_sound_set_volume(&voice.sound, std::clamp(volume, 0.0f, 1.0f));
+    voice.enqueue(pcm);
+    if (inserted)
+        ma_sound_start(&voice.sound);
+}
+
+void AudioEngine::stop_voice(std::uint8_t id) {
+    impl_->voices.erase(id);
 }
 
 void AudioEngine::start(const std::filesystem::path& path, float volume, float pitch,

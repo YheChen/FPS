@@ -1641,6 +1641,167 @@ TEST_CASE("chat from a peer that never joined is ignored", "[server][chat]") {
     CHECK(chats_to(h, 1).empty());
 }
 
+// --- proximity voice (M77) -------------------------------------------------
+
+namespace {
+
+void talk(Harness& h, std::uint32_t peer, std::uint16_t sequence = 0, std::size_t bytes = 50,
+          std::uint8_t claimed_id = game::kNoPlayer) {
+    eng::ByteWriter writer;
+    // Arbitrary binary payload. The relay must not need an Opus decoder.
+    game::write(writer,
+                game::VoiceFrameMsg{claimed_id, sequence, std::vector<std::uint8_t>(bytes, 0xa5)});
+    h.net.queue_message(peer, {writer.data().begin(), writer.data().end()},
+                        eng::NetChannel::Sequenced);
+    h.pump();
+}
+
+void set_mute(Harness& h, std::uint32_t peer, std::uint8_t id, bool muted) {
+    eng::ByteWriter writer;
+    game::write(writer, game::VoiceMuteMsg{id, muted});
+    h.net.queue_message(peer, {writer.data().begin(), writer.data().end()});
+    h.pump();
+}
+
+}  // namespace
+
+TEST_CASE("voice reaches an enemy at 20m without echo or bot traffic", "[server][voice]") {
+    Harness h{60.0f, {{0, 1, 0}, {20, 1, 0}}};
+    const auto alice = h.join(11, "alice");
+    REQUIRE(alice);
+    REQUIRE(h.join(12, "bob"));
+    REQUIRE(h.game.add_bot("bot"));
+    h.net.clear();
+    talk(h, 11, 65535);
+    REQUIRE(h.net.sent.size() == 1);
+    CHECK_FALSE(h.net.sent.front().reliable);
+    CHECK(h.net.sent.front().channel == eng::NetChannel::Sequenced);
+    const auto frames = decode_to(h.net.sent, 12, MsgType::VoiceFrame, game::read_voice_frame);
+    REQUIRE(frames.size() == 1);
+    CHECK(frames.front().player_id == *alice);
+    CHECK(frames.front().sequence == 65535);
+    CHECK(frames.front().opus == std::vector<std::uint8_t>(50, 0xa5));
+}
+
+TEST_CASE("only teammates receive distant voice", "[server][voice]") {
+    // The third arrival is on A like the sender, 50 m away at the
+    // opposite end from B. FFA assigns sides too but has no team radio.
+    auto map = box_map(flat_floor(60), {{0, 1, 0}, {50, 1, 0}, {-50, 1, 0}});
+    SECTION("team deathmatch") {
+        map.mode = game::MatchMode::Tdm;
+    }
+    SECTION("free for all") {
+        map.mode = game::MatchMode::Ffa;
+    }
+    Harness h{map};
+    REQUIRE(h.join(1, "alice"));
+    REQUIRE(h.join(2, "bob"));
+    REQUIRE(h.join(3, "carol"));
+    h.net.clear();
+    talk(h, 1);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 0);
+    CHECK(h.net.count_to(3, MsgType::VoiceFrame) == (map.mode == game::MatchMode::Tdm ? 1u : 0u));
+}
+
+TEST_CASE("voice rejects unknown peers, forged speakers and malformed frames", "[server][voice]") {
+    Harness h;
+    REQUIRE(h.join(1, "alice"));
+    const auto bob = h.join(2, "bob");
+    REQUIRE(bob);
+    h.net.clear();
+    talk(h, 77);
+    talk(h, 1, 0, 50, *bob);
+    h.net.queue_message(1, {static_cast<std::uint8_t>(MsgType::VoiceFrame), game::kNoPlayer});
+    h.net.queue_message(2, {static_cast<std::uint8_t>(MsgType::VoiceMute), 0, 2});
+    h.pump();
+    CHECK(h.net.sent.empty());
+    talk(h, 1);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 1);
+}
+
+TEST_CASE("voice mute belongs to one listener and ends when the speaker leaves",
+          "[server][voice]") {
+    Harness h;
+    const auto alice = h.join(1, "alice");
+    REQUIRE(alice);
+    REQUIRE(h.join(2, "bob"));
+    REQUIRE(h.join(3, "carol"));
+    h.net.clear();
+    set_mute(h, 2, *alice, true);
+    talk(h, 1);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 0);
+    CHECK(h.net.count_to(3, MsgType::VoiceFrame) == 1);
+    set_mute(h, 2, *alice, false);
+    talk(h, 1, 1);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 1);
+    set_mute(h, 2, *alice, true);
+    h.net.queue_disconnect(1);
+    h.pump();
+    REQUIRE(h.join(4, "dan") == alice);
+    talk(h, 4);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 2);
+}
+
+TEST_CASE("voice charges the entire frame against a per-player tick budget", "[server][voice]") {
+    Harness h;
+    REQUIRE(h.join(1, "alice"));
+    REQUIRE(h.join(2, "bob"));
+    h.net.clear();
+    // 640-byte burst, 59 payload bytes + 5 header bytes per frame.
+    for (std::uint16_t seq = 0; seq < 20; ++seq)
+        talk(h, 1, seq, 59);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 10);
+    talk(h, 2, 0, 59);
+    CHECK(h.net.count_to(1, MsgType::VoiceFrame) == 1);
+    h.tick();
+    talk(h, 1, 20, 60);  // one byte over the refill
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 10);
+    talk(h, 1, 21, 59);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 11);
+    h.tick(20);
+    h.net.clear();
+    // Small packets cost at least 48 bytes and idle time cannot grow the burst.
+    for (std::uint16_t seq = 22; seq < 122; ++seq)
+        talk(h, 1, seq, 1);
+    CHECK(h.net.count_to(2, MsgType::VoiceFrame) == 13);
+    CHECK(h.net.disconnected.empty());
+}
+
+TEST_CASE("each listener has three voice slots that release when a speaker stops",
+          "[server][voice]") {
+    Harness h;
+    const auto alice = h.join(1, "alice");
+    REQUIRE(alice);
+    REQUIRE(h.join(2, "bob"));
+    REQUIRE(h.join(3, "carol"));
+    REQUIRE(h.join(4, "dan"));
+    REQUIRE(h.join(5, "erin"));
+    h.net.clear();
+    for (std::uint32_t peer = 1; peer <= 4; ++peer)
+        talk(h, peer);
+    CHECK(h.net.count_to(5, MsgType::VoiceFrame) == 3);
+    CHECK(h.net.count_to(1, MsgType::VoiceFrame) == 3);  // includes Dan
+    talk(h, 1, 1);
+    CHECK(h.net.count_to(5, MsgType::VoiceFrame) == 4);  // existing talker continues
+    SECTION("mute immediately frees a place") {
+        set_mute(h, 5, *alice, true);
+        talk(h, 4, 1);
+    }
+    SECTION("disconnect immediately frees a place") {
+        h.net.queue_disconnect(1);
+        h.pump();
+        talk(h, 4, 1);
+    }
+    SECTION("silence releases places after twelve ticks") {
+        h.tick(11);
+        talk(h, 4, 1);
+        CHECK(h.net.count_to(5, MsgType::VoiceFrame) == 4);
+        h.tick();
+        talk(h, 4, 2);
+    }
+    CHECK(h.net.count_to(5, MsgType::VoiceFrame) == 5);
+}
+
 // --- map rotation (M51) -----------------------------------------------------
 // The dangerous part is not choosing the next name, it is that every
 // CharacterController and every position history refers to a world that is

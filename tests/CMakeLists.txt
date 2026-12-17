@@ -16,6 +16,7 @@ add_executable(engine_tests
     client/gamepad_tests.cpp
     client/settings_tests.cpp
     client/touch_tests.cpp
+    client/voice_jitter_tests.cpp
     core/input_tests.cpp
     core/log_tests.cpp
     core/time_tests.cpp
@@ -80,6 +81,10 @@ if(FPS_ENABLE_WEBRTC)
     target_link_libraries(engine_tests PRIVATE LibDataChannel::LibDataChannelStatic)
 endif()
 
+if(FPS_BUILD_CLIENT)
+    target_sources(engine_tests PRIVATE client/voice_codec_tests.cpp)
+    target_link_libraries(engine_tests PRIVATE game_voice_codec)
+endif()
 target_link_libraries(engine_tests PRIVATE Catch2::Catch2WithMain fps::game_client_core)
 fps_set_warnings(engine_tests)
 fps_enable_sanitizers(engine_tests)

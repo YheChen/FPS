@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -31,6 +32,11 @@ constexpr int kMaxBadMessages = 10;
 // One message per 45 ticks (0.75 s). Slow enough that nobody can flood a
 // lobby, fast enough that a real conversation never hits it.
 constexpr std::uint32_t kChatCooldownTicks = 45;
+constexpr std::size_t kVoiceBytesPerTick = 64;
+constexpr std::size_t kVoiceMinCharge = 48;
+constexpr int kMaxTalkers = 3;
+constexpr std::uint8_t kVoiceHoldTicks = 12;
+constexpr float kVoiceRange = 20.0f;
 constexpr int kStarvationJumpTicks = 6;
 
 // One shot reports one zone, but a shotgun's pellets can land in several.
@@ -156,6 +162,9 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 handle_chat(*player_id, reader, net);
             } else if (*type == MessageType::VoteCast && player_id) {
                 handle_vote(*player_id, reader, net);
+            } else if (player_id &&
+                       (*type == MessageType::VoiceFrame || *type == MessageType::VoiceMute)) {
+                handle_voice(*player_id, *type, reader, net);
             }
             // Anything else from a client is ignored (and counted).
             break;
@@ -297,6 +306,71 @@ void ServerGame::handle_chat(std::uint8_t sender, eng::ByteReader& reader,
         if (players_[id] && !players_[id]->is_bot) {
             net.send(players_[id]->peer, bytes, eng::NetChannel::Reliable, true);
         }
+    }
+}
+
+void ServerGame::VoiceState::advance() {
+    bytes = std::min(kBurst, bytes + kVoiceBytesPerTick);
+    for (auto& ticks : active_ticks)
+        if (ticks > 0)
+            --ticks;
+}
+
+bool ServerGame::VoiceState::listen(std::uint8_t sender) {
+    if (muted[sender])
+        return false;
+    // Keep a talker's place through a few missing frames. Only a new
+    // voice needs a free slot, and each listener has their own mix.
+    if (!active_ticks[sender] &&
+        std::count_if(active_ticks.begin(), active_ticks.end(),
+                      [](std::uint8_t ticks) { return ticks > 0; }) >= kMaxTalkers)
+        return false;
+    active_ticks[sender] = kVoiceHoldTicks;
+    return true;
+}
+
+void ServerGame::handle_voice(std::uint8_t sender, MessageType type, eng::ByteReader& reader,
+                              eng::IServerTransport& net) {
+    auto& player = *players_[sender];
+    if (player.is_bot)
+        return;
+    if (type == MessageType::VoiceMute) {
+        if (const auto mute = read_voice_mute(reader)) {
+            const auto id = mute->player_id;
+            if (id != sender && players_[id] && !players_[id]->is_bot) {
+                player.voice.muted.set(id, mute->muted);
+                if (mute->muted)
+                    player.voice.active_ticks[id] = 0;
+            }
+        } else if (++player.bad_messages > kMaxBadMessages) {
+            net.disconnect(player.peer);
+        }
+        return;
+    }
+
+    // Include the type byte already consumed. A floor bounds packet rate
+    // even for tiny payloads. Charge before allocating or fanning out.
+    const auto cost = std::max(kVoiceMinCharge, reader.remaining() + 1);
+    if (cost > player.voice.bytes)
+        return;
+    player.voice.bytes -= cost;
+    auto frame = read_voice_frame(reader);
+    if (!frame || frame->player_id != kNoPlayer) {
+        if (++player.bad_messages > kMaxBadMessages)
+            net.disconnect(player.peer);
+        return;
+    }
+    frame->player_id = sender;
+    eng::ByteWriter writer;
+    write(writer, *frame);
+    for (auto& listener : players_) {
+        if (!listener || listener->is_bot || listener->peer == player.peer)
+            continue;
+        const bool teammate = mode() != MatchMode::Ffa && player.team == listener->team;
+        const bool nearby =
+            glm::distance(player.state.position, listener->state.position) <= kVoiceRange;
+        if ((teammate || nearby) && listener->voice.listen(sender))
+            net.send(listener->peer, writer.data(), eng::NetChannel::Sequenced, false);
     }
 }
 
@@ -530,9 +604,13 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     forget_visibility(player_id);
     highlight_.forget(player_id);
     players_[player_id].reset();
-    for (auto& slot : players_)
-        if (slot)
+    for (auto& slot : players_) {
+        if (slot) {
             slot->assists.forget(player_id);
+            slot->voice.muted.reset(player_id);
+            slot->voice.active_ticks[player_id] = 0;
+        }
+    }
     if (vote) {
         --tally_.choices[*vote].votes;
         broadcast_reliable(encode(tally_), net);
@@ -556,6 +634,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
     for (auto& slot : players_) {
         if (!slot)
             continue;
+        if (!slot->is_bot)
+            slot->voice.advance();
         slot->damaged = false;
         if (phase_ == MatchPhase::Playing && slot->alive) {
             ++slot->life_ticks;

@@ -20,6 +20,8 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.fov_degrees = 83.0f;
     s.volume = 0.27f;
     s.effects_volume = 0.5f;
+    s.voice_volume = 0.69f;
+    s.bindings[static_cast<std::size_t>(Action::PushToTalk)] = eng::Key::P;
     s.name = "P = Q";
     s.last_ip = "wss://host:8080/game?room=1";
     s.crosshair_style = game::CrosshairStyle::Circle;
@@ -154,6 +156,22 @@ TEST_CASE("binding capture distinguishes presses from holds and reports conflict
     CHECK(settings.pressed(input, Action::Fire));
     input.apply_key(eng::Key::P, false);
     CHECK_FALSE(settings.held(input, Action::Fire));
+}
+
+TEST_CASE("voice uses V by default and older bindings expose conflicts", "[settings][voice]") {
+    const auto voice = game::Action::PushToTalk;
+    eng::InputState input;
+    input.apply_key(eng::Key::V, true);
+    CHECK(game::Settings{}.pressed(input, voice));
+    const auto old = game::parse_settings("bind.fire=V");
+    CHECK(old.conflict(voice) == game::Action::Fire);
+    const auto custom = game::parse_settings("bind.fire=V\nbind.push_to_talk=P\nvoice_volume=-2");
+    CHECK_FALSE(custom.conflict(voice));
+    CHECK_FALSE(custom.held(input, voice));
+    input.apply_key(eng::Key::P, true);
+    CHECK(custom.held(input, voice));
+    CHECK(custom.voice_volume == 0.0f);
+    CHECK(game::parse_settings("voice_volume=3").voice_volume == 1.0f);
 }
 
 }  // namespace

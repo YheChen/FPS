@@ -1,14 +1,16 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 
 #include <glm/glm.hpp>
 
 namespace eng {
 
-// Fire-and-forget sound playback on miniaudio. Decoded sounds are cached by
+// Sound playback on miniaudio. Decoded sound effects are cached by
 // path; each play() spawns an independent instance. miniaudio mixes on its
 // own audio thread; this class must only be used from the main thread.
 class AudioEngine {
@@ -48,6 +50,12 @@ public:
     // the arena, where the direction is the information.
     void play_at(const std::filesystem::path& path, const glm::vec3& position, float volume = 1.0f,
                  float pitch = 1.0f);
+
+    // One 20 ms block of mono, 48 kHz speech. Each speaker has a continuous
+    // spatial stream. Stop it on mute or disconnect to discard queued speech.
+    void play_voice(std::uint8_t id, std::span<const std::int16_t, 960> pcm, glm::vec3 position,
+                    float volume);
+    void stop_voice(std::uint8_t id);
 
     // Reclaims finished sound instances. Call once per frame.
     void update();

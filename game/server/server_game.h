@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -117,6 +118,18 @@ public:
     std::string leaderboard_json() const;
 
 private:
+    // Per connection. Neither the budget nor the listener's choices reset
+    // on respawn or map change.
+    struct VoiceState {
+        static constexpr std::size_t kBurst = 640;
+        std::size_t bytes = kBurst;
+        std::bitset<kMaxPlayers> muted;
+        std::array<std::uint8_t, kMaxPlayers> active_ticks{};
+
+        void advance();
+        bool listen(std::uint8_t sender);
+    };
+
     struct Player {
         std::uint32_t peer = 0;
         std::string name;
@@ -202,6 +215,7 @@ private:
         // a spammer they were throttled is a second message per attempt.
         std::uint32_t last_chat_tick = 0;
         bool has_chatted = false;
+        VoiceState voice;
     };
 
     void handle_hello(std::uint32_t peer, eng::ByteReader& reader, eng::IServerTransport& net);
@@ -212,6 +226,8 @@ private:
     void open_vote();
     void handle_vote(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_chat(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
+    void handle_voice(std::uint8_t sender, MessageType type, eng::ByteReader& reader,
+                      eng::IServerTransport& net);
     void handle_input(Player& player, eng::ByteReader& reader, eng::IServerTransport& net);
     // Gathers what a bot can perceive. Lives here, not in decide(), so the
     // decision layer stays a pure function with no world access.

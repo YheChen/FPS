@@ -219,6 +219,9 @@ TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]
     rejects(before_classes, game::RejectReason::VersionMismatch);
     const std::uint8_t before_spectators[] = {1, 35, 0, 1, 'x', 0, 0, 0, 5, 1, 0};
     rejects(before_spectators, game::RejectReason::VersionMismatch);
+    auto before_competition = encode(game::ClientHello{"alice"});
+    before_competition[1] = 36;
+    rejects(before_competition, game::RejectReason::VersionMismatch);
     rejects(encode(game::ClientHello{""}), game::RejectReason::BadName);
     rejects(encode(game::ClientHello{std::string(17, 'x')}), game::RejectReason::BadName);
 
@@ -375,14 +378,25 @@ TEST_CASE("shared SHA-1 produces lowercase digest strings across block boundarie
 TEST_CASE("private room settings and per-recipient room info round-trip", "[protocol][rooms]") {
     constexpr auto settings_type = game::MessageType::RoomSettings;
     constexpr auto info_type = game::MessageType::RoomInfo;
-    const game::RoomSettingsMsg settings{"maps/arena04.glb", game::MatchMode::Search,
-                                         game::kMaxPlayers - 1, 3, false};
+    const game::RoomSettingsMsg settings{"maps/arena04.glb",
+                                         game::MatchMode::Search,
+                                         game::kMaxPlayers - 1,
+                                         3,
+                                         false,
+                                         true,
+                                         5,
+                                         true,
+                                         true};
     const auto check_settings = [&](const game::RoomSettingsMsg& received) {
         CHECK(received.map == settings.map);
         CHECK(received.mode == settings.mode);
         CHECK(received.bots == settings.bots);
         CHECK(received.skill == settings.skill);
         CHECK_FALSE(received.spectators);
+        CHECK(received.ready_up);
+        CHECK(received.best_of == 5);
+        CHECK(received.overtime);
+        CHECK(received.pauses);
     };
     check_framing(settings, settings_type, game::read_room_settings);
     const auto request = decode(encode(settings), settings_type, game::read_room_settings);
@@ -407,6 +421,18 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     const auto decoded = decode(settings_bytes, settings_type, game::read_room_settings);
     REQUIRE(decoded);
     CHECK(decoded->spectators);
+    CHECK_FALSE(decoded->ready_up);
+    CHECK(decoded->best_of == 0);
+    CHECK_FALSE(decoded->overtime);
+    CHECK_FALSE(decoded->pauses);
+    CHECK(settings_bytes.size() == 74);
+    for (const auto length : std::array<std::uint8_t, 3>{1, 3, 5}) {
+        const game::RoomSettingsMsg series{valid.map, game::MatchMode::Tdm, 0, 1, true, false,
+                                           length};
+        const auto packet = decode(encode(series), settings_type, game::read_room_settings);
+        REQUIRE(packet);
+        CHECK(packet->best_of == length);
+    }
     const auto rejects = [&](const game::RoomSettingsMsg& settings) {
         CHECK_FALSE(decode(encode(settings), settings_type, game::read_room_settings));
         CHECK_FALSE(decode(encode(game::RoomInfoMsg{"ABCD", false, settings}), info_type,
@@ -420,20 +446,148 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     rejects({valid.map, static_cast<game::MatchMode>(9)});
     rejects({valid.map, valid.mode, game::kMaxPlayers, 0});
     rejects({valid.map, valid.mode, 0, 4});
+    for (const auto length : std::array<std::uint8_t, 4>{2, 4, 7, 255}) {
+        rejects({valid.map, game::MatchMode::Search, 0, 1, true, true, length});
+    }
 
     for (const auto* code : {"", "ABC", "ABCDE", "OIAB", "AbCD"}) {
         CHECK_FALSE(
             decode(encode(game::RoomInfoMsg{code, false, valid}), info_type, game::read_room_info));
     }
-    auto bytes = settings_bytes;
-    bytes.back() = 2;
-    CHECK_FALSE(decode(bytes, settings_type, game::read_room_settings));
-    bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
-    bytes.back() = 2;
-    CHECK_FALSE(decode(bytes, info_type, game::read_room_info));
-    bytes.back() = 1;
+    const auto info_bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
+    CHECK(info_bytes.size() == 80);
+    // All five trailing fields reject 2, including best_of between the flags.
+    for (std::size_t offset = 1; offset <= 5; ++offset) {
+        auto request = settings_bytes;
+        request.at(request.size() - offset) = 2;
+        CHECK_FALSE(decode(request, settings_type, game::read_room_settings));
+        auto reply = info_bytes;
+        reply.at(reply.size() - offset) = 2;
+        CHECK_FALSE(decode(reply, info_type, game::read_room_info));
+    }
+    auto bytes = info_bytes;
     bytes[6] = 2;  // owner follows the type, code length and four letters
     CHECK_FALSE(decode(bytes, info_type, game::read_room_info));
+}
+
+TEST_CASE("competition actions carry only a request and an optional map index",
+          "[protocol][rooms]") {
+    using Action = game::CompetitionAction;
+    using Request = game::CompetitionActionMsg;
+    constexpr auto type = game::MessageType::CompetitionAction;
+    for (const auto request :
+         {Request{Action::Ready}, Request{Action::Map, 0}, Request{Action::Map, 15},
+          Request{Action::Pause}, Request{Action::Resume}}) {
+        check_framing(request, type, game::read_competition_action);
+        const auto bytes = encode(request);
+        CHECK(bytes.size() == 3);
+        CHECK(decode(bytes, type, game::read_competition_action) == request);
+    }
+    for (const auto request :
+         {Request{static_cast<Action>(4)}, Request{Action::Map, 16}, Request{Action::Ready, 1},
+          Request{Action::Pause, 1}, Request{Action::Resume, 1}}) {
+        CHECK_FALSE(decode(encode(request), type, game::read_competition_action));
+    }
+}
+
+TEST_CASE("private competition updates round-trip through veto, play, pauses and results",
+          "[protocol][rooms]") {
+    constexpr auto type = game::MessageType::CompetitionState;
+    game::CompetitionStateMsg state;
+    const auto check = [&] {
+        CHECK(decode(encode(state), type, game::read_competition_state) == state);
+    };
+    check();
+    state.ready = 0x8001;
+    state.pause_team = 0;  // Pending until the round ends, with no series configured.
+    check();
+    state.pause_team = game::kNoPlayer;
+    state.stage = game::SeriesStage::Ban;
+    for (std::size_t i = 0; i < game::kMaxSeriesMaps; ++i)
+        state.maps.push_back(std::string(64, static_cast<char>('a' + i)));
+    check();
+    state.banned = 0xffe0;
+    state.turn = game::Team::B;
+    state.stage = game::SeriesStage::Pick;
+    state.picks = {2, 4};
+    check();
+    state.stage = game::SeriesStage::Playing;
+    state.turn = game::Team::A;
+    state.picks = {2, 4, 0, 3, 1};
+    state.score = {1, 2};
+    state.index = 3;
+    state.pauses = {2, 0};
+    state.pause_team = 1;
+    state.pause_ticks = 3600;
+    check();
+    CHECK(encode(state).size() == 1062);
+    check_framing(state, type, game::read_competition_state);
+    state.pause_team = game::kNoPlayer;
+    state.pause_ticks = 0;
+    state.score = {2, 2};  // The fourth result still refers to map index 3.
+    check();
+    state.index = 4;
+    state.score = {3, 2};
+    state.stage = game::SeriesStage::Finished;
+    check();
+    state.maps = {"a", "b"};
+    state.banned = 0;
+    state.picks = {0, 1, 1, 0, 1};  // A small rotation repeats after each full pass.
+    check();
+}
+
+TEST_CASE("competition updates reject impossible rotations, scores and pause data",
+          "[protocol][rooms]") {
+    constexpr auto type = game::MessageType::CompetitionState;
+    game::CompetitionStateMsg state;
+    state.stage = game::SeriesStage::Playing;
+    state.maps = {"a", "b", "c", "d"};
+    state.banned = 8;
+    state.picks = {1, 0, 2};
+    state.score = {1, 0};
+    state.index = 1;
+    REQUIRE(decode(encode(state), type, game::read_competition_state));
+    const auto rejects = [&](auto change) {
+        auto bad = state;
+        change(bad);
+        CHECK_FALSE(decode(encode(bad), type, game::read_competition_state));
+    };
+    rejects([](auto& m) { m.stage = static_cast<game::SeriesStage>(5); });
+    rejects([](auto& m) { m.stage = game::SeriesStage::Off; });
+    rejects([](auto& m) { m.stage = game::SeriesStage::Ban; });
+    rejects([](auto& m) { m.stage = game::SeriesStage::Pick; });
+    rejects([](auto& m) { m.stage = game::SeriesStage::Finished; });
+    rejects([](auto& m) { m.turn = static_cast<game::Team>(2); });
+    rejects([](auto& m) { m.maps.clear(); });
+    rejects([](auto& m) { m.maps[0] = "b"; });
+    rejects([](auto& m) { m.maps[0].clear(); });
+    rejects([](auto& m) { m.maps[0].assign(65, 'x'); });
+    rejects([](auto& m) { m.maps[0] = "../outside.glb"; });
+    rejects([](auto& m) { m.banned = 16; });
+    rejects([](auto& m) { m.banned = 15; });
+    rejects([](auto& m) { m.picks[0] = 4; });
+    rejects([](auto& m) { m.picks[0] = 3; });
+    rejects([](auto& m) { m.picks[0] = 0; });
+    rejects([](auto& m) { m.picks.pop_back(); });
+    rejects([](auto& m) { m.picks = {0, 1, 2, 0, 0}; });
+    rejects([](auto& m) { m.index = 3; });
+    rejects([](auto& m) { m.score = {0, 0}; });
+    rejects([](auto& m) { m.score = {2, 0}; });
+    rejects([](auto& m) { m.score = {0, 255}; });
+    rejects([](auto& m) { m.pauses[0] = 3; });
+    rejects([](auto& m) { m.pauses[1] = 3; });
+    rejects([](auto& m) { m.pause_team = 2; });
+    rejects([](auto& m) { m.pause_ticks = 1; });
+    rejects([](auto& m) {
+        m.pause_team = 1;
+        m.pause_ticks = 3601;
+    });
+    auto bytes = encode(state);
+    bytes.at(5) = 17;  // map count
+    CHECK_FALSE(decode(bytes, type, game::read_competition_state));
+    bytes = encode(state);
+    bytes.at(16) = 6;  // pick count after four one-byte names and a ban mask
+    CHECK_FALSE(decode(bytes, type, game::read_competition_state));
 }
 
 TEST_CASE("private map bytes round-trip in bounded ordered chunks", "[protocol][rooms]") {
@@ -689,9 +843,6 @@ TEST_CASE("search snapshots validate phase-specific timers and round fields",
     SECTION("zero round") {
         round.number = 0;
     }
-    SECTION("extra round") {
-        round.number = 14;
-    }
     SECTION("buy timer") {
         round.ticks = 601;
     }
@@ -729,6 +880,31 @@ TEST_CASE("search snapshots validate phase-specific timers and round fields",
         snapshot.money = 16001;
     }
     CHECK_FALSE(read());
+}
+
+TEST_CASE("Search overtime swaps sides every round and can score past seven",
+          "[protocol][search]") {
+    game::Snapshot snapshot;
+    snapshot.objectives.mode = game::MatchMode::Search;
+    for (const auto number : std::array<std::uint8_t, 9>{1, 6, 7, 12, 13, 14, 15, 254, 255}) {
+        CAPTURE(number);
+        snapshot.round.number = number;
+        snapshot.round.attackers = number == 1 || number == 6 || number == 14 || number == 254
+                                       ? game::Team::A
+                                       : game::Team::B;
+        const auto packet =
+            decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+        REQUIRE(packet);
+        CHECK(packet->round == snapshot.round);
+        snapshot.round.attackers = game::other_team(snapshot.round.attackers);
+        CHECK_FALSE(decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot));
+    }
+    const game::MatchStateMsg result{game::MatchPhase::Ended, 0, 9, 7, game::MatchMode::Search};
+    const auto scores =
+        decode(encode(result), game::MessageType::MatchState, game::read_match_state);
+    REQUIRE(scores);
+    CHECK(scores->score_a == 9);
+    CHECK(scores->score_b == 7);
 }
 
 TEST_CASE("streak snapshots replicate warnings and sentries for a full lobby",

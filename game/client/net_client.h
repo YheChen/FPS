@@ -119,6 +119,13 @@ public:
     }
     bool take_room_reset() { return std::exchange(room_reset_, false); }
     void apply_room_settings(const RoomSettingsMsg& settings);
+    const RoomSettingsMsg& room_settings() const { return room_settings_; }
+    bool room_owner() const { return room_owner_; }
+    const CompetitionStateMsg& competition() const { return competition_; }
+    void competition_action(CompetitionAction action, std::uint8_t map = 0);
+    bool paused() const { return competition_.pause_ticks != 0; }
+    // Latch both edges, even if a short pause and resume arrive in one poll.
+    bool take_pause_reset() { return std::exchange(pause_reset_, false); }
     // The map identifier is derived from the upload, never from settings.map.
     bool upload_map(const BoxMap& map, const RoomSettingsMsg& settings);
     std::shared_ptr<const BoxMap> custom_map(std::string_view path) const {
@@ -225,7 +232,7 @@ public:
     bool buy_phase() const {
         // Survival sends the break countdown in MatchState and zero in
         // combat. A late snapshot must not reopen the shop in a new wave.
-        return match_phase_ == MatchPhase::Playing &&
+        return !paused() && match_phase_ == MatchPhase::Playing &&
                ((match_mode_ == MatchMode::Search && round_.phase == RoundPhase::Buy) ||
                 (match_mode_ == MatchMode::Survival && match_seconds_ != 0));
     }
@@ -233,7 +240,7 @@ public:
         return match_phase_ == MatchPhase::Playing && match_mode_ == MatchMode::Search &&
                round_.phase == RoundPhase::Result;
     }
-    bool combat_frozen() const { return buy_phase() || round_result(); }
+    bool combat_frozen() const { return paused() || buy_phase() || round_result(); }
     const ObjectiveState& objectives() const { return objectives_; }
     std::vector<ObjectiveEventMsg> take_objective_events() {
         return std::exchange(objective_events_, {});
@@ -319,6 +326,9 @@ private:
     std::optional<PlayerClass> pending_class_;
     std::optional<std::uint32_t> last_class_tick_;
     bool room_owner_ = false;
+    RoomSettingsMsg room_settings_;
+    CompetitionStateMsg competition_;
+    bool pause_reset_ = false;
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;
     State state_ = State::Connecting;

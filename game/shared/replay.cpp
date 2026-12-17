@@ -211,6 +211,9 @@ bool read_player(eng::ByteReader& r, ReplayPlayer& p) {
 
 bool valid_event(const ReplayEvent& entry) {
     const auto& event = entry.event;
+    if (entry.control != ReplayControl::None)
+        return entry.control >= ReplayControl::PauseA && entry.control <= ReplayControl::Resume &&
+               entry.add_bot.empty() && !event.peer && event.data.empty();
     if (!entry.add_bot.empty())
         return plain_text(entry.add_bot, kMaxNameLength) && event.data.empty() &&
                (entry.add_bot == "-" ? event.peer < kMaxPlayers : event.peer == 0);
@@ -223,6 +226,11 @@ bool valid_event(const ReplayEvent& entry) {
 void write_event(eng::ByteWriter& w, const ReplayEvent& entry) {
     w.u32(entry.tick);
     w.u32(entry.event.peer);
+    if (entry.control != ReplayControl::None) {
+        w.u8(static_cast<std::uint8_t>(entry.control));
+        w.u16(0);
+        return;
+    }
     if (!entry.add_bot.empty()) {
         w.u8(kBotEvent);
         w.str(entry.add_bot);
@@ -241,7 +249,11 @@ bool read_event(eng::ByteReader& r, ReplayEvent& entry) {
     const auto type = r.u8();
     if (!type)
         return false;
-    if (*type == kBotEvent) {
+    if (*type >= static_cast<std::uint8_t>(ReplayControl::PauseA)) {
+        entry.control = static_cast<ReplayControl>(*type);
+        if (r.u16() != 0)
+            return false;
+    } else if (*type == kBotEvent) {
         entry.add_bot = r.str(kMaxNameLength).value_or("");
     } else {
         entry.event.type = static_cast<eng::NetEvent::Type>(*type);
@@ -254,6 +266,26 @@ bool read_event(eng::ByteReader& r, ReplayEvent& entry) {
             byte = r.u8().value_or(0);
     }
     return r.ok() && valid_event(entry);
+}
+
+bool valid_controls(const Replay& replay) {
+    if (replay.overtime && replay.mode != MatchMode::Search)
+        return false;
+    std::optional<std::uint32_t> start;
+    for (const auto& event : replay.events) {
+        if (start && event.tick - *start >= kPauseTicks)
+            start.reset();
+        if (event.control == ReplayControl::Resume) {
+            if (!start)
+                return false;
+            start.reset();
+        } else if (event.control != ReplayControl::None) {
+            if (start)
+                return false;
+            start = event.tick;
+        }
+    }
+    return true;
 }
 
 bool valid_mark(const ReplayMark& mark) {
@@ -303,7 +335,8 @@ bool valid_replay_message(std::span<const std::uint8_t> data) {
 std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     if (!valid_header(replay, replay.arsenal.size()) || !valid_bots(replay.bots) ||
         replay.players.size() > kMaxPlayers || !valid_players(replay.players) ||
-        replay.events.size() > kMaxReplayEvents || replay.marks.size() > kMaxReplayMarks)
+        replay.events.size() > kMaxReplayEvents || replay.marks.size() > kMaxReplayMarks ||
+        !valid_controls(replay))
         return {};
     eng::ByteWriter w;
     for (auto byte : kMagic)
@@ -313,7 +346,7 @@ std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     w.str(replay.map_path);
     w.u8(static_cast<std::uint8_t>(replay.mode));
     w.u8(replay.warmup);
-    w.u8(replay.restarted);
+    w.u8(static_cast<std::uint8_t>((replay.restarted ? 1 : 0) | (replay.overtime ? 4 : 0)));
     w.u32(replay.start_tick);
     w.u32(replay.end_tick);
     w.u32(static_cast<std::uint32_t>(replay.next_spawn));
@@ -373,11 +406,12 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
     replay.next_spawn = r.u32().value_or(0);
     replay.checksum = r.u32().value_or(0);
     const auto weapons = r.u8();
-    if (!warmup || *warmup > 1 || !restarted || *restarted > 1 || !weapons ||
+    if (!warmup || *warmup > 1 || !restarted || (*restarted & ~5) || !weapons ||
         !valid_header(replay, *weapons))
         return std::nullopt;
     replay.warmup = *warmup != 0;
-    replay.restarted = *restarted != 0;
+    replay.restarted = (*restarted & 1) != 0;
+    replay.overtime = (*restarted & 4) != 0;
     replay.arsenal.weapons.resize(*weapons);
     for (auto& gun : replay.arsenal.weapons) {
         if (!read_weapon(r, gun))
@@ -428,7 +462,7 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
             return std::nullopt;
         previous = entry.tick;
     }
-    if (!r.finished())
+    if (!r.finished() || !valid_controls(replay))
         return std::nullopt;
     return replay;
 }

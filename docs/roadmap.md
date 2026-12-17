@@ -61,7 +61,7 @@ and goals that keep players coming back.
 | [x] | [M93 — Replay theater](#m93--replay-theater-rewatch-recent-matches-from-anyones-view) | L | M75, M78 |
 | [x] | [M94 — Watch live matches without joining](#m94--watch-live-matches-without-joining) | M | M79 |
 | [x] | [M95 — Catch aimbots and triggerbots](#m95--catch-aimbots-and-triggerbots) | L | M69, M80 |
-| [ ] | [M96 — Competitive rules for private matches](#m96--competitive-rules-for-private-matches) | M | M67, M79 |
+| [x] | [M96 — Competitive rules for private matches](#m96--competitive-rules-for-private-matches) | M | M67, M79 |
 | [ ] | [M97 — Skill rating and balanced teams](#m97--skill-rating-and-balanced-teams) | M | M81 |
 | [ ] | [M98 — An installable web app](#m98--an-installable-web-app-that-loads-instantly) | M | M78 helps |
 | [ ] | [M99 — Breakable glass and crates](#m99--breakable-glass-and-crates) | L | M65 |

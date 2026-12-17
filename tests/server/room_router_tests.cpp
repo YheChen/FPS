@@ -22,6 +22,8 @@
 #include "game/shared/input_command.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
+#include "game/shared/series.h"
+#include "game/shared/weapon.h"
 #include "tests/game/boxes.h"
 #include "tests/server/fake_transport.h"
 #include "tests/server/temp_dir.h"
@@ -31,6 +33,9 @@ namespace {
 using Type = game::MessageType;
 using Reason = game::RejectReason;
 using Mode = game::MatchMode;
+using Action = game::CompetitionAction;
+using Stage = game::SeriesStage;
+using Phase = game::MatchPhase;
 
 constexpr char kSecret[] = "0123456789abcdef0123456789abcdef";
 constexpr char kOtherSecret[] = "fedcba9876543210fedcba9876543210";
@@ -56,6 +61,8 @@ struct Rooms {
                    std::function<void(const game::Replay&)> sink = {})
         : router(maps(), {}, cap, bots, {}, &stats, std::move(record), std::move(sink)) {}
 
+    explicit Rooms(game::Arsenal arsenal) : router(maps(), std::move(arsenal)) {}
+
     void pump() {
         std::vector<eng::NetEvent> events;
         net.poll(events);
@@ -79,6 +86,18 @@ struct Rooms {
         const auto messages = test::decode_to(net.sent, peer, type, read);
         REQUIRE_FALSE(messages.empty());
         return messages.back();
+    }
+
+    void act(std::uint32_t peer, Action action, std::uint8_t map = 0) {
+        send(peer, game::CompetitionActionMsg{action, map});
+    }
+
+    auto competition(std::uint32_t peer = 1) const {
+        return last(peer, Type::CompetitionState, game::read_competition_state);
+    }
+
+    auto phase(std::uint32_t peer = 1) const {
+        return last(peer, Type::MatchState, game::read_match_state).phase;
     }
 
     void upload(std::uint32_t peer, const std::string& json, Mode mode = Mode::Tdm) {
@@ -630,6 +649,277 @@ TEST_CASE("Settings freeze for a live match and reopen at the results screen", "
     h.send(1, settings);
     CHECK(h.last(2, Type::ServerWelcome, game::read_server_welcome).map == settings.map);
     CHECK(h.last(2, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Warmup);
+}
+
+TEST_CASE("Ready-up waits past the ordinary timeout for the current humans only",
+          "[server][rooms][series]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.watch(3, {"watcher", code});
+    h.join(4, "public");
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm, 1};
+    settings.ready_up = true;
+    h.send(1, settings);
+    const auto guest = h.last(2, Type::ServerWelcome, game::read_server_welcome);
+    h.act(2, Action::Ready);
+    h.act(2, Action::Ready);  // duplicate within the toggle cooldown
+    REQUIRE(h.competition().ready == game::ready_bit(guest.player_id));
+    h.act(3, Action::Ready);
+    h.act(4, Action::Ready);
+    CHECK(h.net.count_to(3, Type::CompetitionState) == 0);
+    CHECK(h.net.count_to(4, Type::CompetitionState) == 0);
+    h.tick(3601);
+    REQUIRE(h.phase() == Phase::Warmup);
+    h.act(2, Action::Ready);
+    CHECK(h.competition().ready == 0);
+    h.tick(15);
+    h.act(2, Action::Ready);
+    h.leave(2);
+    CHECK(h.competition().ready == 0);
+    h.act(1, Action::Ready);
+    // A join after the last ready request but before the next tick must
+    // still be counted. It cannot inherit the previous occupant's bit.
+    h.join(5, "replacement", code);
+    CHECK(h.last(5, Type::ServerWelcome, game::read_server_welcome).player_id == guest.player_id);
+    h.tick(1);
+    CHECK(h.phase() == Phase::Warmup);
+    h.act(5, Action::Ready);
+    h.tick(1);
+    CHECK(h.phase() == Phase::Playing);
+    CHECK(h.competition(5).ready == 0);
+}
+
+TEST_CASE("Private vetoes validate the mode, channel, team and current pool before changing maps",
+          "[server][rooms][series]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.watch(3, {"watcher", code});
+    h.join(4, "public");
+    h.net.clear();
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Ffa};
+    settings.best_of = 1;
+    h.send(1, settings);
+    settings.mode = Mode::Survival;
+    h.send(1, settings);
+    settings.mode = Mode::Tdm;
+    settings.overtime = true;
+    h.send(1, settings);
+    settings.overtime = false;
+    h.send(2, settings);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+
+    h.send(1, settings);
+    REQUIRE(h.competition().stage == Stage::Ban);
+    CHECK(h.competition().maps == std::vector<std::string>{"maps/main.glb", "maps/second.glb"});
+    h.tick(601);
+    REQUIRE(h.phase() == Phase::Warmup);
+    h.net.clear();
+    h.act(2, Action::Map);
+    h.act(3, Action::Map);
+    h.act(4, Action::Map);
+    h.act(1, Action::Map, 2);
+    eng::ByteWriter writer;
+    game::write(writer, game::CompetitionActionMsg{Action::Map, 0});
+    h.net.queue_message(1, {writer.data().begin(), writer.data().end()},
+                        eng::NetChannel::Sequenced);
+    h.pump();
+    CHECK(h.net.sent.empty());
+    h.act(1, Action::Map, 0);
+    REQUIRE(h.competition(2).stage == Stage::Pick);
+    CHECK(h.competition(2).turn == game::Team::B);
+    h.act(1, Action::Map, 1);
+    h.act(2, Action::Map, 0);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    h.act(2, Action::Map, 1);
+    CHECK(h.competition().stage == Stage::Playing);
+    CHECK(h.competition().picks == std::vector<std::uint8_t>{1});
+    CHECK(h.last(2, Type::RoomInfo, game::read_room_info).settings.map == "maps/second.glb");
+    CHECK(h.last(1, Type::ServerWelcome, game::read_server_welcome).map == "maps/second.glb");
+    CHECK_FALSE(h.net.anything_sent_to(3));
+    CHECK_FALSE(h.net.anything_sent_to(4));
+    h.tick(599);
+    CHECK(h.phase() == Phase::Warmup);
+    h.tick(1);
+    CHECK(h.phase() == Phase::Playing);
+}
+
+TEST_CASE("A bot-only side takes the first legal veto action without bypassing human ready-up",
+          "[server][rooms][series]") {
+    Rooms h;
+    h.create_private(1);
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm, 1};
+    settings.best_of = 1;
+    settings.ready_up = true;
+    h.send(1, settings);
+    const auto human = h.last(1, Type::ServerWelcome, game::read_server_welcome);
+    REQUIRE(human.team == game::Team::B);
+    h.act(1, Action::Ready);
+    h.tick(1);
+    REQUIRE(h.competition().stage == Stage::Pick);
+    CHECK(h.competition().banned == 1);
+    h.act(1, Action::Map, 1);
+    h.tick(1);
+    CHECK(h.phase() == Phase::Warmup);
+    h.act(1, Action::Ready);
+    h.tick(1);
+    CHECK(h.phase() == Phase::Playing);
+}
+
+TEST_CASE("A series carries wins across maps, renews ready-up and ends on a majority",
+          "[server][rooms][series]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.watch(3, {"watcher", code});
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm};
+    settings.best_of = 3;
+    settings.ready_up = true;
+    settings.pauses = true;
+    h.send(1, settings);
+    h.act(1, Action::Map, 0);
+    h.act(2, Action::Map, 1);
+    h.act(1, Action::Map, 0);
+    REQUIRE(h.competition().stage == Stage::Playing);
+
+    for (std::uint32_t map = 0; map < 2; ++map) {
+        CAPTURE(map);
+        CHECK(h.competition().index == map);
+        CHECK(h.competition().score[0] == map);
+        CHECK(h.competition().ready == 0);
+        CHECK(h.competition().pauses[0] == 2);
+        h.act(1, Action::Ready);
+        h.tick(1);
+        CHECK(h.phase() == Phase::Warmup);
+        h.act(2, Action::Ready);
+        h.tick(60);
+        REQUIRE(h.phase() == Phase::Playing);
+        h.act(1, Action::Pause);
+        h.act(1, Action::Resume);
+        CHECK(h.competition().pauses[0] == 1);
+        // Give A the only kill on each map.
+        const auto snapshot = h.last(1, Type::Snapshot, game::read_snapshot);
+        REQUIRE(snapshot.players.size() == 2);
+        game::InputCommand fire;
+        fire.yaw = game::yaw_towards(snapshot.players[0].position, snapshot.players[1].position);
+        fire.pitch = -0.075f;
+        game::set_button(fire, game::Button::Fire, true);
+        h.net.queue_message(1, test::input_bytes(map + 1, fire));
+        h.pump();
+        h.tick(60);
+        REQUIRE(h.net.count_to(2, Type::PlayerDied) == 1);
+        h.net.clear();
+        h.tick(18000);
+        REQUIRE(h.phase() == Phase::Ended);
+        CHECK(h.competition(2).index == map);
+        CHECK(h.competition(2).score[0] == map + 1);
+        CHECK(h.competition(2).score[1] == 0);
+        if (map == 0) {
+            REQUIRE(h.competition().stage == Stage::Playing);
+            auto reset = settings;
+            reset.best_of = 0;
+            h.send(1, reset);
+            CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.best_of == 3);
+            h.net.clear();
+            h.tick(1200);
+            REQUIRE(h.phase() == Phase::Warmup);
+            const auto welcome = h.last(2, Type::ServerWelcome, game::read_server_welcome);
+            CHECK(welcome.map == "maps/second.glb");
+            CHECK(welcome.team == game::Team::B);
+            // The delayed feed still shows map one, including its closing action.
+            CHECK(h.net.count_to(3, Type::MapChange) == 0);
+            CHECK(h.net.count_to(3, Type::ServerWelcome) == 0);
+            h.tick(1800);
+            CHECK(h.last(3, Type::MapChange, game::read_map_change).map == welcome.map);
+            CHECK(h.net.count_to(3, Type::RoomInfo) == 0);
+        }
+    }
+    REQUIRE(h.competition().stage == Stage::Finished);
+    h.tick(1300);
+    CHECK(h.phase() == Phase::Ended);
+    // Even identical settings are accepted for the owner's rematch.
+    settings.map = "maps/second.glb";
+    h.send(1, settings);
+    CHECK(h.phase() == Phase::Warmup);
+    CHECK(h.competition().stage == Stage::Pick);
+    CHECK(h.competition().score[0] == 0);
+}
+
+TEST_CASE("Pause charges are team-specific and only the creator can resume early",
+          "[server][rooms][series]") {
+    SECTION("A queued Search pause survives a resume request and a disconnect starts it now") {
+        game::Arsenal arsenal;
+        arsenal.weapons.resize(game::kMaxWeapons);
+        arsenal.weapons[game::kKnifeSlot].melee = true;
+        Rooms h{std::move(arsenal)};
+        const auto code = h.create_private(1);
+        h.join(2, "guest", code);
+        game::RoomSettingsMsg settings{"maps/main.glb", Mode::Search};
+        settings.pauses = true;
+        settings.ready_up = true;
+        h.send(1, settings);
+        h.act(1, Action::Ready);
+        h.act(2, Action::Ready);
+        h.tick(1);
+        REQUIRE(h.phase() == Phase::Playing);
+        h.act(2, Action::Pause);
+        h.act(1, Action::Resume);
+        h.act(1, Action::Pause);
+        CHECK(h.competition().pause_team == 1);
+        CHECK(h.competition().pause_ticks == 0);
+        h.leave(2);
+        CHECK(h.competition().pause_ticks == game::kPauseTicks);
+        CHECK(h.competition().pauses[0] == 2);
+        CHECK(h.competition().pauses[1] == 1);
+    }
+
+    SECTION("Immediate pauses expire, consume one charge and survive owner reconnect") {
+        Rooms h;
+        const auto code = h.create_private(1, kSecret);
+        h.join(2, "guest", code);
+        h.watch(3, {"watcher", code});
+        game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm};
+        settings.pauses = true;
+        h.send(1, settings);
+        h.act(2, Action::Pause);
+        CHECK(h.competition().pauses[1] == 2);
+        h.tick(600);
+        REQUIRE(h.phase() == Phase::Playing);
+        h.net.clear();
+        h.act(3, Action::Pause);
+        CHECK(h.net.sent.empty());
+        h.act(2, Action::Pause);
+        REQUIRE(h.competition().pause_ticks == game::kPauseTicks);
+        CHECK(h.competition().pause_team == 1);
+        CHECK(h.competition().pauses[1] == 1);
+        CHECK(h.net.count_to(3, Type::CompetitionState) == 0);
+        h.act(2, Action::Resume);
+        h.act(1, Action::Pause);
+        h.tick(60);
+        CHECK(h.competition().pause_ticks == game::kPauseTicks - 60);
+        CHECK(h.competition().pauses[0] == 2);
+        h.act(1, Action::Resume);
+        CHECK(h.competition(2).pause_team == game::kNoPlayer);
+        h.act(2, Action::Pause);
+        h.tick(game::kPauseTicks);
+        CHECK(h.competition().pause_team == game::kNoPlayer);
+        CHECK(h.competition().pauses[1] == 0);
+        h.act(2, Action::Pause);
+        CHECK(h.competition().pause_team == game::kNoPlayer);
+        h.act(1, Action::Pause);
+        CHECK(h.competition().pause_team == 0);
+        CHECK(h.competition().pauses[0] == 1);
+        h.act(1, Action::Resume);
+        h.leave(1);
+        CHECK(h.competition(2).pause_ticks == game::kPauseTicks);
+        CHECK(h.competition(2).pauses[0] == 1);
+        h.tick(17);
+        h.join(4, "returned", code, false, kSecret);
+        CHECK(h.competition(4).pause_ticks == game::kPauseTicks - 17);
+        h.act(4, Action::Resume);
+        CHECK(h.competition(2).pause_team == game::kNoPlayer);
+    }
 }
 
 TEST_CASE("Private deaths, snapshots, voice and chat stay out of public play and stats",

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -16,6 +17,8 @@
 #include "game/shared/protocol.h"
 
 namespace game {
+
+class NetClient;
 
 enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots };
 enum class MenuAction {
@@ -45,6 +48,7 @@ struct MenuStatus {
     bool touch = false;
     MatchPhase phase = MatchPhase::Playing;
     bool testing = false;
+    NetClient* net = nullptr;
 };
 
 class Menu {
@@ -79,11 +83,14 @@ public:
 private:
     enum class Page { Play, Settings, Controls, Classes, Confirm, Bots, JoinRoom, Recent };
     enum class Feedback { Ready, Pending, Applied, Rejected, Invalid };
+    enum class RoomTab { Setup, Rules, Team };
     Page page_ = Page::Play;
     RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};
     // Allow an extra character so pasting an overlong code fails validation.
     std::array<char, kRoomCodeLength + 2> code_{};
     RoomInfoMsg room_;
+    RoomTab room_tab_ = RoomTab::Setup;
+    std::size_t veto_choice_ = 0;
     RoomSettingsMsg draft_;
     std::string invite_;
     double copied_until_ = 0.0;

@@ -24,10 +24,18 @@ struct Interaction {
     bool holding() const { return use && !moved && !damaged; }
 };
 
+// Regulation is first to seven. At 6-6 teams in overtime must both
+// finish an attacking round before a lead can decide the match.
+constexpr bool search_finished(std::uint16_t a, std::uint16_t b, bool overtime) {
+    if (a < 7 && b < 7)
+        return false;
+    return !overtime || a + b <= 12 || ((a + b) % 2 == 0 && a != b);
+}
+
 inline void start_round(RoundView& round, std::uint8_t number) {
     round = {};
     round.number = number;
-    round.attackers = number <= 6 ? Team::A : Team::B;
+    round.attackers = round_attackers(number);
 }
 
 // Called after damage and movement. Only living players can hold Use. The

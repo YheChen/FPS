@@ -81,6 +81,9 @@ server, the build and the deployment pipeline are the project.
 - **Aim review** — the server records repeated aim and trigger patterns
   for the operator to review. Reports include tick ranges and a replay.
   A flag never kicks, mutes or bans anyone.
+- **Competitive private rooms** — require ready-up, take turns
+  banning and picking maps, and run a best of one, three or five.
+  Search & Destroy can extend a 6–6 tie in two-round sets.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -144,10 +147,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 41 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 43 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 36.
+  Currently protocol 37.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -444,7 +447,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            831 Catch2 test cases (828 with client off) + a shell test suite
+tests/            849 Catch2 test cases (846 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -624,6 +627,18 @@ match in each room. Check `evidence.txt` and `match.replay` under
 `<replay-dir>/reviews/<id>/`. Keep the directory private. See the
 [console guide](docs/deploy.md#server-console) for playback.
 
+In a private match, open Session with Esc. On the host's RULES tab,
+choose ready-up, series length, Search overtime and team pauses, then
+APPLY SETTINGS. Open TEAM to ban or pick a map and to READY UP.
+Team A starts. The turn changes after each choice, including the last
+ban. Bots choose the first legal option for an unrepresented side.
+
+Each team gets two 60-second pauses per map. Use CALL PAUSE in Session.
+In Search the pause begins at round end. Other team modes stop at once.
+A disconnect during play triggers an immediate technical pause when
+pauses are enabled. The host can choose UNPAUSE MATCH before time runs
+out. Choose NEW SERIES after the final map.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -727,8 +742,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**831 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 828, omitting just the three Opus codec tests. Coverage includes
+**849 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 846, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -803,7 +818,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 5 runs the whole match.** A fresh server consumes the
+- **Replay version 6 preserves pauses and overtime.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -819,6 +834,11 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Private hosts can enable rules independently. Series use up to 16
+compatible maps from the server rotation in one team mode. Teams
+exhaust the map pool before repeating a pick. A draw replays the same
+map. Search overtime continues until one team leads after a full pair.
 
 Aim review covers authoritative hitscan inputs during play. A score
 of 60 prompts review. The latest 100 flagged recordings stay local to

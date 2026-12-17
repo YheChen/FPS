@@ -25,7 +25,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 36;
+inline constexpr std::uint16_t kProtocolVersion = 37;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -99,16 +99,18 @@ enum class MessageType : std::uint8_t {
     VoteTally = 29,
     Flashed = 30,
     Highlight = 31,
-    VoiceFrame = 32,       // both ways, unreliable
-    VoiceMute = 33,        // client -> server, reliable
-    RoomSettings = 34,     // private room creator -> server, reliable
-    RoomInfo = 35,         // server -> private room members, reliable
-    ProfileProgress = 36,  // server -> room, reliable on join and at match end
-    RocketExploded = 37,   // server -> everyone, reliable on impact
-    ClassChoice = 38,      // client -> server, reliable for the next spawn
-    PingRequest = 39,      // client -> server, reliable
-    Ping = 40,             // server -> sender's team, reliable
-    MapChunk = 41,         // private creator -> server -> room, reliable
+    VoiceFrame = 32,         // both ways, unreliable
+    VoiceMute = 33,          // client -> server, reliable
+    RoomSettings = 34,       // private room creator -> server, reliable
+    RoomInfo = 35,           // server -> private room members, reliable
+    ProfileProgress = 36,    // server -> room, reliable on join and at match end
+    RocketExploded = 37,     // server -> everyone, reliable on impact
+    ClassChoice = 38,        // client -> server, reliable for the next spawn
+    PingRequest = 39,        // client -> server, reliable
+    Ping = 40,               // server -> sender's team, reliable
+    MapChunk = 41,           // private creator -> server -> room, reliable
+    CompetitionAction = 42,  // private room player -> server, reliable
+    CompetitionState = 43,   // server -> private room members, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -123,7 +125,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::MapChunk;
+inline constexpr MessageType kLastMessageType = MessageType::CompetitionState;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -401,12 +403,46 @@ struct RoomSettingsMsg {
     std::uint8_t bots = 0;
     std::uint8_t skill = 1;  // BotSkill::Normal
     bool spectators = true;
+    bool ready_up = false;
+    std::uint8_t best_of = 0;  // 0 disables series play, otherwise 1, 3 or 5.
+    bool overtime = false;
+    bool pauses = false;
 };
 
 struct RoomInfoMsg {
     std::string code;
     bool owner = false;  // True only for the recipient who created this room.
     RoomSettingsMsg settings;
+};
+
+inline constexpr std::uint8_t kMaxSeriesMaps = 16;
+inline constexpr std::uint8_t kPausesPerMap = 2;
+inline constexpr std::uint16_t kPauseTicks = 60 * 60;
+
+// The server determines who acted, their team and whether a map is a ban or pick.
+enum class CompetitionAction : std::uint8_t { Ready, Map, Pause, Resume };
+
+struct CompetitionActionMsg {
+    CompetitionAction action = CompetitionAction::Ready;
+    std::uint8_t map = 0;  // Index in CompetitionStateMsg::maps, zero for other actions.
+    bool operator==(const CompetitionActionMsg&) const = default;
+};
+
+enum class SeriesStage : std::uint8_t { Off, Ban, Pick, Playing, Finished };
+
+struct CompetitionStateMsg {
+    std::uint16_t ready = 0;  // Bit per player slot.
+    SeriesStage stage = SeriesStage::Off;
+    Team turn = Team::A;
+    std::vector<std::string> maps;
+    std::uint16_t banned = 0;  // Bit per map in the rotation.
+    std::vector<std::uint8_t> picks;
+    std::uint8_t index = 0;  // Current map in picks, zero-based.
+    std::array<std::uint8_t, 2> score{};
+    std::array<std::uint8_t, 2> pauses{kPausesPerMap, kPausesPerMap};
+    std::uint8_t pause_team = kNoPlayer;
+    std::uint16_t pause_ticks = 0;  // A team with zero ticks means pending at round end.
+    bool operator==(const CompetitionStateMsg&) const = default;
 };
 
 // Keep the largest map below per-message transport limits, including
@@ -592,6 +628,11 @@ struct RocketExplodedMsg {
 
 enum class RoundPhase : std::uint8_t { Buy, Live, Planted, Result };
 enum class RoundReason : std::uint8_t { None, Elimination, Timeout, Detonated, Defused };
+
+// Team B attacks first in each overtime pair and in the ordinary round 13.
+constexpr Team round_attackers(std::uint8_t number) {
+    return number <= 6 || (number > 12 && number % 2 == 0) ? Team::A : Team::B;
+}
 
 struct RoundView {
     RoundPhase phase = RoundPhase::Buy;
@@ -842,6 +883,8 @@ void write(eng::ByteWriter& w, const ClientHello& m);
 void write(eng::ByteWriter& w, const ClassChoiceMsg& m);
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m);
 void write(eng::ByteWriter& w, const RoomInfoMsg& m);
+void write(eng::ByteWriter& w, const CompetitionActionMsg& m);
+void write(eng::ByteWriter& w, const CompetitionStateMsg& m);
 void write(eng::ByteWriter& w, const MapChunkMsg& m);
 void write(eng::ByteWriter& w, const ServerWelcome& m);
 void write(eng::ByteWriter& w, const ServerReject& m);
@@ -889,6 +932,8 @@ std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* e
 std::optional<ClassChoiceMsg> read_class_choice(eng::ByteReader& r);
 std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r);
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r);
+std::optional<CompetitionActionMsg> read_competition_action(eng::ByteReader& r);
+std::optional<CompetitionStateMsg> read_competition_state(eng::ByteReader& r);
 std::optional<MapChunkMsg> read_map_chunk(eng::ByteReader& r);
 std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r);
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r);

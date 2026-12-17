@@ -16,7 +16,7 @@ namespace game {
 AimSample ServerGame::aim_sample(std::uint8_t id, const InputCommand& command, bool held) const {
     const auto& p = *players_[id];
     AimSample sample;
-    sample.tick = tick_;
+    sample.tick = timeline_tick();
     sample.yaw = command.yaw;
     sample.pitch = command.pitch;
     sample.trigger = held;
@@ -92,8 +92,8 @@ void ServerGame::check_aim(std::uint8_t id) {
         return;
     reported_.set(id);
     const auto& p = *players_[id];
-    const auto text = std::format("tick {} slot {} peer {} '{}' score {} {}", tick_, id, p.peer,
-                                  p.name, report.score, report.evidence);
+    const auto text = std::format("tick {} slot {} peer {} '{}' score {} {}", timeline_tick(), id,
+                                  p.peer, p.name, report.score, report.evidence);
     eng::log::warn("Aim review on {}: {}", map_name_, text);
     // Preserve the first threshold crossing even if the player disconnects.
     if (reports_.size() + text.size() + 1 <= 32768) {

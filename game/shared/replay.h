@@ -19,10 +19,9 @@
 
 namespace game {
 
-// Version 5 replays the inputs to ServerGame. Earlier files only describe
-// movement and cannot reproduce a match. Embedded packets also require the
-// current wire protocol.
-inline constexpr std::uint16_t kReplayVersion = 5;
+// Version 6 records overtime and timeouts. Timeline ticks include pauses,
+// while ServerGame's simulation clock stops during a timeout.
+inline constexpr std::uint16_t kReplayVersion = 6;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;
@@ -42,12 +41,15 @@ struct ReplayPlayer {
     std::string alias{};
 };
 
+enum class ReplayControl : std::uint8_t { None, PauseA = 4, PauseB = 5, Resume = 6 };
+
 struct ReplayEvent {
     std::uint32_t tick = 0;  // Last completed tick. Preserve arrival order within a tick.
     eng::NetEvent event;
     // Empty for network events, a name to add a bot, or "-" to remove the
     // bot in the slot indicated by event.peer.
     std::string add_bot{};
+    ReplayControl control = ReplayControl::None;
 };
 
 // Timeline hints only. The simulation computes its own kills and objectives.
@@ -70,6 +72,7 @@ struct Replay {
     std::vector<ReplayMark> marks;
     std::uint32_t checksum = 0;
     std::size_t next_spawn = 0;
+    bool overtime = false;
     bool restarted = false;  // The first tick has already run update_match().
 };
 

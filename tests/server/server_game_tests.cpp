@@ -305,6 +305,61 @@ struct Harness {
     std::map<std::uint32_t, std::uint32_t> sequence;
 };
 
+TEST_CASE("a pause holds the simulation while full snapshots and recording continue",
+          "[server][competitive][replay]") {
+    auto map = box_map(flat_floor(40), default_spawns());
+    Harness h(map);
+    game::RoomSettingsMsg rules;
+    rules.pauses = true;
+    h.game.set_competition(rules);
+    std::optional<game::Replay> saved;
+    test::TempDir dir;
+    const auto path = dir.file("paused.replay");
+    h.game.start_recording(path);
+    REQUIRE(h.join(1, "alpha") == 0);
+    REQUIRE(h.join(2, "bravo") == 1);
+    h.tick(6);
+    const auto before = h.observed(1, 0);
+    REQUIRE(before);
+    h.net.clear();
+    h.game.pause_match(game::Team::B);
+    REQUIRE(h.game.pause_ticks() == game::kPauseTicks);
+    auto blocked = game::InputCommand{};
+    game::set_button(blocked, game::Button::Fire, true);
+    game::set_button(blocked, game::Button::Forward, true);
+    h.drive(1, blocked, 21);
+    CHECK(h.game.current_tick() == 6);
+    CHECK(h.game.timeline_tick() == 27);
+    CHECK(h.net.count(MsgType::FireEvent) == 0);
+    CHECK(h.net.count_to(1, MsgType::Snapshot) == 7);
+    const auto still = h.observed(1, 0);
+    REQUIRE(still);
+    CHECK(still->position == before->position);
+    h.game.resume_match();
+    h.tick(6);
+    CHECK(h.net.count(MsgType::FireEvent) == 0);
+    h.game.pause_match(game::Team::A);
+    h.tick(game::kPauseTicks - 1);
+    CHECK(h.game.pause_ticks() == 1);
+    h.tick();
+    CHECK(h.game.pause_team() == game::kNoPlayer);
+    CHECK(h.game.current_tick() == 12);
+    h.tick(3);
+    CHECK(h.game.current_tick() == 15);
+    REQUIRE(h.game.write_replay());
+    saved = game::read_replay_file(path);
+    REQUIRE(saved);
+    CHECK(saved->end_tick == 15 + 21 + game::kPauseTicks);
+    game::MatchReplay playback(map, *saved);
+    while (playback.tick() < 9)
+        playback.step();
+    CHECK(playback.game().current_tick() == 6);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.game().current_tick() == 15);
+    CHECK(playback.checksum() == saved->checksum);
+}
+
 TEST_CASE("the owner's snapshot preserves teleport facing and cooldown between commands",
           "[server][traversal]") {
     auto map = box_map(flat_floor(30.0f), {{0, 0, 0}});
@@ -3544,6 +3599,29 @@ TEST_CASE("bots stop shooting through smoke and while flashed", "[server][tactic
     }
     h.tick(300);
     CHECK(h.net.count(MsgType::FireEvent) > 0);
+}
+
+TEST_CASE("a Search timeout starts at the result and freezes the inter-round clock",
+          "[server][competitive]") {
+    SearchDuel d({{-8, 0.1f, 0}, {8, 0.1f, 0}});
+    game::RoomSettingsMsg settings;
+    settings.pauses = true;
+    d.h.game.set_competition(settings);
+    d.h.game.pause_match(game::Team::A);
+    REQUIRE(d.h.game.pause_ticks() == 0);
+    d.finish_phase(game::RoundPhase::Live);
+    REQUIRE(d.h.game.pause_ticks() == 0);
+    const auto duration = d.latest().round.ticks;
+    d.h.tick(duration);
+    REQUIRE(d.h.game.pause_ticks() == game::kPauseTicks);
+    d.h.tick(3);
+    const auto result = d.latest();
+    CHECK(result.round.phase == game::RoundPhase::Result);
+    d.h.tick(90);
+    CHECK(d.latest().round.ticks == result.round.ticks);
+    d.h.game.resume_match();
+    d.h.tick(3);
+    CHECK(d.latest().round.ticks < result.round.ticks);
 }
 
 TEST_CASE("Search freezes the buy phase and ends after seven wins across the side swap",

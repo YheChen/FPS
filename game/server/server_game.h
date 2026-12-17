@@ -99,6 +99,21 @@ public:
     // Advances one fixed tick and sends snapshots when due.
     void tick(eng::IServerTransport& net);
 
+    std::optional<std::uint8_t> human_slot(std::uint32_t peer) const {
+        return find_player_by_peer(peer);
+    }
+    Team team_for(std::uint8_t id) const { return players_.at(id)->team; }
+    std::uint8_t team_winner() const { return summary_.winner; }
+    std::uint16_t intermission_ticks() const { return static_cast<std::uint16_t>(restart_ticks_); }
+    void set_competition(const RoomSettingsMsg& settings);
+    void hold_warmup(bool hold) { hold_warmup_ = hold; }
+    void hold_intermission(bool hold) { hold_intermission_ = hold; }
+    void pause_match(Team team, bool immediate = false);
+    void resume_match();
+    std::uint8_t pause_team() const { return pause_team_; }
+    std::uint16_t pause_ticks() const { return pause_ticks_; }
+    // Replays include timeout duration. All gameplay and rewind clocks stand still.
+    std::uint32_t timeline_tick() const { return tick_ + paused_elapsed_; }
     std::uint32_t current_tick() const { return tick_; }
     std::uint32_t last_snapshot_rays() const { return last_snapshot_rays_; }
 
@@ -281,7 +296,7 @@ private:
     void credit_profiles(eng::IServerTransport& net);
     void join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
                      eng::IServerTransport& net, const std::string& profile,
-                     const PlayerClass& choice);
+                     const PlayerClass& choice, std::optional<Team> preserved_team = {});
     void set_spawn_loadout(Player& player, std::uint8_t id);
     void step_objectives(eng::IServerTransport& net);
     void ladder_kill(std::uint8_t killer, std::uint8_t victim, std::uint8_t weapon,
@@ -420,6 +435,18 @@ private:
     std::map<std::string, std::string> aliases_;
     std::size_t replay_bytes_ = 0;
     std::uint32_t checksum_ = 0;
+    bool ready_up_ = false;
+    bool series_ = false;
+    bool overtime_ = false;
+    bool allow_pauses_ = false;
+    bool hold_warmup_ = false;
+    bool hold_intermission_ = false;
+    std::uint8_t pause_team_ = kNoPlayer;
+    std::uint16_t pause_ticks_ = 0;
+    std::uint32_t paused_elapsed_ = 0;
+    void begin_pause(Team team);
+    void paused_step(eng::IServerTransport& net);
+
     bool replaying_ = false;
     bool replay_first_tick_ = false;
     bool replay_complete_ = false;

@@ -2337,3 +2337,42 @@ client passed Chrome smoke.
   false-positive rate for real players.
 - Custom review maps support the server checker. Theater playback
   still requires a built-in arena.
+
+## M96 — ready up and play private series with timeouts and overtime ✅
+
+The private room tracks the current human roster, map choices, wins
+and pause budgets. Players act for their own team. Spectators do not
+participate. The next map preserves human sides, renews allowances and
+requires fresh ready signals when enabled. Protocol 37 carries room
+rules, player requests and authoritative competition state.
+
+Timeouts stop the simulation clock. Clients discard pending prediction
+and continue receiving full snapshots. Replay v6 records actual pause
+boundaries on a separate timeline and stores the overtime rule.
+After 6–6, Search alternates attackers and checks for a lead only
+after each pair. A disconnect pause does not cost a team a timeout.
+
+**What went wrong.** Restarting a room can move a player to a new
+slot. Carrying ready bits through that change would let a late joiner
+inherit consent. Ready-up checks the entire roster after polling, resets
+on a new map and clears departed players. A series handover also has
+to preserve the spectator delay queue to keep the previous map's finish.
+
+**Measured results.** All 846 headless and 849 client-enabled tests passed.
+A local WebSocket match used two clients to ban two arenas, pick
+Arena02, ready up and start. During a timeout 22 snapshots in a row
+carried tick 3. The guest could not resume play. The host resumed,
+then a disconnect triggered a fresh 3,600-tick pause with both teams'
+remaining allowances intact. The process also hosted six bots at 60 Hz.
+
+A router test completed a best of three 2–0. A recording with an early
+resume and a full timeout replayed to the same checksum after 3,636
+elapsed ticks and 15 gameplay ticks. Chrome passed the web smoke and
+menu interaction tests. In a private room, Chrome enabled ready-up and
+pauses, started a match, called a timeout and resumed as the host.
+
+**Not done, deliberately**
+
+- No tournament bracket or captains. Any player on the team can choose.
+- Series use built-in maps. Free-for-all and Gun Game have no team
+  timeouts. Survival can use ready-up and pauses without a series.

@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "game/client/competition_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/mode_display.h"
 #include "game/client/ping.h"
@@ -19,6 +20,7 @@
 #include "game/shared/grenade.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
+#include "game/shared/series.h"
 
 namespace game {
 namespace {
@@ -590,6 +592,21 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
         b.rect(-174, 0, 348, 50, ui::panel);
         b.rect(-174, 0, 4, 50, ui::accent);
         b.label(-117, 25, 22, ui::accent, "WARMUP");
+        const auto& state = net.competition();
+        if (veto_in_progress(state.stage)) {
+            b.label(45, 16, 21, ui::white, competition_ui::turn(state));
+            b.label(
+                45, 37, 14, ui::muted,
+                state.turn == net.my_team() ? "ESC / SESSION TO CHOOSE" : "OTHER TEAM CHOOSING");
+            return;
+        }
+        if (net.room_settings().ready_up) {
+            b.label(45, 16, 21, ui::white, competition_ui::ready_count(net));
+            b.label(45, 37, 14, ui::muted,
+                    competition_ui::ready(net, net.my_id()) ? "YOU ARE READY"
+                                                            : "ESC / SESSION TO READY UP");
+            return;
+        }
         b.label(45, 16, 21, ui::white,
                 net.match_seconds() == 0 ? "WAITING FOR PLAYERS"
                                          : std::format("STARTING IN {}s", net.match_seconds()));

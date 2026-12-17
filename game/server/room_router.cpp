@@ -23,6 +23,7 @@
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/secure_random.h"
+#include "game/shared/series.h"
 
 namespace game {
 namespace {
@@ -239,16 +240,28 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     if (room.changed_at && now - *room.changed_at < kSettingsCooldown)
         return false;
     const auto& old = room.settings;
-    if (settings.map == old.map && settings.mode == old.mode && settings.bots == old.bots &&
-        settings.skill == old.skill) {
-        // Privacy can change mid-match without restarting play. When reopening,
+    const bool same_rules = settings.map == old.map && settings.mode == old.mode &&
+                            settings.bots == old.bots && settings.skill == old.skill &&
+                            settings.ready_up == old.ready_up && settings.best_of == old.best_of &&
+                            settings.overtime == old.overtime && settings.pauses == old.pauses;
+    if (same_rules && settings.spectators != old.spectators) {
+        // Privacy can change mid-series without restarting play. When reopening,
         // discard the buffer captured while spectators were disabled.
-        if (settings.spectators == old.spectators)
-            return false;
         if (settings.spectators)
             room.stream.reset();
-    } else if (!replace_game(room, settings, net)) {
-        return false;
+    } else {
+        // Reapplying even the exact same settings starts a new series at the
+        // final results screen. The owner cannot erase a loss between maps.
+        if ((room.series_started || same_rules) && room.competition.stage != SeriesStage::Finished)
+            return false;
+        if ((settings.best_of &&
+             (!series_mode(settings.mode) || settings.map.starts_with(kCustomMapPrefix))) ||
+            (settings.overtime && settings.mode != MatchMode::Search) ||
+            (settings.pauses && free_for_all(settings.mode)) || !replace_game(room, settings, net))
+            return false;
+        room.competition = competition_for(settings);
+        room.series_started = false;
+        room.last_ready.clear();
     }
     if (!settings.spectators)
         room.close_spectators(RejectReason::SpectatorsOff, net);
@@ -258,7 +271,7 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
 }
 
 bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
-                              eng::IServerTransport& net) {
+                              eng::IServerTransport& net, bool continue_series) {
     const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
         (settings.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons) ||
@@ -299,6 +312,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     }
     geometry.mode = settings.mode;
     auto replacement = std::make_unique<ServerGame>(geometry, arsenal_);
+    replacement->set_competition(settings);
+    replacement->hold_intermission(settings.best_of != 0);
     replacement->set_bot_config(bot_config_for(static_cast<BotSkill>(settings.skill)));
     add_bots(*replacement, settings.bots);
     // Reliable order makes the new geometry available before its welcome.
@@ -320,7 +335,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     RoomTransport view{net, room.peers};
     replacement->resume_players(*room.game, view);
     room.game = std::move(replacement);
-    room.stream.reset();
+    if (!continue_series)
+        room.stream.reset();
     eng::log::info("Private room {} changed to '{}' with {} humans and {} bots", room.number,
                    settings.map, room.peers.size(), settings.bots);
     return true;
@@ -418,8 +434,10 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             {event.type, peer, event.channel, {writer.data().begin(), writer.data().end()}}, view);
         if (hello->name != requested_name)
             room->game->send_identity(peer, view);
-        if (!room->code.empty())
+        if (!room->code.empty()) {
             room->send_info(peer, view);
+            room->send_competition(peer, view);
+        }
         eng::log::info("{} room {}: '{}' joined, {} humans, {} players",
                        room->code.empty() ? "Public" : "Private", room->number, hello->name,
                        room->peers.size(), room->game->player_count());
@@ -439,6 +457,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         RoomTransport view{net, room.peers};
         if (event.type == eng::NetEvent::Type::Disconnected) {
             room.peers.erase(peer);
+            if (!room.code.empty())
+                room.drop_competitor(peer, view);
             room.names.erase(peer);
             room.profiles.erase(peer);
             room.last_command.erase(peer);
@@ -461,12 +481,17 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 room.upload.receive(reader);
             return;
         }
+        if (type == MessageType::CompetitionAction) {
+            if (!room.code.empty() && event.channel == eng::NetChannel::Reliable)
+                if (const auto action = read_competition_action(reader))
+                    competition_action(room, peer, *action, net);
+            return;
+        }
         if (type == MessageType::RoomSettings) {
-            if (room.owner == peer) {
+            if (room.owner == peer && event.channel == eng::NetChannel::Reliable) {
                 const auto settings = read_room_settings(reader);
                 if (settings && configure(room, *settings, net)) {
-                    for (const auto member : room.peers)
-                        room.send_info(member, view);
+                    room.publish_competition(view, true);
                 } else {
                     // Echo the authoritative choice if the map, capacity
                     // or phase changed since the owner opened the menu.
@@ -491,7 +516,12 @@ void RoomRouter::tick(eng::IServerTransport& net) {
             continue;
         }
         RoomTransport view{net, it->peers};
+        if (!it->code.empty())
+            prepare_competition(*it, net);
+        const auto before = it->game->phase();
         it->game->tick(view);
+        if (!it->code.empty())
+            it->update_competition(before, view);
         it->stream.tick(it->spectators, *it->game, net);
         if (it->vote.expire(it->game->current_tick()))
             announce(it->peers, view, "Vote expired.");

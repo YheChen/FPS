@@ -18,6 +18,7 @@
 #include <functional>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -62,6 +63,7 @@
 #include "game/client/menu.h"
 #include "game/client/net_client.h"
 #include "game/client/pickup_items.h"
+#include "game/client/ragdolls.h"
 #include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
 #include "game/client/tactical_effects.h"
@@ -720,6 +722,7 @@ struct CharacterAnimation {
     // spawn point on respawn and the interpolation buffer would otherwise
     // drag the body halfway across the arena on its way out.
     glm::vec3 death_position{0.0f};
+    glm::vec3 last_velocity{0.0f};  // dead snapshots already have zero velocity
     float death_yaw = 0.0f;
 };
 
@@ -745,6 +748,7 @@ void update_character_animation(CharacterAnimation& animation, const CharacterMo
         animation = CharacterAnimation{};
     }
 
+    animation.last_velocity = motion.velocity;
     const glm::vec2 horizontal{motion.velocity.x, motion.velocity.z};
     const float speed = glm::length(horizontal);
     const float target = glm::clamp(speed / std::max(run_speed, 0.01f), 0.0f, 1.0f);
@@ -1824,6 +1828,7 @@ int main(int argc, char** argv) {
     game::MapMarkers arena_markers;
     glm::mat4 light_view_projection{1.0f};
     eng::PhysicsWorld world;
+    game::Ragdolls ragdolls(world, *character_skeleton);
     glm::vec3 spawn{};
     // Optional because the map can change under it: a CharacterController
     // holds Jolt bodies belonging to ONE PhysicsWorld, and rebuilding the
@@ -1944,6 +1949,9 @@ int main(int argc, char** argv) {
         // --- physics ------------------------------------------------------------
         // A FRESH world: adding to the old one would stack two arenas.
         decals.clear();
+        ragdolls.clear();
+        self_animation = {};
+        remote_animations.clear();
         world = eng::PhysicsWorld{};
         for (const eng::GltfNode& node : arena->nodes) {
             if (node.mesh < 0) {
@@ -2316,6 +2324,9 @@ int main(int argc, char** argv) {
         playback.reset();
         highlight = {};
         decals.clear();
+        ragdolls.clear();
+        self_animation = {};
+        remote_animations.clear();
         replay_animations.clear();
         kill_feed.clear();
         recent_commands.clear();
@@ -2647,6 +2658,7 @@ int main(int argc, char** argv) {
         // predicting the first input at the new position.
         if (online) {
             for (const auto& respawn : net->take_respawn_events()) {
+                ragdolls.remove(respawn.player);
                 if (respawn.player == net->my_id()) {
                     prediction->reset(respawn.position);
                     player = prediction->state();
@@ -3067,6 +3079,7 @@ int main(int argc, char** argv) {
         // are cosmetic, so they should stay smooth rather than deterministic.
         particles.update(static_cast<float>(dt));
         decals.update(static_cast<float>(dt));
+        ragdolls.advance(static_cast<float>(dt));
         for (DamageNumber& number : damage_numbers) {
             number.ttl -= static_cast<float>(dt);
             number.world.y += static_cast<float>(dt) * 0.6f;  // float upward
@@ -3239,6 +3252,7 @@ int main(int argc, char** argv) {
                 }
             }
             for (const auto& death : net->take_death_events()) {
+                ragdolls.died(death.victim);
                 const bool headshot = death.victim < game::kMaxPlayers &&
                                       last_damage_zone[death.victim] == game::HitZone::Head;
                 kill_feed.push_back({death.killer,
@@ -3313,6 +3327,7 @@ int main(int argc, char** argv) {
                 tracers.clear();
                 particles.clear();
                 decals.clear();
+                ragdolls.clear();
                 replay_animations.clear();
                 muzzle_flash_armed = false;
                 chat_open = false;
@@ -3620,10 +3635,35 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Live deaths start when the interpolated pose turns dead. By then
+        // the reliable damage sequence identifies what struck the player.
+        const auto append_online_pose = [&](const game::NetPlayer& actor, std::uint8_t id,
+                                            const CharacterAnimation& animation,
+                                            const glm::mat4& model, glm::mat4& hand) {
+            if (animation.dead && actor.death_impact) {
+                const auto start = joint_pool.size();
+                if (ragdolls.needs_pose(id)) {
+                    auto last = animation;
+                    last.dead = false;
+                    append_character_pose(last, joint_pool, hand);
+                } else {
+                    joint_pool.resize(start + character_skeleton->joint_count());
+                }
+                auto matrices = std::span{joint_pool}.subspan(start);
+                if (ragdolls.skin(id, *actor.death_impact, model, animation.last_velocity,
+                                  matrices)) {
+                    if (hand_joint >= 0)
+                        hand = matrices[static_cast<std::size_t>(hand_joint)] * hand_bind_global;
+                    return static_cast<int>(start);
+                }
+                joint_pool.resize(start);
+            }
+            return append_character_pose(animation, joint_pool, hand);
+        };
+
         // The local player's own body. Kept up to date whenever online so the
         // death latches the position and facing it had at the moment the flag
-        // cleared, but only drawn during the killcam -- every other view sits
-        // inside this figure's head.
+        // cleared, but only drawn from someone else's perspective.
         if (online && !showing_highlight) {
             update_character_animation(
                 self_animation,
@@ -3631,17 +3671,17 @@ int main(int argc, char** argv) {
                                 player.crouching, net->self_alive(), player.tech.slide_ticks > 0,
                                 player.tech.mantle_ticks > 0},
                 game::kMove.max_speed, static_cast<float>(dt));
-            if (kill_cam_active) {
+            const auto self = net->players().find(net->my_id());
+            if (self_animation.dead && ragdolls.visible(net->my_id()) &&
+                self != net->players().end() && (kill_cam_active || watching != game::kNoPlayer)) {
                 glm::mat4 model = glm::translate(glm::mat4{1.0f}, self_animation.death_position);
                 model = glm::rotate(model, -self_animation.death_yaw, glm::vec3{0.0f, 1.0f, 0.0f});
                 glm::mat4 hand{1.0f};
-                const int offset = append_character_pose(self_animation, joint_pool, hand);
+                const int offset =
+                    append_online_pose(self->second, net->my_id(), self_animation, model, hand);
                 draw_items.push_back({model, DrawKind::Character, -1, body_color(net->my_id()),
                                       offset, static_cast<int>(character_skeleton->joint_count())});
-                // Your corpse keeps the weapon you died holding. The killcam
-                // is the one view where you see your own body, so a figure
-                // with empty hands there would be the only unarmed player in
-                // the arena.
+                // Keep the weapon attached as the arm moves.
                 draw_items.push_back({model * hand * grip_offset, DrawKind::Weapon,
                                       static_cast<int>(loadout.slot), glm::vec3{1.0f}, -1, 0});
             }
@@ -3696,9 +3736,11 @@ int main(int argc, char** argv) {
 
                 // The character's feet sit at its origin, so the position is
                 // used directly -- no half-height offset like the stretched
-                // cube needed. A corpse is pinned where it fell; everyone else
-                // follows the interpolated snapshot.
+                // cube needed. Keep a fixed model matrix for a corpse. Its
+                // moving joints are relative to this frame.
                 const bool dead = animation.dead;
+                if (dead && !ragdolls.visible(id))
+                    continue;
                 glm::mat4 model = glm::translate(glm::mat4{1.0f},
                                                  dead ? animation.death_position : pose->position);
                 // NEGATIVE yaw. The model faces -Z and glm::rotate about +Y
@@ -3712,7 +3754,7 @@ int main(int argc, char** argv) {
                 model = glm::rotate(model, -(dead ? animation.death_yaw : pose->yaw),
                                     glm::vec3{0.0f, 1.0f, 0.0f});
                 glm::mat4 hand{1.0f};
-                const int offset = append_character_pose(animation, joint_pool, hand);
+                const int offset = append_online_pose(remote, id, animation, model, hand);
                 draw_items.push_back({model, DrawKind::Character, -1, body_color(id), offset,
                                       static_cast<int>(character_skeleton->joint_count())});
 

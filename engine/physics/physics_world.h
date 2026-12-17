@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -32,6 +33,20 @@ struct SurfaceCrossing {
     std::uint32_t material = 0;
 };
 
+// Pelvis, spine, head, left arm, right arm, left leg, right leg. Each limb
+// has an upper and a lower capsule, in that order. The start of a segment
+// anchors it to its parent, with both endpoints given in world space.
+struct RagdollBone {
+    int parent = -1;
+    glm::vec3 start{};
+    glm::vec3 end{};
+    float radius = 0.08f;
+};
+inline constexpr std::size_t kRagdollBoneCount = 11;
+inline constexpr std::size_t kMaxRagdolls = 8;
+using RagdollBones = std::array<RagdollBone, kRagdollBoneCount>;
+using RagdollPose = std::array<glm::mat4, kRagdollBoneCount>;
+
 class PhysicsWorld {
 public:
     PhysicsWorld();
@@ -60,8 +75,17 @@ public:
     std::vector<SurfaceCrossing> crossings(glm::vec3 from, glm::vec3 direction,
                                            float max_distance) const;
 
-    // Advances dynamic simulation by one fixed step. (Static-only worlds and
-    // CharacterVirtual do not strictly need this, but dynamic bodies will.)
+    // Cosmetic dynamics collide only with static geometry. The world owns
+    // each slot until removal. Impulse (N s) is delivered to the torso.
+    std::optional<std::size_t> add_ragdoll(const RagdollBones& bones, glm::vec3 velocity = {},
+                                           glm::vec3 impulse = {});
+    void remove_ragdoll(std::size_t slot);
+    // Each matrix takes the capsule's local frame (centre, +Y along the
+    // segment) to world space. Save the initial pose for skinning offsets.
+    RagdollPose ragdoll_pose(std::size_t slot) const;
+    bool ragdoll_active(std::size_t slot) const;
+
+    // Advances dynamic simulation by one fixed step.
     void step(float dt);
 
     std::size_t body_count() const;

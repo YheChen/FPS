@@ -7,6 +7,8 @@
 #                      rendering and debug UI. Client-only.
 
 add_library(engine STATIC
+    animation/ragdoll_rig.cpp
+    animation/ragdoll_rig.h
     animation/skeleton.cpp
     animation/skeleton.h
     assets/asset_cache.cpp
@@ -37,6 +39,7 @@ add_library(engine STATIC
     physics/physics_internal.h
     physics/physics_world.cpp
     physics/physics_world.h
+    physics/ragdoll.cpp
     platform/input.cpp
     platform/input.h
     rendering/camera.cpp

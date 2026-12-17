@@ -36,6 +36,8 @@ server, the build and the deployment pipeline are the project.
   player's perspective before voting. Press Space to skip.
 - **Impact decals** — bullets chip concrete or metal on either side of thin
   cover. Blasts scorch the ground and nearby walls catch blood behind hits.
+- **Ragdolls** — the last animated pose falls with the player’s momentum and
+  the direction of the lethal shot or blast. Bodies collide with the map.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -378,7 +380,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            488 Catch2 test cases + a shell test suite
+tests/            493 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -487,7 +489,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**488 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**493 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -578,6 +580,7 @@ the code most:
 
 ## Scope
 
+Ragdolls are local effects in live matches.
 Impact marks fade after 30 seconds and stay local to the client.
 Highlights are transient and play only after the match ends.
 This personal project supports eight players and five match modes. It ships

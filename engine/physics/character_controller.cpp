@@ -91,7 +91,10 @@ bool CharacterController::standing_path_clear(PhysicsWorld& world, const glm::ve
         JPH::RShapeCast::sFromWorldTransform(impl_->standing.GetPtr(), JPH::Vec3::sReplicate(1.0f),
                                              JPH::RMat44::sTranslation(start), to_jolt(to - from));
     JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hits;
-    world.impl().system.GetNarrowPhaseQuery().CastShape(cast, {}, JPH::RVec3::sZero(), hits);
+    JPH::PhysicsSystem& system = world.impl().system;
+    system.GetNarrowPhaseQuery().CastShape(
+        cast, {}, JPH::RVec3::sZero(), hits,
+        system.GetDefaultBroadPhaseLayerFilter(phys_internal::layers::kMoving));
     return !hits.HadHit();
 }
 

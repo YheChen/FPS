@@ -42,6 +42,7 @@ add_executable(engine_tests
     net/protocol_tests.cpp
     net/transport_tests.cpp
     net/websocket_host_tests.cpp
+    physics/ragdoll_tests.cpp
     rendering/camera_tests.cpp
     rendering/decal_tests.cpp
     rendering/light_tests.cpp

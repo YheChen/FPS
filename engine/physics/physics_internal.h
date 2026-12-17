@@ -8,8 +8,9 @@
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/Ragdoll/Ragdoll.h>
 
-#include <vector>
+#include <array>
 
 #include "engine/physics/physics_world.h"
 
@@ -51,18 +52,14 @@ public:
         if (object_layer == layers::kNonMoving) {
             return broadphase_layer == bp_layers::kMoving;  // static vs moving only
         }
-        return true;  // moving collides with everything
+        // Both CharacterVirtual and cosmetic bodies see the map alone.
+        return broadphase_layer == bp_layers::kNonMoving;
     }
 };
 
 class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter {
 public:
-    bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        if (a == layers::kNonMoving) {
-            return b == layers::kMoving;
-        }
-        return true;
-    }
+    bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override { return a != b; }
 };
 
 // Registers Jolt's allocator/factory/types exactly once per process.
@@ -73,13 +70,15 @@ void ensure_jolt_initialized();
 namespace eng {
 
 struct PhysicsWorld::Impl {
+    ~Impl();
+
     phys_internal::BroadPhaseLayerMap bp_layer_map;
     phys_internal::ObjectVsBroadPhaseFilter ovb_filter;
     phys_internal::ObjectLayerPairFilterImpl olp_filter;
     JPH::TempAllocatorImpl temp_allocator{4 * 1024 * 1024};
     JPH::JobSystemSingleThreaded job_system{JPH::cMaxPhysicsJobs};
     JPH::PhysicsSystem system;
-    std::vector<JPH::BodyID> bodies;
+    std::array<JPH::Ref<JPH::Ragdoll>, kMaxRagdolls> ragdolls{};
     bool broadphase_dirty = false;
 };
 

@@ -91,12 +91,12 @@ void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transf
     impl_->broadphase_dirty = true;
 }
 
-void PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half_extents) {
-    add_static_box(center, half_extents, glm::quat{1.0f, 0.0f, 0.0f, 0.0f}, 0);
+StaticBoxId PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half_extents) {
+    return add_static_box(center, half_extents, glm::quat{1.0f, 0.0f, 0.0f, 0.0f}, 0);
 }
 
-void PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half_extents,
-                                  const glm::quat& rotation, std::uint32_t material) {
+StaticBoxId PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half_extents,
+                                         const glm::quat& rotation, std::uint32_t material) {
     // No bevel: thin floor plates can be smaller than Jolt's default radius,
     // and the contact surface should match the rendered cube right to its edges.
     const JPH::Quat orientation(rotation.x, rotation.y, rotation.z, rotation.w);
@@ -104,8 +104,21 @@ void PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half
                                             JPH::RVec3(to_jolt(center)), orientation,
                                             JPH::EMotionType::Static, kNonMoving);
     body_settings.mUserData = material;
-    impl_->system.GetBodyInterface().CreateAndAddBody(body_settings,
-                                                      JPH::EActivation::DontActivate);
+    const auto id = impl_->system.GetBodyInterface().CreateAndAddBody(
+        body_settings, JPH::EActivation::DontActivate);
+    impl_->broadphase_dirty = true;
+    return static_cast<StaticBoxId>(id.GetIndexAndSequenceNumber());
+}
+
+void PhysicsWorld::set_static_box_enabled(StaticBoxId box, bool enabled) {
+    const JPH::BodyID id{static_cast<std::uint32_t>(box)};
+    auto& bodies = impl_->system.GetBodyInterface();
+    if (id.IsInvalid() || bodies.IsAdded(id) == enabled)
+        return;
+    if (enabled)
+        bodies.AddBody(id, JPH::EActivation::DontActivate);
+    else
+        bodies.RemoveBody(id);
     impl_->broadphase_dirty = true;
 }
 

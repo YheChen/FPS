@@ -55,6 +55,7 @@
 
 #include "game/client/atmosphere.h"
 #include "game/client/box_scene.h"
+#include "game/client/break_effects.h"
 #include "game/client/class_ui.h"
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
@@ -96,6 +97,8 @@
 #include "game/client/weapon_controls.h"
 #include "game/client/web_maps.h"
 #include "game/shared/bot.h"
+#include "game/shared/break_damage.h"
+#include "game/shared/breakables.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
@@ -1227,9 +1230,11 @@ int main(int argc, char** argv) {
         eng::PostFx::create(window->width_px(), window->height_px(), settings.render_scale);
     auto sky = eng::Sky::create();
     game::SmokeRenderer smoke;
+    game::BreakEffects cover;
     auto joint_texture = eng::JointTexture::create(kMaxJoints);
     if (!imgui || !lit_shader || !depth_shader || !debug_draw || !shadow_map ||
-        !particle_renderer || !postfx || !sky || !smoke.ready() || !joint_texture) {
+        !particle_renderer || !postfx || !sky || !smoke.ready() || !cover.ready() ||
+        !joint_texture) {
         return 1;
     }
     eng::ParticlePool particles{kMaxParticles};
@@ -1483,6 +1488,10 @@ int main(int argc, char** argv) {
 
     eng::Scene scene;
     game::MapMarkers arena_markers;
+    game::BreakState practice_cover;
+    bool seen_cover = false;
+    int crate_mesh = -1;
+    int fragment_mesh = -1;
     game::TraversalEffects traversal_fx;
     glm::mat4 light_view_projection{1.0f};
     eng::PhysicsWorld world;
@@ -1604,6 +1613,15 @@ int main(int argc, char** argv) {
             }
             render_meshes.push_back(std::move(primitives));
         }
+        if (!arena_markers.breakables.empty()) {
+            crate_mesh = static_cast<int>(render_meshes.size());
+            const int texture = static_cast<int>(arena_textures.size());
+            arena_textures.push_back(game::crate_texture());
+            render_meshes.emplace_back().push_back(
+                {eng::GpuMesh::upload(eng::MeshData::unit_cube()), glm::vec3{1}, texture});
+            fragment_mesh = static_cast<int>(render_meshes.size());
+            render_meshes.emplace_back().push_back({eng::GpuMesh::upload(game::fragment_mesh())});
+        }
         scene = eng::Scene{};
         for (const eng::GltfNode& node : arena->nodes) {
             const eng::EntityId id = scene.create(node.name);
@@ -1652,6 +1670,9 @@ int main(int argc, char** argv) {
                                           game::surface_tag(*arena, node, primitive));
                 }
             }
+        cover.install(world, arena_markers.breakables);
+        seen_cover = false;
+        practice_cover = {};
         world.optimize();
         eng::log::info("Physics: {} static bodies", world.body_count());
 
@@ -1712,6 +1733,17 @@ int main(int argc, char** argv) {
             audio->play_at(*assets_root / "sounds" / name, position,
                            volume * settings.effects_volume, pitch, kind, hearing_range);
         }
+    };
+
+    const auto sync_cover = [&](std::uint64_t broken, bool silent) {
+        for (const auto& piece : cover.apply(world, broken, silent))
+            sound_at(piece.kind == game::BreakKind::Glass ? "glass.wav" : "crate.wav",
+                     piece.center);
+    };
+    const auto reset_cover = [&] {
+        seen_cover = false;
+        practice_cover = {};
+        sync_cover(0, true);
     };
 
     // Footsteps. The one sound in the game that is pure information: an enemy
@@ -1983,6 +2015,10 @@ int main(int argc, char** argv) {
         decals.blast(world, position);
         emit_grenade_blast(particles, position, seed);
         sound_at("explosion.wav", position, 1.0f);
+        if (mode == Mode::Offline &&
+            game::blast_cover(practice_cover, arena_markers.breakables, world, position,
+                              game::kRocketBlastRadius, 100.0f, game::kRocketRadius))
+            sync_cover(practice_cover.broken, false);
     };
     const auto damage_target = [&](Target& target, float damage, game::HitZone zone,
                                    std::uint32_t seed) {
@@ -2098,6 +2134,7 @@ int main(int argc, char** argv) {
         local.stop();
         prediction.reset();
         playback.reset();
+        reset_cover();
         highlight = {};
         decals.clear();
         ragdolls.clear();
@@ -2426,6 +2463,7 @@ int main(int argc, char** argv) {
             if (net->take_room_reset()) {
                 // A new simulation can start on the same map. Keep command
                 // numbers monotonic, but never replay the old match's inputs.
+                reset_cover();
                 rebuild_after_map_load();
                 weapon_history.clear();
                 pending_buy = game::BuyItem::None;
@@ -2614,6 +2652,12 @@ int main(int argc, char** argv) {
         // Apply reliable round spawns after a map rebuild and before
         // predicting the first input at the new position.
         if (online) {
+            // Use the same collision for new commands and the later replay
+            // of pending commands. Joining an already damaged map is quiet.
+            if (const auto broken = net->broken()) {
+                sync_cover(*broken, !seen_cover || highlight.active());
+                seen_cover = true;
+            }
             for (const auto& respawn : net->take_respawn_events()) {
                 ragdolls.remove(respawn.player);
                 if (respawn.player == net->my_id()) {
@@ -2632,13 +2676,15 @@ int main(int argc, char** argv) {
 
         // Only remote matches send neutral commands through the pause menu.
         if (playback) {
-            if (theater.seek && *theater.seek != playback->cursor.tick() + 1) {
+            const bool seeking = theater.seek && *theater.seek != playback->cursor.tick() + 1;
+            if (seeking) {
                 replay_animations.clear();
                 tracers.clear();
                 decals.clear();
                 viewmodel = {};
             }
             playback->advance(theater, paused ? 0.0 : dt);
+            sync_cover(playback->cursor.game().broken(), seeking);
         }
         if (!paused && (!online || !net->paused())) {
             step.advance(dt);
@@ -2995,6 +3041,9 @@ int main(int argc, char** argv) {
                     tracers.push_back({eye + dir * 0.4f - glm::vec3{0.0f, 0.06f, 0.0f},
                                        eye + dir * hit_t, 0.08f});
                     decals.shot(world, eye, eye + dir * hit_t, hit_target != nullptr);
+                    if (game::damage_cover(practice_cover, arena_markers.breakables, trace,
+                                           weapon_config, hit_t))
+                        sync_cover(practice_cover.broken, false);
                     if (hit_target != nullptr) {
                         emit_blood(particles, eye + dir * hit_t, -dir, seed);
                     } else if (trace.distance < weapon_config.range) {
@@ -3285,6 +3334,13 @@ int main(int argc, char** argv) {
                     (prediction_error_cursor + 1) % prediction_error_history.size();
                 player = prediction->state();
                 previous_player = prediction->previous_state();
+                if (args.auto_walk && args.auto_fire && !arena_markers.breakables.empty()) {
+                    eng::log::debug(
+                        "cover: tick={} ack={} broken={} pred_err={:.4f}m "
+                        "predicted_z={:.3f}m server_z={:.3f}m",
+                        ack->server_tick, ack->last_processed_input, net->broken().value_or(0),
+                        result.error_meters, player.position.z, ack->state.position.z);
+                }
                 if (net->server_tick() % 300 < game::kSnapshotDivisor) {
                     eng::log::debug(
                         "net: rtt={}ms pred_err={:.4f}m pending={} interp_buffer_tick={:.1f}",
@@ -3609,6 +3665,15 @@ int main(int argc, char** argv) {
                                       entity.mesh, glm::vec3(entity.tint), -1, 0});
             });
 
+        if (mode != Mode::Editor) {
+            for (const auto& item : cover.opaque(static_cast<float>(dt))) {
+                const int mesh = item.mesh == game::BreakEffects::Mesh::Crate      ? crate_mesh
+                                 : item.mesh == game::BreakEffects::Mesh::Fragment ? fragment_mesh
+                                                                                   : -1;
+                draw_items.push_back(
+                    {item.model, mesh < 0 ? DrawKind::Cube : DrawKind::ArenaMesh, mesh, item.tint});
+            }
+        }
         // Offline: an animated mannequin, so there is something skinned to
         // look at without a server. It walks the whole state table above, so
         // the blends, the cycle rate and every one-shot are visible from the
@@ -4142,6 +4207,8 @@ int main(int argc, char** argv) {
             decal_renderer->draw(decals.pool(), view_projection);
             ++draw_calls;
         }
+        if (mode != Mode::Editor)
+            draw_calls += cover.draw_glass(cube, view_projection, camera.position);
         if (online && !showing_highlight) {
             draw_calls += smoke.draw(net->smoke_clouds(), net->server_tick(), view_projection,
                                      camera.position, static_cast<float>(clock.elapsed()));

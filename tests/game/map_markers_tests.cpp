@@ -15,6 +15,7 @@
 
 #include "engine/assets/gltf_loader.h"
 #include "engine/assets/paths.h"
+#include "game/shared/box_map.h"
 #include "game/shared/player_movement.h"
 #include "tests/game/arena_markers.h"
 
@@ -311,6 +312,126 @@ TEST_CASE("a map supports sixteen numbered pickup slots and rejects a seventeent
     nodes.push_back(marker("pickup_armor_16"));
     CHECK_FALSE(game::parse_map_markers(nodes, error));
     CHECK(error.contains("pickup_armor_16"));
+}
+
+TEST_CASE("glass and crates share 64 consecutive slots in world space", "[markers][breakables]") {
+    auto pane = marker("glass_0", {2, 3, 4});
+    pane.transform[0].x = 0.1f;
+    pane.transform[1].y = 2;
+    pane.transform[2].z = 3;
+    std::string error;
+    std::vector<eng::GltfNode> nodes{marker("crate_1"), pane};
+    for (std::size_t i = 2; i < game::kMaxBreakables; ++i)
+        nodes.push_back(marker("crate_" + std::to_string(i)));
+    const auto parsed = game::parse_map_markers(nodes, error);
+    REQUIRE(parsed);
+    REQUIRE(parsed->breakables.size() == 64);
+    CHECK(parsed->breakables[0].kind == game::BreakKind::Glass);
+    CHECK(parsed->breakables[0].center == glm::vec3(2, 3, 4));
+    CHECK(parsed->breakables[0].size == glm::vec3(0.1f, 2, 3));
+    CHECK(parsed->breakables[63].kind == game::BreakKind::Crate);
+    nodes.push_back(marker("glass_64"));
+    CHECK_FALSE(game::parse_map_markers(nodes, error));
+    CHECK(error.contains("glass_64"));
+}
+
+TEST_CASE("breakable markers reject duplicate or missing slots and unusable boxes",
+          "[markers][breakables]") {
+    std::string error;
+    const std::array duplicates{marker("glass_0"), marker("crate_0")};
+    CHECK_FALSE(game::parse_map_markers(duplicates, error));
+    CHECK(error.contains("duplicate"));
+    for (const char* name : {"glass_1", "crate_", "glass_00", "crate_-1", "glass_1bad"}) {
+        CAPTURE(name);
+        CHECK_FALSE(game::parse_map_markers(std::array{marker(name)}, error));
+    }
+    auto piece = marker("crate_0");
+    SECTION("permanent mesh") {
+        piece.mesh = 0;
+    }
+    SECTION("rotation or shear") {
+        piece.transform[1].x = 0.25f;
+    }
+    SECTION("zero") {
+        piece.transform[2].z = 0;
+    }
+    SECTION("negative") {
+        piece.transform[2].z = -1;
+    }
+    SECTION("non-finite") {
+        piece.transform[0].x = std::numeric_limits<float>::quiet_NaN();
+    }
+    SECTION("corner outside pose range") {
+        piece.transform[3].x = 127.75f;
+    }
+    CHECK_FALSE(game::parse_map_markers(std::array{piece}, error));
+    CHECK(error.contains("crate_0"));
+}
+
+TEST_CASE("Arena04 exports the same removable cover in JSON and GLB",
+          "[assets][markers][breakables]") {
+    const auto arena = test::load_arena("arena04.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    REQUIRE(markers.breakables.size() == 4);
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    const auto json = eng::read_text_file(*root / "maps" / "arena04.json");
+    REQUIRE(json);
+    std::string error;
+    const auto map = game::read_box_map(*json, error);
+    REQUIRE(map);
+    const auto copy = game::read_box_map(game::write_box_map(*map), error);
+    REQUIRE(copy);
+    game::MapMarkers exported;
+    const auto errors = game::validate_box_map(*copy, &exported);
+    CAPTURE(errors);
+    REQUIRE(errors.empty());
+    REQUIRE(exported.breakables.size() == markers.breakables.size());
+    eng::PhysicsWorld world;
+    for (const auto& [mesh, transform] : meshes)
+        world.add_static_mesh(mesh, transform);
+    eng::PhysicsWorld boxes;
+    game::add_box_collision(boxes, *copy);
+    for (std::size_t i = 0; i < markers.breakables.size(); ++i) {
+        CAPTURE(i);
+        const auto& piece = markers.breakables[i];
+        CHECK(piece.kind == (i < 2 ? game::BreakKind::Glass : game::BreakKind::Crate));
+        CHECK(piece.kind == exported.breakables[i].kind);
+        CHECK(piece.center == exported.breakables[i].center);
+        CHECK(piece.size == exported.breakables[i].size);
+        // No permanent copy should remain after the piece breaks.
+        const auto start = piece.center + glm::vec3{0, 0, 2};
+        CHECK_FALSE(world.raycast(start, {0, 0, -1}, 4));
+        CHECK_FALSE(boxes.raycast(start, {0, 0, -1}, 4));
+    }
+}
+
+TEST_CASE("editor validation checks routes with intact cover and enclosure without it",
+          "[markers][breakables][box_map]") {
+    auto map = game::starter_box_map();
+    map.markers.push_back({"glass_0", {0, 1.5f, 4}, 0.0f, {4, 3, 0.1f}});
+    auto& pane = map.markers.back();
+    REQUIRE(game::validate_box_map(map).empty());
+    SECTION("blocking a spawn") {
+        pane.position = {-12, 1.5f, 11};
+    }
+    SECTION("sealing the west edge") {
+        map.boxes.erase(map.boxes.begin() + 4);
+        pane.position = {-16.5f, 2, 0};
+        pane.size = {1, 4, 32};
+    }
+    SECTION("blocking every route between spawns") {
+        pane.position = {0, 1.5f, 0};
+        pane.size = {0.1f, 3, 32};
+    }
+    SECTION("rotated pane") {
+        pane.yaw = 40;
+    }
+    SECTION("a permanent mesh with a marker name") {
+        map.boxes.back().name = "crate_1";
+    }
+    CHECK_FALSE(game::validate_box_map(map).empty());
 }
 
 }  // namespace

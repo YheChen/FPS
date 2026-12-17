@@ -20,6 +20,9 @@
 // single run matters more than parallel stepping.
 namespace eng {
 
+// A handle into its original world, valid even while collision is disabled.
+enum class StaticBoxId : std::uint32_t {};
+
 struct RayHit {
     glm::vec3 position{0.0f};
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
@@ -61,9 +64,12 @@ public:
     // The caller's material tag is returned on either side of the mesh.
     void add_static_mesh(const MeshData& mesh, const glm::mat4& transform,
                          std::uint32_t material = 0);
-    void add_static_box(const glm::vec3& center, const glm::vec3& half_extents);
-    void add_static_box(const glm::vec3& center, const glm::vec3& half_extents,
-                        const glm::quat& rotation, std::uint32_t material);
+    StaticBoxId add_static_box(const glm::vec3& center, const glm::vec3& half_extents);
+    StaticBoxId add_static_box(const glm::vec3& center, const glm::vec3& half_extents,
+                               const glm::quat& rotation, std::uint32_t material);
+    // Removes or restores collision immediately, including for ray queries.
+    // The world keeps the body and its material until destruction.
+    void set_static_box_enabled(StaticBoxId box, bool enabled);
 
     // Call once after all static geometry is added (broadphase rebuild).
     void optimize();

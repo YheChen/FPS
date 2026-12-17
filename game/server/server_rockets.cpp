@@ -91,6 +91,7 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
             hit = hit || id != shooter;
             damage_player(id, shooter, blast.damage, HitZone::Torso, net, KillSource::Rocket);
         }
+        explode_cover(position, kRocketBlastRadius, rocket_damage_at(0.0f), kRocketRadius);
         if (hit && phase_ == MatchPhase::Playing && players_[shooter])
             ++players_[shooter]->stats.hits;
         eng::log::debug("Rocket from {} burst at tick {} input {}", shooter, tick_,

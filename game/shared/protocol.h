@@ -26,7 +26,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 38;
+inline constexpr std::uint16_t kProtocolVersion = 39;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -689,6 +689,7 @@ struct Snapshot {
     // The recipient's current life in every mode, independent of any pending choice.
     std::uint8_t owned = class_weapons(PlayerClass{});
     Perk perk = PlayerClass{}.perk;
+    std::uint64_t broken = 0;  // map marker index, one bit per removed piece
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or

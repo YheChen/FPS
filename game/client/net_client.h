@@ -142,6 +142,7 @@ public:
 
     bool spectator() const { return hello_.spectator; }
     bool has_snapshot() const { return !snapshots_.frames().empty(); }
+    std::optional<std::uint64_t> broken() const { return broken_; }
     std::uint8_t my_id() const { return my_id_; }
     std::uint32_t server_tick() const { return latest_server_tick_; }
     // The map the server says it is running, from ServerWelcome. Empty until
@@ -343,6 +344,7 @@ private:
     std::uint8_t my_id_ = 0;
     std::uint32_t latest_server_tick_ = 0;
     SnapshotHistory snapshots_;
+    std::optional<std::uint64_t> broken_;
     std::string server_map_;
     MapTransfer download_;
     std::shared_ptr<const BoxMap> custom_map_;

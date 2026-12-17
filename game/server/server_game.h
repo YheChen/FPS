@@ -22,6 +22,8 @@
 #include "game/shared/aim_review.h"
 #include "game/shared/bot.h"
 #include "game/shared/bot_tactics.h"
+#include "game/shared/break_collision.h"
+#include "game/shared/breakables.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
 #include "game/shared/highlight.h"
@@ -81,6 +83,7 @@ public:
     // Reject invalid mode/marker combinations before a player can join.
     // Both construction and set_map_rotation throw std::invalid_argument.
     ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup = true);
+    std::uint64_t broken() const { return cover_.broken; }
     MatchMode mode() const { return objectives_.state.mode; }
 
     // Supply the current map and its successors in rotation order.
@@ -423,6 +426,11 @@ private:
     NavGrid nav_;
     std::vector<NavGrid> rotation_nav_;
     MapMarkers markers_;
+    BreakState cover_;
+    BreakCollision cover_collision_;
+    void sync_cover(std::uint64_t previous);
+    void restore_cover();
+    void explode_cover(glm::vec3 origin, float radius, float damage, float contact_radius = 0.0f);
     std::string map_name_;
     std::vector<MapGeometry> rotation_;
     std::size_t rotation_index_ = 0;

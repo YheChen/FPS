@@ -305,6 +305,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 custom_map_.reset();
                 pending_map_change_ = change->map;
                 snapshots_ = {};
+                broken_.reset();
                 highlight_.reset();
                 for (auto& [id, player] : players_) {
                     player.seen_in_snapshot = false;
@@ -456,6 +457,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             // Copy the complete reconstructed frame before presentation
             // takes ownership of its lists.
             snapshots_.remember(*snapshot);
+            broken_ = snapshot->broken;
             latest_server_tick_ = snapshot->server_tick;
             rockets_.snapshot(std::move(snapshot->rockets), latest_server_tick_);
             objectives_ = std::move(snapshot->objectives);

@@ -627,6 +627,34 @@ def explosion():
     return fade_out(attack_ramp(soft_clip(mix(crack, body, thump, debris), 1.35), 0.0008), 0.08)
 
 
+def break_sounds(root):
+    # Glass starts with a broadband crack. Individual chips ring at
+    # inharmonic pitches as they fall, diminishing into a few late tinkles.
+    rng = random.Random(9901)
+    chips = [normalize(high_pass(noise_burst(0.12, 32, rng=rng), 1800), 0.85)]
+    for _ in range(42):
+        onset = 0.49 * rng.random() ** 1.8
+        hz = rng.uniform(1600, 5700)
+        chip = mix(tone(0.103, hz, decay=54, volume=0.28),
+                   tone(0.065, 1.61 * hz, decay=80, volume=0.13),
+                   noise_burst(0.016, 195, 0.22, rng))
+        chips.append(delayed(decay_envelope(chip, 0, 1 - 1.7 * onset), onset))
+
+    # A hollow knock followed by a short series of dry, uneven snaps.
+    rng = random.Random(9902)
+    boards = [sweep(0.16, 185, 86, 29, 0.61),
+              normalize(low_pass(noise_burst(0.20, 26, rng=rng), 1450), 0.60)]
+    for _ in range(17):
+        onset = 0.28 * rng.random() ** 2
+        snap = resonant_noise(0.06, rng.uniform(420, 1950), 6, 83, 1, rng)
+        crack = band_pass(noise_burst(0.025, 160, rng=rng), 800, 5100)
+        boards.append(delayed(mix(normalize(snap, 0.27), normalize(crack, 0.40)), onset))
+    for name, layers in (("glass", chips), ("crate", boards)):
+        samples = soft_clip(mix(*layers), 1.4)
+        write_wav(root / f"{name}.wav",
+                  normalize(fade_out(attack_ramp(samples, 0.0004), 0.02), 0.82))
+
+
 def traversal_sounds(root):
     # Rising air piston and a short metallic latch. Local seeds preserve all
     # existing footsteps and weapon samples when regenerating the bank.
@@ -645,6 +673,7 @@ def traversal_sounds(root):
 def main():
     root = Path(__file__).resolve().parent.parent / "assets" / "sounds"
     rng = random.Random(42)
+    break_sounds(root)
     traversal_sounds(root)
 
     # Per-weapon fire. Each owns its RNG seed, so re-cutting one gun cannot

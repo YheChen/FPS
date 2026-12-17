@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 38, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 39, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,7 +30,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join or team reassignment | 21 B | id, name, team, bot (u8, 0 or 1) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
-| 7  | Snapshot        | S→C | U | 20/s | 2,615 B | full or delta against this recipient's acknowledged snapshot |
+| 7  | Snapshot        | S→C | U | 20/s | 2,623 B | full or delta against this recipient's acknowledged snapshot |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket) |
@@ -369,10 +369,15 @@ acknowledges a partially decoded frame.
 | recipient | u8 | player ID 0–15 required in the presence mask, or 255 for spectators |
 | present | u16 | bit i set when slot i is visible now |
 | changed | u16 | deltas only, a subset of present including every newly visible slot |
-| sections | u8 | deltas only, bits 0–6 select replacement sections below, bit 7 reserved |
+| sections | u8 | deltas only, bits 0–6 select replacement sections below, bit 7 replaces broken |
+| broken | 2 × u32 | full frames and deltas with bit 7 set, low word first, before player rows |
 
-The complete header including message type is 16 bytes for a full frame
-and 19 for a delta. A full frame sets no explicit change masks. It carries
+The complete header including message type is 24 bytes for a full frame
+and 19 for a delta plus 8 whenever the broken mask changes. In protocol
+39, bit i is set when glass or crate i has broken. All 64 bits are legal.
+The server clears the mask at match start and each Search round. Clients
+replace the whole mask before reconciling movement across that geometry.
+Partial crate health stays on the server. A full frame sets no explicit change masks. It carries
 every present row and every applicable section. Recipient 255 encodes
 every row as remote. Spectators send no inputs or acknowledgements and
 receive only full frames. Players require their own ID.

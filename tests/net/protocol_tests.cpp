@@ -23,7 +23,7 @@
 
 namespace {
 
-constexpr std::size_t kSnapshotHeader = 16;                   // full frame, including the type byte
+constexpr std::size_t kSnapshotHeader = 24;                   // full frame, including the type byte
 constexpr std::size_t kEmptySnapshot = kSnapshotHeader + 11;  // TDM without players or pickups
 
 template <typename Message>
@@ -1317,6 +1317,31 @@ TEST_CASE("snapshots keep the owner exact and round remote poses to the nearest 
     CHECK(saturated.pitch == -pi / 2.0f);
 }
 
+TEST_CASE("All 64 breakable slots survive full, delta and restore snapshots",
+          "[protocol][breakables]") {
+    game::Snapshot first;
+    first.server_tick = 10;
+    first.broken = (std::uint64_t{1} << 63) | 1;
+    constexpr auto observer = game::kNoPlayer;
+    const auto full = receive_snapshot(snapshot_bytes(first, observer), observer);
+    REQUIRE(full);
+    CHECK(full->broken == first.broken);
+    auto next = first;
+    ++next.server_tick;
+    const auto delta = [&] { return snapshot_bytes(next, observer, &*full); };
+    CHECK(delta().size() == 19);
+    for (auto mask : {first.broken, ~std::uint64_t{0}, std::uint64_t{0}}) {
+        next.broken = mask;
+        auto bytes = delta();
+        auto frame = receive_snapshot(bytes, observer, {&*full, 1});
+        REQUIRE(frame);
+        CHECK(frame->broken == mask);
+        CHECK(bytes.size() == (mask == first.broken ? 19 : 27));
+        bytes.pop_back();
+        CHECK_FALSE(receive_snapshot(bytes, observer, {&*full, 1}));
+    }
+}
+
 TEST_CASE("delta snapshots add, hide and update slots against the named history entry",
           "[protocol][snapshot]") {
     game::Snapshot base;
@@ -1426,9 +1451,10 @@ TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never dri
         }
         next.streak = 2;
         next.pickup_ticks.back() = 5;
+        next.broken = 1;
         next.objectives.tags.resize(game::kMaxTags);
         bytes = snapshot_bytes(next, 0, &raw);
-        CHECK(bytes.size() == 2615);
+        CHECK(bytes.size() == 2623);
         const auto maximum = receive_snapshot(bytes, 0, {&raw, 1});
         REQUIRE(maximum);
         CHECK(snapshot_bytes(*maximum, 0) == snapshot_bytes(next, 0));
@@ -1523,7 +1549,7 @@ TEST_CASE("malformed deltas cannot invent players, omit a new row or use invalid
     SECTION("unknown field mask") {
         bytes[20] = 0x80;
     }
-    SECTION("unknown section") {
+    SECTION("breakable section missing the replacement mask") {
         bytes[18] = 0x80;
     }
     SECTION("round section in TDM") {

@@ -13,6 +13,7 @@
 
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
+#include "game/shared/breakables.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
@@ -124,6 +125,70 @@ TEST_CASE("teammates can share a goal without following the same line across ope
                       [&](const glm::vec3& p) { return std::abs(p.z - from.z) > 1.25f; }));
     std::reverse(samples.begin(), samples.end());
     CHECK(game::find_path(grid, from, to, samples) == path);
+}
+
+TEST_CASE("a bot replans through a broken pane and around restored cover",
+          "[nav][bot][breakables]") {
+    auto grid = game::build_nav_grid(floor(8.0f));
+    const auto open_count = grid.walkable_count();
+    const game::Breakable pieces[] = {
+        {game::BreakKind::Glass, {0, 1, 0}, {0.08f, 2, 8}},
+        {game::BreakKind::Crate, {0, 0.5f, 4.5f}, {1, 1, 1}},
+    };
+    const glm::vec3 from{-5.75f, 0, 0.25f};
+    const glm::vec3 goal{5.25f, 0, 0.25f};
+    const auto beside = grid.cell_of({-0.25f, 0, 0.25f});
+    REQUIRE(beside);
+    game::BotState bot;
+    const auto replan = [&](std::uint64_t broken) {
+        grid.block_breakables(pieces, broken);
+        bot.route = {};
+        REQUIRE(game::navigate(bot, grid, from, goal, {}, game::kTickSeconds, 1));
+        require_legs_walkable(grid, from, bot.route.points);
+        return bot.route.points;
+    };
+    const auto detour = replan(0);
+    CHECK(detour.size() > 1);
+    CHECK_FALSE(grid.walkable(*beside));
+    CHECK(replan(1).size() == 1);
+    CHECK(grid.walkable(*beside));
+    CHECK(grid.walkable_count() < open_count);
+    CHECK(replan(3).size() == 1);
+    CHECK(grid.walkable_count() == open_count);
+    CHECK(replan(0) == detour);
+}
+
+TEST_CASE("a break joins walking regions and unblocks a teleporter landing",
+          "[nav][bot][breakables][traversal]") {
+    auto grid = game::build_nav_grid(floor(8.0f));
+    const glm::vec3 from{-5.75f, 0, 0.25f};
+    const glm::vec3 goal{5.25f, 0, 0.25f};
+    const auto start = grid.cell_of(from);
+    const auto end = grid.cell_of(goal);
+    REQUIRE(start);
+    REQUIRE(end);
+    const game::Breakable pieces[] = {
+        {game::BreakKind::Glass, {0, 1, 0}, {0.08f, 2, 16}},
+        // Within a trigger radius of walkable floor, but the exact landing is blocked.
+        {game::BreakKind::Glass, {3, 1, 0}, {0.08f, 2, 2}},
+    };
+    game::Traversal traversal;
+    traversal.teleporters.push_back({{-4, 0, 0}, {3, 0, 0}});
+    game::add_traversal_links(grid, traversal);
+    grid.block_breakables(pieces, 0);
+    CHECK(grid.region(*start) != grid.region(*end));
+    CHECK_FALSE(grid.has_links());
+    CHECK(game::find_path(grid, from, goal).empty());
+    grid.block_breakables(pieces, 2);
+    CHECK(grid.region(*start) != grid.region(*end));
+    CHECK(grid.has_links());
+    const auto path = game::find_path(grid, from, goal);
+    REQUIRE(path.size() == 3);
+    CHECK(grid.is_link(path[0], path[1]));
+    grid.block_breakables(pieces, 3);
+    CHECK(grid.region(*start) == grid.region(*end));
+    grid.block_breakables(pieces, 0);
+    CHECK(game::find_path(grid, from, goal).empty());
 }
 
 TEST_CASE("a bot walks away from its goal to take a faster teleporter", "[nav][bot][traversal]") {

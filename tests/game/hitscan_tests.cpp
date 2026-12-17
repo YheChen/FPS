@@ -4,9 +4,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
+#include "engine/physics/character_controller.h"
+#include "game/shared/break_collision.h"
 #include "game/shared/health.h"
 #include "game/shared/penetration.h"
 #include "game/shared/pickups.h"
@@ -316,6 +319,86 @@ TEST_CASE("map rays report the surface material at entry and exit", "[hitscan][p
     CHECK(faces[1].normal.z < -0.99f);
     CHECK(faces[2].material == 0);
     CHECK(faces[3].material == 0);
+}
+
+TEST_CASE("removing and restoring cover updates rays, shots and capsule sweeps immediately",
+          "[physics][breakables]") {
+    eng::PhysicsWorld world;
+    world.add_static_box({0, 1, -9}, {2, 2, 1});
+    const game::Breakable pieces[] = {
+        {game::BreakKind::Glass, {0, 1, -2}, {2, 2, 0.08f}},
+        {game::BreakKind::Crate, {0, 1, -5}, {2, 2, 2}},
+    };
+    game::BreakCollision collision;
+    collision.install(world, pieces);
+    world.optimize();
+    const glm::vec3 eye{0, 1, 0};
+    const glm::vec3 aim{0, 0, -1};
+    const glm::vec3 feet{0};
+    eng::CharacterController player{world, feet};
+    const auto clear = [&] { return player.standing_path_clear(world, feet, {0, 0, -3}); };
+    game::WeaponConfig pistol;
+    pistol.name = "pistol";
+    const auto trace = [&] { return game::trace_shot(world, eye, aim, pistol).distance; };
+    const auto front = [&] {
+        const auto hit = world.raycast(eye, aim, 10);
+        REQUIRE(hit);
+        return game::break_index(hit->material);
+    };
+    const auto initial = world.crossings(eye, aim, 10);
+    REQUIRE(initial.size() == 6);
+    CHECK(game::break_index(initial[0].material) == 0u);
+    CHECK(initial[1].material == initial[0].material);
+    CHECK(game::break_index(initial[2].material) == 1u);
+    CHECK(front() == 0u);
+    CHECK(trace() == Approx(1.96f));
+    CHECK_FALSE(clear());
+    const auto rifle = game::trace_shot(world, eye, aim, {});
+    REQUIRE(rifle.piece_count == 2);
+    CHECK(rifle.pieces[0].id == 0);
+    CHECK(rifle.pieces[0].distance == Approx(1.96f));
+    CHECK(rifle.pieces[1].id == 1);
+    CHECK(rifle.distance == Approx(4.0f));
+
+    collision.apply(world, 1);
+    CHECK(front() == 1u);
+    CHECK(trace() == Approx(4.0f));
+    CHECK(game::trace_shot(world, eye, aim, {}).piece_count == 1);
+    CHECK(clear());
+    collision.apply(world, 3);
+    CHECK_FALSE(front());
+    CHECK(trace() == Approx(8.0f));
+    CHECK(game::trace_shot(world, eye, aim, {}).piece_count == 0);
+    CHECK(world.crossings(eye, aim, 10).size() == 2);
+
+    collision.apply(world, 0);
+    collision.apply(world, 0);
+    CHECK_FALSE(clear());
+    CHECK(front() == 0u);
+    CHECK(trace() == Approx(1.96f));
+    const auto restored = world.crossings(eye, aim, 10);
+    REQUIRE(restored.size() == initial.size());
+    CHECK(restored.front().body == initial.front().body);
+}
+
+TEST_CASE("the last breakable uses the high bit and leaves earlier pieces intact",
+          "[physics][breakables]") {
+    eng::PhysicsWorld world;
+    std::array<game::Breakable, game::kMaxBreakables> pieces{};
+    for (std::size_t i = 0; i < pieces.size(); ++i)
+        pieces[i] = {game::BreakKind::Glass, {0, 1, static_cast<float>(i) - 64.0f}, {2, 2, 0.1f}};
+    game::BreakCollision collision;
+    collision.install(world, pieces);
+    const auto hit = [&] {
+        const auto ray = world.raycast({0, 1, 0}, {0, 0, -1}, 10);
+        REQUIRE(ray);
+        return game::break_index(ray->material);
+    };
+    CHECK(hit() == 63u);
+    collision.apply(world, std::uint64_t{1} << 63);
+    CHECK(hit() == 62u);
+    collision.apply(world, 0);
+    CHECK(hit() == 63u);
 }
 
 TEST_CASE("a shot loses damage after each exit and stops at its surface limit",

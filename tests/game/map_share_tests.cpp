@@ -82,13 +82,22 @@ TEST_CASE("a drag is one undo step and branching drops redo", "[editor]") {
     CHECK_FALSE(draft.marker);
 }
 
-TEST_CASE("marker placement fills numbering gaps across pickup kinds", "[editor]") {
+TEST_CASE("marker placement fills numbering gaps within pickups and breakables", "[editor]") {
     game::BoxMap map;
     map.markers = {{"pickup_ammo_2"}, {"pickup_armor_0"}, {"flag_b"}, {"spawn_0"}, {"spawn_2"}};
     CHECK(game::next_marker(map, "pickup_small_health_{}") == "pickup_small_health_1");
     CHECK(game::next_marker(map, "spawn_{}") == "spawn_1");
     CHECK_FALSE(game::next_marker(map, "flag_b"));
     CHECK(game::next_marker(map, "flag_a") == "flag_a");
+    map.markers.push_back({"glass_0"});
+    map.markers.push_back({"crate_2"});
+    CHECK(game::next_marker(map, "crate_{}") == "crate_1");
+    map.markers.push_back({"glass_1"});
+    CHECK(game::next_marker(map, "glass_{}") == "glass_3");
+    for (std::size_t i = 3; i < game::kMaxBreakables; ++i)
+        map.markers.push_back({"crate_" + std::to_string(i)});
+    CHECK_FALSE(game::next_marker(map, "glass_{}"));
+    CHECK_FALSE(game::next_marker(map, "crate_{}"));
 }
 
 TEST_CASE("editor picking compares rotated boxes in world metres", "[editor]") {

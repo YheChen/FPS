@@ -35,7 +35,8 @@ struct MapBox {
 struct BoxMarker {
     std::string name;
     glm::vec3 position{};
-    float yaw = 0;  // Degrees around -Y, as in gen_arena.py.
+    float yaw = 0;      // Degrees around -Y, as in gen_arena.py.
+    glm::vec3 size{1};  // Only breakable markers carry dimensions.
 };
 
 struct BoxMap {

@@ -49,7 +49,6 @@ void step_practice_rockets(std::vector<RocketState>& rockets, const eng::Physics
         }
         const auto position = it->view.position;
         const auto seed = it->view.input_sequence;
-        blast(position, seed);
         apply_rocket_impulse(player, rocket_blast(world, position, player, true).impulse);
         for (auto& target : targets) {
             if (!target.alive())
@@ -58,6 +57,8 @@ void step_practice_rockets(std::vector<RocketState>& rockets, const eng::Physics
             if (splash.damage > 0.0f)
                 hit(target, splash.damage, HitZone::Torso, seed);
         }
+        // Only remove cover after resolving the blast against the intact world.
+        blast(position, seed);
         it = rockets.erase(it);
     }
 }

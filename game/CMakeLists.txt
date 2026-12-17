@@ -8,6 +8,11 @@ add_library(game_shared STATIC
     shared/map_share.h
     shared/box_map.cpp
     shared/box_map.h
+    shared/breakables.cpp
+    shared/breakables.h
+    shared/break_collision.h
+    shared/break_damage.cpp
+    shared/break_damage.h
     shared/bot.cpp
     shared/bot.h
     shared/bot_tactics.h
@@ -165,6 +170,8 @@ fps_enable_sanitizers(game_voice_codec)
 
 add_executable(fps_client
     client/box_scene.h
+    client/break_effects.cpp
+    client/break_effects.h
     client/map_history.h
     client/spectator_hud.h
     client/theater_hud.h
@@ -296,6 +303,8 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/assets/sounds/fire_*.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/step*.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/land*.wav"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/glass.wav"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/crate.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/jumppad.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/teleport.wav")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)

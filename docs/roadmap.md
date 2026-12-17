@@ -1,4 +1,4 @@
-# Roadmap (M65–M90)
+# Roadmap (M65–M103)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -24,7 +24,9 @@ request.
 
 M65–M77 come first: they finish what today's modes are missing. M78–M90
 build on them: playing without a server, playing with friends, progression,
-more weapons and modes, and polish.
+more weapons and modes, and polish. M91–M103 go further: co-op against bots,
+maps that players make, replays and spectating, fair play, competitive rules,
+and goals that keep players coming back.
 
 | Done | Milestone | Size | Needs |
 |---|---|---|---|
@@ -54,6 +56,19 @@ more weapons and modes, and polish.
 | [ ] | [M88 — Ambient occlusion, soft shadows and fog](#m88--graphics-ambient-occlusion-soft-shadows-and-fog) | L | M73 |
 | [ ] | [M89 — Sound you can read](#m89--sound-you-can-read-occlusion-surfaces-and-on-screen-cues) | M | M73 |
 | [ ] | [M90 — Jump pads and teleporters](#m90--jump-pads-and-teleporters) | M | M65 |
+| [ ] | [M91 — Co-op survival against waves of bots](#m91--co-op-survival-hold-out-against-waves-of-bots) | L | M87 helps |
+| [ ] | [M92 — A map editor](#m92--a-map-editor-build-test-and-share-maps) | XL | M65, M78 |
+| [ ] | [M93 — Replay theater](#m93--replay-theater-rewatch-recent-matches-from-anyones-view) | L | M75, M78 |
+| [ ] | [M94 — Watch live matches without joining](#m94--watch-live-matches-without-joining) | M | M79 |
+| [ ] | [M95 — Catch aimbots and triggerbots](#m95--catch-aimbots-and-triggerbots) | L | M69, M80 |
+| [ ] | [M96 — Competitive rules for private matches](#m96--competitive-rules-for-private-matches) | M | M67, M79 |
+| [ ] | [M97 — Skill rating and balanced teams](#m97--skill-rating-and-balanced-teams) | M | M81 |
+| [ ] | [M98 — An installable web app](#m98--an-installable-web-app-that-loads-instantly) | M | M78 helps |
+| [ ] | [M99 — Breakable glass and crates](#m99--breakable-glass-and-crates) | L | M65 |
+| [ ] | [M100 — Infected and One in the Chamber](#m100--infected-and-one-in-the-chamber) | M | M82 |
+| [ ] | [M101 — A first-run tutorial](#m101--a-first-run-tutorial) | M | M73 |
+| [ ] | [M102 — Challenges and achievements](#m102--challenges-and-achievements) | M | M81 |
+| [ ] | [M103 — Heatmaps and balance reports](#m103--heatmaps-and-weapon-balance-reports) | M | — |
 | — | [R — Split ServerGame and the client by mode](#r--split-servergame-and-the-client-by-mode-on-demand) | M | on demand |
 
 ---
@@ -592,8 +607,8 @@ the game.
 **Split point.** Server relay, protocol and tests first; client capture and
 playback second.
 
-This is the riskiest item on the roadmap. Do it after everything else, M78–M90
-included.
+This is the riskiest item on the roadmap. Do it after every other milestone
+here.
 
 ---
 
@@ -1237,6 +1252,513 @@ a wall.
 - reconciliation across a pad: a client replaying its inputs from a snapshot
   taken mid-flight ends where the server does
 - a bot routes through a teleporter when that is shorter
+
+---
+
+## M91 — Co-op survival: hold out against waves of bots
+
+**Goal.** Friends, or one player alone, fight side by side against waves of
+bots that keep getting harder. It is fun with two people online, or none.
+
+**Today.** Bots join with `add_bot` and come in four skills (`BotSkill` in
+`game/shared/bot.h`). Search & Destroy already has money, prices and a buy
+menu (`price` in `game/shared/search.h`, `ServerGame::purchase`), and a hold
+rule for planting: Use held, not moving, not damaged (`Interaction` in the
+same file).
+
+**Build.**
+
+- **The mode** (`--mode survival`). Humans are one team; every enemy is a bot
+  on the other.
+- **Waves.**
+  - Wave *n* sends 4 + 2*n* enemies. Their skill climbs from Easy to Deadly.
+    Every fifth wave adds a boss with heavy armour (and the rocket launcher,
+    once M82 has landed).
+  - Enemies beyond the free player slots join as earlier ones die.
+  - Enemies spawn at least 15 m from every human and out of their sight.
+  - A wave's makeup comes from a hash of its number (`game/shared/rng.h`).
+- **Between waves**, a 20 s break. Money comes from kills, assists and
+  finished waves, and is spent through the existing buy menu and prices.
+- **Down, not dead.** A human at 0 health is downed for 15 s. A teammate
+  holding Use beside them for 3 s revives them, under the same hold rule as
+  planting. A player who bleeds out sits out until the next wave. The run
+  ends when every human is down or out.
+- **Score** is the wave reached. Once M81 has landed, a profile keeps its
+  best, and M75's leaderboard can show the best runs.
+
+**Tests.**
+
+- wave makeup and the difficulty curve
+- downed, revive, interrupted revive and bleed-out timings
+- spawns stay out of sight and away from humans
+- the run ends when the last human goes down
+- a Harness run with bots on the human side reaches wave 3 on Normal
+
+**Split point.** The mode, waves and spawning first; downs, revives, money
+and the breaks second.
+
+**Not this milestone.** Special enemy types, upgrades that persist between
+runs.
+
+---
+
+## M92 — A map editor: build, test and share maps
+
+**Goal.** Players build maps, play them straight away, and share them with
+friends.
+
+**Today.** Maps are generated: `tools/gen_arena.py` turns a list of boxes,
+each with a name, material, centre, size and rotation, into a GLB, and the
+server and client load the GLB. Tests build box maps in code
+(`tests/game/boxes.h`). Every map must be enclosed, but that is a rule
+written in AGENTS.md and the generator's docstring, not a check.
+
+**Build.**
+
+- **A box-map format**: JSON with the same five fields per box, M65's
+  markers, and a header (name, author's display name, supported modes).
+  - One loader in `game/shared` builds collision with
+    `PhysicsWorld::add_static_box`, and the markers. The client builds its
+    render meshes from the same boxes and materials.
+  - `tools/gen_arena.py` can export its layouts in this format.
+- **Validation**, pure and shared, so the client and server agree:
+  - caps: at most 400 boxes, 200 × 200 m, and 64 KB
+  - every marker the chosen modes need (M65's rules)
+  - enclosure: flood-fill M58's nav grid from every spawn, and reject a map
+    where a player could reach its edge
+  - every spawn and objective reachable
+- **The editor**, in the client. Place, move, resize and rotate boxes on a
+  grid; pick materials; place markers; undo and redo. It uses the existing
+  fly camera (`game/client/fly_camera.h`).
+  - VALIDATE lists the problems and where they are.
+  - PLAY starts a match against bots on the map (M78).
+  - Maps save to a file on the desktop and to `localStorage` in the
+    browser, and export as a share code: the compressed file, base64.
+- **Online.** A private room's creator (M79) can send a custom map to the
+  room. The server validates it again before anyone spawns, and passes it to
+  every client. Public rooms never run custom maps.
+
+**Tests.**
+
+- the format round-trips, and malformed files are rejected
+- each validation rule, including a map with one gap in its wall
+- arena01 loaded from the exported JSON collides exactly as the GLB does,
+  checked with a grid of raycasts
+- the server rejects an oversized or invalid upload
+
+**Split point.** The format, loader and validation first; the editor second;
+sending maps to a room third.
+
+---
+
+## M93 — Replay theater: rewatch recent matches from anyone's view
+
+**Goal.** Any recent match can be watched again in the browser, from any
+player's eyes, with every shot, kill and capture exactly as it happened.
+
+**Today.** A replay records each player's spawn and inputs
+(`game/shared/replay.h`). Both re-simulators run only movement: `run_replay`
+in `game/server/main.cpp` (behind `fps_server --replay`) and the client's
+`ReplayPlayback` in `game/client/main.cpp` each step `advance_player` from
+the inputs. Nobody fires, takes damage, dies or scores. The client has pause
+and step, and a fly camera. Recording is one file per server run, with
+`--record`.
+
+**Build.**
+
+- **Record what the server saw.** Record the match setup (map, mode, bots and
+  their skill, the arsenal) and every event `ServerGame::handle_event`
+  receives, with its tick. Playing it back feeds a fresh `ServerGame` the same
+  events at the same ticks. The simulation is deterministic, so everything
+  happens again: shots, kills, objectives, streaks and bot decisions.
+  - This replaces the movement-only format. Bump `kReplayVersion`, and keep
+    `fps_server --replay` as the determinism check, now over the whole game.
+  - A replay records its protocol version. An old replay shows as
+    unplayable; it never crashes the client.
+- **Keep recent matches.** The server records every public match into a
+  bounded directory (the last 20) and serves `/replays.json` and
+  `/replays/<id>` through M75's GET hook, with a size cap and the same rate
+  limit.
+- **Watch in the client.** A RECENT MATCHES screen lists them. Playback runs
+  the real `ServerGame` inside the client (linked since M78) over the
+  loopback, so the client shows it exactly as a live match.
+  - Follow any player in first or third person, or fly freely.
+  - Speeds from 0.25× to 4×.
+  - A timeline marked with kills and objectives. Seeking backwards
+    re-simulates from the start as fast as the machine allows, behind a
+    progress bar. Measure and report the time to seek to the end of a
+    10-minute match.
+
+**Tests.**
+
+- retention keeps exactly the last 20 matches, and the listing is correct
+- a Harness match recorded and replayed into a fresh `ServerGame` ends with
+  the same kills, scores and positions
+- an old or truncated replay is refused cleanly
+
+**Split point.** Full-game recording and the determinism check first;
+serving and the theater second.
+
+---
+
+## M94 — Watch live matches without joining
+
+**Goal.** Anyone can watch a match in progress from the landing page, without
+taking a player's slot.
+
+**Today.** Every connection takes a player slot, and `ClientHello` carries
+only a name. Watching exists only for players inside a Search & Destroy
+match, who watch a teammate while dead or after joining mid-round
+(`spectate_teammate` in `game/client/search_hud.h`).
+
+**Build.**
+
+- **Spectators.** A spectator flag in `ClientHello` (a protocol bump). A
+  spectator takes no slot and never counts for teams, votes or balance. Allow
+  up to 16 per room (M79).
+- **A 30-second delay.** Spectators see everything, ignoring fog of war, but
+  30 s late: the server buffers their snapshots and events. That stops a
+  spectator calling out enemy positions to a friend in the match.
+- **Chat.** Spectators chat among themselves. Players never see spectator
+  chat, for the same reason.
+- **Watching.** Follow any player in first or third person, fly freely, and
+  see the scoreboard and kill feed. Number keys pick players.
+- **Landing page.** A WATCH button beside each room in M75's status. A
+  private room's link takes `?watch=CODE`, and its creator can turn
+  spectators off.
+
+**Tests.**
+
+- spectators take no slot and are ignored by team balance and votes
+- a spectator never receives a snapshot newer than 30 s before the live tick
+- spectator chat never reaches a player
+- the spectator cap
+
+**Not this milestone.** Caster overlays, and recording from the spectator's
+view.
+
+---
+
+## M95 — Catch aimbots and triggerbots
+
+**Goal.** Cheaters who let software aim for them get noticed, with evidence
+an admin can check.
+
+**Today.** Server authority already blocks most cheating. Speed hacks gain
+nothing, because the server takes exactly one input per tick
+(`game/server/server_game.cpp`). M69 keeps hidden enemies out of
+snapshots, which stops wallhacks. Aim is the open hole: a client can send
+perfect view angles, and nothing checks them.
+
+**Build.**
+
+- **Aim statistics** per player, on the server, from inputs and M69's
+  visibility:
+  - snaps: view speed in the ticks before a hit, against the player's own
+    normal
+  - reaction: ticks from an enemy becoming visible to the crosshair reaching
+    them
+  - trigger timing: firing begins on the very tick the crosshair enters a
+    hitbox, again and again
+  - accuracy and headshot rate by distance, against what other players
+    manage
+  - recoil control that cancels M61's patterns too perfectly
+- **A suspicion score** per player per match, with the evidence as tick
+  ranges.
+- **Report, don't punish.** Log it, list it with a `suspects` command in M80's
+  console, and keep that match's replay (M93) for review. Ban nothing
+  automatically: a false positive costs a real player.
+- **Calibrate on bots.** Set every threshold so that no legitimate bot at any
+  skill is ever flagged.
+
+**Tests.**
+
+- Normal, Hard and Deadly bots over many seeded matches are never flagged
+- a bot with zero reaction time and zero aim error is flagged within two
+  minutes
+- a scripted triggerbot is flagged
+
+**Split point.** The statistics, the score and the calibration on bots
+first; the console command and keeping replays second.
+
+**Not this milestone.** Anti-tamper on the client, and automatic bans.
+
+---
+
+## M96 — Competitive rules for private matches
+
+**Goal.** Organised matches between teams can be played properly: everyone
+ready, series of maps, overtime, and pauses.
+
+**Today.** Search & Destroy swaps sides after round 6 (`start_round` in
+`game/shared/search.h`). M67 adds warmup and a map vote. Nothing pauses a
+match, and a match is never part of a series.
+
+**Build.** These are settings for private rooms (M79), chosen by the room's
+creator:
+
+- **Ready-up.** In warmup, the match starts once every human has readied.
+- **Series.** Best of 1, 3 or 5. Teams take turns banning maps from the
+  rotation, then picking. The series score shows between maps.
+- **Overtime.** A tied Search & Destroy match plays overtime in pairs of
+  rounds, one on each side, until a team leads after a pair.
+- **Pauses.** Each team has two 60-second pauses per map.
+  - In Search & Destroy a pause starts at the end of the round; elsewhere at
+    once.
+  - While paused, nobody moves, timers hold, and inputs are ignored.
+    Snapshots keep flowing.
+  - The room's creator can unpause early. A player who drops mid-match
+    pauses it automatically (reconnecting is M81).
+  - A pause changes every player other than through their own commands:
+    record it in the replay and bump `kReplayVersion` (AGENTS.md).
+
+**Tests.**
+
+- ready-up starts the match only when everyone has readied
+- ban and pick order, and invalid picks are refused
+- overtime ends only on a lead after a pair
+- a pause advances no gameplay time, and its limits hold
+
+---
+
+## M97 — Skill rating and balanced teams
+
+**Goal.** Teams are fair, and players can see how good they are getting.
+
+**Today.** Nothing rates players. M81 gives each player a lasting profile.
+
+**Build.**
+
+- **A rating per profile**, from a team rating system such as Glicko-2 or a
+  TrueSkill-style model, updated after each public match from its result,
+  and from placement in free-for-all. Keep the maths in pure functions.
+- **What counts.** Only public matches with at least 4 humans. Bots have no
+  rating. Leaving early counts as a loss, unless the player reconnects in
+  time (M81).
+- **Balanced teams.** At the start of a match, and when Quick Play (M79)
+  places players, split the humans to make the teams' ratings as even as
+  possible. Brute force is fine at 16 players: there are 12,870 ways to
+  split them. Bots fill the weaker side.
+- **Ranks.** The rating itself stays hidden. After 10 rated matches a
+  profile shows a tier, from Bronze to Diamond, on its profile and on the
+  scoreboard. M75's leaderboard can sort by rating.
+
+**Tests.**
+
+- rating updates for a win, a loss and a draw, with uncertainty shrinking
+  over matches
+- the split is optimal on small cases, and fast at 16
+- bots, leavers and the 4-human rule
+
+---
+
+## M98 — An installable web app that loads instantly
+
+**Goal.** The browser version installs like an app, opens instantly on a
+repeat visit, and plays offline against bots.
+
+**Today.** The web build preloads all of `assets/` as a single bundle
+(`--preload-file` in `game/CMakeLists.txt`). `web/vercel.json` serves the
+`.wasm`, `.data` and `.js` files with `max-age=0, must-revalidate`, because
+their names never change (`docs/deploy.md`). Every visit revalidates them,
+and every deploy downloads everything again.
+
+**Build.**
+
+- **Installable.** A web app manifest, with icons from a generator script,
+  so browsers offer to install it, and it opens full-screen.
+- **A service worker** that caches the client under a build id fixed at
+  build time (the wasm's hash will do).
+  - It serves the cached build at once, and checks for a newer one in the
+    background. When there is one, it shows "Update ready — reload".
+  - The protocol-bump flow must still work: the client's "Reload for the
+    updated client" button has to bypass the cache and fetch the new build.
+- **Smaller downloads.** Split the assets into a core package and one per
+  map, and fetch a map's package only when a match needs it.
+- **Offline.** An installed app with no network can still play against bots
+  (M78) and use the practice range.
+- **Measure** first-visit bytes and time to the menu, and the repeat-visit
+  time to the menu, before and after.
+
+**Verify.** The browser smoke test, Chrome's installability check, and the
+deploy job's check that the live site serves the new build.
+
+---
+
+## M99 — Breakable glass and crates
+
+**Goal.** Cover that can be shot away, so fights change shape as a match goes
+on.
+
+**Today.** Map collision only grows: `PhysicsWorld` offers `add_static_mesh`
+and `add_static_box`, and nothing removes a body
+(`engine/physics/physics_world.h`).
+
+**Build.**
+
+- **Breakables** are map pieces marked in M65's format. Glass panes break from
+  any bullet. Wooden crates have 100 health and also take blast damage.
+- **The server** tracks each one's health. Broken ones travel in the snapshot
+  as a bitset, at most 64 per map. They are restored at the start of each
+  match, and each round in Search & Destroy.
+- **Collision.** Add bodies the engine can remove and restore. The server and
+  every client remove a breakable's collision when it breaks.
+- **Prediction.** A client that moves through a pane as it breaks can
+  mispredict for one round trip. Measure it at `--fake-latency 150` and
+  report.
+- **Replays.** Breaking changes how players move other than through their own
+  commands. Record each break and restore with its tick, apply them in both
+  re-simulators, and bump `kReplayVersion` (AGENTS.md). If M93 has landed,
+  its full-game replays reproduce breaks with nothing extra.
+- **Bots** treat intact breakables as walls, and re-plan when one breaks
+  (M58's grid).
+- **Effects.** Shards, splinters and a sound, from cosmetic randomness only,
+  never the simulation's RNG.
+
+**Tests.**
+
+- break rules: glass on one hit, crate health, blast damage
+- the bitset round-trips, and the cap holds
+- collision goes when a piece breaks and returns on restore (raycasts)
+- restore each round, and bots re-plan
+
+**Split point.** Removable bodies and glass first; crates, bots and effects
+second.
+
+---
+
+## M100 — Infected and One in the Chamber
+
+**Goal.** Two party modes that work with a few players and some bots.
+
+**Today.** A mode is a `MatchMode` value, named for `--mode` by
+`match_mode_from_name` in `game/shared/objectives.cpp`.
+
+**Build.**
+
+- **Infected** (`--mode infected`).
+  - One survivor, picked by a hash of the match's first tick, starts
+    infected.
+  - The infected carry only the knife, have 50 % more health and move 15 %
+    faster. Speed changes movement, so the owning client predicts it and it
+    reaches them in the snapshot.
+  - A survivor who is killed joins the infected. Survivors win if any are
+    alive after 3 minutes.
+  - When one survivor is left, the infected see where they are every 10 s.
+- **One in the Chamber** (`--mode oitc`).
+  - Free-for-all with the pistol (M82) and the knife. The pistol holds a
+    single bullet that kills in one hit, and each kill earns another.
+  - Everyone has 3 lives, and the last player with lives left wins.
+  - No pickups, and no streak rewards.
+- **Bots** play both: infected bots hunt survivors along the nav grid, and
+  survivor bots stay together.
+
+**Tests.**
+
+- infection spreads on a kill, survivors win at time, and the last survivor
+  is revealed
+- One in the Chamber: one-hit kills, a bullet per kill, lives and
+  elimination, and the win
+- a Harness match of each with 6 bots ends with a winner
+
+---
+
+## M101 — A first-run tutorial
+
+**Goal.** A new player learns the controls and the movement in two minutes,
+then goes straight into a match.
+
+**Today.** OFFLINE PRACTICE is a target range (`Mode::Offline` in
+`game/client/main.cpp`). Nothing teaches the slide or the mantle (M60),
+grenades or planting.
+
+**Build.**
+
+- **When.** On first launch, the client offers the tutorial; a flag in
+  settings (M73) remembers that it did. It is also in the menu.
+- **Steps**, in the practice range, each with a prompt and a check that
+  advances on the real action: look, move, sprint, jump, crouch, slide,
+  mantle a ledge, shoot targets, reload, aim down sights, switch weapons,
+  throw a frag, and hold E to plant at a marked spot.
+  - Add whatever the steps need, such as a ledge or a plant spot, to the
+    range through its generator.
+- **The step machine** is a pure function of input and player state in
+  `game_client_core` (M73), so it can be unit-tested.
+- **Finish** by offering a match against easy bots (M78). The player can skip
+  at any point. Prompts show controller and touch buttons when those are in
+  use (M74, M76).
+
+**Tests.**
+
+- each step advances on its action and not on anything else
+- skipping, and the first-run flag
+
+**Verify.** A screenshot of each step, and the browser smoke test.
+
+---
+
+## M102 — Challenges and achievements
+
+**Goal.** Players have something to aim for in every session, beyond the
+next level.
+
+**Today.** Profiles and levels arrive with M81; nothing else rewards play.
+
+**Build.**
+
+- **Challenges.** Three daily and three weekly, the same for everyone, drawn
+  from a pool of about 30 (for example: 10 SMG kills, capture 2 flags, plant
+  3 bombs, reach wave 10 in survival).
+  - They rotate at 00:00 UTC, chosen by a hash of the date. Using the clock
+    is fine here: AGENTS.md's determinism rule covers simulated code, and
+    this isn't.
+- **Achievements.** About 40 that are permanent, such as winning without
+  dying, a triple kill, or a five-kill streak.
+- **Counting.** The server counts progress from match events. Only public
+  matches with at least 2 humans count, so nobody can farm bots; private
+  rooms and local matches count nothing. Each one pays out once.
+- **Rewards.** XP (M81) and cosmetic unlocks.
+- **Client.** A screen of challenges with progress bars, a notice when one
+  completes, and the list of achievements with the date each was earned.
+- The pool, the achievements and their text live in one data file.
+
+**Tests.**
+
+- events advance the right challenges and achievements
+- the rotation is stable for a given date
+- the counting rules: bots, private rooms, the 2-human minimum
+- a completion pays out only once
+
+---
+
+## M103 — Heatmaps and weapon balance reports
+
+**Goal.** Balance changes rest on data from real matches instead of
+guesses.
+
+**Today.** The only record the server keeps is kills, deaths and matches per
+name (`game/server/stats_store.h`).
+
+**Build.**
+
+- **An event log** per match, as JSON lines: every kill (both positions,
+  weapon, distance, headshot, time from first hit to death), all damage,
+  objective events, and a header (map, mode, humans and bots).
+  - Identify players by profile hash (M81), never by name or address.
+  - Mark bots, so reports can include or exclude them.
+  - Bound it, to 30 days or a size cap, whichever is reached first.
+- **`tools/balance_report.py`**, using only the standard library, as the
+  `tools/gen_*.py` scripts do:
+  - per weapon: share of kills, median engagement distance, time-to-kill
+    distribution and headshot rate
+  - per map: kill and death heatmaps as PNGs over a top-down drawing of its
+    boxes
+  - per mode: match length and the winning margin
+
+**Tests.** The log's format, fields and bounds.
+
+**Verify.** Run 30 minutes of bot matches, and attach the report and
+heatmaps to the pull request.
 
 ---
 

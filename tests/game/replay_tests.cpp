@@ -276,7 +276,7 @@ TEST_CASE("invalid match setup never produces a file", "[replay]") {
         replay.players[0].alias = "abc";
     }
     SECTION("bot weapon") {
-        replay.bots.weapon_slot = game::kMaxWeapons;
+        replay.bots.weapon_slot = static_cast<std::uint8_t>(game::kMaxWeapons);
     }
     SECTION("bot timing") {
         replay.bots.reaction_seconds = -1.0f;

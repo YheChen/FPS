@@ -89,7 +89,8 @@ def filter_row(row, prev, bpp=3):
 
 
 def write_png(path: Path, pixels, size=SIZE):
-    """pixels: flat list of (r,g,b) rows, size*size entries."""
+    """pixels: flat list of RGB or straight RGBA tuples, size*size entries."""
+    channels = len(pixels[0])
     # Two candidate streams: every scanline unfiltered (what this script used
     # to write), and every scanline filtered by the PNG spec's own heuristic.
     # Filtering is worth ~40% on the normal maps, whose channels are smooth
@@ -99,15 +100,14 @@ def write_png(path: Path, pixels, size=SIZE):
     # compressed size -- so compress both and keep whichever actually won.
     plain = bytearray()
     filtered = bytearray()
-    previous = bytes(size * 3)
+    previous = bytes(size * channels)
     for y in range(size):
         row = bytearray()
         for x in range(size):
-            r, g, b = pixels[y * size + x]
-            row += bytes((r, g, b))
+            row += bytes(pixels[y * size + x])
         plain.append(0)
         plain += row
-        filter_type, data = filter_row(row, previous)
+        filter_type, data = filter_row(row, previous, channels)
         filtered.append(filter_type)
         filtered += data
         previous = row
@@ -117,7 +117,7 @@ def write_png(path: Path, pixels, size=SIZE):
         return out + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
     idat = min(zlib.compress(bytes(plain), 9), zlib.compress(bytes(filtered), 9), key=len)
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)  # 8-bit RGB
+    header = struct.pack(">IIBBBBB", size, size, 8, 6 if channels == 4 else 2, 0, 0, 0)
     png = (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
@@ -316,6 +316,55 @@ def platform_tiles(seed=4):
     return pixels, height
 
 
+def decals():
+    """2x2 atlas in DecalKind order, with a transparent gutter around each mark."""
+    rng = random.Random(71)
+    noise = fbm(rng, octaves=5, base_cells=24)
+    side = SIZE // 2
+    pixels = []
+    for i, n in enumerate(noise):
+        x, y = i % SIZE, i // SIZE
+        u = 2 * (x % side + 0.5) / side - 1
+        v = 2 * (y % side + 0.5) / side - 1
+        radius = math.hypot(u, v)
+        angle = math.atan2(v, u)
+        rough = n - 0.5
+        if y < side:
+            # A chipped edge on concrete, a narrower polished lip on steel.
+            metal = x >= side
+            r = radius + rough * (0.16 if metal else 0.56)
+            if r < 0.29:
+                pixel = (12, 11, 11, 255)
+            elif metal:
+                shade = clamp8(130 + 92 * math.sin(angle) + 90 * rough)
+                pixel = (shade, shade, clamp8(shade + 12), clamp8(255 * (0.46 - r) * 10))
+            else:
+                shade = clamp8(105 + 55 * math.sin(angle) + 180 * rough)
+                crack = abs(math.sin(5 * angle + rough)) < 0.04
+                pixel = ((42, 38, 36, clamp8(440 * (0.88 - radius))) if crack else
+                         (shade, shade, shade, clamp8(900 * (0.65 - r))))
+        elif x < side:
+            r = radius + rough * 0.35 + 0.05 * math.sin(17 * angle)
+            pixel = (28, 20, 14, clamp8(330 * (0.80 - r)))
+        else:
+            r = radius + rough * 0.74 + 0.06 * math.sin(11 * angle)
+            pixel = (clamp8(100 + 84 * rough), 8, 11, clamp8(1100 * (0.46 - r)))
+        pixels.append(pixel if radius < 0.96 and pixel[3] else (0, 0, 0, 0))
+
+    # Droplets around the central stain.
+    for _ in range(90):
+        angle = rng.uniform(0, 2 * math.pi)
+        distance = rng.uniform(0.19, 0.44) * side
+        cx = int(1.5 * side + distance * math.cos(angle))
+        cy = int(1.5 * side + distance * math.sin(angle))
+        radius = rng.randint(1, 6)
+        for y in range(-radius, radius + 1):
+            for x in range(-radius, radius + 1):
+                if x*x + y*y <= radius*radius:
+                    pixels[(cy + y) * SIZE + cx + x] = (106, 6, 9, 230)
+    return pixels
+
+
 # name -> (generator, vertical exaggeration for the normal map)
 TEXTURES = [
     ("concrete", concrete, CONCRETE_RELIEF),
@@ -333,6 +382,7 @@ def main():
         albedo, height = generate()
         write_png(out / f"{name}.png", albedo)
         write_png(out / f"{name}_normal.png", normal_map(height, relief), NORMAL_SIZE)
+    write_png(out / "decals.png", decals())
 
 
 if __name__ == "__main__":

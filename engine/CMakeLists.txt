@@ -41,6 +41,8 @@ add_library(engine STATIC
     platform/input.h
     rendering/camera.cpp
     rendering/camera.h
+    rendering/decal_pool.cpp
+    rendering/decal_pool.h
     rendering/light.cpp
     rendering/light.h
     rendering/mesh_data.cpp
@@ -110,6 +112,8 @@ add_library(engine_platform STATIC
     platform/window.h
     rendering/debug_draw.cpp
     rendering/debug_draw.h
+    rendering/decal_renderer.cpp
+    rendering/decal_renderer.h
     rendering/gl_util.cpp
     rendering/gl_util.h
     rendering/gpu_mesh.cpp

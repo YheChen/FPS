@@ -294,6 +294,30 @@ TEST_CASE("ray_lateral_offset measures distance from the axis, not along it", "[
 
 }  // namespace
 
+TEST_CASE("map rays report the surface material at entry and exit", "[hitscan][physics]") {
+    eng::PhysicsWorld world;
+    const auto [panel, front] = test::box({0, 1, -2}, {2, 2, 0.3f});
+    const auto [wall, back] = test::box({0, 1, -4}, {2, 2, 1});
+    world.add_static_mesh(panel, front, 42);
+    world.add_static_mesh(wall, back);
+    world.optimize();
+
+    // Aim away from triangle seams so each face contributes a single hit.
+    const glm::vec3 eye{0.3f, 1.0f, 0.0f};
+    const glm::vec3 aim{0, 0, -1};
+    const auto hit = world.raycast(eye, aim, 10.0f);
+    REQUIRE(hit.has_value());
+    CHECK(hit->material == 42);
+    const auto faces = world.crossings(eye, aim, 10.0f);
+    REQUIRE(faces.size() == 4);
+    CHECK(faces[0].material == hit->material);
+    CHECK(faces[1].material == hit->material);
+    CHECK(faces[0].normal.z > 0.99f);
+    CHECK(faces[1].normal.z < -0.99f);
+    CHECK(faces[2].material == 0);
+    CHECK(faces[3].material == 0);
+}
+
 TEST_CASE("a shot loses damage after each exit and stops at its surface limit",
           "[hitscan][penetration]") {
     eng::PhysicsWorld world;

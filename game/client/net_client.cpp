@@ -383,6 +383,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (it != players_.end() && !it->second.bot) {
                     it->second.xp = progress->xp;
                     it->second.best_wave = progress->best_wave;
+                    it->second.tier = progress->tier;
                     if (progress->player_id == my_id_)
                         level_up_ = progress->level_up;
                 }
@@ -390,9 +391,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::Leaderboard: {
-            if (const auto board = read_leaderboard(reader)) {
-                leaderboard_ = board->entries;
-                eng::log::info("Leaderboard: {} career records", leaderboard_.size());
+            if (auto board = read_leaderboard(reader)) {
+                leaderboard_ = std::move(*board);
+                eng::log::info("Leaderboard: {} career records, {} ranked",
+                               leaderboard_.entries.size(), leaderboard_.rated.size());
             }
             break;
         }
@@ -659,11 +661,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                                team_score_a_, team_score_b_);
                 // On the reliable channel progress arrives first. Freeze it
                 // now so a reused slot cannot repaint the finished match.
-                summary_levels_ = {};
+                summary_cards_ = {};
                 for (const auto& row : summary->rows) {
                     const auto it = players_.find(row.id);
                     if (it != players_.end() && row.name == it->second.name)
-                        summary_levels_[row.id] = it->second.level();
+                        summary_cards_[row.id] = it->second.name_card();
                 }
                 summary_ = std::move(summary);
             }

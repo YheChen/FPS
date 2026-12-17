@@ -48,6 +48,11 @@ struct DeathEvent {
     std::string victim;
 };
 
+struct NameCard {
+    std::uint8_t level = 0;
+    RankTier tier = RankTier::Unranked;
+};
+
 struct NetPlayer {
     glm::vec3 last_hit_ray{0.0f};
     std::optional<DeathImpact> death_impact;
@@ -55,7 +60,9 @@ struct NetPlayer {
     bool bot = false;
     std::optional<std::uint32_t> xp;
     std::uint16_t best_wave = 0;
+    RankTier tier = RankTier::Unranked;
     std::uint8_t level() const { return xp ? profile_level(*xp) : 0; }
+    NameCard name_card() const { return {level(), tier}; }
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
     float yaw = 0.0f;
@@ -179,9 +186,9 @@ public:
     const std::map<std::uint8_t, Scores>& scores() const { return scores_; }
 
     // Includes legacy records. Names are display labels and may repeat.
-    const std::vector<LeaderboardEntry>& leaderboard() const { return leaderboard_; }
+    const LeaderboardMsg& leaderboard() const { return leaderboard_; }
     bool level_up() const { return level_up_; }
-    std::uint8_t summary_level(std::uint8_t id) const { return summary_levels_[id]; }
+    NameCard summary_card(std::uint8_t id) const { return summary_cards_[id]; }
     float self_health() const { return self_health_; }
     std::uint8_t self_armor() const { return self_armor_; }
     // A snapshot can arrive before the matching map change. Never pair a
@@ -339,7 +346,7 @@ private:
     std::string server_map_;
     MapTransfer download_;
     std::shared_ptr<const BoxMap> custom_map_;
-    std::vector<LeaderboardEntry> leaderboard_;
+    LeaderboardMsg leaderboard_;
     std::vector<ViewSample> kill_cam_;
     std::uint8_t kill_cam_killer_ = kNoPlayer;
     std::uint32_t last_processed_input_ = 0;
@@ -376,7 +383,7 @@ private:
     std::vector<ObjectiveEventMsg> objective_events_;
     MatchPhase match_phase_ = MatchPhase::Playing;
     std::optional<MatchSummaryMsg> summary_;
-    std::array<std::uint8_t, kMaxPlayers> summary_levels_{};
+    std::array<NameCard, kMaxPlayers> summary_cards_{};
     bool level_up_ = false;
     std::optional<HighlightMsg> highlight_;
     std::vector<VoteChoice> vote_choices_;

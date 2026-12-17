@@ -16,6 +16,7 @@
 
 #include "engine/core/sha1.h"
 #include "game/shared/protocol.h"
+#include "game/shared/rating.h"
 #include "tests/server/temp_dir.h"
 
 namespace {
@@ -145,12 +146,98 @@ TEST_CASE("version two career profiles gain a best wave without losing XP or leg
     CHECK(player->matches == 4);
     CHECK(player->xp == 580);
     CHECK(player->best_wave == 12);
+    CHECK(player->rating == game::SkillRating{});
 
-    auto invalid = loaded.serialize();
-    invalid.back() = 0xff;
-    CHECK_FALSE(game::StatsStore::deserialize(invalid));
     bytes.pop_back();
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
+}
+
+TEST_CASE("v3 profiles start placements from zero and v4 preserves exact skill across restarts",
+          "[stats][profile][rating]") {
+    const auto profile = eng::sha1_hex("old player");
+    // One v3 profile with 30 career matches, 500 XP and a best wave of 11.
+    std::vector<std::uint8_t> bytes{'F', 'P', 'S', 'S', 'T', 'A', 'T', 0,   3,   0,   0, 0,
+                                    0,   0,   1,   0,   0,   0,   3,   'b', 'o', 'b', 5, 0,
+                                    0,   0,   4,   0,   0,   0,   30,  0,   0,   0,   40};
+    bytes.insert(bytes.end(), profile.begin(), profile.end());
+    bytes.insert(bytes.end(), {0xf4, 1, 0, 0, 11, 0});
+    TempDir dir;
+    const auto path = dir.file("stats.bin");
+    write_bytes(path, bytes);
+    auto store = game::StatsStore::open(path);
+    REQUIRE(store.healthy());
+    REQUIRE(store.find_profile(profile));
+    CHECK(store.find_profile(profile)->rating == game::SkillRating{});
+    CHECK(store.top_ratings(10).empty());
+
+    const game::SkillRating rating{1582.123456789, 111.987654321, 12};
+    store.record_rating("renamed", profile, rating);
+    REQUIRE(store.save());
+    const auto loaded = game::StatsStore::open(path);
+    REQUIRE(loaded.healthy());
+    const auto* player = loaded.find_profile(profile);
+    REQUIRE(player);
+    CHECK(player->name == "renamed");
+    CHECK(player->matches == 30);
+    CHECK(player->xp == 500);
+    CHECK(player->best_wave == 11);
+    CHECK(player->rating == rating);
+    CHECK(loaded.serialize()[8] == 4);
+
+    bytes.back() = 0xff;
+    CHECK_FALSE(game::StatsStore::deserialize(bytes));
+}
+
+TEST_CASE("invalid skills cannot change a profile or enter through the stats file",
+          "[stats][profile][rating]") {
+    const auto profile = eng::sha1_hex("player");
+    game::StatsStore store;
+    store.record_rating("player", profile, {1300.0, 120.0, 10});
+    const auto bytes = store.serialize();
+    store.record_rating("renamed", profile, {std::numeric_limits<double>::quiet_NaN(), 120.0, 10});
+    store.record_rating("renamed", profile, {1450.0, 0.0, 10});
+    store.record_rating("legacy", "", {1450.0, 120.0, 10});
+    CHECK(store.serialize() == bytes);
+
+    // The v4 suffix contains mean and deviation as f64s, then a u32 match count.
+    REQUIRE(bytes.size() > 20);
+    auto bad = bytes;
+    std::fill_n(bad.end() - 20, 8, 0xff);  // NaN
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+    bad = bytes;
+    std::fill_n(bad.end() - 12, 8, 0);  // zero deviation
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+    bad = bytes;
+    for (std::size_t missing = 1; missing <= 20; ++missing) {
+        bad.resize(bytes.size() - missing);
+        CHECK_FALSE(game::StatsStore::deserialize(bad));
+    }
+}
+
+TEST_CASE("rating order excludes placements and shows only names and tiers on HTTP",
+          "[stats][profile][rating][status]") {
+    game::StatsStore store;
+    store.record_kill("legacy");
+    store.record_rating("new", eng::sha1_hex("new"), {2111.0, 90.0, 9});
+    CHECK(game::ratings_json(store) == "[]");
+    const std::string a(40, 'a');
+    const std::string b(40, 'b');
+    store.record_rating("tie", b, {1500.0, 115.0, 11});
+    store.record_rating("tie", a, {1500.0, 130.0, 10});
+    store.record_rating("zo\"e", eng::sha1_hex("winner"), {1511.0, 120.0, 10});
+    store.record_rating("amy", eng::sha1_hex("first"), {1500.0, 120.0, 10});
+    const auto board = store.top_ratings(10);
+    REQUIRE(board.size() == 4);
+    CHECK(board[0].name == "zo\"e");
+    CHECK(board[1].name == "amy");
+    CHECK(board[2].profile == a);
+    CHECK(board[3].profile == b);
+    CHECK(store.top_ratings(0).empty());
+    CHECK(store.top_ratings(1).front().name == "zo\"e");
+    CHECK(store.top(1).front().name == "legacy");
+    CHECK(game::ratings_json(store) ==
+          R"([{"name":"zo\"e","tier":"Gold"},{"name":"amy","tier":"Gold"},)"
+          R"({"name":"tie","tier":"Gold"},{"name":"tie","tier":"Gold"}])");
 }
 
 TEST_CASE("Survival ranks each profile's best completed run and keeps career order separate",
@@ -235,6 +322,8 @@ TEST_CASE("new profiles cannot evict old names or roll career XP over", "[stats]
     game::StatsStore store;
     store.record_kill("legacy");
     const auto veteran = eng::sha1_hex("veteran");
+    const auto leaver = eng::sha1_hex("leaver");
+    store.record_rating("leaver", leaver, {1100.0, 100.0, 10});
     constexpr auto max = std::numeric_limits<std::uint32_t>::max();
     store.record_match("veteran", veteran, max - 1);
     store.record_match("veteran", veteran, 100);
@@ -244,6 +333,8 @@ TEST_CASE("new profiles cannot evict old names or roll career XP over", "[stats]
     CHECK(store.size() == game::kMaxStatsRecords + 1);
     REQUIRE(store.find_profile(veteran));
     CHECK(store.find_profile(veteran)->xp == max);
+    REQUIRE(store.find_profile(leaver));
+    CHECK(store.find_profile(leaver)->rating.matches == 10);
     REQUIRE(store.find("legacy"));
     CHECK(store.find("legacy")->kills == 1);
 }

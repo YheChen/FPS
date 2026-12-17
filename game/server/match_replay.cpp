@@ -62,7 +62,9 @@ void MatchReplay::pump() {
         } else if (!input.add_bot.empty()) {
             game_->add_bot(input.add_bot);
         } else {
+            game_->replay_sides_ = input.team_a;
             game_->handle_event(input.event, *pair_.server);
+            game_->replay_sides_.reset();
         }
     }
 }

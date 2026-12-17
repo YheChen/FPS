@@ -24,6 +24,8 @@ EM_JS(void, fps_enter_recovery_code, (char* out, int capacity), {
 #endif
 
 #include <algorithm>
+#include <format>
+#include <optional>
 #include <string_view>
 
 #include "game/client/ui.h"
@@ -40,7 +42,7 @@ void copy_text(const std::string& value, const char* prompt) {
 }
 
 void ProfileEditor::draw(ImDrawList* canvas, ImVec2 origin, float width, float s,
-                         Settings& settings, bool lobby) {
+                         Settings& settings, bool lobby, std::optional<RankTier> tier) {
     using namespace ui;
     const auto at = [&](float x, float y) { return ImVec2{origin.x + x * s, origin.y + y * s}; };
     const auto line_text = [&](float y, std::string_view value, ImU32 color = muted,
@@ -68,6 +70,14 @@ void ProfileEditor::draw(ImDrawList* canvas, ImVec2 origin, float width, float s
         return clicked;
     };
 
+    if (!tier)
+        line_text(247, "Join a public match to see your rank.");
+    else if (*tier == RankTier::Unranked)
+        line_text(247, "Unranked   /   Play 10 rated matches to earn a tier.", white);
+    else
+        line_text(247, std::format("{}   /   {}", lobby ? "LAST RANK" : "RANK", rank_name(*tier)),
+                  white, true);
+    origin.y += 27 * s;
     line_text(251, "PRIVATE RECOVERY CODE", accent, true);
     line_text(278, "Anyone with this code can use your profile.");
     line_text(300, "Only join servers you trust. They receive your code.");

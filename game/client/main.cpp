@@ -2046,6 +2046,7 @@ int main(int argc, char** argv) {
     eng::InputState input;
     game::GamepadInput pad;
     game::TouchInput touch;
+    bool rating_order = false;
     bool pad_view = false;
     const auto observing = [&] { return online && net->spectator(); };
     const auto sync_cursor = [&] {
@@ -2210,6 +2211,9 @@ int main(int argc, char** argv) {
         }
         const bool scoreboard_held =
             args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
+        if (online && !blocked && !chat_open && !highlight.active() && scoreboard_held &&
+            net->match_phase() != game::MatchPhase::Ended && input.was_pressed(eng::Key::L))
+            rating_order = !rating_order;
         if (!observing() && !blocked && !chat_open && !highlight.active() && online &&
             net->match_phase() != game::MatchPhase::Ended && scoreboard_held) {
             for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
@@ -4480,7 +4484,9 @@ int main(int argc, char** argv) {
                 }
                 net->voice().draw_mic();
             }
-            game::draw_match_panels(*net, kill_feed, scores_open);
+            game::draw_match_panels(*net, kill_feed, scores_open,
+                                    touch.scoreboard ? touch.ranking_drag() : rating_order,
+                                    touch.scoreboard);
             if (!scores_open && net->buy_phase() && net->self_alive())
                 game::search_ui::draw_shop(*net, settings, shop, touch_enabled,
                                            input.gamepad_connected());

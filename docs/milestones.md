@@ -2376,3 +2376,38 @@ pauses, started a match, called a timeout and resumed as the host.
 - No tournament bracket or captains. Any player on the team can choose.
 - Series use built-in maps. Free-for-all and Gun Game have no team
   timeouts. Survival can use ready-up and pauses without a series.
+
+## M97 — play balanced public matches and earn a rank ✅
+
+A Gaussian team model compares average human performances. Each
+player's uncertainty controls their share of the correction. FFA and
+Gun Game average pairwise placement results against a single prior.
+Four simultaneous humans unlock rating. Bots never contribute skill.
+Leavers lose once even when they reclaim the same slot after expiry.
+
+Quick Play searches every distinct balanced split during warmup and at
+the match boundary. During play it only places the newcomer. Replay v7
+stores team masks so playback needs no ratings. Save format v4 reads
+v1–v3 and keeps rated matches separate from career completions. After ten
+results the tier changes at 1200, 1400, 1600 and 1800. Protocol 38
+carries the public tier and a second, rating-ordered leaderboard.
+
+**What went wrong.** When fourteen players left a full warmup,
+the last two could be on one side. The countdown stalled and the
+archive test lost a whole match. Warmup now splits on departures too.
+Reliable roster updates also reach players who lose sight of a former
+teammate when sides change.
+
+**Measured results.** All 862 headless and 865 client-enabled tests passed.
+For 16 ratings with no exact split, Apple Clang at -O3 averaged
+22 microseconds across 10,000 searches of 6,435 distinct splits.
+Four live WebSocket profiles split into teams averaging 1600 and
+1650. The weaker side received two of three bots. The server held
+60 Hz and the HTTP list excluded the profile with nine results.
+Chrome passed the web smoke and menu interaction tests.
+
+**Not done, deliberately**
+
+- No separate queue, seasons or rating decay. Quick Play uses the
+  existing room selection policy and keeps live teams intact.
+- Co-op has no human opponent and does not affect rank.

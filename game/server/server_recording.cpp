@@ -103,8 +103,19 @@ void ServerGame::record_event(ReplayEvent event) {
 }
 
 void ServerGame::record_input(const eng::NetEvent& event) {
+    const auto remember_sides = [&](ReplayEvent& record) {
+        if (stats_ && !free_for_all(mode()) && mode() != MatchMode::Survival) {
+            auto& sides = record.team_a.emplace(0);
+            for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+                if (players_[id] && players_[id]->team == Team::A)
+                    sides |= static_cast<std::uint16_t>(1u << id);
+        }
+    };
     if (event.type != eng::NetEvent::Type::Message) {
-        record_event({tick_, {event.type, event.peer, event.channel, {}}, {}});
+        ReplayEvent record{tick_, {event.type, event.peer, event.channel, {}}, {}};
+        if (event.type == eng::NetEvent::Type::Disconnected && phase_ == MatchPhase::Warmup)
+            remember_sides(record);
+        record_event(std::move(record));
         return;
     }
     // Whitelist simulation traffic. Never persist voice, chat, connection
@@ -120,7 +131,9 @@ void ServerGame::record_input(const eng::NetEvent& event) {
             hello->secret = replay_alias(eng::sha1_hex(hello->secret));
         hello->room.clear();
         hello->create_private = false;
-        record_event({tick_, {event.type, event.peer, event.channel, packet(*hello)}, {}});
+        ReplayEvent join{tick_, {event.type, event.peer, event.channel, packet(*hello)}, {}};
+        remember_sides(join);
+        record_event(std::move(join));
     } else
         record_event({tick_, event, {}});
 }

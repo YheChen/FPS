@@ -133,10 +133,11 @@ std::optional<std::uint8_t> ServerGame::find_player_by_peer(std::uint32_t peer) 
 }
 
 void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport& net) {
+    // A hello records its authoritative team assignment after admission.
     if (recording_ && !replay_complete_ &&
-        (!pause_ticks_ || event.type != eng::NetEvent::Type::Message ||
-         (!event.data.empty() &&
-          event.data.front() == static_cast<std::uint8_t>(MessageType::ClientHello))))
+        (event.type == eng::NetEvent::Type::Connected ||
+         (event.type == eng::NetEvent::Type::Message && !pause_ticks_ && !event.data.empty() &&
+          event.data.front() != static_cast<std::uint8_t>(MessageType::ClientHello))))
         record_input(event);
     switch (event.type) {
         case eng::NetEvent::Type::Connected:
@@ -147,6 +148,8 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 eng::log::info("Player {} '{}' disconnected", *id, players_[*id]->name);
                 drop_player(*id, net);
             }
+            if (recording_ && !replay_complete_)
+                record_input(event);
             break;
         }
         case eng::NetEvent::Type::Message: {
@@ -168,6 +171,8 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 return;
             if (*type == MessageType::ClientHello) {
                 handle_hello(event.peer, reader, net);
+                if (recording_ && !replay_complete_)
+                    record_input(event);
             } else if (*type == MessageType::Input && player_id) {
                 handle_input(*players_[*player_id], reader, net);
             } else if (*type == MessageType::ClassChoice && player_id) {
@@ -276,7 +281,13 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         }
         restore_player(player, held_[slot]);
     } else {
-        player.team = preserved_team.value_or(assign_team());
+        if (preserved_team)
+            player.team = *preserved_team;
+        else if (replay_sides_ ||
+                 (stats_ && !free_for_all(mode()) && mode() != MatchMode::Survival))
+            player.team = split_teams(net, slot, profile);
+        else
+            player.team = assign_team();
         const glm::vec3 spawn = pick_spawn(player.team);
         player.state.position = spawn;
         objectives_.state.rungs[slot] = 0;
@@ -293,6 +304,7 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     player.controller = std::make_unique<eng::CharacterController>(world_, player.state.position);
     players_[slot] = std::move(player);
     reset_aim(slot, !returning);
+    track_entrants();
 
     eng::log::info("Player {} '{}' joined (peer {})", slot, name, peer);
 
@@ -616,8 +628,13 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     if (phase_ == MatchPhase::Playing && !departing.profile.empty() && departing.allow_resume) {
         departing.controller.reset();
         held_[player_id] = {std::make_unique<Player>(std::move(departing)), tick_, round_.number};
+    } else {
+        forfeit(player_id);
     }
     players_[player_id].reset();
+    if (phase_ == MatchPhase::Warmup && (stats_ || replay_sides_) && !free_for_all(mode()) &&
+        mode() != MatchMode::Survival)
+        split_teams(net);
     for (auto& slot : players_) {
         if (slot) {
             slot->assists.forget(player_id);
@@ -1286,8 +1303,12 @@ LeaderboardMsg ServerGame::leaderboard() const {
     const auto records = mode() == MatchMode::Survival ? stats_->top_waves(kLeaderboardSize)
                                                        : stats_->top(kLeaderboardSize);
     for (const PlayerRecord& record : records) {
-        message.entries.push_back(
-            {record.name, record.kills, record.deaths, record.matches, record.best_wave});
+        message.entries.push_back({record.name, record.kills, record.deaths, record.matches,
+                                   record.best_wave, rank_tier(record.rating)});
+    }
+    for (const auto& record : stats_->top_ratings(kLeaderboardSize)) {
+        message.rated.push_back({record.name, record.kills, record.deaths, record.matches,
+                                 record.best_wave, rank_tier(record.rating)});
     }
     return message;
 }
@@ -1297,7 +1318,7 @@ void ServerGame::send_leaderboard(std::uint32_t peer, eng::IServerTransport& net
         return;
     }
     const LeaderboardMsg message = leaderboard();
-    if (message.entries.empty()) {
+    if (message.entries.empty() && message.rated.empty()) {
         return;  // nothing to show on a fresh server
     }
     net.send(peer, encode(message), eng::NetChannel::Reliable, true);
@@ -2196,6 +2217,11 @@ void ServerGame::end_match(eng::IServerTransport& net) {
         summary_.winner =
             static_cast<std::uint8_t>(state.score_a > state.score_b ? Team::A : Team::B);
     award_accolades(summary_);
+    for (const auto& entry : entrants_)
+        if (entry && entry->id != kNoPlayer)
+            rate_entrant(*entry, !players_[entry->id]);
+    entrants_ = {};
+    forfeits_.clear();
     credit_profiles(net);
     broadcast_reliable(encode(summary_), net);
     eng::log::info("Match summary: {} players, winner {}", summary_.rows.size(), summary_.winner);
@@ -2375,7 +2401,9 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Before advance_map, because the spawn each player is re-seated at is
     // chosen from the team they are on.
     if (!next_survival) {
-        if (!series_)
+        if (stats_ && !free_for_all(rotate ? tally_.choices[winning_option(tally_)].mode : mode()))
+            split_teams(net);
+        else if (!series_)
             rebalance_teams();
     } else
         for (auto& player : players_)
@@ -2426,6 +2454,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
             std::make_unique<eng::CharacterController>(world_, player.state.position);
     }
     broadcast_reliable(encode(match_state()), net);
+    track_entrants();
     if (stats_ && next_survival != was_survival)
         broadcast_reliable(encode(leaderboard()), net);
     if (phase_ == MatchPhase::Playing && (replay_sink_ || review_sink_ || !replay_path_.empty()))

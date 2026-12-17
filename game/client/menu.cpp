@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <system_error>
@@ -477,13 +478,13 @@ struct Column {
              kMiddle);
     }
 
-    void settings(Settings& prefs, int& section, bool touch, ProfileEditor& profile,
-                  bool lobby) const {
+    void settings(Settings& prefs, int& section, bool touch, ProfileEditor& profile, bool lobby,
+                  std::optional<RankTier> tier) const {
         title("SETTINGS", 143, 67);
         segments(205, nullptr, section,
                  std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "PROFILE"});
         if (section == 4) {
-            profile.draw(draw, at(0, 0), kWidth, s, prefs, lobby);
+            profile.draw(draw, at(0, 0), kWidth, s, prefs, lobby, tier);
             return;
         }
         profile = {};
@@ -814,6 +815,15 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     }
     const float s = std::min({scale(), display.x / 520, display.y / 720});
     const bool lobby = status.context == MenuContext::Lobby;
+    auto profile_tier = lobby ? last_tier_ : std::optional<RankTier>{};
+    if (status.net && !status.net->spectator()) {
+        const auto& players = status.net->players();
+        const auto me = players.find(status.net->my_id());
+        if (me != players.end() && me->second.xp) {
+            profile_tier = me->second.tier;
+            last_tier_ = profile_tier;
+        }
+    }
     const bool joining = status.context == MenuContext::Connecting;
     MenuAction action = MenuAction::None;
     ImGui::SetNextWindowPos({0, 0});
@@ -942,7 +952,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     } else if (page_ == Page::Controls) {
         body.controls(settings, controls_, capture_, pad_capture_, input.gamepad_connected());
     } else if (page_ == Page::Settings) {
-        body.settings(settings, preferences_, status.touch, profile_, lobby);
+        body.settings(settings, preferences_, status.touch, profile_, lobby, profile_tier);
+        if (profile_.restored)
+            last_tier_.reset();
     } else if (page_ == Page::Classes) {
         body.classes(settings);
     } else if (page_ == Page::Recent && lobby) {

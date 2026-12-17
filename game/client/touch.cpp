@@ -70,6 +70,13 @@ bool TouchInput::held(TouchButton button) const {
     return fingers_[index(button)].has_value();
 }
 
+bool TouchInput::ranking_drag() const {
+    const auto slot = index(TouchButton::Scoreboard);
+    const auto& circle = layout.buttons[slot];
+    return fingers_[slot] &&
+           glm::distance(fingers_[slot]->position, circle.center) > 1.5f * circle.radius;
+}
+
 void TouchInput::update(const eng::InputState& input, glm::vec2 display, float sensitivity,
                         bool class_picker, bool gun_game, bool shopping) {
     const auto reset = [&] {

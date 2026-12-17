@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,6 +37,7 @@
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
+#include "game/shared/rating.h"
 #include "game/shared/replay.h"
 #include "game/shared/rocket.h"
 #include "game/shared/search.h"
@@ -165,6 +167,8 @@ public:
     // Public read-only views. Built on demand, outside the simulation tick.
     std::string status_json() const;
     std::string leaderboard_json() const;
+    std::string ratings_json() const;
+    void forfeit_absentees();
 
 private:
     // Per connection. Neither the budget nor the listener's choices reset
@@ -290,6 +294,23 @@ private:
         std::uint8_t round = 0;
     };
     std::array<Reservation, kMaxPlayers> held_{};
+    // Each entry retains its pre-match rating even after a forfeit frees the slot.
+    struct Entrant {
+        std::string name;
+        std::string profile;
+        SkillRating skill;
+        Team team;
+        std::uint8_t id;
+    };
+    std::array<std::optional<Entrant>, kMaxPlayers> entrants_{};
+    std::set<std::string> forfeits_;
+    std::optional<std::uint16_t> replay_sides_;
+    SkillRating skill_of(std::string_view profile) const;
+    Team split_teams(eng::IServerTransport& net, std::uint8_t joining = kNoPlayer,
+                     std::string_view profile = {});
+    void track_entrants();
+    void rate_entrant(const Entrant& entrant, bool left);
+    void forfeit(std::uint8_t id);
     void expire_reservations();
     void restore_player(Player& player, Reservation& reservation);
     void send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const;

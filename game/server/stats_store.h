@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "game/shared/rating.h"
+
 // Career statistics that survive a restart.
 //
 // Profiles are keyed by a SHA-1 digest computed at hello. A name is just
@@ -32,6 +34,7 @@ struct PlayerRecord {
     std::uint32_t xp = 0;
     std::string profile{};        // Server-only digest. Empty for legacy rows.
     std::uint16_t best_wave = 0;  // Highest wave reached in a finished Survival run.
+    SkillRating rating{};         // Server-only. Rated matches are independent of career matches.
 };
 
 // Bounded per table. Fresh profiles can only evict other profiles, so a full
@@ -54,6 +57,7 @@ public:
     void record_death(std::string_view name, std::string_view profile);
     void record_match(std::string_view name, std::string_view profile, std::uint32_t xp_award,
                       std::uint16_t wave = 0);
+    void record_rating(std::string_view name, std::string_view profile, const SkillRating& rating);
     const PlayerRecord* find_profile(std::string_view profile) const;
 
     // Legacy name-keyed records only.
@@ -70,6 +74,8 @@ public:
     std::vector<PlayerRecord> top(std::size_t count) const;
     // Profiles with completed Survival runs, ordered by wave, then name and profile.
     std::vector<PlayerRecord> top_waves(std::size_t count) const;
+    // Only profiles that have completed placements. Never send their raw ratings.
+    std::vector<PlayerRecord> top_ratings(std::size_t count) const;
 
     std::size_t size() const { return legacy_.size() + profiles_.size(); }
     bool healthy() const { return healthy_; }

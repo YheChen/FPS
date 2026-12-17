@@ -427,6 +427,8 @@ int main(int argc, char** argv) try {
                     return server.status_json();
                 if (path == "/leaderboard.json")
                     return server.first().leaderboard_json();
+                if (path == "/ratings.json")
+                    return server.first().ratings_json();
                 if (path == "/replays.json")
                     return archive.list_json();
                 constexpr std::string_view prefix = "/replays/";

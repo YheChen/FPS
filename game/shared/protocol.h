@@ -17,6 +17,7 @@
 #include "game/shared/kill_cam.h"
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/rating.h"
 #include "game/shared/weapon.h"
 
 // Wire protocol (docs/packet-format.md is the human-readable spec; keep in
@@ -25,7 +26,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 37;
+inline constexpr std::uint16_t kProtocolVersion = 38;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -146,9 +147,7 @@ struct RtcCandidateMsg {
     std::string mid;  // which media section the candidate belongs to
 };
 
-// How many rows the server will ever send. Bounded on the wire because
-// the store behind it is bounded too, and a leaderboard nobody can read
-// in one screen is not a leaderboard.
+// Each leaderboard order has its own row cap.
 inline constexpr std::size_t kLeaderboardSize = 10;
 
 inline constexpr std::uint8_t kNoPlayer = 255;  // "no player" id (world/none)
@@ -486,10 +485,13 @@ struct LeaderboardEntry {
     std::uint32_t deaths = 0;
     std::uint32_t matches = 0;
     std::uint16_t best_wave = 0;
+    RankTier tier = RankTier::Unranked;
 };
 
 struct LeaderboardMsg {
-    std::vector<LeaderboardEntry> entries;  // best first, at most kLeaderboardSize
+    // Independent top tens. Sorting just the kills leaders would miss skilled players.
+    std::vector<LeaderboardEntry> entries;  // career kills, or waves in Survival
+    std::vector<LeaderboardEntry> rated{};  // placed profiles in server rating order
 };
 
 struct ProfileProgressMsg {
@@ -497,6 +499,7 @@ struct ProfileProgressMsg {
     std::uint32_t xp = 0;
     bool level_up = false;
     std::uint16_t best_wave = 0;
+    RankTier tier = RankTier::Unranked;
 };
 
 // The seconds before a death, from the killer's eyes. Samples are oldest

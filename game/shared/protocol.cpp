@@ -7,11 +7,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "engine/assets/paths.h"
 #include "engine/core/sha1.h"
@@ -33,6 +35,13 @@ constexpr std::uint8_t kSnapshotLightStep = 1u << 5;
 
 enum class RoomAction : std::uint8_t { QuickPlay = 0, Join = 1, Create = 2 };
 constexpr std::string_view kHexDigits = "0123456789abcdef";
+
+std::optional<RankTier> read_tier(eng::ByteReader& r) {
+    const auto value = r.u8();
+    if (!value || *value > static_cast<std::uint8_t>(RankTier::Diamond))
+        return std::nullopt;
+    return static_cast<RankTier>(*value);
+}
 
 void write_class(eng::ByteWriter& w, const PlayerClass& choice) {
     w.u8(choice.primary);
@@ -1108,17 +1117,20 @@ void write(eng::ByteWriter& w, const ScoreUpdateMsg& m) {
 
 void write(eng::ByteWriter& w, const LeaderboardMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::Leaderboard));
-    // Truncated by the writer rather than trusted to be short: the count is a
-    // u8 on the wire, and the reader enforces the same cap.
-    const std::size_t count = std::min(m.entries.size(), kLeaderboardSize);
-    w.u8(static_cast<std::uint8_t>(count));
-    for (std::size_t i = 0; i < count; ++i) {
-        w.str(m.entries[i].name);
-        w.u32(m.entries[i].kills);
-        w.u32(m.entries[i].deaths);
-        w.u32(m.entries[i].matches);
-        w.u16(m.entries[i].best_wave);
-    }
+    const auto write_board = [&](std::span<const LeaderboardEntry> rows) {
+        const std::size_t count = std::min(rows.size(), kLeaderboardSize);
+        w.u8(static_cast<std::uint8_t>(count));
+        for (const auto& row : rows.first(count)) {
+            w.str(row.name);
+            w.u32(row.kills);
+            w.u32(row.deaths);
+            w.u32(row.matches);
+            w.u16(row.best_wave);
+            w.u8(static_cast<std::uint8_t>(row.tier));
+        }
+    };
+    write_board(m.entries);
+    write_board(m.rated);
 }
 
 void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
@@ -1127,6 +1139,7 @@ void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u32(m.xp);
     w.u8(m.level_up ? 1u : 0u);
     w.u16(m.best_wave);
+    w.u8(static_cast<std::uint8_t>(m.tier));
 }
 
 void write(eng::ByteWriter& w, const KillCamMsg& m) {
@@ -1951,25 +1964,27 @@ std::optional<ScoreUpdateMsg> read_score_update(eng::ByteReader& r) {
 }
 
 std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r) {
-    const auto count = r.u8();
-    if (!count || *count > kLeaderboardSize) {
-        return std::nullopt;
-    }
-    LeaderboardMsg message;
-    message.entries.reserve(*count);
-    for (std::uint8_t i = 0; i < *count; ++i) {
-        const auto name = r.str(kMaxNameLength);
-        const auto kills = r.u32();
-        const auto deaths = r.u32();
-        const auto matches = r.u32();
-        const auto best_wave = r.u16();
-        if (!name || name->empty() || !kills || !deaths || !matches || !best_wave ||
-            *best_wave > kMaxSurvivalWave) {
-            return std::nullopt;
+    const auto read_board = [&](std::vector<LeaderboardEntry>& rows, bool rated) {
+        const auto count = r.u8();
+        if (!count || *count > kLeaderboardSize)
+            return false;
+        rows.reserve(*count);
+        for (std::uint8_t i = 0; i < *count; ++i) {
+            const auto name = r.str(kMaxNameLength);
+            const auto kills = r.u32();
+            const auto deaths = r.u32();
+            const auto matches = r.u32();
+            const auto best_wave = r.u16();
+            const auto tier = read_tier(r);
+            if (!name || name->empty() || !kills || !deaths || !matches || !best_wave ||
+                *best_wave > kMaxSurvivalWave || !tier || (rated && *tier == RankTier::Unranked))
+                return false;
+            rows.push_back({*name, *kills, *deaths, *matches, *best_wave, *tier});
         }
-        message.entries.push_back({*name, *kills, *deaths, *matches, *best_wave});
-    }
-    if (!r.finished()) {
+        return true;
+    };
+    LeaderboardMsg message;
+    if (!read_board(message.entries, false) || !read_board(message.rated, true) || !r.finished()) {
         return std::nullopt;
     }
     return message;
@@ -1980,11 +1995,12 @@ std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r) {
     const auto xp = r.u32();
     const auto level_up = r.u8();
     const auto best_wave = r.u16();
+    const auto tier = read_tier(r);
     if (!id || *id >= kMaxPlayers || !xp || !level_up || *level_up > 1 || !best_wave ||
-        *best_wave > kMaxSurvivalWave || !r.finished()) {
+        *best_wave > kMaxSurvivalWave || !tier || !r.finished()) {
         return std::nullopt;
     }
-    return ProfileProgressMsg{*id, *xp, *level_up != 0, *best_wave};
+    return ProfileProgressMsg{*id, *xp, *level_up != 0, *best_wave, *tier};
 }
 
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r) {

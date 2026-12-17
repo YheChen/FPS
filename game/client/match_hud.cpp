@@ -415,6 +415,16 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
         return;
     }
     const Block b{ImGui::GetBackgroundDrawList(), {ImGui::GetIO().DisplaySize.x / 2, 13 * s}, s};
+    if (net.match_phase() == MatchPhase::Warmup) {
+        b.rect(-174, 0, 348, 50, ui::panel);
+        b.rect(-174, 0, 4, 50, ui::accent);
+        b.label(-117, 25, 22, ui::accent, "WARMUP");
+        b.label(45, 16, 21, ui::white,
+                net.match_seconds() == 0 ? "WAITING FOR PLAYERS"
+                                         : std::format("STARTING IN {}s", net.match_seconds()));
+        b.label(45, 37, 14, ui::muted, "SCORES RESET AT START");
+        return;
+    }
     // Map changes and snapshots can arrive on different channels.
     if (net.match_phase() == MatchPhase::Playing && net.match_mode() == net.objectives().mode) {
         if (net.match_mode() == MatchMode::Ctf) {

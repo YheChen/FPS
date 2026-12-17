@@ -1423,3 +1423,32 @@ web data contains byte-for-byte copies of all four regenerated maps.
 
 - Arena03 has no bomb sites. Arena04 has no Domination points or pickups.
 - No protocol change. Both use M65 markers.
+
+## M67 — Warmup, a match summary and a map vote ✅
+
+**Visible result.** Warmup allows combat with immediate respawns. Objectives,
+career stats and the Search economy start with the match. Both human teams
+start a ten-second countdown, as does one human in FFA. A minute after the
+first human joins, play begins even if only bots oppose them.
+
+**Design.** The server sums damage per victim on a rolling five-second window.
+Thirty points of lost health earns an assist when another player gets the
+kill. Accuracy counts each trigger once and requires 20 shots to qualify for
+the award. Exact fractions settle accuracy and lower ids settle award ties.
+The summary freezes at match end. The server offers up to three distinct
+rotation entries. Only humans can vote, with one changeable vote each.
+
+**What went wrong.** An unrelated change to peer lookup broke the test that
+pins how the transport treats peer zero. Restoring the original lookup kept
+the vote check local to its handler.
+
+**Measured results.** All 458 tests passed in both builds. With four bots,
+two WebSocket peers and one native player on a short CTF test fixture,
+the live log showed a 10 s countdown, a seven-row summary, two votes for
+arena01 TDM and the new warmup 20 s later. The native panel showed 3–0
+and the two votes. Protocol 21 adds three reliable messages.
+
+**Not done, deliberately**
+
+- Short rotations offer fewer options. The ballot never invents a new pair.
+- Highlight playback uses part of this same break in M70.

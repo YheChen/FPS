@@ -170,17 +170,18 @@ struct Harness {
     test::FakeTransport net;
     game::ServerGame game;
 
-    explicit Harness(const game::MapGeometry& map, game::Arsenal arsenal = test_arsenal())
-        : game(map, std::move(arsenal)) {}
+    explicit Harness(const game::MapGeometry& map, game::Arsenal arsenal = test_arsenal(),
+                     bool warmup = false)
+        : game(map, std::move(arsenal), warmup) {}
 
     explicit Harness(float floor_half_extent = 60.0f,
                      std::vector<glm::vec3> spawns = default_spawns())
-        : game(box_map(flat_floor(floor_half_extent), std::move(spawns)), test_arsenal()) {}
+        : game(box_map(flat_floor(floor_half_extent), std::move(spawns)), test_arsenal(), false) {}
 
     // A map with something in it besides a floor (tests/game/boxes.h).
     Harness(test::BoxMeshes meshes, std::vector<glm::vec3> spawns,
             game::Arsenal arsenal = test_arsenal())
-        : game(box_map(std::move(meshes), std::move(spawns)), std::move(arsenal)) {}
+        : game(box_map(std::move(meshes), std::move(spawns)), std::move(arsenal), false) {}
 
     // Delivers everything the transport has queued, exactly as the real run
     // loop in game/server/main.cpp does.
@@ -1026,6 +1027,30 @@ TEST_CASE("falling out of the world is a death with no killer", "[server]") {
 
 // --- the match ---------------------------------------------------------------
 
+TEST_CASE("warmup kills respawn immediately and never affect careers", "[server][warmup]") {
+    Harness h(box_map(flat_floor(60), default_spawns()), test_arsenal(), true);
+    TempDir dir;
+    const auto path = dir.file("warmup.bin");
+    h.game.set_stats_path(path);
+    h.tick(4000);
+    const Duel duel = set_up_duel(h);
+    const auto states = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(states.empty());
+    CHECK(states.front().phase == game::MatchPhase::Warmup);
+    h.net.clear();
+    REQUIRE(h.drive_until(duel.shooter_peer, duel.fire, MsgType::PlayerDied, 120) > 0);
+    h.tick(1);
+    CHECK(h.net.count(MsgType::PlayerRespawned) >= 1);
+    h.game.save_stats();
+    const auto stats = game::StatsStore::open(path);
+    CHECK(stats.size() == 0);
+    h.tick_until(4601);
+    const auto started = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(started.empty());
+    CHECK(started.back().phase == game::MatchPhase::Playing);
+    CHECK(started.back().score_a == 0);
+}
+
 TEST_CASE("the match ends on the clock, then restarts and wipes the scoreboard", "[server]") {
     Harness h;
 
@@ -1052,16 +1077,27 @@ TEST_CASE("the match ends on the clock, then restarts and wipes the scoreboard",
     CHECK(states.back().seconds_remaining <=
           static_cast<std::uint16_t>(game::kMatchRestartSeconds));
 
-    // Weapons are not advanced at all outside MatchPhase::Playing, so a
+    const auto summary =
+        decode_to(h.net.sent, duel.shooter_peer, MsgType::MatchSummary, game::read_match_summary);
+    REQUIRE(summary.size() == 1);
+    REQUIRE(summary.front().rows.size() == 2);
+    const auto& shooter = summary.front().rows.front();
+    CHECK(shooter.kills == 1);
+    CHECK(shooter.damage >= 100);
+    CHECK(shooter.shots >= shooter.hits);
+    CHECK(shooter.hits > 0);
+    CHECK(shooter.longest_ticks > 0);
+    CHECK(summary.front().most_damage == shooter.id);
+
+    // Weapons are frozen in MatchPhase::Ended, so a
     // client that keeps holding Fire through the end screen shoots nothing.
     h.net.clear();
     h.drive(duel.shooter_peer, duel.fire, 30);
     CHECK(h.net.count(MsgType::FireEvent) == 0);
     h.drive(duel.shooter_peer, duel.hold_still, 2);  // off the trigger again
 
-    // kMatchRestartSeconds is 8; 500 ticks is 8.3.
     h.net.clear();
-    h.tick(500);
+    h.tick(1205);
 
     const auto after =
         decode_to(h.net.sent, duel.shooter_peer, MsgType::MatchState, game::read_match_state);
@@ -1196,8 +1232,8 @@ TEST_CASE("career stats record the humans and never the bots", "[server]") {
 
     // Run the match out. A restart is what credits everyone present with
     // having played it -- and bots are deliberately not "everyone".
-    h.tick(300);  // past the 300 s match...
-    h.tick(500);  // ...and past the 8 s restart
+    h.tick(300);   // past the 300 s match...
+    h.tick(1205);  // ...and past the vote
 
     const auto leaderboards =
         decode_to(h.net.sent, 1, MsgType::Leaderboard, game::read_leaderboard);
@@ -1609,6 +1645,42 @@ TEST_CASE("with no rotation configured the map never changes", "[server][rotatio
 
     CHECK(h.game.map_name() == kMapName);
     CHECK(h.net.count(MsgType::MapChange) == 0);
+}
+
+TEST_CASE("only end-phase votes count and a later choice replaces the first", "[server][vote]") {
+    Harness h;
+    h.game.set_map_rotation({rotation_entry(kMapName, 60), rotation_entry("maps/b.glb", 60),
+                             rotation_entry("maps/c.glb", 60)});
+    h.tick(17900);
+    REQUIRE(h.join(1, "voter"));
+    const auto vote = [&](std::uint8_t index) {
+        eng::ByteWriter w;
+        game::write(w, game::VoteCastMsg{index});
+        h.net.queue_message(1, {w.data().begin(), w.data().end()});
+        h.pump();
+    };
+    vote(1);
+    CHECK(h.net.count(MsgType::VoteTally) == 0);
+    h.tick(120);
+    auto tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(tally.empty());
+    REQUIRE(tally.back().choices.size() == 3);
+    CHECK(tally.back().choices[0].map == "maps/b.glb");
+    CHECK(tally.back().choices[1].votes == 0);
+    vote(3);
+    vote(1);
+    vote(1);
+    vote(2);
+    tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE(tally.back().choices[1].votes == 1);
+    CHECK(tally.back().choices[2].votes == 0);
+    h.tick(120);
+    vote(2);
+    tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    CHECK(tally.back().choices[1].votes == 0);
+    CHECK(tally.back().choices[2].votes == 1);
+    h.tick(1200);
+    CHECK(h.game.map_name() == tally.back().choices[2].map);
 }
 
 TEST_CASE("the map advances at match end and everyone is told", "[server][rotation]") {
@@ -2231,7 +2303,7 @@ TEST_CASE("Domination ends at 200, then rotation starts a fresh CTF game", "[ser
     REQUIRE_FALSE(scores.empty());
     REQUIRE(scores.back().phase == game::MatchPhase::Ended);
     CHECK(scores.back().score_a == 200);
-    h.tick(485);
+    h.tick(1205);
     const auto states = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
     REQUIRE(states.back().phase == game::MatchPhase::Playing);
     CHECK(states.back().mode == game::MatchMode::Ctf);

@@ -26,7 +26,7 @@ request.
 |---|---|---|---|
 | [x] | [M65 — Maps carry their own objectives](#m65--maps-carry-their-own-objectives) | M | — |
 | [x] | [M66 — Two maps built for the objective modes](#m66--two-maps-built-for-the-objective-modes) | L | M65 |
-| [ ] | [M67 — Warmup, a match summary and a map vote](#m67--warmup-a-match-summary-and-a-map-vote) | L | M65 |
+| [x] | [M67 — Warmup, a match summary and a map vote](#m67--warmup-a-match-summary-and-a-map-vote) | L | M65 |
 | [ ] | [M68 — Smoke and flash grenades](#m68--smoke-and-flash-grenades) | M | — |
 | [ ] | [M69 — Fog of war](#m69--fog-of-war-stop-sending-enemies-a-player-cannot-see) | L | M68 helps |
 | [ ] | [M70 — Play of the Game](#m70--play-of-the-game) | L | M67 |

@@ -3,8 +3,12 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
+#include <cstddef>
+#include <cstdint>
 #include <format>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -189,6 +193,126 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
          "Names are unverified. Anyone can use any name.");
 }
 
+// The rows and awards belong to the finished match. A player may have
+// disconnected or a different player may already be using the same slot.
+void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg& summary) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float s = std::min({ui::scale(), display.x / 992, display.y / 652});
+    const float x = (display.x - 960 * s) * 0.5f;
+    const float y = (display.y - 620 * s) * 0.5f;
+    const auto at = [&](float u, float v) { return ImVec2{x + u * s, y + v * s}; };
+    const auto rect = [&](float u, float v, float w, float h, ImU32 color) {
+        draw->AddRectFilled(at(u, v), at(u + w, v + h), color);
+    };
+    const auto label = [&](float u, float v, float width, float size, ImU32 color,
+                           std::string_view value, bool right = false) {
+        cell(draw, at(u, v), width * s, size * s, color, value, right, true);
+    };
+    const auto find_row = [&](std::uint8_t id) -> const MatchRow* {
+        for (const auto& row : summary.rows) {
+            if (row.id == id) {
+                return &row;
+            }
+        }
+        return nullptr;
+    };
+    const auto accuracy = [](const MatchRow& row) {
+        return row.shots == 0 ? std::string("-")
+                              : std::format("{:.1f}%", 100.0 * row.hits / row.shots);
+    };
+    const bool ffa = net.match_mode() == MatchMode::Ffa;
+    std::string result = "DRAW";
+    if (summary.winner != kNoPlayer) {
+        if (!ffa && summary.winner <= static_cast<std::uint8_t>(Team::B)) {
+            result = std::format("TEAM {} WINS", team_name(static_cast<Team>(summary.winner)));
+        } else if (const auto* winner = find_row(summary.winner); ffa && winner) {
+            result = std::format("{} wins", winner->name);
+        }
+    }
+    draw->AddRectFilled({}, display, fade(ui::ink, 0.83f));
+    rect(0, 0, 960, 620, ui::panel);
+    rect(0, 0, 960, 3, ui::accent);
+    label(22, 26, 380, 16, ui::accent, mode_name(net.match_mode()));
+    label(22, 60, 410, 42, ui::white, result);
+    if (!ffa) {
+        label(446, 60, 290, 24, ui::muted,
+              std::format("A   {}   /   {}   B", net.team_score(Team::A), net.team_score(Team::B)));
+    }
+    label(938, 26, 180, 16, ui::muted, "NEXT MATCH", true);
+    label(938, 60, 180, 38, ui::accent, std::format("00:{:02}", net.match_seconds()), true);
+
+    const auto award = [&](float u, std::string_view title, std::uint8_t id, auto value) {
+        rect(u, 96, 300, 72, fade(ui::accent, 0.08f));
+        label(u + 14, 116, 272, 16, ui::accent, title);
+        if (const auto* row = find_row(id)) {
+            label(u + 14, 144, 178, 23, ui::white, row->name);
+            label(u + 286, 144, 86, 23, ui::accent, value(*row), true);
+        } else {
+            label(u + 14, 144, 272, 19, ui::muted, "No qualifier");
+        }
+    };
+    award(22, "MOST DAMAGE", summary.most_damage,
+          [](const MatchRow& row) { return std::to_string(row.damage); });
+    award(330, "BEST ACCURACY   /   20+ SHOTS", summary.best_accuracy, accuracy);
+    award(638, "MOST OBJECTIVES", summary.most_objectives,
+          [](const MatchRow& row) { return std::to_string(row.objectives); });
+
+    label(36, 196, 170, 16, ui::muted, "PLAYER");
+    constexpr std::array<float, 8> columns{268, 332, 396, 480, 608, 704, 804, 924};
+    constexpr std::array<std::string_view, 8> headings{"KILLS",      "DEATHS",       "ASSISTS",
+                                                       "DAMAGE",     "HITS / SHOTS", "ACCURACY",
+                                                       "OBJECTIVES", "LONGEST LIFE"};
+    for (std::size_t i = 0; i < columns.size(); ++i) {
+        label(columns[i], 196, i < 3 ? 56.0f : 82.0f, 16, ui::muted, headings[i], true);
+    }
+    float top = 212;
+    for (const auto& row : summary.rows) {
+        const bool mine = row.id == net.my_id() && row.name == match_player_name(net, row.id);
+        rect(22, top, 916, 32, fade(mine ? ui::accent : ui::white, mine ? 0.14f : 0.045f));
+        const float cy = top + 16;
+        chip(draw, at(34, cy), s, ffa ? player_color(row.id) : team_color(row.team));
+        if (!ffa) {
+            label(46, cy, 15, 16, ui::muted, team_name(row.team));
+        }
+        cell(draw, at(62, cy), 148 * s, 18 * s, mine ? ui::accent : ui::white, row.name);
+        const auto seconds = row.longest_ticks / 60;
+        const std::array values{std::to_string(row.kills),
+                                std::to_string(row.deaths),
+                                std::to_string(row.assists),
+                                std::to_string(row.damage),
+                                std::format("{} / {}", row.hits, row.shots),
+                                accuracy(row),
+                                std::to_string(row.objectives),
+                                std::format("{}:{:02}", seconds / 60, seconds % 60)};
+        for (std::size_t i = 0; i < columns.size(); ++i) {
+            label(columns[i], cy, i == 4 ? 116.0f : 56.0f, 19, ui::white, values[i], true);
+        }
+        top += 34;
+    }
+
+    const auto& choices = net.vote_choices();
+    label(22, 508, 380, 19, ui::accent, "VOTE FOR THE NEXT MATCH");
+    label(938, 508, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
+    for (std::size_t i = 0; i < choices.size(); ++i) {
+        const auto& choice = choices[i];
+        const float u = 22 + static_cast<float>(i) * 308;
+        rect(u, 528, 300, 70, fade(ui::white, 0.09f));
+        rect(u + 12, 546, 34, 34, ui::accent);
+        ui::text(draw, at(u + 29, 563), 24 * s, ui::ink, std::to_string(i + 1), {0.5f, 0.5f}, true);
+        std::string_view map = choice.map;
+        if (map.starts_with("maps/")) {
+            map.remove_prefix(5);
+        }
+        if (map.ends_with(".glb")) {
+            map.remove_suffix(4);
+        }
+        label(u + 60, 551, 165, 23, ui::white, map);
+        label(u + 60, 576, 165, 16, ui::muted, mode_name(choice.mode));
+        label(u + 286, 551, 52, 24, ui::accent, std::to_string(choice.votes), true);
+        label(u + 286, 576, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);
+    }
+}
+
 void draw_scores(ImDrawList* draw, const NetClient& net) {
     const auto display = ImGui::GetIO().DisplaySize;
     const bool ended = net.match_phase() == MatchPhase::Ended;
@@ -220,12 +344,14 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
              {0, 0.5f}, true);
     cell(draw, {x + 22 * s, y + 61 * s}, (w - 194) * s, 40 * s, ui::white, result_title(net, rows),
          false, true);
-    const bool round_clock = !ended && net.match_mode() == MatchMode::Search;
+    const bool round_clock =
+        net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::Search;
     const int seconds = round_clock ? (net.round().ticks + 59) / 60 : net.match_seconds();
     ui::text(draw, {right - 22 * s, y + 26 * s}, 15 * s, ui::muted,
-             ended         ? "NEXT MATCH"
-             : round_clock ? "ROUND TIME"
-                           : "TIME LEFT",
+             net.match_phase() == MatchPhase::Warmup ? "WARMUP"
+             : ended                                 ? "NEXT MATCH"
+             : round_clock                           ? "ROUND TIME"
+                                                     : "TIME LEFT",
              {1, 0.5f}, true);
     ui::text(draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
              std::format("{:02}:{:02}", seconds / 60, seconds % 60), {1, 0.5f}, true);
@@ -316,7 +442,9 @@ void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& fe
         return;
     }
     auto* draw = ImGui::GetBackgroundDrawList();
-    if (scores_open) {
+    if (scores_open && net.match_phase() == MatchPhase::Ended && net.summary()) {
+        draw_summary(draw, net, *net.summary());
+    } else if (scores_open) {
         draw_scores(draw, net);
     } else {
         draw_feed(draw, net, feed);

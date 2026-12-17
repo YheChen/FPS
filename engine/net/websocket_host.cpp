@@ -1,10 +1,14 @@
 #include "engine/net/websocket_host.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
+#include <format>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -12,10 +16,14 @@
 
 // --- cross-platform socket shim --------------------------------------------
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using socket_t = SOCKET;
 using ws_len_t = int;  // Winsock send/recv take int lengths
+using addr_len_t = int;
 #define ENG_CLOSESOCK closesocket
 #define ENG_WOULDBLOCK (WSAGetLastError() == WSAEWOULDBLOCK)
 #else
@@ -28,6 +36,7 @@ using ws_len_t = int;  // Winsock send/recv take int lengths
 #include <unistd.h>
 using socket_t = int;
 using ws_len_t = std::size_t;  // POSIX send/recv take size_t lengths
+using addr_len_t = socklen_t;
 #define INVALID_SOCKET (-1)
 #define ENG_CLOSESOCK ::close
 #define ENG_WOULDBLOCK (errno == EWOULDBLOCK || errno == EAGAIN)
@@ -175,6 +184,38 @@ void set_nonblocking(socket_t fd) {
 void set_nodelay(socket_t fd) {
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+#if defined(SO_NOSIGPIPE)
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char*>(&one), sizeof(one));
+#endif
+}
+
+std::string_view get_path(std::string_view request) {
+    auto line = request.substr(0, request.find("\r\n"));
+    if (!line.starts_with("GET /") || !(line.ends_with(" HTTP/1.1") || line.ends_with(" HTTP/1.0")))
+        return {};
+    line.remove_prefix(4);
+    line.remove_suffix(9);
+    if (line.find_first_of(" \t\r\n") != std::string_view::npos)
+        return {};
+    return line.substr(0, line.find('?'));
+}
+
+// Use raw address bytes as keys so IPv6 spelling cannot change the bucket.
+// Only a local reverse proxy can supply a forwarded client address.
+std::string http_address(const in_addr& peer, const std::string& request) {
+    if (peer.s_addr == htonl(INADDR_LOOPBACK)) {
+        const auto forwarded = case_insensitive_find_header(request, "x-forwarded-for");
+        if (!forwarded.empty() && forwarded.size() < INET6_ADDRSTRLEN &&
+            forwarded.find('\0') == std::string::npos) {
+            in_addr v4{};
+            in6_addr v6{};
+            if (inet_pton(AF_INET, forwarded.c_str(), &v4) == 1)
+                return {reinterpret_cast<const char*>(&v4), sizeof(v4)};
+            if (inet_pton(AF_INET6, forwarded.c_str(), &v6) == 1)
+                return {reinterpret_cast<const char*>(&v6), sizeof(v6)};
+        }
+    }
+    return {reinterpret_cast<const char*>(&peer), sizeof(peer)};
 }
 
 constexpr std::uint8_t kOpText = 0x1;
@@ -231,9 +272,14 @@ struct WebSocketHost::Impl {
     std::chrono::milliseconds handshake_timeout = WebSocketHost::kDefaultHandshakeTimeout;
     std::uint32_t next_peer_id = 1;
     NetStats stats;
+    GetHandler get_handler;
+    std::size_t upgraded = 0;
+    std::chrono::steady_clock::time_point reset_at{};
+    std::unordered_map<std::string, unsigned> requests;
 
     struct Connection {
         socket_t fd = INVALID_SOCKET;
+        in_addr address{};
         std::chrono::steady_clock::time_point accepted_at{};
         bool handshaked = false;
         bool closing = false;
@@ -266,12 +312,55 @@ struct WebSocketHost::Impl {
         }
     }
 
+    bool allow_get(std::string address, std::chrono::steady_clock::time_point now) {
+        if (now >= reset_at) {
+            requests.clear();
+            reset_at = now + std::chrono::seconds(10);
+        }
+        // Bound the table even when every request comes from a different IP.
+        constexpr std::size_t kMaxAddresses = 4096;
+        if (requests.size() >= kMaxAddresses && !requests.contains(address))
+            return false;
+        auto& count = requests[std::move(address)];
+        if (count >= kGetsPerTenSeconds)
+            return false;
+        ++count;
+        return true;
+    }
+
+    void answer_get(Connection& conn, const std::string& request, std::string_view path,
+                    std::chrono::steady_clock::time_point now) {
+        std::string_view status = "404 Not Found";
+        std::string body = R"({"error":"not found"})";
+        if (!allow_get(http_address(conn.address, request), now)) {
+            status = "429 Too Many Requests";
+            body = R"({"error":"too many requests"})";
+        } else if (get_handler && !path.empty()) {
+            if (auto result = get_handler(path)) {
+                status = "200 OK";
+                body = std::move(*result);
+            }
+        }
+        const auto response = std::format(
+            "HTTP/1.1 {}\r\nContent-Type: application/json; charset=utf-8\r\n"
+            "Access-Control-Allow-Origin: *\r\nCache-Control: max-age=2\r\n"
+            "Connection: close\r\nContent-Length: {}\r\n\r\n{}",
+            status, body.size(), body);
+        conn.out.assign(response.begin(), response.end());
+        conn.closing = true;
+    }
+
     // Tries to flush a connection's outgoing buffer; keeps the remainder.
     void flush(Connection& conn) {
+#if defined(MSG_NOSIGNAL)
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
+#endif
         std::size_t sent = 0;
         while (sent < conn.out.size()) {
             const auto n = ::send(conn.fd, reinterpret_cast<const char*>(conn.out.data() + sent),
-                                  static_cast<ws_len_t>(conn.out.size() - sent), 0);
+                                  static_cast<ws_len_t>(conn.out.size() - sent), flags);
             if (n > 0) {
                 sent += static_cast<std::size_t>(n);
                 stats.bytes_sent += static_cast<std::uint64_t>(n);
@@ -287,6 +376,10 @@ WebSocketHost::WebSocketHost() : impl_(std::make_unique<Impl>()) {}
 WebSocketHost::~WebSocketHost() = default;
 WebSocketHost::WebSocketHost(WebSocketHost&&) noexcept = default;
 WebSocketHost& WebSocketHost::operator=(WebSocketHost&&) noexcept = default;
+
+void WebSocketHost::set_get_handler(GetHandler handler) {
+    impl_->get_handler = std::move(handler);
+}
 
 std::optional<WebSocketHost> WebSocketHost::create_server(
     std::uint16_t port, std::size_t max_peers, std::chrono::milliseconds handshake_timeout) {
@@ -329,11 +422,17 @@ std::optional<WebSocketHost> WebSocketHost::create_server(
 void WebSocketHost::poll(std::vector<NetEvent>& out) {
     // Accept new connections.
     while (true) {
-        const socket_t fd = accept(impl_->listener, nullptr, nullptr);
+        sockaddr_in remote{};
+        addr_len_t length = sizeof(remote);
+        const socket_t fd = accept(impl_->listener, reinterpret_cast<sockaddr*>(&remote), &length);
         if (fd == INVALID_SOCKET) {
             break;
         }
-        if (impl_->peers.size() >= impl_->max_peers) {
+        // A full game must still answer HTTP. Extra sockets may only upgrade
+        // if an actual WebSocket slot is free when their request is parsed.
+        constexpr std::size_t kHttpHeadroom = 8;
+        const auto extra = impl_->get_handler ? kHttpHeadroom : 0;
+        if (impl_->peers.size() >= impl_->max_peers + extra) {
             ENG_CLOSESOCK(fd);
             continue;
         }
@@ -342,6 +441,7 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
         const std::uint32_t id = impl_->next_peer_id++;
         auto& conn = impl_->peers[id];
         conn.fd = fd;
+        conn.address = remote.sin_addr;
         conn.accepted_at = std::chrono::steady_clock::now();
     }
 
@@ -352,10 +452,15 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
     for (auto& [id, conn] : impl_->peers) {
         // Read whatever is available.
         std::array<std::uint8_t, 4096> buffer;
-        bool closed = false;
-        while (true) {
+        bool closed = !conn.handshaked && now - conn.accepted_at > impl_->handshake_timeout;
+        while (!closed && (conn.handshaked || !conn.closing)) {
+            const auto room = conn.handshaked
+                                  ? buffer.size()
+                                  : std::min(buffer.size(), kMaxHandshakeBytes - conn.in.size());
+            if (room == 0)
+                break;
             const auto n = recv(conn.fd, reinterpret_cast<char*>(buffer.data()),
-                                static_cast<ws_len_t>(buffer.size()), 0);
+                                static_cast<ws_len_t>(room), 0);
             if (n > 0) {
                 conn.in.insert(conn.in.end(), buffer.begin(),
                                buffer.begin() + static_cast<std::ptrdiff_t>(n));
@@ -372,13 +477,19 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
         }
 
         // Handshake once we have the full HTTP header.
-        if (!conn.handshaked && !closed) {
-            const std::string request(conn.in.begin(), conn.in.end());
+        if (!conn.handshaked && !conn.closing && !closed) {
+            std::string request(conn.in.begin(), conn.in.end());
             const std::size_t header_end = request.find("\r\n\r\n");
             if (header_end != std::string::npos) {
+                request.resize(header_end + 4);
+                const auto path = get_path(request);
                 const std::string key = case_insensitive_find_header(request, "sec-websocket-key");
-                if (key.empty()) {
-                    log::warn("WebSocket peer {}: missing Sec-WebSocket-Key", id);
+                auto upgrade = case_insensitive_find_header(request, "upgrade");
+                for (char& c : upgrade)
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (upgrade != "websocket") {
+                    impl_->answer_get(conn, request, path, now);
+                } else if (path.empty() || key.empty() || impl_->upgraded >= impl_->max_peers) {
                     closed = true;
                 } else {
                     const std::string accept_src = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -393,26 +504,10 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
                     conn.in.erase(conn.in.begin(),
                                   conn.in.begin() + static_cast<std::ptrdiff_t>(header_end + 4));
                     conn.handshaked = true;
+                    ++impl_->upgraded;
                     out.push_back({NetEvent::Type::Connected, id, NetChannel::Reliable, {}});
                 }
-            }
-        }
-
-        // Limits that apply only before the upgrade. A connection that has not
-        // upgraded occupies a peer slot without being a player, so both what
-        // it may buffer and how long it may hold that slot are bounded --
-        // otherwise `max_peers` silent sockets, costing an attacker nothing
-        // and speaking no valid protocol, lock out every real player for as
-        // long as they stay open. Checked after the handshake block so a peer
-        // that upgrades on this very poll is not judged by the deadline.
-        if (!conn.handshaked && !closed) {
-            if (conn.in.size() > kMaxHandshakeBytes) {
-                log::warn("WebSocket peer {}: handshake exceeds {} bytes, closing", id,
-                          kMaxHandshakeBytes);
-                closed = true;
-            } else if (now - conn.accepted_at > impl_->handshake_timeout) {
-                log::warn("WebSocket peer {}: no upgrade within {} ms, closing", id,
-                          impl_->handshake_timeout.count());
+            } else if (conn.in.size() == kMaxHandshakeBytes) {
                 closed = true;
             }
         }
@@ -514,7 +609,7 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
         }
 
         impl_->flush(conn);
-        if (closed) {
+        if (closed || (!conn.handshaked && conn.closing && conn.out.empty())) {
             dead.push_back(id);
         }
     }
@@ -533,6 +628,7 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
         ENG_CLOSESOCK(it->second.fd);
         impl_->peers.erase(it);
         if (announced) {
+            --impl_->upgraded;
             out.push_back({NetEvent::Type::Disconnected, id, NetChannel::Reliable, {}});
         }
     }

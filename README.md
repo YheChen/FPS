@@ -43,6 +43,8 @@ server, the build and the deployment pipeline are the project.
 - **Gamepad** — play on desktop or in the browser, swap sticks, tune
   deadzones and look response, and remap buttons. Aim assist checks the
   current map and smoke before slowing or pulling the view.
+- **Browser lobby** — see the arena, mode, time left, human and bot counts,
+  and ten leading career records before joining.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -385,7 +387,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            509 Catch2 test cases + a shell test suite
+tests/            516 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -479,6 +481,11 @@ RB throws a frag, LB throws a tactical, D-pad up spends a streak, and Start
 opens the menu. Adjust the sticks in **Settings → Gamepad** and rebind
 buttons in **Controls → Gamepad**.
 
+`--ws-port 7778` also serves `GET /status.json` and `GET /leaderboard.json`.
+Use `--stats PATH` for persistent career rankings. The leaderboard returns
+an empty array when no stats are recorded. Names are unauthenticated.
+The browser polls every ten seconds while the lobby is visible.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -507,7 +514,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**509 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**516 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -598,6 +605,7 @@ the code most:
 
 ## Scope
 
+Public lobby data excludes positions and network addresses.
 Controller assistance affects only local stick input.
 Settings stay on the device, separately for each browser origin.
 Ragdolls are local effects in live matches.

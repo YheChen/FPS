@@ -93,6 +93,17 @@ fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
 
 if(EMSCRIPTEN)
+    # The landing page can fetch before wasm starts. Derive its endpoint
+    # from the same deployment URL as the client, dropping any WS path.
+    set(FPS_STATUS_ORIGIN "http://localhost:7778")
+    if(FPS_WEB_SERVER_URL MATCHES "^ws(s?)://([^/?#]+)")
+        set(FPS_STATUS_ORIGIN "http${CMAKE_MATCH_1}://${CMAKE_MATCH_2}")
+        string(REPLACE "&" "&amp;" FPS_STATUS_ORIGIN "${FPS_STATUS_ORIGIN}")
+        string(REPLACE "\"" "&quot;" FPS_STATUS_ORIGIN "${FPS_STATUS_ORIGIN}")
+        string(REPLACE "<" "&lt;" FPS_STATUS_ORIGIN "${FPS_STATUS_ORIGIN}")
+    endif()
+    set(fps_shell "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/shell.html")
+    configure_file("${CMAKE_SOURCE_DIR}/web/shell.html" "${fps_shell}" @ONLY)
     # WebAssembly client: WebGL2 (GLES3), grow memory, exceptions (Jolt),
     # and bake the assets directory into the virtual filesystem at /assets
     # (find_assets_root() locates it from the MEMFS root cwd).
@@ -128,7 +139,7 @@ if(EMSCRIPTEN)
         "SHELL:-s EXPORTED_RUNTIME_METHODS=HEAPF32"
         "SHELL:-l websocket.js"
         --preload-file "${CMAKE_SOURCE_DIR}/assets@/assets"
-        --shell-file "${CMAKE_SOURCE_DIR}/web/shell.html"
+        --shell-file "${fps_shell}"
     )
     target_compile_options(fps_client PRIVATE -fexceptions)
     # Deployed builds bake in their server URL (docs/deploy.md):
@@ -143,7 +154,7 @@ if(EMSCRIPTEN)
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}
         "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
-        "${CMAKE_SOURCE_DIR}/web/shell.html"
+        "${fps_shell}"
         "${CMAKE_SOURCE_DIR}/assets/ui/lobby.jpg"
         "${CMAKE_SOURCE_DIR}/assets/ui/Barlow-SemiBold.ttf"
         "${CMAKE_SOURCE_DIR}/assets/ui/BarlowCondensed-Bold.ttf")
@@ -179,6 +190,8 @@ if(NOT EMSCRIPTEN)
         server/signalling_router.h
         server/stats_store.cpp
         server/stats_store.h
+        server/status.cpp
+        server/status.h
     )
     add_library(fps::game_server ALIAS game_server)
     # PUBLIC: ServerGame's headers expose engine and shared-game types, so

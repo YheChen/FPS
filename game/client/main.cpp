@@ -104,6 +104,7 @@ namespace {
 // object literal's `frames:` into a `frames :` label. Still valid JS, but it
 // reads like a typo, so this one block opts out.
 EM_JS(void, fps_publish_smoke, (int frames, double seconds, int distinct_colors, double mean_luma, const char* screen), {
+    const previous = Module.fpsSmoke;
     Module.fpsSmoke = {
         frames: frames,
         seconds: seconds,
@@ -111,6 +112,10 @@ EM_JS(void, fps_publish_smoke, (int frames, double seconds, int distinct_colors,
         meanLuma: mean_luma,
         ui: UTF8ToString(screen),
     };
+    const lobby = Module.fpsSmoke.ui === 'lobby';
+    if (Module.setLobby && (!previous || (previous.ui === 'lobby') !== lobby)) {
+        Module.setLobby(lobby);
+    }
 });
 // clang-format on
 

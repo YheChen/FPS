@@ -112,6 +112,10 @@ public:
     bool write_replay() const;
     std::size_t player_count() const;
 
+    // Public read-only views. Built on demand, outside the simulation tick.
+    std::string status_json() const;
+    std::string leaderboard_json() const;
+
 private:
     struct Player {
         std::uint32_t peer = 0;

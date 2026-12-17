@@ -3184,3 +3184,41 @@ TEST_CASE("Search requires a continuing stream of Use inputs", "[server][search]
     CHECK(d.latest().round.progress == 0);
     CHECK(d.latest().round.phase == game::RoundPhase::Live);
 }
+
+TEST_CASE("HTTP status follows live scores and publishes only public player fields",
+          "[server][status]") {
+    Harness h;
+    CHECK(h.game.leaderboard_json() == "[]");
+    TempDir dir;
+    h.game.set_stats_path(dir.file("stats.bin"));
+    const auto duel = set_up_duel(h);
+    h.net.clear();
+    REQUIRE(h.drive_until(duel.shooter_peer, duel.fire, MsgType::PlayerDied, 120) > 0);
+    REQUIRE(h.game.add_bot("bot"));
+    const auto json = h.game.status_json();
+    INFO(json);
+    CHECK(json.contains(R"("map":"maps/test_arena.glb")"));
+    CHECK(json.contains(R"("mode":"tdm")"));
+    CHECK(json.contains(R"("phase":"playing")"));
+    CHECK(json.contains(R"("team_scores":[1,0])"));
+    CHECK(json.contains(R"("seconds_remaining":)"));
+    CHECK(json.contains(R"("protocol":)" + std::to_string(game::kProtocolVersion)));
+    CHECK(json.contains(R"({"name":"shooter","team":"A","kills":1,"deaths":0,"bot":false})"));
+    CHECK(json.contains(R"({"name":"victim","team":"B","kills":0,"deaths":1,"bot":false})"));
+    CHECK(json.contains(R"("bot":true)"));
+    CHECK_FALSE(json.contains("position"));
+    CHECK_FALSE(json.contains("address"));
+    CHECK(h.game.leaderboard_json().contains(R"("name":"shooter","kills":1)"));
+}
+
+TEST_CASE("public status reports warmup and escapes map and player names", "[server][status]") {
+    auto map = box_map(flat_floor(60), default_spawns());
+    map.name = "maps/\"arena\".glb";
+    Harness h(map, test_arsenal(), true);
+    REQUIRE(h.join(1, "a\"\\b"));
+    const auto json = h.game.status_json();
+    INFO(json);
+    CHECK(json.contains(R"("phase":"warmup")"));
+    CHECK(json.contains(R"("map":"maps/\"arena\".glb")"));
+    CHECK(json.contains(R"("name":"a\"\\b")"));
+}

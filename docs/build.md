@@ -44,8 +44,19 @@ python3 -m http.server -d build/web/game 8099    # serve
 # open http://localhost:8099/fps_client.html
 ```
 
-Outputs `fps_client.{html,js,wasm,data}` — the `.data` bundles `assets/`
-into the virtual filesystem. A browser tab cannot open the ENet/UDP transport,
+The build writes the client, common `.data` package, one GLB package per
+arena under `maps/`, the manifest and icons, and the worker scripts.
+Serve the whole directory. The browser downloads the requested arena into
+the virtual filesystem before simulating the match. The lobby uses a
+small generated courtyard. Arena textures already travel inside each GLB.
+
+CMake hashes each map into the client and runs
+`python3 tools/web_build_id.py build/web/game` after linking. This hashes
+the shipped files into `build.json`. Regenerate the launcher icons with
+`python3 tools/gen_app_icons.py`. Run `python3 tools/test_web_build_id.py`
+to check the manifest generator.
+
+A browser tab cannot open the ENet/UDP transport,
 so the web client joins over WebSockets: point it at a `ws://` or `wss://` URL
 (the menu defaults to `ws://localhost:7778`) and run the server with
 `--ws-port`. Deploying it publicly is covered in [deploy.md](deploy.md).
@@ -303,6 +314,14 @@ node tools/web_smoke.mjs --ui --screenshots build/ui-preview
 `build/web/game/fps_client.html` in headless Chrome and checks that the client
 is really running. It needs Node 22+ (for the built-in `WebSocket` it uses to
 drive the DevTools protocol) and a system Chrome or Chromium. No `npm install`.
+
+Use `--measure` for a first and repeat lobby visit in one fresh profile.
+The server counts uncompressed HTTP response bodies through the offline
+cache fill. The menu timer stops at the first rendered lobby. Add
+`--delay-ms 100` to delay every HTTP response by 100 ms. Use
+`--dir PATH` to compare an older build. Run `--pwa` separately to verify
+Chrome installability, offline play, two simulated updates, a protocol
+reload and an on-demand map that remains playable offline.
 
 Add `--ui` to click through the lobby, settings and controls, enter offline
 practice, pause, resume, and confirm the return to the lobby. The optional

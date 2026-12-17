@@ -5,7 +5,7 @@
   ],
   "headers": [
     {
-      "source": "/(.*)\\.(wasm|data|js|json)",
+      "source": "/(.*)\\.(wasm|data|js|json|glb|webmanifest|png)",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
       ]

@@ -1,4 +1,5 @@
 #include "game/client/menu.h"
+#include "game/client/web_maps.h"
 
 #include <imgui.h>
 #include <stb_image.h>
@@ -720,7 +721,9 @@ void logo(const Column& bar) {
 }  // namespace
 
 Menu::Menu(const std::filesystem::path& assets) {
-    // The browser's preloaded assets use the same directory structure as native.
+#if defined(__EMSCRIPTEN__)
+    maps_ = web_map_names();
+#else
     // Directory order is unspecified, so sort before choosing the default.
     std::error_code error;
     for (std::filesystem::directory_iterator it(assets / "maps", error), end; !error && it != end;
@@ -729,6 +732,7 @@ Menu::Menu(const std::filesystem::path& assets) {
             maps_.push_back("maps/" + it->path().filename().string());
     }
     std::sort(maps_.begin(), maps_.end());
+#endif
     if (!maps_.empty())
         bots_.map = maps_.front();
     int width = 0;

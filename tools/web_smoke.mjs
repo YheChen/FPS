@@ -31,6 +31,9 @@
 //   --zero-canvas  hold the canvas at zero height for the first few seconds,
 //                  recreating the startup race deliberately (CI runs both).
 //   --ui           exercise the menus and offline practice at 1280x720.
+//   --measure      measure first and repeat visits to the lobby.
+//   --delay-ms N   add N ms before each HTTP response with --measure.
+//   --pwa          also verify installation, offline play and updates.
 //   --quality Q    override AO, shadows and fog together (off, low, high).
 //   --bots N       start a local TDM match and check that the player joins.
 //   --full-match   wait for the authoritative scoreboard with --bots.
@@ -42,6 +45,8 @@ import { readFile, mkdtemp, rm, readdir, mkdir, writeFile } from 'node:fs/promis
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, extname, resolve, normalize, sep } from 'node:path';
+import { createHash } from 'node:crypto';
+import { checkVisits } from './pwa_smoke.mjs';
 
 // --- thresholds ------------------------------------------------------------
 //
@@ -86,7 +91,10 @@ const has = (name) => args.includes(name);
 
 const VERBOSE = has('--verbose');
 const KEEP_OPEN = has('--keep-open');
-const UI = has('--ui');
+const PWA = has('--pwa');
+const MEASURE = PWA || has('--measure');
+const DELAY_MS = Number(flag('--delay-ms', has('--delay-ms') ? NaN : 0));
+const UI = has('--ui') || PWA;
 const SCREENSHOTS = flag('--screenshots');
 const ZERO_CANVAS = has('--zero-canvas');
 const ZERO_CANVAS_MS = 3_000;
@@ -114,14 +122,20 @@ const MIME = {
     '.wasm': 'application/wasm',
     '.data': 'application/octet-stream',
     '.json': 'application/json',
+    '.webmanifest': 'application/manifest+json',
+    '.ico': 'image/x-icon',
+    '.png': 'image/png',
+    '.glb': 'model/gltf-binary',
 };
 
 // Serving the .wasm with the right Content-Type matters: without it Chrome
 // refuses the streaming compile path and emscripten falls back with a console
 // warning, which would be noise in a check that reads the console.
 function startFileServer(root) {
+    const site = { requests: [], overrides: new Map(), offline: false };
     const server = createServer(async (req, res) => {
-        const rel = normalize(decodeURIComponent(req.url.split('?')[0])).replace(/^([/\\])+/, '');
+        if (site.offline) return req.socket.destroy();
+        const rel = normalize(decodeURIComponent(req.url.split('?')[0])).replace(/^([/\\])+/, '') || PAGE;
         const path = join(root, rel);
         // normalize() collapses `..`, but only comparing the result to the
         // root actually keeps the server inside it.
@@ -130,7 +144,17 @@ function startFileServer(root) {
             return;
         }
         try {
-            const body = await readFile(path);
+            const body = site.overrides.get(rel) ?? await readFile(path);
+            if (DELAY_MS) await sleep(DELAY_MS);
+            // Model a revalidating static host. Count actual HTTP body bytes,
+            // including worker fetches that page resource timing cannot see.
+            const etag = '"' + createHash('sha256').update(body).digest('hex') + '"';
+            const hit = req.headers['if-none-match'] === etag;
+            site.requests.push({ rel, bytes: hit ? 0 : body.length });
+            vlog(hit ? 304 : 200, rel, hit ? 0 : body.length);
+            res.setHeader('etag', etag);
+            res.setHeader('cache-control', 'public, max-age=0, must-revalidate');
+            if (hit) return res.writeHead(304).end();
             res.writeHead(200, {
                 'content-type': MIME[extname(path)] ?? 'application/octet-stream',
                 'content-length': body.length,
@@ -142,7 +166,7 @@ function startFileServer(root) {
         }
     });
     return new Promise((ok) => {
-        server.listen(0, '127.0.0.1', () => ok({ server, port: server.address().port }));
+        server.listen(0, '127.0.0.1', () => ok({ server, site, port: server.address().port }));
     });
 }
 
@@ -372,7 +396,7 @@ async function checkArtifacts(root) {
 
 // ImGui draws into WebGL, so there are no DOM buttons to select. Drive the
 // canvas at a fixed CSS size and confirm each transition in the running client.
-async function checkUi(cdp, sessionId, waitFor, read) {
+async function checkUi(cdp, sessionId, waitFor, read, nextMap = false) {
     const send = (method, params) => cdp.send(method, params, sessionId);
     const click = async (x, y) => {
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
@@ -409,6 +433,15 @@ async function checkUi(cdp, sessionId, waitFor, read) {
     };
 
     await expect('lobby');
+    if (nextMap) {
+        await click(232, 527);
+        await expect('bots');
+        await click(464, 238);
+        await expect('second-map', 'bots');
+        await click(232, 510);
+        await expect('second-map-match', 'match');
+        return;
+    }
     await click(381, 40);
     await expect('settings');
     await click(517, 40);
@@ -456,12 +489,18 @@ async function checkUi(cdp, sessionId, waitFor, read) {
 }
 
 async function main() {
+    if (has('--delay-ms')) {
+        if (!has('--measure') || PWA || !Number.isSafeInteger(DELAY_MS) || DELAY_MS < 0) {
+            throw new Error('Use --measure --delay-ms N with a nonnegative integer');
+        }
+        log(`adding ${DELAY_MS} ms before each HTTP response`);
+    }
     if (has('--screenshots') && (!UI || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
         throw new Error('Use --ui --screenshots DIR to save UI captures');
     }
     await checkArtifacts(ROOT);
 
-    const { server, port } = await startFileServer(ROOT);
+    const { server, site, port } = await startFileServer(ROOT);
     const profileDir = await mkdtemp(join(tmpdir(), 'fps-web-smoke-'));
     let chrome;
     let cdp;
@@ -507,7 +546,7 @@ async function main() {
         await cdp.send('Runtime.enable', {}, sessionId);
         await cdp.send('Log.enable', {}, sessionId);
         await cdp.send('Page.enable', {}, sessionId);
-        if (UI) {
+        if (UI || MEASURE) {
             await cdp.send('Emulation.setDeviceMetricsOverride', {
                 width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
             }, sessionId);
@@ -545,8 +584,6 @@ async function main() {
             page.searchParams.set('quality', quality);
         }
         const url = page.href;
-        log(`loading ${url}`);
-        await cdp.send('Page.navigate', { url }, sessionId);
 
         const read = async () => {
             const { result } = await cdp.send(
@@ -574,6 +611,25 @@ async function main() {
             return null;
         };
 
+        if (MEASURE) {
+            if (bots || ZERO_CANVAS || has('--ui')) {
+                throw new Error('Run --measure or --pwa separately from --bots, --zero-canvas and --ui');
+            }
+            const failures = [];
+            try {
+                await checkVisits({
+                    url, site, log, root: ROOT, pwa: PWA, timeout: STARTUP_TIMEOUT_MS, fatal,
+                    send: (method, params) => cdp.send(method, params, sessionId),
+                    checkUi: nextMap => checkUi(cdp, sessionId, waitFor, read, nextMap),
+                });
+            } catch (err) {
+                failures.push(err.message);
+            }
+            return report(failures, consoleLines, exceptions);
+        }
+
+        log(`loading ${url}`);
+        await cdp.send('Page.navigate', { url }, sessionId);
         let starved = null;
         if (ZERO_CANVAS) {
             // The client must survive booting against a 0-height canvas. It

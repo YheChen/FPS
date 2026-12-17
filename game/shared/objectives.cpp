@@ -4,13 +4,6 @@
 
 namespace game {
 
-ObjectiveLayout objective_layout(std::string_view map) {
-    if (map.ends_with("arena02.glb")) {
-        return {{{{-20, 1.5f, 0}, {20, 1.5f, 0}}}, {{{-16, 1.5f, -6}, {0, 0, 5}, {16, 1.5f, 6}}}};
-    }
-    return {{{{-18, 0, 0}, {18, 0, 0}}}, {{{-12, 0, -10}, {0, 1.5f, 0}, {12, 0, 10}}}};
-}
-
 std::optional<MatchMode> match_mode_from_name(std::string_view name) {
     if (name == "search" || name == "snd")
         return MatchMode::Search;
@@ -25,9 +18,9 @@ std::optional<MatchMode> match_mode_from_name(std::string_view name) {
     return std::nullopt;
 }
 
-void Objectives::reset(MatchMode mode, std::string_view map) {
+void Objectives::reset(MatchMode mode, const ObjectiveLayout& markers) {
     *this = {};
-    layout = objective_layout(map);
+    layout = markers;
     state.mode = mode;
     for (std::size_t i = 0; i < state.flags.size(); ++i)
         state.flags[i].position = layout.bases[i];

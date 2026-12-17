@@ -6,10 +6,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/shared/search.h"
+#include "tests/game/arena_markers.h"
 
 TEST_CASE("both flags away blocks scoring until a friendly touch", "[objectives]") {
     game::Objectives game;
-    game.reset(game::MatchMode::Ctf, "arena01.glb");
+    game.reset(game::MatchMode::Ctf, test::arena01_markers().objectives);
     game::Contestants players{};
     const auto& bases = game.layout.bases;
     players[0] = {game::Team::A, bases[1], true};
@@ -35,7 +36,7 @@ TEST_CASE("both flags away blocks scoring until a friendly touch", "[objectives]
 TEST_CASE("a dropped flag can be stolen again and returns after exactly twenty seconds",
           "[objectives]") {
     game::Objectives game;
-    game.reset(game::MatchMode::Ctf, "arena02.glb");
+    game.reset(game::MatchMode::Ctf, test::arena02_markers().objectives);
     game::Contestants players{};
     players[1] = {game::Team::A, game.layout.bases[1], true};
     game.advance(players);
@@ -59,7 +60,7 @@ TEST_CASE("a dropped flag can be stolen again and returns after exactly twenty s
 
 TEST_CASE("third capture ends CTF", "[objectives]") {
     game::Objectives game;
-    game.reset(game::MatchMode::Ctf, "arena02.glb");
+    game.reset(game::MatchMode::Ctf, test::arena02_markers().objectives);
     game::Contestants players{};
     for (int i = 0; i < 3; ++i) {
         REQUIRE_FALSE(game.won());
@@ -75,7 +76,7 @@ TEST_CASE("third capture ends CTF", "[objectives]") {
 TEST_CASE("Domination counts attackers, freezes contested progress and pays per second held",
           "[objectives]") {
     game::Objectives game;
-    game.reset(game::MatchMode::Domination, "arena01.glb");
+    game.reset(game::MatchMode::Domination, test::arena01_markers().objectives);
     game::Contestants players{};
     const auto& point = game.state.points[0];
     players[0] = {game::Team::A, point.position, true};
@@ -104,7 +105,7 @@ TEST_CASE("Domination counts attackers, freezes contested progress and pays per 
 namespace {
 
 struct SearchRound {
-    game::Sites sites = game::bomb_sites("maps/arena01.glb");
+    game::Sites sites = test::arena01_markers().sites;
     game::RoundView round;
     game::Contestants players{};
     std::array<game::Interaction, game::kMaxPlayers> inputs{};

@@ -16,6 +16,7 @@
 #include "game/client/net_client.h"
 #include "game/shared/health.h"
 #include "game/shared/input_command.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/search.h"
@@ -129,7 +130,8 @@ inline std::string_view reason(RoundReason why) {
     return {};
 }
 
-inline void draw_objective(const Panel& p, const NetClient& net, const eng::Camera& camera) {
+inline void draw_objective(const Panel& p, const NetClient& net, const eng::Camera& camera,
+                           const Sites& sites) {
     const auto& round = net.round();
     const bool attacking = round.attackers == net.my_team();
     const bool planted = round.phase == RoundPhase::Planted;
@@ -146,7 +148,6 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
             std::format("BOMB {}   {:.0f}m", site, glm::distance(camera.position, round.bomb)),
             {1.0f, 0.35f, 0.22f});
     } else {
-        const auto sites = bomb_sites(net.server_map());
         for (std::size_t i = 0; i < sites.size(); ++i) {
             draw_world_label(
                 camera, sites[i] + lift,
@@ -179,8 +180,8 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
 
 }  // namespace search_ui
 
-inline void draw_search_hud(const NetClient& net, const eng::Camera& camera,
-                            std::uint8_t watching) {
+inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std::uint8_t watching,
+                            const Sites& sites) {
     using namespace search_ui;
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     if (net.objectives().mode != MatchMode::Search || screen.x <= 0 || screen.y <= 0) {
@@ -215,7 +216,7 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera,
                     std::format("TEAM {} WINS", team_name(round.winner)));
         result.text(0, 58, 17, IM_COL32_WHITE, reason(round.reason));
     } else {
-        draw_objective(bar, net, camera);
+        draw_objective(bar, net, camera, sites);
     }
     if (!net.self_alive()) {
         const auto it = net.players().find(watching);

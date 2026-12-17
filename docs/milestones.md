@@ -1352,3 +1352,43 @@ Protocol 19 tests cover round state, private inventory and invalid requests.
 **Done when** the server resolves every round from ordinary inputs, the
 shop honors ownership and balance, and the next buy phase is the only
 way back into play after a death.
+
+## M65 — Maps carry their own objectives ✅
+
+Each arena now defines flag bases, control points, bomb sites and pickups
+alongside its spawns. The shared parser reads world positions from empty
+glTF nodes. The client uses them for the HUD and pickup models. The server
+keeps them with each map's collision geometry for spawning, bots, objective
+rules and rotation. Both shipped maps retain every original coordinate.
+
+**Design.** Check names, indices, duplicates and finite positions on load.
+Track presence separately because an objective can be at the origin. Before
+opening a listener, check every rotation entry for a spawn and the markers
+its mode requires. A map with sites alone can host Search if it has spawns.
+Without a pair of flag bases, team placement uses the ordinary spawn rule.
+
+Protocol 20 sends one count byte and zero to 16 little-endian pickup timers.
+The numeric suffix identifies the slot across all kinds, so reordering nodes
+leaves timers intact. Eight pickups cost 17 bytes per snapshot, one more
+than before. A map change clears the client's timers. Rendering waits until
+the received count agrees with the new map.
+
+**What went wrong.** The asset test still expected 22 nodes in arena01.
+The 15 new empty nodes brought it to 37. The mesh count stayed at 14.
+A separate regression test now compares both maps with the old tables,
+including pickup kinds, positions and respawn times. The old arena without
+markers failed startup as intended, including as a later rotation entry.
+The diagnostic identified the file and listed the missing markers.
+
+**Measured results.** All 445 tests passed with the client off and on.
+The arena files grew by 768 and 772 bytes respectively. Their binary chunks
+were unchanged and a second generation produced identical files. Six bots
+ran CTF for 60 seconds at 59.9–60.2 ticks/s. A native client switched to
+arena02 on join and showed the opposing flag 41 m away. Both browser smoke
+tests passed, including startup with a zero-height canvas.
+
+**Not done, deliberately**
+
+- New arenas and layout changes belong to M66.
+- The protocol carries timer state only. Both peers still install the map
+  assets with the game.

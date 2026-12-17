@@ -5,9 +5,12 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
@@ -25,6 +28,7 @@
 #include "game/server/server_game.h"
 #include "game/server/signalling_router.h"
 #include "game/shared/bot.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/replay.h"
@@ -183,8 +187,9 @@ ServerArgs parse_args(int argc, char** argv) {
             eng::log::warn("Unknown argument '{}'", arg);
         }
     }
-    if (!args.map_rotation.empty())
-        args.map = args.map_rotation.front().path;
+    if (args.map_rotation.empty()) {
+        args.map_rotation.push_back({args.map, args.mode});
+    }
     return args;
 }
 
@@ -284,7 +289,7 @@ private:
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     eng::log::set_level(eng::log::Level::Info);
     eng::log::info("FPS dedicated server starting (engine v{})", eng::version_string());
 
@@ -299,42 +304,45 @@ int main(int argc, char** argv) {
         eng::log::error("Could not locate the assets/ directory");
         return 1;
     }
-    // The map name is echoed to every client in ServerWelcome, so it is a
-    // value this process hands out, not just one it reads. Normalizing and
-    // rejecting an escaping path keeps `--map ../../etc/passwd` from becoming
-    // a load attempt here or a path the client is told to open.
-    const std::string map_path = eng::normalize_asset_path(args.map);
-    if (map_path.empty() || eng::asset_path_escapes_root(map_path)) {
-        eng::log::error("--map '{}' is not a path inside assets/", args.map);
-        return 1;
-    }
-    // The server needs collision geometry only, so texture pixels are never
-    // decoded: that is the expensive part of loading a map.
+    // Parse the first map and every subsequent entry the same way. Only
+    // collision and markers are needed on the headless server.
     eng::AssetCache assets{*assets_root, /*decode_images=*/false};
-    const eng::GltfModel* map = assets.model(map_path);
-    if (map == nullptr) {
-        eng::log::error("Could not load map '{}'", map_path);
-        return 1;
-    }
-    eng::log::info("Map: {}", map_path);
-
-    std::vector<std::pair<eng::MeshData, glm::mat4>> collision;
-    std::vector<glm::vec3> spawns;
-    for (const eng::GltfNode& node : map->nodes) {
-        if (node.name.starts_with("spawn_")) {
-            spawns.emplace_back(node.transform[3]);
+    std::vector<game::MapGeometry> rotation;
+    for (const auto& entry : args.map_rotation) {
+        game::MapGeometry geometry;
+        geometry.name = eng::normalize_asset_path(entry.path);
+        geometry.mode = entry.mode.value_or(args.mode);
+        if (geometry.name.empty() || eng::asset_path_escapes_root(geometry.name)) {
+            eng::log::error("Map '{}' is not a path inside assets/", entry.path);
+            return 1;
         }
-        if (node.mesh < 0) {
-            continue;
+        const auto* model = assets.model(geometry.name);
+        if (!model) {
+            eng::log::error("Could not load map '{}'", geometry.name);
+            return 1;
         }
-        for (const eng::GltfPrimitive& primitive :
-             map->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-            collision.emplace_back(primitive.mesh, node.transform);
+        std::string error;
+        auto markers = game::parse_map_markers(model->nodes, error);
+        if (!markers) {
+            eng::log::error("Invalid map '{}': {}", geometry.name, error);
+            return 1;
         }
-    }
-
-    if (args.replay_path) {
-        return run_replay(*args.replay_path, collision);
+        geometry.markers = std::move(*markers);
+        for (const auto& node : model->nodes) {
+            if (node.mesh < 0) {
+                continue;
+            }
+            for (const auto& primitive :
+                 model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
+                geometry.meshes.emplace_back(primitive.mesh, node.transform);
+            }
+        }
+        if (args.replay_path) {
+            return run_replay(*args.replay_path, geometry.meshes);
+        }
+        eng::log::info("Map '{}': {} spawns, {} pickups", geometry.name,
+                       geometry.markers.spawns.size(), geometry.markers.pickups.size());
+        rotation.push_back(std::move(geometry));
     }
 
     // Slot order is the arsenal order: 1=rifle, 2=smg, 3=shotgun, 4=sniper.
@@ -351,19 +359,24 @@ int main(int argc, char** argv) {
             eng::log::warn("Weapon '{}' failed to parse; skipping", weapon);
         }
     }
-    const bool search =
-        args.map_rotation.empty()
-            ? args.mode == game::MatchMode::Search
-            : std::any_of(args.map_rotation.begin(), args.map_rotation.end(),
-                          [&](const auto& entry) {
-                              return entry.mode.value_or(args.mode) == game::MatchMode::Search;
-                          });
+    const bool search = std::any_of(rotation.begin(), rotation.end(), [](const auto& entry) {
+        return entry.mode == game::MatchMode::Search;
+    });
     if (search && (arsenal.size() != game::kMaxWeapons || !arsenal.at(4).melee)) {
         eng::log::error("Search requires all four weapon configs and the knife in slot 5");
         return 1;
     }
     if (arsenal.empty()) {
         eng::log::warn("No weapons loaded; falling back to the built-in rifle");
+    }
+
+    // Validate every mode before opening a listener, including a mode
+    // that will only be played after the first match.
+    game::ServerGame server{rotation.front(), std::move(arsenal)};
+    if (rotation.size() > 1) {
+        server.set_map_rotation(std::move(rotation));
+    } else {
+        rotation.clear();
     }
 
     // --- transports: ENet (native) and/or WebSocket (browser) -------------
@@ -423,50 +436,9 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    game::ServerGame server{
-        std::move(collision), std::move(spawns), map_path, std::move(arsenal),
-        args.map_rotation.empty() ? args.mode : args.map_rotation.front().mode.value_or(args.mode)};
     game::BotConfig bot_config = game::bot_config_for(args.bot_skill);
     bot_config.weapon_slot = args.bot_weapon_slot;
     server.set_bot_config(bot_config);
-
-    // --maps: load every arena's collision up front. ServerGame does no file
-    // I/O -- that is this file's job -- so the rotation is handed over as
-    // geometry rather than as paths it would have to go and read mid-match.
-    if (args.map_rotation.size() > 1) {
-        std::vector<game::MapGeometry> rotation;
-        for (const auto& item : args.map_rotation) {
-            const auto& entry = item.path;
-            const std::string path = eng::normalize_asset_path(entry);
-            if (path.empty() || eng::asset_path_escapes_root(path)) {
-                eng::log::error("--maps entry '{}' is not a path inside assets/", entry);
-                return 1;
-            }
-            const eng::GltfModel* model = assets.model(path);
-            if (model == nullptr) {
-                eng::log::error("--maps entry '{}' could not be loaded", path);
-                return 1;
-            }
-            game::MapGeometry geometry;
-            geometry.name = path;
-            geometry.mode = item.mode.value_or(args.mode);
-            for (const eng::GltfNode& node : model->nodes) {
-                if (node.name.starts_with("spawn_")) {
-                    geometry.spawns.emplace_back(node.transform[3]);
-                }
-                if (node.mesh < 0) {
-                    continue;
-                }
-                for (const eng::GltfPrimitive& primitive :
-                     model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                    geometry.meshes.emplace_back(primitive.mesh, node.transform);
-                }
-            }
-            eng::log::info("Rotation map '{}': {} spawns", geometry.name, geometry.spawns.size());
-            rotation.push_back(std::move(geometry));
-        }
-        server.set_map_rotation(std::move(rotation));
-    }
     if (args.stats_path) {
         server.set_stats_path(*args.stats_path);
     }
@@ -551,4 +523,7 @@ int main(int argc, char** argv) {
 
     eng::log::info("FPS dedicated server shutting down cleanly");
     return 0;
+} catch (const std::invalid_argument& error) {
+    eng::log::error("Invalid server configuration: {}", error.what());
+    return 1;
 }

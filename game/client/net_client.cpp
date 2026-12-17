@@ -136,7 +136,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 money_ = 0;
                 owned_ = 0;
                 objective_events_.clear();
-                has_pickup_state_ = false;
+                pickup_ticks_.clear();
                 streak_ = 0;
                 rewards_ = 0;
                 uav_ticks_ = 0;
@@ -215,7 +215,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::Snapshot: {
-            const auto snapshot = read_snapshot(reader);
+            auto snapshot = read_snapshot(reader);
             if (!snapshot || snapshot->server_tick <= latest_server_tick_) {
                 return;  // stale, duplicate, or malformed
             }
@@ -228,8 +228,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             money_ = snapshot->money;
             owned_ = snapshot->owned;
-            pickup_ticks_ = snapshot->pickup_ticks;
-            has_pickup_state_ = true;
+            pickup_ticks_ = std::move(snapshot->pickup_ticks);
             streak_ = snapshot->streak;
             rewards_ = snapshot->rewards;
             uav_ticks_ = snapshot->uav_ticks;

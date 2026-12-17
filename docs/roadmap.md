@@ -24,7 +24,7 @@ request.
 
 | Done | Milestone | Size | Needs |
 |---|---|---|---|
-| [ ] | [M65 — Maps carry their own objectives](#m65--maps-carry-their-own-objectives) | M | — |
+| [x] | [M65 — Maps carry their own objectives](#m65--maps-carry-their-own-objectives) | M | — |
 | [ ] | [M66 — Two maps built for the objective modes](#m66--two-maps-built-for-the-objective-modes) | L | M65 |
 | [ ] | [M67 — Warmup, a match summary and a map vote](#m67--warmup-a-match-summary-and-a-map-vote) | L | M65 |
 | [ ] | [M68 — Smoke and flash grenades](#m68--smoke-and-flash-grenades) | M | — |

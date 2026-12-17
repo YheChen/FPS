@@ -11,7 +11,6 @@
 #include <format>
 
 #include "game/client/ui.h"
-#include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
 
 namespace game {
@@ -298,10 +297,9 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
     ui::text(draw, {cx, cy}, 15 * s, tint(color), label, {0.5f, 0.5f}, true);
 }
 
-void draw_flags(const Block& b, const NetClient& net, const eng::Camera& camera,
-                double render_tick) {
+void draw_flags(const Block& b, const NetClient& net, const eng::Camera& camera, double render_tick,
+                const ObjectiveLayout& layout) {
     Markers markers;
-    const auto layout = objective_layout(net.server_map());
     const auto& flags = net.objectives().flags;
     for (std::size_t i = 0; i < flags.size(); ++i) {
         const auto team = static_cast<Team>(i);
@@ -410,7 +408,8 @@ void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::s
     Markers{}.add(camera, anchor, label, color);
 }
 
-void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick) {
+void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,
+                    const ObjectiveLayout& layout) {
     const float s = hud_scale();
     if (s <= 0.0f || ImGui::GetIO().DisplaySize.y <= 0.0f) {
         return;
@@ -419,7 +418,7 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
     // Map changes and snapshots can arrive on different channels.
     if (net.match_phase() == MatchPhase::Playing && net.match_mode() == net.objectives().mode) {
         if (net.match_mode() == MatchMode::Ctf) {
-            draw_flags(b, net, camera, render_tick);
+            draw_flags(b, net, camera, render_tick, layout);
         } else if (net.match_mode() == MatchMode::Domination) {
             draw_points(b, net, camera);
         }

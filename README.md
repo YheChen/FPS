@@ -30,6 +30,9 @@ server, the build and the deployment pipeline are the project.
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
   and the event feed track objectives.
+- **Map markers** — each arena defines its own spawns, flag bases, control
+  points, bomb sites and up to 16 pickups. The server checks every map and
+  mode in the rotation at startup and names any missing markers.
 - **Search & Destroy** — buy with `1`–`4` for guns, `5` for armor and `G` for
   a grenade during the ten-second freeze. Hold `E` at A or B to plant for
   three seconds or defuse for seven. Stay still and avoid damage. Survive to
@@ -62,7 +65,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 26 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 19.
+  Currently protocol 20.
 - **Three interchangeable transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -362,7 +365,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            434 Catch2 test cases + a shell test suite
+tests/            445 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -373,10 +376,12 @@ docs/             Architecture, networking, packet format, build, deploy,
                   rendering, physics, milestones, decision records
 ```
 
-Assets are generated, not committed as opaque blobs:
-[`tools/gen_arena.py`](tools/gen_arena.py) is a dependency-free GLB writer, so
-a new map is a list of boxes and spawn points; textures, sounds, the character
-rig and the weapon models have equivalent generators.
+To add an arena, define its boxes, spawns and markers in
+[`tools/gen_arena.py`](tools/gen_arena.py) and run `python3 tools/gen_arena.py`.
+The generator writes named empty nodes into the GLB. Number `spawn_N` and
+`pickup_<kind>_<n>` separately from zero without gaps. All four pickup kinds
+share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
+two timer slots. The client and server must ship the same map files.
 
 ## Building and running
 
@@ -402,6 +407,9 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 Select a ruleset with `--mode tdm|ffa|ctf|domination|search`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
+Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
+`flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
+Search & Destroy requires `site_a` and `site_b`.
 
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
@@ -418,8 +426,9 @@ In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
 right mouse to aim, `1`-`5` for weapons, `R` to reload, `Tab` for the
 scoreboard, and `T` or `Enter` for chat. Press `Escape` to close chat or open
 the session menu. Practice and replays pause while the menu is open. Online
-matches continue. Use `F1` for the fly camera, `F2` for diagnostics and `F3`
-for physics debug drawing.
+matches continue. In Search & Destroy, hold `E` to plant or defuse at a
+marked site. Use `F1` for the fly camera outside Search & Destroy, `F2` for
+diagnostics and `F3` for physics debug drawing.
 
 **Browser client** (Emscripten + WebGL 2):
 
@@ -449,7 +458,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**434 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**445 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -540,8 +549,9 @@ the code most:
 
 ## Scope
 
-A personal project, and sized like one: 8 players, five match modes, two arenas, no accounts, no
-matchmaking, no production anti-cheat. It is not an attempt at a general-purpose engine — every system in
-`engine/` exists because this game needed it. The milestone-by-milestone
-roadmap, including what each one actually delivered and what it broke on the
-way, is in [docs/milestones.md](docs/milestones.md).
+This personal project supports eight players and five match modes. It ships
+two arenas, each with eight pickups. New arenas can define their objectives
+and up to 16 pickups without a C++ change. Accounts, matchmaking and
+production anti-cheat are outside the scope of the game. See
+[docs/milestones.md](docs/milestones.md) for what shipped and
+[docs/roadmap.md](docs/roadmap.md) for planned work.

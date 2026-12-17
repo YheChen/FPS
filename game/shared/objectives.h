@@ -8,17 +8,11 @@
 
 #include <glm/glm.hpp>
 
+#include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
 
 namespace game {
 
-struct ObjectiveLayout {
-    std::array<glm::vec3, 2> bases;
-    std::array<glm::vec3, 3> points;
-};
-
-// Feet coordinates, in the same space as the spawn nodes in gen_arena.py.
-ObjectiveLayout objective_layout(std::string_view map);
 std::optional<MatchMode> match_mode_from_name(std::string_view name);
 
 struct Contestant {
@@ -36,7 +30,7 @@ struct Objectives {
     std::array<std::uint16_t, 2> scores{};
     std::array<int, 3> held_ticks{};
 
-    void reset(MatchMode mode, std::string_view map);
+    void reset(MatchMode mode, const ObjectiveLayout& markers);
     std::optional<ObjectiveEventMsg> drop(std::uint8_t id, glm::vec3 position);
     std::vector<ObjectiveEventMsg> advance(const Contestants& players);
     bool won() const;

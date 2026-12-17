@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -22,9 +23,9 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 19;
+inline constexpr std::uint16_t kProtocolVersion = 20;
 inline constexpr std::uint8_t kMaxPlayers = 8;
-inline constexpr std::size_t kPickupCount = 8;
+inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
 inline constexpr int kSnapshotDivisor = 3;  // 60 Hz ticks -> 20 Hz snapshots
 inline constexpr std::size_t kInputRedundancy = 3;
@@ -364,8 +365,8 @@ struct Snapshot {
     std::uint32_t last_processed_input = 0;  // per recipient
     std::vector<SnapshotPlayer> players;     // <= kMaxPlayers
     ObjectiveState objectives{};
-    // One timer per map spawner in layout order. Zero means available.
-    std::array<std::uint16_t, kPickupCount> pickup_ticks{};
+    // One timer per pickup marker, ordered by numeric suffix. Zero means available.
+    std::vector<std::uint16_t> pickup_ticks;  // <= kMaxPickups
     // Only the recipient's streak, earned rewards and radar timer.
     std::uint8_t streak = 0;
     std::uint8_t rewards = 0;

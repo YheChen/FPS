@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "engine/core/log.h"
@@ -15,6 +17,12 @@
 namespace game {
 
 namespace {
+
+void require_markers(const std::string& name, const MapMarkers& markers, MatchMode mode) {
+    if (const auto error = marker_error(markers, mode)) {
+        throw std::invalid_argument(name + ": " + *error);
+    }
+}
 
 constexpr int kMaxInputPacketsPerSecond = 200;
 constexpr int kMaxBadMessages = 10;
@@ -69,25 +77,21 @@ NavGrid build_nav(const std::vector<std::pair<eng::MeshData, glm::mat4>>& meshes
 
 }  // namespace
 
-ServerGame::ServerGame(std::vector<std::pair<eng::MeshData, glm::mat4>> map_meshes,
-                       std::vector<glm::vec3> spawns, std::string map_name, Arsenal arsenal,
-                       MatchMode mode)
-    : spawns_(std::move(spawns)), map_name_(std::move(map_name)), arsenal_(std::move(arsenal)) {
-    for (const auto& [mesh, transform] : map_meshes) {
+ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal)
+    : markers_(map.markers), map_name_(map.name), arsenal_(std::move(arsenal)) {
+    require_markers(map_name_, markers_, map.mode);
+    for (const auto& [mesh, transform] : map.meshes) {
         world_.add_static_mesh(mesh, transform);
     }
     world_.optimize();
-    nav_ = build_nav(map_meshes, map_name_);
-    objectives_.reset(mode, map_name_);
-    pickups_ = pickup_layout(map_name_);
-    if (spawns_.empty()) {
-        spawns_.push_back({0.0f, 1.0f, 0.0f});
-    }
+    nav_ = build_nav(map.meshes, map_name_);
+    objectives_.reset(map.mode, markers_.objectives);
+    pickup_ticks_.resize(markers_.pickups.size());
     if (arsenal_.empty()) {
         arsenal_.weapons.push_back(WeaponConfig{});  // built-in rifle fallback
     }
     eng::log::info("ServerGame: {} static bodies, {} spawns, {} weapons, map '{}'",
-                   world_.body_count(), spawns_.size(), arsenal_.size(), map_name_);
+                   world_.body_count(), markers_.spawns.size(), arsenal_.size(), map_name_);
 }
 
 std::size_t ServerGame::player_count() const {
@@ -364,7 +368,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
     const auto& enemy_flag =
         objectives_.state.flags[static_cast<std::size_t>(other_team(bot.team))];
     if (mode() == MatchMode::Search) {
-        const auto sites = bomb_sites(map_name_);
+        const auto& sites = markers_.sites;
         const bool attacking = bot.team == round_.attackers;
         senses.equipped = bot.loadout.slot;
         if (round_.phase == RoundPhase::Buy) {
@@ -392,7 +396,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
         }
     } else if (enemy_flag.carrier != bot_id) {
         if (const auto supply = pickup_goal(senses.position, bot.health, bot.loadout, arsenal_,
-                                            pickups_, pickup_ticks_)) {
+                                            markers_.pickups, pickup_ticks_)) {
             senses.objective = supply;
         }
     }
@@ -774,11 +778,11 @@ void ServerGame::step_rewards(eng::IServerTransport& net) {
 void ServerGame::step_pickups(eng::IServerTransport& net) {
     // Resolve all touches after combat. A full player does not consume an
     // item, so another player touching it on this tick can still use it.
-    for (std::size_t i = 0; i < pickups_.size(); ++i) {
+    for (std::size_t i = 0; i < markers_.pickups.size(); ++i) {
         auto& timer = pickup_ticks_[i];
         if (timer > 0 && --timer > 0)
             continue;
-        const auto& item = pickups_[i];
+        const auto& item = markers_.pickups[i];
         for (auto& slot : players_) {
             if (!slot || !slot->alive || glm::distance(slot->state.position, item.position) > 1.1f)
                 continue;
@@ -945,15 +949,16 @@ Team ServerGame::assign_team() const {
 glm::vec3 ServerGame::pick_spawn(Team team) {
     // Objective modes use the side's own end of the arena. Prefer an empty
     // spawn near home, then fall back to the ordinary rule on custom maps.
-    if (mode() == MatchMode::Ctf || mode() == MatchMode::Domination ||
-        mode() == MatchMode::Search) {
+    if (markers_.flags_present.all() &&
+        (mode() == MatchMode::Ctf || mode() == MatchMode::Domination ||
+         mode() == MatchMode::Search)) {
         const auto side =
             mode() == MatchMode::Search && round_.attackers == Team::B ? other_team(team) : team;
         const auto home = objectives_.layout.bases[static_cast<std::size_t>(side)];
         const auto away = objectives_.layout.bases[static_cast<std::size_t>(other_team(side))];
         const glm::vec3* choice = nullptr;
         float best_distance = std::numeric_limits<float>::max();
-        for (const auto& spawn : spawns_) {
+        for (const auto& spawn : markers_.spawns) {
             float distance = glm::distance(home, spawn);
             if (distance > glm::distance(away, spawn))
                 continue;
@@ -974,7 +979,7 @@ glm::vec3 ServerGame::pick_spawn(Team team) {
     // measuring against your own side would scatter a team across the map.
     float best_score = -1.0f;
     const glm::vec3* best = nullptr;
-    for (const glm::vec3& candidate : spawns_) {
+    for (const glm::vec3& candidate : markers_.spawns) {
         float nearest_enemy = std::numeric_limits<float>::max();
         for (const auto& slot : players_) {
             if (!slot || !slot->alive || (mode() != MatchMode::Ffa && slot->team == team)) {
@@ -995,7 +1000,7 @@ glm::vec3 ServerGame::pick_spawn(Team team) {
     }
     // Nobody to avoid. Round-robin, which is exactly what every spawn did
     // before teams existed, so a one-team server behaves as it always has.
-    return spawns_[next_spawn_++ % spawns_.size()];
+    return markers_.spawns[next_spawn_++ % markers_.spawns.size()];
 }
 
 void ServerGame::rebalance_teams() {
@@ -1473,7 +1478,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
         inputs[id] = {has_button(cmd, Button::Use), moving, p.damaged};
     }
     const auto before = round_.phase;
-    advance_round(round_, bomb_sites(map_name_), contestants(), inputs);
+    advance_round(round_, markers_.sites, contestants(), inputs);
     if (before == RoundPhase::Result) {
         if (round_.ticks != 0)
             return;
@@ -1541,19 +1546,24 @@ void ServerGame::update_match(eng::IServerTransport& net) {
 }
 
 void ServerGame::set_map_rotation(std::vector<MapGeometry> rotation) {
-    rotation_ = std::move(rotation);
-    rotation_index_ = 0;
-    // Start the cycle wherever the current map sits in the list, so the first
-    // handover moves to the NEXT one rather than jumping to entry 1 from a
-    // map that might be entry 3.
-    for (std::size_t i = 0; i < rotation_.size(); ++i) {
-        if (rotation_[i].name == map_name_) {
-            rotation_index_ = i;
-            break;
-        }
+    // Check the whole list before replacing a working rotation. The same
+    // file may appear several times, each with different requirements.
+    for (const auto& entry : rotation) {
+        require_markers(entry.name, entry.markers, entry.mode);
     }
-    if (!rotation_.empty())
-        objectives_.reset(rotation_[rotation_index_].mode, map_name_);
+    std::size_t current = 0;
+    if (!rotation.empty()) {
+        while (current < rotation.size() && rotation[current].name != map_name_) {
+            ++current;
+        }
+        if (current == rotation.size()) {
+            throw std::invalid_argument("rotation omits current map " + map_name_);
+        }
+        require_markers(map_name_, markers_, rotation[current].mode);
+        objectives_.reset(rotation[current].mode, markers_.objectives);
+    }
+    rotation_ = std::move(rotation);
+    rotation_index_ = current;
     rotation_nav_.clear();
     for (const MapGeometry& geometry : rotation_) {
         // The current map's grid already exists; the rest are built now, so
@@ -1583,13 +1593,9 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     world_.optimize();
     nav_ = rotation_nav_[rotation_index_];
 
-    spawns_ = next.spawns;
-    if (spawns_.empty()) {
-        spawns_.push_back({0.0f, 1.0f, 0.0f});
-    }
+    markers_ = next.markers;
     map_name_ = next.name;
-    pickups_ = pickup_layout(map_name_);
-    objectives_.reset(next.mode, map_name_);
+    objectives_.reset(next.mode, markers_.objectives);
     next_spawn_ = 0;
 
     // EVERY controller referenced the old world and is now pointing at freed
@@ -1644,9 +1650,10 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     grenades_.clear();
     strikes_ = {};
     sentries_ = {};
-    pickup_ticks_ = {};
-    if (!advance_map(net))
-        objectives_.reset(mode(), map_name_);
+    if (!advance_map(net)) {
+        objectives_.reset(mode(), markers_.objectives);
+    }
+    pickup_ticks_.assign(markers_.pickups.size(), 0);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id]) {
             continue;

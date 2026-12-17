@@ -1,6 +1,6 @@
 #pragma once
 
-#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <glm/glm.hpp>
 #include <memory>
@@ -123,8 +124,13 @@ public:
     const std::vector<LeaderboardEntry>& leaderboard() const { return leaderboard_; }
     float self_health() const { return self_health_; }
     std::uint8_t self_armor() const { return self_armor_; }
-    bool has_pickup_state() const { return has_pickup_state_ && match_mode_ != MatchMode::Search; }
-    const std::array<std::uint16_t, kPickupCount>& pickup_ticks() const { return pickup_ticks_; }
+    // A snapshot can arrive before the matching map change. Never pair a
+    // partial set of timers with the current arena's marker indices.
+    bool has_pickup_state(std::size_t count) const {
+        return state_ == State::InGame && match_mode_ != MatchMode::Search &&
+               objectives_.mode == match_mode_ && pickup_ticks_.size() == count;
+    }
+    const std::vector<std::uint16_t>& pickup_ticks() const { return pickup_ticks_; }
     std::uint8_t streak() const { return streak_; }
     std::uint8_t rewards() const { return rewards_; }
     std::uint16_t uav_ticks() const { return uav_ticks_; }
@@ -229,8 +235,7 @@ private:
     std::map<std::uint8_t, Scores> scores_;
     float self_health_ = 100.0f;
     std::uint8_t self_armor_ = 0;
-    bool has_pickup_state_ = false;
-    std::array<std::uint16_t, kPickupCount> pickup_ticks_{};
+    std::vector<std::uint16_t> pickup_ticks_;
     std::uint8_t streak_ = 0;
     std::uint8_t rewards_ = 0;
     std::uint16_t uav_ticks_ = 0;

@@ -120,8 +120,9 @@ void NetClient::poll() {
     }
 }
 
-void NetClient::advance_flash(float dt) {
+void NetClient::advance_effects(float dt) {
     flash_left_ = std::max(0.0f, flash_left_ - dt);
+    rockets_.advance(dt);
 }
 
 float NetClient::flash_strength() const {
@@ -211,6 +212,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 objectives_ = {};
                 round_ = {};
                 grenades_.clear();
+                rockets_ = {};
+                rocket_blasts_.clear();
                 smoke_clouds_.clear();
                 flash_left_ = 0;
                 money_ = 0;
@@ -228,6 +231,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::ObjectiveEvent: {
             if (const auto event = read_objective_event(reader)) {
                 objective_events_.push_back(*event);
+            }
+            break;
+        }
+        case MessageType::RocketExploded: {
+            if (const auto blast = read_rocket_exploded(reader)) {
+                rockets_.explode(*blast);
+                last_blast_ = blast->position;
+                rocket_blasts_.push_back(*blast);
             }
             break;
         }
@@ -332,6 +343,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 return;  // stale, duplicate, or malformed
             }
             latest_server_tick_ = snapshot->server_tick;
+            rockets_.snapshot(std::move(snapshot->rockets), latest_server_tick_);
             objectives_ = snapshot->objectives;
             round_ = snapshot->round;
             std::erase_if(smoke_clouds_, [&](const SmokeCloud& cloud) {
@@ -412,6 +424,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::FireEvent: {
             if (const auto m = read_fire_event(reader)) {
+                rockets_.launch(*m);
                 for (const auto& ray : m->rays) {
                     if (auto hit = players_.find(ray.hit_player); hit != players_.end())
                         hit->second.last_hit_ray = ray.to - m->from;
@@ -491,8 +504,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (const auto m = read_match_state(reader)) {
                 match_mode_ = m->mode;
                 if (match_phase_ != m->phase) {
-                    // A reset discards live grenades without a blast event.
+                    // A reset discards projectiles without a blast event.
                     grenades_.clear();
+                    rockets_ = {};
                     smoke_clouds_.clear();
                     flash_left_ = 0;
                 }

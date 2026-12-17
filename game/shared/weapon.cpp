@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <span>
 
 #include "engine/core/log.h"
@@ -23,6 +24,11 @@ constexpr Kick kSmg[] = {{1.8f, -0.7f}, {2.6f, 1.8f},  {3.0f, 2.5f},
                          {2.8f, -2.0f}, {2.5f, -3.0f}, {2.2f, 1.4f}};
 constexpr Kick kShotgun[] = {{12.0f, 1.0f}, {13.0f, -2.0f}, {14.0f, 2.5f}};
 constexpr Kick kSniper[] = {{1.4f, 0.0f}, {1.8f, -0.4f}, {2.0f, 0.4f}};
+constexpr Kick kPistol[] = {{3.5f, 0.3f}, {4.0f, -0.5f}, {4.0f, 0.2f}};
+// The LMG climbs gently and settles into a steady stream once the burst
+// counter saturates at 32 (the third entry of this six-shot pattern).
+constexpr Kick kLmg[] = {{1.5f, -0.6f}, {1.2f, 0.8f}, {0.0f, 0.0f},
+                         {0.8f, -0.6f}, {0.6f, 0.7f}, {0.5f, -0.3f}};
 
 std::span<const Kick> pattern_for(std::string_view name) {
     if (name == "rifle") {
@@ -36,6 +42,12 @@ std::span<const Kick> pattern_for(std::string_view name) {
     }
     if (name == "sniper") {
         return kSniper;
+    }
+    if (name == "pistol") {
+        return kPistol;
+    }
+    if (name == "lmg") {
+        return kLmg;
     }
     return {};
 }
@@ -85,7 +97,18 @@ std::string_view trim(std::string_view s) {
 
 bool parse_float(std::string_view value, float& out) {
     const auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), out);
-    return ec == std::errc{} && ptr == value.data() + value.size();
+    return ec == std::errc{} && ptr == value.data() + value.size() && std::isfinite(out);
+}
+
+bool parse_bool(std::string_view value, bool& out) {
+    if (value == "true" || value == "1") {
+        out = true;
+    } else if (value == "false" || value == "0") {
+        out = false;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 bool parse_int(std::string_view value, int& out) {
@@ -137,13 +160,9 @@ std::optional<WeaponConfig> parse_weapon_config(std::string_view text) {
         } else if (key == "magazine_size") {
             ok = parse_int(value, config.magazine_size);
         } else if (key == "melee") {
-            if (value == "true" || value == "1") {
-                config.melee = true;
-            } else if (value == "false" || value == "0") {
-                config.melee = false;
-            } else {
-                ok = false;
-            }
+            ok = parse_bool(value, config.melee);
+        } else if (key == "rocket") {
+            ok = parse_bool(value, config.rocket);
         } else if (key == "reload_seconds") {
             ok = parse_float(value, config.reload_seconds);
         } else if (key == "range") {
@@ -171,13 +190,7 @@ std::optional<WeaponConfig> parse_weapon_config(std::string_view text) {
         } else if (key == "switch_seconds") {
             ok = parse_float(value, config.switch_seconds);
         } else if (key == "automatic") {
-            if (value == "true" || value == "1") {
-                config.automatic = true;
-            } else if (value == "false" || value == "0") {
-                config.automatic = false;
-            } else {
-                ok = false;
-            }
+            ok = parse_bool(value, config.automatic);
         } else {
             eng::log::warn("weapon config line {}: unknown key '{}' (skipped)", line_number, key);
         }
@@ -188,6 +201,11 @@ std::optional<WeaponConfig> parse_weapon_config(std::string_view text) {
         }
     }
 
+    if (config.rocket && (config.melee || config.pellets != 1 || config.magazine_size != 1 ||
+                          config.reload_seconds <= 0.0f)) {
+        eng::log::error("weapon config: a launcher needs one rocket per load and a reload time");
+        return std::nullopt;
+    }
     // A melee weapon legitimately has no magazine, so the usual "> 0" rule
     // would reject the one config that means it.
     if (config.magazine_size < 0 || (!config.melee && config.magazine_size <= 0)) {

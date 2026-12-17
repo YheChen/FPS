@@ -40,6 +40,10 @@ inline bool draw_kill_source(KillSource source, float alpha, ImDrawList* draw, I
     } else if (source == KillSource::Grenade) {
         draw->AddCircleFilled(at(0, 0.1f), 0.34f * size, color);
         draw->AddRectFilled(at(-0.12f, -0.47f), at(0.24f, -0.15f), color);
+    } else if (source == KillSource::Rocket) {
+        draw->AddTriangleFilled(at(0.47f, -0.47f), at(0.34f, -0.08f), at(0.08f, -0.34f), color);
+        draw->AddLine(at(0.2f, -0.2f), at(-0.23f, 0.23f), color, size * 0.32f);
+        draw->AddTriangleFilled(at(-0.13f, 0.13f), at(-0.45f, 0.03f), at(-0.03f, 0.45f), color);
     } else {
         return false;
     }

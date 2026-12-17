@@ -40,6 +40,9 @@ enum class Action : std::uint8_t {
     Weapon3,
     Weapon4,
     Weapon5,
+    Weapon6,
+    Weapon7,
+    Weapon8,
     Smoke,
     Flash,
     PushToTalk,
@@ -50,7 +53,7 @@ inline constexpr std::size_t kActionCount = static_cast<std::size_t>(Action::Cou
 using Binding = std::variant<eng::Key, eng::MouseButton>;
 
 // The controller has a single tap/hold action for reload and use, and a
-// cycle action instead of five weapon slots. Keep its bindings independent.
+// cycle action instead of individual weapon slots. Keep its bindings independent.
 enum class PadAction : std::uint8_t {
     Sprint,
     Fire,

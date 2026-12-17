@@ -15,7 +15,7 @@
 
 // Match recording and playback.
 //
-// A replay stores **inputs only** -- never positions. The simulation is
+// A replay stores consumed inputs and external impulses. The simulation is
 // already deterministic (advance_player is a pure function of state + command,
 // and game/shared/rng.h is a pure hash), so replaying the same inputs through
 // the same code reproduces the match exactly. Recording positions would be
@@ -31,7 +31,7 @@ namespace game {
 
 // Bumped whenever the layout below changes. Files carrying any other version
 // are rejected rather than guessed at.
-inline constexpr std::uint16_t kReplayVersion = 2;
+inline constexpr std::uint16_t kReplayVersion = 3;
 
 // Guards against a corrupt header asking for a huge allocation.
 inline constexpr std::uint32_t kMaxReplayFrames = 60u * 60u * 60u;  // one hour at 60 Hz
@@ -45,7 +45,12 @@ struct ReplayPlayer {
 struct ReplayCommand {
     std::uint8_t player_id = 0;
     InputCommand command;
+    // The server resolves impacts after every player has moved this tick.
+    glm::vec3 impulse{0.0f};
 };
+
+struct PlayerState;
+void apply_impulse(PlayerState& player, const glm::vec3& impulse);
 
 // Every input the server applied on one tick. Ticks are stored explicitly
 // rather than implied by position, so a frame where nobody sent input is
@@ -88,6 +93,8 @@ public:
     // ticks must not go backwards (an out-of-order tick is dropped, since
     // replaying it would not reproduce what the server actually did).
     void record(std::uint32_t tick, std::uint8_t player_id, const InputCommand& command);
+
+    void record_impulse(std::uint32_t tick, std::uint8_t player_id, const glm::vec3& impulse);
 
     const Replay& replay() const { return replay_; }
     std::size_t frame_count() const { return replay_.frames.size(); }

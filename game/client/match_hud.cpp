@@ -162,7 +162,7 @@ std::string_view movement_label(const PlayerState& player) {
 
 void draw_slots(const Block& b, const Arsenal& arsenal, std::uint8_t slot, float screen_width,
                 std::string_view movement, const NetClient* net) {
-    const bool numbers_only = screen_width < 960;
+    const bool numbers_only = screen_width < kStackSlotsBelow + kMaxWeapons * (88.0f - 32.0f);
     const float width = numbers_only ? 32.0f : 88.0f;
     const float start = -0.5f * width * static_cast<float>(arsenal.size());
     for (std::size_t i = 0; i < arsenal.size(); ++i) {
@@ -185,7 +185,7 @@ void draw_slots(const Block& b, const Arsenal& arsenal, std::uint8_t slot, float
         }
     }
     if (!movement.empty()) {
-        const bool stacked = screen_width < 656;
+        const bool stacked = screen_width < kStackSlotsBelow;
         const float x = stacked ? start - 43 : 0;
         const float y = stacked ? 15.0f : -15.0f;
         b.rect(x - 39, y - 12, 78, 24, ui::panel);
@@ -501,7 +501,7 @@ void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Ar
     draw_health({draw, {22 * s, y}, s}, net);
     draw_inventory({draw, {display.x - 238 * s, y}, s}, arsenal.at(loadout.slot),
                    loadout.weapons[loadout.slot], net);
-    const float slots_y = w < 656 ? y - 34 * s : bottom - 30 * s;
+    const float slots_y = w < kStackSlotsBelow ? y - 34 * s : bottom - 30 * s;
     draw_slots({draw, {cx, slots_y}, s}, arsenal, loadout.slot, w, movement_label(player), net);
 }
 

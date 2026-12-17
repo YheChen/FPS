@@ -36,6 +36,7 @@ add_library(game_shared STATIC
     shared/protocol.h
     shared/replay.cpp
     shared/replay.h
+    shared/rocket.h
     shared/shot_prediction.cpp
     shared/shot_prediction.h
     shared/visibility.cpp
@@ -53,6 +54,7 @@ fps_enable_sanitizers(game_shared)
 add_library(game_server STATIC
     server/server_game.cpp
     server/server_profiles.cpp
+    server/server_rockets.cpp
     server/server_game.h
     # Deliberately NOT gated on FPS_ENABLE_WEBRTC: the router talks to a
     # narrow SignallingHost interface, not to libdatachannel, so it builds
@@ -88,6 +90,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
     add_library(game_client_core STATIC
         client/gamepad.cpp
         client/gamepad.h
+        client/rocket_view.h
+        client/weapon_controls.h
         client/settings.cpp
         client/settings.h
         client/stick.h
@@ -130,6 +134,7 @@ add_executable(fps_client
     client/match_hud.h
     client/match_panels.cpp
     client/match_panels.h
+    client/practice_range.h
     client/profile_ui.cpp
     client/profile_ui.h
     client/menu.cpp
@@ -214,9 +219,14 @@ if(EMSCRIPTEN)
     # Emit fps_client.html (+ .js, .wasm, .data).
     set_target_properties(fps_client PROPERTIES SUFFIX ".html")
     # Changes to the shell and preloaded UI assets also require a relink.
+    file(GLOB weapon_files CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/assets/weapons/*.glb"
+        "${CMAKE_SOURCE_DIR}/assets/weapons/*.cfg"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/fire_*.wav")
     file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}
+        ${weapon_files}
         "${CMAKE_SOURCE_DIR}/assets/name_cards.txt"
         "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
         "${fps_shell}"

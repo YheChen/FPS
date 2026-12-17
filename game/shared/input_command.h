@@ -45,7 +45,9 @@ enum class BuyItem : std::uint8_t {
     Armor,
     Grenade,
     Smoke,
-    Flash
+    Flash,
+    Pistol,
+    Lmg
 };
 inline constexpr std::uint16_t kButtonMask = (1u << 14) - 1u;
 

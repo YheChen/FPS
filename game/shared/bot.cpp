@@ -8,6 +8,7 @@
 
 #include "game/shared/grenade.h"
 #include "game/shared/rng.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 
@@ -24,6 +25,22 @@ float unit_random(std::uint32_t seed, std::uint32_t salt) {
 
 float horizontal_distance(const glm::vec3& a, const glm::vec3& b) {
     return glm::length(glm::vec2{a.x - b.x, a.z - b.z});
+}
+
+// A short flight gives the rocket a chance against a moving target. Leave
+// room for a closing enemy and prefer hitscan again across an open lane.
+std::uint8_t preferred_weapon(float distance) {
+    if (distance < 4.0f)
+        return kShotgunSlot;
+    if (distance < 7.0f)
+        return kSmgSlot;
+    if (distance < 11.0f)
+        return kRocketSlot;
+    if (distance < 20.0f)
+        return kRifleSlot;
+    if (distance < 30.0f)
+        return kLmgSlot;
+    return kSniperSlot;
 }
 
 // Presses the movement buttons that carry the bot toward `direction` (a
@@ -196,7 +213,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     state.aim_time += dt;
 
     InputCommand command;
-    command.weapon_slot = senses.equipped.value_or(config.weapon_slot);
+    command.weapon_slot = senses.equipped.value_or(config.weapon_slot.value_or(senses.held_slot));
     if (senses.blind_ticks > 0) {
         // Drop lock immediately. Once sight returns the usual reaction
         // delay applies even if the old target never moved.
@@ -256,6 +273,17 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     }
     const bool reacted = state.target_seen_seconds >= config.reaction_seconds;
 
+    if (engaging && senses.target_visible && reacted && !senses.equipped && !config.weapon_slot) {
+        // Keep the current gun for one extra metre on either side of its
+        // band. Strafing across a threshold must not restart the raise timer.
+        if (preferred_weapon(distance - 1.0f) != senses.held_slot &&
+            preferred_weapon(distance + 1.0f) != senses.held_slot) {
+            const auto slot = preferred_weapon(distance);
+            command.weapon_slot = slot < senses.weapon_count ? slot : kRifleSlot;
+        }
+    }
+    const bool launcher = command.weapon_slot == kRocketSlot;
+
     // --- aim ---------------------------------------------------------------
     // `true_*` is where the target actually is; the bot aims at that plus an
     // error, and its fire gate is judged against the true value. That split is
@@ -265,8 +293,9 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     float true_pitch = 0.0f;
     if (engaging) {
         true_yaw = yaw_towards(senses.position, senses.target_position);
-        // Aim at chest height rather than at the feet the position refers to.
-        const glm::vec3 aim_point = senses.target_position + glm::vec3{0.0f, 1.1f, 0.0f};
+        // A rocket that misses low still explodes beside the target.
+        const glm::vec3 aim_point =
+            senses.target_position + glm::vec3{0.0f, launcher ? 0.0f : 1.1f, 0.0f};
         const glm::vec3 eye = senses.position + glm::vec3{0.0f, 1.6f, 0.0f};
         const float horizontal = glm::length(glm::vec2{aim_point.x - eye.x, aim_point.z - eye.z});
         true_pitch = horizontal > 0.01f ? std::atan2(aim_point.y - eye.y, horizontal) : 0.0f;
@@ -433,7 +462,10 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
             state.burst_timer = state.bursting ? config.burst_seconds : config.burst_pause_seconds;
         }
     }
-    if (wants_to_shoot && state.bursting) {
+    // Also protect a launcher pinned by --bot-weapon, and withhold fire on
+    // the tick we put it away if the target has closed into the blast.
+    const bool unsafe_rocket = (launcher || senses.held_slot == kRocketSlot) && distance <= 5.0f;
+    if (wants_to_shoot && state.bursting && !unsafe_rocket && !senses.release_trigger) {
         set_button(command, Button::Fire, true);
     }
 

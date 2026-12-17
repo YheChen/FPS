@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <set>
+#include <string>
 
 #include "engine/assets/paths.h"
 #include "game/shared/rng.h"
@@ -80,20 +83,100 @@ TEST_CASE("weapon config rejects a fire sound that leaves assets/sounds", "[weap
     CHECK_FALSE(game::parse_weapon_config("fire_sound=").has_value());
 }
 
-TEST_CASE("every shipped weapon names a fire sound that exists", "[weapon]") {
-    // Playback swallows a missing file (sound is never fatal), so a typo in a
-    // .cfg or a renamed .wav would cost a weapon its voice with nothing in the
-    // log to say so. This is the only place that mismatch gets caught.
+game::Arsenal shipped_arsenal() {
     const auto root = eng::find_assets_root();
     REQUIRE(root.has_value());
-    for (const char* weapon_name : {"rifle", "smg", "shotgun", "sniper", "knife"}) {
+    game::Arsenal arsenal;
+    for (const char* weapon_name : game::kWeaponNames) {
+        CAPTURE(weapon_name);
         const auto text =
             eng::read_text_file(*root / "weapons" / (std::string(weapon_name) + ".cfg"));
         REQUIRE(text.has_value());
         const auto config = game::parse_weapon_config(*text);
         REQUIRE(config.has_value());
+        REQUIRE(config->name == weapon_name);
         INFO(weapon_name << " -> " << config->fire_sound);
         CHECK(std::filesystem::is_regular_file(*root / "sounds" / config->fire_sound));
+        arsenal.weapons.push_back(*config);
+    }
+    return arsenal;
+}
+
+TEST_CASE("the shared weapon list matches every shipped config, model and sound",
+          "[weapon][assets]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root.has_value());
+    const auto arsenal = shipped_arsenal();
+    const std::set<std::string> expected(game::kWeaponNames.begin(), game::kWeaponNames.end());
+    REQUIRE(expected.size() == game::kMaxWeapons);
+    for (const auto* extension : {".cfg", ".glb"}) {
+        CAPTURE(extension);
+        std::set<std::string> found;
+        for (const auto& file : std::filesystem::directory_iterator(*root / "weapons")) {
+            if (file.is_regular_file() && file.path().extension() == extension)
+                found.insert(file.path().stem().string());
+        }
+        CHECK(found == expected);
+    }
+    CHECK(arsenal.at(0).name == "rifle");
+    CHECK(arsenal.at(1).name == "smg");
+    CHECK(arsenal.at(2).name == "shotgun");
+    CHECK(arsenal.at(3).name == "sniper");
+    CHECK(arsenal.at(4).name == "knife");
+    CHECK(arsenal.at(5).name == "pistol");
+    CHECK(arsenal.at(6).name == "lmg");
+    CHECK(arsenal.at(7).name == "rocket");
+    for (std::size_t slot = 0; slot < arsenal.size(); ++slot) {
+        CAPTURE(slot);
+        CHECK(arsenal.weapons[slot].melee == (slot == game::kKnifeSlot));
+        CHECK(arsenal.weapons[slot].rocket == (slot == game::kRocketSlot));
+    }
+}
+
+TEST_CASE("the new weapons keep distinct firing and reload rules", "[weapon][assets]") {
+    const auto arsenal = shipped_arsenal();
+    const auto& rifle = arsenal.at(game::kRifleSlot);
+    game::Loadout loadout;
+    game::reset_loadout(loadout, arsenal);
+    SECTION("the pistol draws quickly and fires once per pull") {
+        const auto& pistol = arsenal.at(game::kPistolSlot);
+        CHECK(pistol.switch_seconds < rifle.switch_seconds);
+        CHECK(pistol.damage < rifle.damage);
+        CHECK(pistol.head_multiplier > rifle.head_multiplier);
+        auto& state = loadout.weapons[game::kPistolSlot];
+        REQUIRE(state.ammo == 12);
+        REQUIRE(game::update_weapon(state, pistol, true, false, kTick).fired);
+        for (int i = 0; i < 60; ++i)
+            CHECK_FALSE(game::update_weapon(state, pistol, true, false, kTick).fired);
+        game::update_weapon(state, pistol, false, false, kTick);
+        CHECK(game::update_weapon(state, pistol, true, false, kTick).fired);
+        CHECK(state.ammo == 10);
+    }
+    SECTION("the LMG sustains a long burst with little drift") {
+        const auto& lmg = arsenal.at(game::kLmgSlot);
+        CHECK(lmg.reload_seconds > rifle.reload_seconds);
+        CHECK(lmg.ads_seconds > rifle.ads_seconds);
+        auto& state = loadout.weapons[game::kLmgSlot];
+        REQUIRE(state.ammo == 100);
+        for (int tick = 0; tick < 780 && state.ammo > 0; ++tick) {
+            game::update_loadout(loadout, arsenal, game::kLmgSlot, true, false, kTick);
+            CHECK(std::abs(loadout.recoil.pitch) < 0.04f);
+            CHECK(std::abs(loadout.recoil.yaw) < 0.01f);
+        }
+        CHECK(state.ammo == 0);
+        CHECK(loadout.recoil.pitch > 0.0f);
+    }
+    SECTION("the launcher fires a single round before a slow reload") {
+        const auto& launcher = arsenal.at(game::kRocketSlot);
+        CHECK(launcher.reload_seconds > rifle.reload_seconds);
+        auto& state = loadout.weapons[game::kRocketSlot];
+        REQUIRE(state.ammo == 1);
+        REQUIRE(game::update_weapon(state, launcher, true, false, kTick).fired);
+        CHECK(state.ammo == 0);
+        REQUIRE(game::update_weapon(state, launcher, false, true, kTick).reload_started);
+        for (int i = 0; i < 120; ++i)
+            CHECK_FALSE(game::update_weapon(state, launcher, true, false, kTick).fired);
+        CHECK(state.reloading());
     }
 }
 

@@ -1,12 +1,15 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <span>
 
 #include <glm/glm.hpp>
 
+#include "engine/physics/physics_world.h"
 #include "game/shared/input_command.h"
+#include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 
 // Grenades (M55). ONE per life, thrown with G, and COOKED by holding G.
@@ -115,6 +118,36 @@ struct GrenadeState {
     bool in_hand = true;  // pin pulled, not yet released
     GrenadeKind kind = GrenadeKind::Frag;
 };
+
+// Both grenades and rockets trace the entire tick, including the leading
+// radius. Keep the centre on the near side so blast visibility starts clear
+// of the surface, even against a wall thinner than one step of travel.
+inline std::optional<eng::RayHit> step_projectile(glm::vec3& position, glm::vec3 velocity,
+                                                  float radius, const eng::PhysicsWorld& world) {
+    const auto step = velocity * kTickSeconds;
+    const float distance = glm::length(step);
+    if (distance <= 1e-5f) {
+        return std::nullopt;
+    }
+    const auto direction = step / distance;
+    const auto hit = world.raycast(position, direction, distance + radius);
+    if (hit) {
+        position += direction * std::max(0.0f, hit->distance - radius);
+    } else {
+        position += step;
+    }
+    return hit;
+}
+
+inline void step_grenade_flight(GrenadeState& grenade, const eng::PhysicsWorld& world) {
+    grenade.velocity.y -= kGrenadeGravity * kTickSeconds;
+    if (const auto hit =
+            step_projectile(grenade.position, grenade.velocity, kGrenadeRadius, world)) {
+        const auto into = hit->normal * glm::dot(grenade.velocity, hit->normal);
+        const auto along = grenade.velocity - into;
+        grenade.velocity = along * kGrenadeFriction - into * kGrenadeRestitution;
+    }
+}
 
 // The velocity a throw leaves with, from where the thrower is looking.
 glm::vec3 grenade_throw_velocity(float yaw, float pitch, const glm::vec3& thrower_velocity);

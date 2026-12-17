@@ -64,11 +64,8 @@ struct ServerArgs {
     };
     std::vector<Entry> map_rotation;
     game::BotSkill bot_skill = game::BotSkill::Normal;  // --bot-skill
-    // --bot-weapon N: which gun bots carry, 1-based like the client's --weapon
-    // and like the keys. Verification hook, not a difficulty knob -- bots were
-    // pinned to the rifle, so nothing automated could put another weapon into
-    // a real match.
-    std::uint8_t bot_weapon_slot = 0;
+    // Pin a gun for testing. Otherwise bots choose by range.
+    std::optional<std::uint8_t> bot_weapon_slot;
     // --stats PATH: career records that outlive the process. Off by default,
     // because a server that suddenly needs a writable path is a server that
     // suddenly has a new way to fail to start.
@@ -187,13 +184,12 @@ ServerArgs parse_args(int argc, char** argv) {
                 int slot = 0;
                 const auto end = value->data() + value->size();
                 // 1-based on the command line to match the client's --weapon
-                // and the 1-5 keys; 0-based everywhere inside.
+                // and the 1-8 keys; 0-based everywhere inside.
                 if (std::from_chars(value->data(), end, slot).ec == std::errc{} && slot >= 1 &&
                     slot <= static_cast<int>(game::kMaxWeapons)) {
                     args.bot_weapon_slot = static_cast<std::uint8_t>(slot - 1);
                 } else {
-                    eng::log::warn("--bot-weapon '{}' is not a slot in 1..{}; keeping {}", *value,
-                                   game::kMaxWeapons, args.bot_weapon_slot + 1);
+                    eng::log::warn("--bot-weapon '{}' is outside 1..{}", *value, game::kMaxWeapons);
                 }
             }
         } else if (arg == "--verbose") {
@@ -250,6 +246,7 @@ int run_replay(const std::filesystem::path& path,
             }
             game::advance_player(player->state, entry.command, game::kTickSeconds,
                                  *player->controller, world);
+            game::apply_impulse(player->state, entry.impulse);
         }
     }
 
@@ -365,29 +362,22 @@ int main(int argc, char** argv) try {
         rotation.push_back(std::move(geometry));
     }
 
-    // Slot order is the arsenal order: 1=rifle, 2=smg, 3=shotgun, 4=sniper.
+    // Never shift slots if an asset is missing. Both peers index the
+    // same list and the Search wallet uses the slot as its bit number.
     game::Arsenal arsenal;
-    for (const char* weapon : {"rifle", "smg", "shotgun", "sniper", "knife"}) {
+    for (const auto& weapon : game::kWeaponNames) {
         const auto text =
             eng::read_text_file(*assets_root / "weapons" / (std::string(weapon) + ".cfg"));
-        if (!text) {
-            continue;
+        const auto parsed = text ? game::parse_weapon_config(*text) : std::nullopt;
+        if (!parsed || parsed->name != weapon) {
+            eng::log::error("Missing or invalid weapon config for '{}'", weapon);
+            return 1;
         }
-        if (const auto parsed = game::parse_weapon_config(*text)) {
-            arsenal.weapons.push_back(*parsed);
-        } else {
-            eng::log::warn("Weapon '{}' failed to parse; skipping", weapon);
-        }
+        arsenal.weapons.push_back(*parsed);
     }
-    const bool search = std::any_of(rotation.begin(), rotation.end(), [](const auto& entry) {
-        return entry.mode == game::MatchMode::Search;
-    });
-    if (search && (arsenal.size() != game::kMaxWeapons || !arsenal.at(4).melee)) {
-        eng::log::error("Search requires all four weapon configs and the knife in slot 5");
+    if (!arsenal.at(game::kKnifeSlot).melee || !arsenal.at(game::kRocketSlot).rocket) {
+        eng::log::error("Expected a knife in slot 5 and a rocket launcher in slot 8");
         return 1;
-    }
-    if (arsenal.empty()) {
-        eng::log::warn("No weapons loaded; falling back to the built-in rifle");
     }
 
     // Validate every mode before opening a listener, including a mode

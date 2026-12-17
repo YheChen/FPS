@@ -496,10 +496,60 @@ TEST_CASE("bots carry the weapon the config names", "[bot]") {
     idle.has_target = false;
     CHECK(run(idle_state, idle, config, 120).weapon_slot == 3);
 
-    // And the default is still the rifle, so an unset flag changes nothing.
+    // The rifle remains the default for this medium-range target.
     game::BotConfig fallback = game::bot_config_for(game::BotSkill::Normal);
     game::BotState fallback_state;
     CHECK(run(fallback_state, engaging, fallback, 60).weapon_slot == 0);
+}
+
+TEST_CASE("bots choose by range and finish raising the chosen weapon", "[bot][weapon]") {
+    const auto config = game::bot_config_for(game::BotSkill::Deadly);
+    game::BotState state;
+    const auto choose = [&](float distance) {
+        return run(state, looking_at_enemy(distance), config, 1).weapon_slot;
+    };
+    CHECK(choose(2.0f) == game::kShotgunSlot);
+    CHECK(choose(6.0f) == game::kSmgSlot);
+    CHECK(choose(8.0f) == game::kRocketSlot);
+    CHECK(choose(15.0f) == game::kRifleSlot);
+    CHECK(choose(25.0f) == game::kLmgSlot);
+    CHECK(choose(35.0f) == game::kSniperSlot);
+
+    auto senses = looking_at_enemy(19.5f);
+    senses.held_slot = game::kLmgSlot;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kLmgSlot);
+    senses.target_visible = false;
+    senses.held_slot = game::kSmgSlot;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
+    senses = looking_at_enemy(8.0f);
+    senses.weapon_count = 2;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kRifleSlot);
+    senses.equipped = game::kSmgSlot;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
+}
+
+TEST_CASE("bots withhold rockets inside five metres even with a pinned slot", "[bot][rocket]") {
+    auto config = game::bot_config_for(game::BotSkill::Deadly);
+    config.weapon_slot = game::kRocketSlot;
+    game::BotState state;
+    for (float distance : {2.0f, 4.99f, 5.0f}) {
+        const auto command = run(state, looking_at_enemy(distance), config, 30);
+        CHECK(command.weapon_slot == game::kRocketSlot);
+        CHECK_FALSE(game::has_button(command, game::Button::Fire));
+    }
+    auto senses = looking_at_enemy(8.0f);
+    senses.held_slot = game::kRocketSlot;
+    REQUIRE(game::has_button(run(state, senses, config, 30), game::Button::Fire));
+    senses.release_trigger = true;
+    CHECK_FALSE(game::has_button(run(state, senses, config, 1), game::Button::Fire));
+
+    // The distance closes mid-fight. Switch away without firing the old gun.
+    config.weapon_slot.reset();
+    senses.release_trigger = false;
+    senses.target_position.z = -3.0f;
+    const auto close = run(state, senses, config, 1);
+    CHECK(close.weapon_slot != game::kRocketSlot);
+    CHECK_FALSE(game::has_button(close, game::Button::Fire));
 }
 
 TEST_CASE("bots throw grenades, and do not always cook them", "[bot][grenade]") {

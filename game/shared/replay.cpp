@@ -1,12 +1,14 @@
 #include "game/shared/replay.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <utility>
 
 #include "engine/core/log.h"
 #include "engine/net/byte_buffer.h"
+#include "game/shared/rocket.h"
 
 namespace game {
 
@@ -26,6 +28,13 @@ void write_command(eng::ByteWriter& writer, const ReplayCommand& entry) {
     writer.u16(entry.command.buttons);
     writer.u8(entry.command.weapon_slot);
     writer.u8(static_cast<std::uint8_t>(entry.command.purchase));
+    const bool pushed = entry.impulse != glm::vec3{0.0f};
+    writer.u8(pushed ? 1 : 0);
+    if (pushed) {
+        writer.f32(entry.impulse.x);
+        writer.f32(entry.impulse.y);
+        writer.f32(entry.impulse.z);
+    }
 }
 
 std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
@@ -36,6 +45,7 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
     const auto buttons = reader.u16();
     const auto weapon_slot = reader.u8();
     const auto purchase = reader.u8();
+    const auto pushed = reader.u8();
     // A poisoned reader means the file ran out mid-command; checking ok()
     // once is enough, because the first failed read poisons every read after
     // it (see byte_buffer.h).
@@ -44,6 +54,17 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
     }
 
     ReplayCommand entry;
+    if (*pushed > 1)
+        return std::nullopt;
+    if (*pushed) {
+        const auto x = reader.f32();
+        const auto y = reader.f32();
+        const auto z = reader.f32();
+        if (!x || !y || !z || std::abs(*x) > 512.0f || std::abs(*y) > 512.0f ||
+            std::abs(*z) > 512.0f)
+            return std::nullopt;
+        entry.impulse = {*x, *y, *z};
+    }
     entry.player_id = *player_id;
     entry.command.sequence = *sequence;
     entry.command.yaw = *yaw;
@@ -55,13 +76,29 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
     // Same validation the wire protocol applies: a replay file is just as
     // untrusted as a packet.
     if (entry.player_id >= kMaxPlayers || entry.command.weapon_slot >= kMaxWeapons ||
-        entry.command.buttons > kButtonMask || entry.command.purchase > BuyItem::Flash) {
+        entry.command.buttons > kButtonMask || entry.command.purchase > BuyItem::Lmg) {
         return std::nullopt;
     }
     return entry;
 }
 
 }  // namespace
+
+void apply_impulse(PlayerState& player, const glm::vec3& impulse) {
+    apply_rocket_impulse(player, impulse);
+}
+
+void ReplayRecorder::record_impulse(std::uint32_t tick, std::uint8_t player_id,
+                                    const glm::vec3& impulse) {
+    if (!recording_ || replay_.frames.empty() || replay_.frames.back().tick != tick)
+        return;
+    for (auto& entry : replay_.frames.back().commands) {
+        if (entry.player_id == player_id) {
+            entry.impulse += impulse;
+            return;
+        }
+    }
+}
 
 const ReplayPlayer* Replay::find_player(std::uint8_t id) const {
     const auto found = std::find_if(players.begin(), players.end(),

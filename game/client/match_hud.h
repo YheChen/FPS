@@ -14,6 +14,9 @@
 
 namespace game {
 
+// Two 238-unit corner plates, eight 32-unit slot numbers and 10-unit gutters.
+inline constexpr float kStackSlotsBelow = 2 * 238.0f + kMaxWeapons * 32.0f + 20.0f;
+
 std::string objective_event_text(const ObjectiveEventMsg& event, std::string_view actor);
 
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,

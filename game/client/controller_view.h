@@ -9,19 +9,8 @@
 
 #include "game/client/net_client.h"
 #include "game/shared/protocol.h"
-#include "game/shared/weapon.h"
 
 namespace game {
-
-inline std::uint8_t cycle_weapon(std::uint8_t current, const Arsenal& arsenal,
-                                 const NetClient* net) {
-    for (std::size_t offset = 1; offset <= arsenal.size(); ++offset) {
-        const auto slot = static_cast<std::uint8_t>((current + offset) % arsenal.size());
-        if (!net || net->owns_slot(slot))
-            return slot;
-    }
-    return current;
-}
 
 // Only use players actually drawn. A radar ping, a teammate or a last known
 // position cannot supply a target. The final chest ray is checked separately.

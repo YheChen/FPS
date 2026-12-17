@@ -65,7 +65,9 @@
 #include "game/client/menu.h"
 #include "game/client/net_client.h"
 #include "game/client/pickup_items.h"
+#include "game/client/practice_range.h"
 #include "game/client/ragdolls.h"
+#include "game/client/rocket_view.h"
 #include "game/client/search_hud.h"
 #include "game/client/settings_store.h"
 #include "game/client/streak_hud.h"
@@ -73,6 +75,7 @@
 #include "game/client/touch.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
+#include "game/client/weapon_controls.h"
 #include "game/shared/bot.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -87,6 +90,7 @@
 #include "game/shared/prediction.h"
 #include "game/shared/replay.h"
 #include "game/shared/rng.h"
+#include "game/shared/rocket.h"
 #include "game/shared/shot_prediction.h"
 #include "game/shared/weapon.h"
 
@@ -458,6 +462,7 @@ void step_playback(ReplayPlayback& playback, eng::PhysicsWorld& world) {
         actor.weapon_slot = entry.command.weapon_slot;
         game::advance_player(actor.state, entry.command, game::kTickSeconds, *actor.controller,
                              world);
+        game::apply_impulse(actor.state, entry.impulse);
     }
 }
 
@@ -1149,18 +1154,7 @@ void draw_capsule(eng::DebugDraw& draw, const glm::vec3& feet, float radius, flo
     draw.line(feet, feet + glm::vec3{0.0f, height, 0.0f}, color);
 }
 
-// Shootable practice dummy. Rendered as a stretched cube, hit-tested as a
-// capsule (same math the networked players will use in Milestone 8).
-struct Target {
-    glm::vec3 home{0.0f};
-    glm::vec3 position{0.0f};
-    game::Health health;
-    float respawn_remaining = 0.0f;  // > 0 while dead
-    float patrol_radius = 0.0f;      // 0 = static
-    float patrol_phase = 0.0f;
-
-    bool alive() const { return respawn_remaining <= 0.0f; }
-};
+using Target = game::PracticeTarget;
 
 struct Tracer {
     glm::vec3 from;
@@ -1761,29 +1755,21 @@ int main(int argc, char** argv) {
     game::FootstepState self_footsteps;
     std::unordered_map<std::uint8_t, game::FootstepState> remote_footsteps;
 
-    // Slot order must match the server's: 1=rifle, 2=smg, 3=shotgun, 4=sniper.
+    // Skipping a missing config would shift every subsequent network slot.
     game::Arsenal arsenal;
-    // Index-aligned with arsenal.weapons, which is why the model is loaded in
-    // the same step as the config rather than in a second loop: a weapon whose
-    // .cfg fails to parse takes no slot, and a parallel list built separately
-    // would hand the viewmodel the wrong gun from there on.
     std::vector<WeaponModel> weapon_models;
-    for (const char* weapon_name : {"rifle", "smg", "shotgun", "sniper", "knife"}) {
+    for (const char* weapon_name : game::kWeaponNames) {
         const auto text =
             eng::read_text_file(*assets_root / "weapons" / (std::string(weapon_name) + ".cfg"));
-        if (!text) {
-            continue;
+        const auto parsed = text ? game::parse_weapon_config(*text) : std::nullopt;
+        if (!parsed || parsed->name != weapon_name) {
+            eng::log::error("Missing or invalid weapon config: weapons/{}.cfg", weapon_name);
+            return 1;
         }
-        if (const auto parsed = game::parse_weapon_config(*text)) {
-            arsenal.weapons.push_back(*parsed);
-            weapon_models.push_back(load_weapon_model(assets, weapon_name, parsed->melee));
-        }
+        arsenal.weapons.push_back(*parsed);
+        weapon_models.push_back(load_weapon_model(assets, weapon_name, parsed->melee));
     }
-    if (arsenal.empty()) {
-        arsenal.weapons.push_back(game::WeaponConfig{});
-    }
-    // The weapon whose model to draw, or nullptr when the slot has none (a
-    // failed load, or the default config the line above falls back to).
+    // The weapon whose model to draw, or nullptr when the model failed to load.
     const auto weapon_model_for = [&weapon_models](std::uint8_t slot) -> const WeaponModel* {
         if (slot >= weapon_models.size() || !weapon_models[slot].loaded()) {
             return nullptr;
@@ -1812,7 +1798,7 @@ int main(int argc, char** argv) {
     // The slot is state rather than an edge (it rides every command), so
     // seeding it here is all --weapon needs to work in BOTH offline and
     // online runs. There is no other way to put a chosen gun in front of an
-    // automated screenshot: the keys 1-5 need a keyboard.
+    // automated screenshot: the keys 1-8 need a keyboard.
     game::BuyItem pending_buy = game::BuyItem::None;
     std::uint8_t desired_slot = args.weapon ? arsenal.clamp_slot(*args.weapon) : 0;
 
@@ -1849,6 +1835,7 @@ int main(int argc, char** argv) {
     int kills = 0;
     int deaths = 0;
     std::vector<Tracer> tracers;
+    std::vector<game::RocketState> practice_rockets;
     double sim_time = 0.0;
 
     // --- settings, menu state, networking ---------------------------------
@@ -2014,6 +2001,26 @@ int main(int argc, char** argv) {
     // Where each player was last hit, so a death can be reported as a headshot.
     std::array<game::HitZone, game::kMaxPlayers> last_damage_zone{};
     std::vector<DamageNumber> damage_numbers;
+    const auto rocket_burst = [&](glm::vec3 position, std::uint32_t seed) {
+        decals.blast(world, position);
+        emit_grenade_blast(particles, position, seed);
+        sound_at("explosion.wav", position, 1.0f);
+    };
+    const auto damage_target = [&](Target& target, float damage, game::HitZone zone,
+                                   std::uint32_t seed) {
+        const bool killed = game::apply_damage(target.health, damage);
+        damage_numbers.push_back(
+            {target.position + glm::vec3{0.0f, kTargetHeight * 0.7f, 0.0f}, damage, 1.1f});
+        hit_feedback.confirm(killed                        ? game::HitKind::Kill
+                             : zone == game::HitZone::Head ? game::HitKind::Headshot
+                                                           : game::HitKind::Body);
+        if (killed) {
+            target.respawn_remaining = kTargetRespawnSeconds;
+            ++kills;
+            emit_death_burst(particles,
+                             target.position + glm::vec3{0.0f, kTargetHeight * 0.5f, 0.0f}, seed);
+        }
+    };
     const auto player_name = [&](std::uint8_t id) {
         return online ? game::match_player_name(*net, id) : std::string("?");
     };
@@ -2231,29 +2238,23 @@ int main(int argc, char** argv) {
                     net->toggle_mute(id);
             }
         } else if (!blocked && !chat_open && !highlight.active()) {
-            constexpr std::array slot_keys = {game::Action::Weapon1, game::Action::Weapon2,
-                                              game::Action::Weapon3, game::Action::Weapon4,
-                                              game::Action::Weapon5};
             const bool buying = online && net->search_frozen() &&
                                 net->round().phase == game::RoundPhase::Buy && net->self_alive();
-            for (std::uint8_t i = 0; i < slot_keys.size(); ++i) {
-                if (!settings.pressed(input, slot_keys[i])) {
-                    continue;
+            if (buying) {
+                const auto item = game::requested_purchase(settings, input);
+                if (item != game::BuyItem::None)
+                    pending_buy = item;
+            } else {
+                for (std::uint8_t i = 0; i < game::kWeaponActions.size(); ++i) {
+                    if (!settings.pressed(input, game::kWeaponActions[i])) {
+                        continue;
+                    }
+                    if (online && net->match_phase() == game::MatchPhase::Ended) {
+                        net->cast_vote(i);
+                    } else if (i < arsenal.size() && (!online || net->owns_slot(i))) {
+                        desired_slot = i;
+                    }
                 }
-                if (online && net->match_phase() == game::MatchPhase::Ended) {
-                    net->cast_vote(i);
-                } else if (buying) {
-                    pending_buy = static_cast<game::BuyItem>(i + 1u);
-                } else if (i < arsenal.size() && (!online || net->owns_slot(i))) {
-                    desired_slot = i;
-                }
-            }
-            if (buying && settings.pressed(input, game::Action::Grenade)) {
-                pending_buy = game::BuyItem::Grenade;
-            } else if (buying && settings.pressed(input, game::Action::Smoke)) {
-                pending_buy = game::BuyItem::Smoke;
-            } else if (buying && settings.pressed(input, game::Action::Flash)) {
-                pending_buy = game::BuyItem::Flash;
             }
         }
 
@@ -2290,8 +2291,17 @@ int main(int argc, char** argv) {
                        settings.pressed(input, game::PadAction::Fire)) {
                 pad_view = true;
             }
-            if ((pad.cycle || touch.cycle) && (!online || !net->search_frozen()))
-                desired_slot = game::cycle_weapon(desired_slot, arsenal, online ? &*net : nullptr);
+            const auto cycle = pad.cycle || touch.cycle ? 1
+                               : mouse_ready            ? -input.mouse_wheel()
+                                                        : 0;
+            if (cycle && (!online ||
+                          (!net->search_frozen() && net->match_phase() != game::MatchPhase::Ended &&
+                           !settings.held(input, game::Action::Scoreboard)))) {
+                const auto owned = online && net->match_mode() == game::MatchMode::Search
+                                       ? net->owned()
+                                       : std::uint8_t{0xff};
+                desired_slot = game::cycle_weapon(desired_slot, cycle, owned);
+            }
 
             const float zoom =
                 game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
@@ -2338,7 +2348,7 @@ int main(int argc, char** argv) {
             if (local.active())
                 local.advance(dt);
             const bool was_connecting = connecting();
-            net->advance_flash(static_cast<float>(dt));
+            net->advance_effects(static_cast<float>(dt));
             net->poll();
             if (const auto info = net->take_room_info()) {
                 reconnect.hello.room = info->code;
@@ -2730,6 +2740,10 @@ int main(int argc, char** argv) {
                     eng::log::debug("shot: predicted seq {} on tick {} (slot {}, ammo left {})",
                                     command.sequence, client_tick, loadout.slot,
                                     loadout.weapons[loadout.slot].ammo);
+                    // A launch has local muzzle feedback, but no hitscan.
+                    // The projectile first appears on server confirmation.
+                    if (weapon_config.rocket)
+                        continue;
 
                     // Where the tracer goes, from a LOCAL hitscan. The world
                     // is the same geometry the server tests. Remote players
@@ -2862,12 +2876,16 @@ int main(int argc, char** argv) {
                 const glm::vec3 eye =
                     player.position + glm::vec3{0.0f, game::eye_height_for(player), 0.0f};
                 const glm::vec3 aim = game::shot_direction(loadout, command.yaw, command.pitch);
+                if (weapon_config.rocket)
+                    practice_rockets.push_back(
+                        game::launch_rocket(0, command.sequence, game::Team::A, eye, aim));
                 const float spread = glm::radians(
                     game::effective_spread_degrees(weapon_config, loadout.ads_fraction));
 
                 // Same pellet loop the server runs, so offline practice and
                 // online play behave identically.
-                for (int pellet = 0; pellet < weapon_config.pellets; ++pellet) {
+                for (int pellet = 0; !weapon_config.rocket && pellet < weapon_config.pellets;
+                     ++pellet) {
                     const auto seed = game::pellet_seed(command.sequence, 0, pellet);
                     const glm::vec3 dir = game::spread_direction(aim, spread, seed);
                     const auto trace = game::trace_shot(world, eye, dir, weapon_config);
@@ -2901,25 +2919,13 @@ int main(int argc, char** argv) {
                         const float damage = game::damage_at_distance(weapon_config, hit_t) *
                                              game::zone_damage_multiplier(weapon_config, zone) *
                                              trace.multiplier(hit_t);
-                        const bool killed = game::apply_damage(hit_target->health, damage);
-                        damage_numbers.push_back(
-                            {hit_target->position + glm::vec3{0.0f, kTargetHeight * 0.7f, 0.0f},
-                             damage, 1.1f});
-                        hit_feedback.confirm(killed                        ? game::HitKind::Kill
-                                             : zone == game::HitZone::Head ? game::HitKind::Headshot
-                                                                           : game::HitKind::Body);
-                        if (killed) {
-                            hit_target->respawn_remaining = kTargetRespawnSeconds;
-                            ++kills;
-                            emit_death_burst(
-                                particles,
-                                hit_target->position + glm::vec3{0.0f, kTargetHeight * 0.5f, 0.0f},
-                                seed);
-                        }
+                        damage_target(*hit_target, damage, zone, seed);
                     }
                 }
             }
 
+            game::step_practice_rockets(practice_rockets, world, player, targets, rocket_burst,
+                                        damage_target);
             // --- targets --------------------------------------------------
             for (std::size_t t = 0; t < targets.size(); ++t) {
                 Target& target = targets[t];
@@ -3014,13 +3020,17 @@ int main(int argc, char** argv) {
                             glm::vec3(hand->second * glm::vec4{*shooter_weapon->muzzle, 1.0f});
                     }
                 }
+                const bool rocket = arsenal.at(fire.slot).rocket;
                 for (const game::FireRay& ray : fire.rays) {
                     // Long-lived marks wait for the server's endpoint, even
                     // when we already predicted the tracer and sparks.
-                    decals.shot(world, fire.from, ray.to, ray.hit_player != game::kNoPlayer);
-                    if (!predicted) {
-                        tracers.push_back(
-                            {fire.from + glm::vec3{0.0f, -0.06f, 0.0f}, ray.to, 0.08f});
+                    // A launch ray only carries velocity.
+                    if (!rocket) {
+                        decals.shot(world, fire.from, ray.to, ray.hit_player != game::kNoPlayer);
+                        if (!predicted) {
+                            tracers.push_back(
+                                {fire.from + glm::vec3{0.0f, -0.06f, 0.0f}, ray.to, 0.08f});
+                        }
                     }
 
                     const glm::vec3 direction = ray.to - fire.from;
@@ -3034,7 +3044,7 @@ int main(int argc, char** argv) {
                             // Server-confirmed, so drawn even for a predicted
                             // shot: this is the half the prediction withheld.
                             emit_blood(particles, ray.to, -unit, seed);
-                        } else if (!predicted) {
+                        } else if (!predicted && !rocket) {
                             // The server sends only the endpoint, not the
                             // surface normal, so spray back along the ray.
                             emit_impact(particles, ray.to, -unit, seed);
@@ -3159,6 +3169,14 @@ int main(int argc, char** argv) {
             // unacked inputs.
             if (const auto ack = net->take_self_ack()) {
                 const auto result = prediction->reconcile(ack->state, ack->last_processed_input);
+                if (args.auto_fire && arsenal.at(loadout.slot).rocket && player.on_ground &&
+                    ack->state.velocity.y > 0.0f) {
+                    eng::log::debug(
+                        "rocket: launch correction on tick {} (server tick {}, "
+                        "velocity {:.2f} m/s, rise {:.2f} m over {} inputs)",
+                        client_tick, ack->server_tick, ack->state.velocity.y,
+                        prediction->state().position.y - player.position.y, result.replayed);
+                }
                 last_reconcile_error = result.error_meters;
                 prediction_error_history[prediction_error_cursor] = result.error_meters;
                 prediction_error_cursor =
@@ -3357,7 +3375,8 @@ int main(int argc, char** argv) {
         for (const auto& event : highlight.events()) {
             if (event.victim != game::kNoPlayer)
                 continue;
-            tracers.push_back({event.from + glm::vec3{0.0f, -0.06f, 0.0f}, event.to, 0.08f});
+            if (!arsenal.at(event.slot).rocket)
+                tracers.push_back({event.from + glm::vec3{0.0f, -0.06f, 0.0f}, event.to, 0.08f});
             if (event.actor == highlight.hero_id()) {
                 fire_viewmodel(viewmodel, arsenal.at(event.slot));
                 muzzle_flash_armed = true;
@@ -3405,6 +3424,11 @@ int main(int argc, char** argv) {
         // off is REMOVED from that list by the same message -- watching the
         // list would fire the effect for one that merely left the frame.
         if (online) {
+            for (const auto& blast : net->take_rocket_blasts()) {
+                if (!showing_highlight)
+                    rocket_burst(blast.position,
+                                 game::hash_combine(blast.shooter, blast.input_sequence));
+            }
             for (const game::GrenadeExplodedMsg& blast : net->take_grenade_blasts()) {
                 if (showing_highlight)
                     continue;
@@ -3654,6 +3678,19 @@ int main(int argc, char** argv) {
             }
         }
 
+        const auto draw_rocket = [&](const game::RocketView& rocket) {
+            game::submit_rocket(rocket, camera.position, static_cast<float>(clock.elapsed()),
+                                [&](const glm::mat4& model, const glm::vec3& tint) {
+                                    draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
+                                });
+        };
+        if (mode == Mode::Offline) {
+            for (const auto& rocket : practice_rockets)
+                draw_rocket(rocket.view);
+        } else if (online && !showing_highlight) {
+            for (const auto& rocket : net->rockets().active())
+                draw_rocket(rocket);
+        }
         // Grenades in the air (M55). A small dark cube: the arena is boxes and
         // so is everything in it, and at 12 cm it is the SILHOUETTE against a
         // pale floor that has to read, not the shape.
@@ -4077,6 +4114,7 @@ int main(int argc, char** argv) {
                 desired_slot = args.weapon ? arsenal.clamp_slot(*args.weapon) : 0;
                 damage_numbers.clear();
                 tracers.clear();
+                practice_rockets.clear();
                 kills = 0;
                 deaths = 0;
                 for (auto& target : targets) {
@@ -4284,7 +4322,7 @@ int main(int argc, char** argv) {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);
                 } else if (net->match_mode() == game::MatchMode::Search) {
-                    game::draw_search_hud(*net, camera, watching, arena_markers.sites);
+                    game::draw_search_hud(*net, camera, watching, arena_markers.sites, settings);
                 } else {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <optional>
 
+#include "game/shared/weapon.h"
+
 namespace game {
 
 namespace {
@@ -176,7 +178,10 @@ void advance_player(PlayerState& state, const InputCommand& command, float dt,
     state.sprinting = has_button(command, Button::Sprint) && state.on_ground && !state.crouching &&
                       forward_input(command) > 0.0f;
 
-    float max_speed = config.max_speed;
+    // Weapon switches take effect on the requested tick. Prediction and
+    // replay see the same slot, including the Search ownership correction.
+    const float carry = command.weapon_slot == kLmgSlot ? 0.9f : 1.0f;
+    float max_speed = config.max_speed * carry;
     if (state.crouching) {
         max_speed *= config.crouch_multiplier;
     } else if (state.sprinting) {
@@ -187,11 +192,11 @@ void advance_player(PlayerState& state, const InputCommand& command, float dt,
     // Air acceleration caps only the component along the desired direction.
     // A perpendicular strafe can still add speed up to the absolute limit.
     const bool airborne = !state.on_ground || jump;
-    float speed_limit = airborne ? config.max_air_speed : max_speed;
+    float speed_limit = airborne ? config.max_air_speed * carry : max_speed;
     if (tech.slide_ticks > 0) {
         --tech.slide_ticks;
         slide(horizontal, state.position, dt, config, world);
-        speed_limit = 15.0f;
+        speed_limit = 15.0f * carry;
     } else {
         if (!airborne) {
             horizontal *= std::max(0.0f, 1.0f - config.friction * dt);

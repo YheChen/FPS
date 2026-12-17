@@ -45,11 +45,25 @@ spread_degrees=1.5
 
 TEST_CASE("weapon config rejects malformed values and bad ranges", "[weapon]") {
     CHECK_FALSE(game::parse_weapon_config("damage=abc").has_value());
+    CHECK_FALSE(game::parse_weapon_config("damage=nan").has_value());
+    CHECK_FALSE(game::parse_weapon_config("reload_seconds=inf").has_value());
     CHECK_FALSE(game::parse_weapon_config("no equals sign here").has_value());
     CHECK_FALSE(game::parse_weapon_config("magazine_size=0").has_value());
     CHECK_FALSE(game::parse_weapon_config("rounds_per_minute=-5").has_value());
     // Unknown keys are skipped, not fatal.
     CHECK(game::parse_weapon_config("shiny=true\ndamage=10").has_value());
+}
+
+TEST_CASE("a rocket launcher requires one projectile per load", "[weapon][rocket]") {
+    const std::string launcher = "rocket=true\nmagazine_size=1\n";
+    const auto parsed = game::parse_weapon_config(launcher);
+    REQUIRE(parsed);
+    CHECK(parsed->rocket);
+    CHECK_FALSE(game::parse_weapon_config("rocket=maybe"));
+    CHECK_FALSE(game::parse_weapon_config(launcher + "melee=true"));
+    CHECK_FALSE(game::parse_weapon_config(launcher + "pellets=2"));
+    CHECK_FALSE(game::parse_weapon_config(launcher + "reload_seconds=0"));
+    CHECK_FALSE(game::parse_weapon_config("rocket=true\nmagazine_size=2"));
 }
 
 TEST_CASE("fire rate is gated by the shot interval", "[weapon]") {
@@ -330,6 +344,9 @@ TEST_CASE("weapon patterns differ and ADS and crouching each reduce the kick", "
     CHECK(first_kick("smg", false, false) < rifle);
     CHECK(first_kick("shotgun", false, false) > rifle);
     CHECK(first_kick("sniper", false, false) > 0.0f);
+    CHECK(first_kick("pistol", false, false) > 0.0f);
+    CHECK(first_kick("lmg", false, false) < rifle);
+    CHECK(first_kick("rocket", false, false) == 0.0f);
     CHECK(first_kick("rifle", true, false) == Approx(rifle * 0.55f));
     CHECK(first_kick("rifle", false, true) == Approx(rifle * 0.75f));
     CHECK(first_kick("rifle", true, true) == Approx(rifle * 0.55f * 0.75f));

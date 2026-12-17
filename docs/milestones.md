@@ -1879,3 +1879,33 @@ The server held 60 ticks/s. After a stalled graphics run, native capture complet
 - No password recovery, external login, seasons, ranks or gameplay bonuses.
 - The recovery code is a bearer token. ENet and plain WebSocket send it
   in clear text. Only connect to servers you trust.
+
+## M82 — switch to a pistol, carry an LMG and rocket-jump ✅
+
+The client and server share the eight-slot weapon order. Three generated
+weapons add a semi-automatic sidearm, a slower-moving LMG and a contact
+rocket. Server rockets travel 30 m/s and deal 100 to 30 damage over 4 m,
+halved for the shooter. Replay version 3 records the combined impulse
+after each movement tick. Bot selection uses range with a margin to avoid
+switching back and forth.
+
+**What went wrong.** The old test arsenal identified the knife by taking the last
+weapon. Appending the launcher broke that assumption, so tests now use the
+knife's fixed slot. A rocket jump needs to clear the grounded state or
+the next movement tick overwrites the upward velocity.
+
+**Measured results.** All 629 headless and 632 client-enabled tests passed.
+Rocket jumps reached 2.67 m against 1.28 m for a normal jump. A replay
+matched all 57 authoritative snapshots of the jump. Six launcher bots fired
+24 rockets in 16 seconds at 60 ticks/s. All three hip-fire and aimed views were checked.
+With `--fake-latency 150` each way on loopback, the muzzle event came
+on tick 66 and the first launch correction on tick 89, about 383 ms
+later. That correction moved the player up 2.33 m in one frame. The
+zero-delay run took eight ticks and rose 0.79 m. At 150 ms it feels
+like a pause followed by a sudden jump. Chrome smoke passed at 18.3 fps.
+
+**Not done, deliberately**
+
+- No local prediction of rocket knockback. The server owns each impact.
+- No rocket purchases in Search or automatic conversion of older replays.
+- Practice launches the player without taking health. Highlights show launch feedback and omit projectile flight.

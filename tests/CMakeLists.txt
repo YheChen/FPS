@@ -14,6 +14,7 @@ add_executable(engine_tests
     assets/paths_tests.cpp
     audio/audio_listener_tests.cpp
     client/gamepad_tests.cpp
+    client/rocket_view_tests.cpp
     client/settings_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp
@@ -39,6 +40,7 @@ add_executable(engine_tests
     game/player_movement_tests.cpp
     game/prediction_tests.cpp
     game/replay_tests.cpp
+    game/rocket_tests.cpp
     game/shot_prediction_tests.cpp
     game/visibility_tests.cpp
     game/weapon_tests.cpp

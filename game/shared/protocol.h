@@ -23,7 +23,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 27;
+inline constexpr std::uint16_t kProtocolVersion = 28;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -100,6 +100,7 @@ enum class MessageType : std::uint8_t {
     RoomSettings = 34,     // private room creator -> server, reliable
     RoomInfo = 35,         // server -> private room members, reliable
     ProfileProgress = 36,  // server -> room, reliable on join and at match end
+    RocketExploded = 37,   // server -> everyone, reliable on impact
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -114,7 +115,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::ProfileProgress;
+inline constexpr MessageType kLastMessageType = MessageType::RocketExploded;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -447,6 +448,24 @@ struct SentryView {
     std::uint8_t health = 0;
 };
 
+// Match a launch, its in-flight snapshots and its impact across channels.
+// A second rocket can be in the air while the first is still travelling.
+inline constexpr std::size_t kMaxRockets = 2u * kMaxPlayers;
+inline constexpr float kRocketSpeed = 30.0f;
+struct RocketView {
+    std::uint8_t shooter = 0;
+    std::uint32_t input_sequence = 0;
+    glm::vec3 position{0.0f};
+    glm::vec3 velocity{0.0f};
+};
+
+struct RocketExplodedMsg {
+    std::uint8_t shooter = 0;
+    std::uint32_t input_sequence = 0;
+    glm::vec3 position{0.0f};
+    std::uint32_t tick = 0;
+};
+
 enum class RoundPhase : std::uint8_t { Buy, Live, Planted, Result };
 enum class RoundReason : std::uint8_t { None, Elimination, Timeout, Detonated, Defused };
 
@@ -478,6 +497,7 @@ struct Snapshot {
     // Everyone sees the same warnings and deployed sentries.
     std::vector<StrikeView> strikes;
     std::vector<SentryView> sentries;
+    std::vector<RocketView> rockets;
     // Search & Destroy only. The round is public, the account and weapon
     // ownership mask belong to the recipient.
     RoundView round{};
@@ -494,7 +514,8 @@ struct FireRay {
 
 // A shot was fired (visuals/audio on every client). A single trigger pull is
 // ONE event carrying every pellet's ray, so a shotgun draws 8 tracers but
-// plays one bang.
+// plays one bang. A rocket has a single ray to the point it would reach
+// after one second of unobstructed travel. Its actual impact arrives later.
 struct FireEventMsg {
     std::uint8_t shooter = 0;
     std::uint8_t slot = 0;  // weapon that fired, for per-weapon sound/FX
@@ -504,8 +525,8 @@ struct FireEventMsg {
     // its predictions the echo answers: pairing by order instead mis-pairs
     // every echo after the first shot the two sides disagree about. It is
     // also the pellet seed (with the shooter id), so the predicted spread is
-    // the authoritative one. Meaningless for a bot, and harmless: only the
-    // shooter's own client reads it.
+    // the authoritative one. For rockets, every client also pairs it with
+    // the shooter id to track a launch, including one fired by a bot.
     std::uint32_t input_sequence = 0;
     glm::vec3 from{0.0f};
     std::vector<FireRay> rays;  // 1..kMaxPellets
@@ -532,7 +553,7 @@ struct HitConfirmMsg {
     std::uint8_t victim = 0;
 };
 
-enum class KillSource : std::uint8_t { Weapon, Grenade, Airstrike, Sentry };
+enum class KillSource : std::uint8_t { Weapon, Grenade, Airstrike, Sentry, Rocket };
 
 struct PlayerDiedMsg {
     std::uint8_t victim = 0;
@@ -701,6 +722,7 @@ void write(eng::ByteWriter& w, const HighlightMsg& m);
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m);
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m);
 void write(eng::ByteWriter& w, const GrenadeExplodedMsg& m);
+void write(eng::ByteWriter& w, const RocketExplodedMsg& m);
 void write(eng::ByteWriter& w, const FlashedMsg& m);
 void write(eng::ByteWriter& w, const RtcOfferMsg& m);
 void write(eng::ByteWriter& w, const RtcAnswerMsg& m);
@@ -740,6 +762,7 @@ std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);
 std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r);
 std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r);
+std::optional<RocketExplodedMsg> read_rocket_exploded(eng::ByteReader& r);
 std::optional<FlashedMsg> read_flashed(eng::ByteReader& r);
 std::optional<RtcOfferMsg> read_rtc_offer(eng::ByteReader& r);
 std::optional<RtcAnswerMsg> read_rtc_answer(eng::ByteReader& r);

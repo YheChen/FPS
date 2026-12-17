@@ -4,7 +4,6 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -14,7 +13,9 @@
 #include "engine/rendering/camera.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
+#include "game/client/settings.h"
 #include "game/client/ui.h"
+#include "game/client/weapon_controls.h"
 #include "game/shared/health.h"
 #include "game/shared/input_command.h"
 #include "game/shared/map_markers.h"
@@ -76,42 +77,38 @@ struct Panel {
     }
 };
 
-inline void draw_shop(const Panel& p, const NetClient& net) {
-    struct Option {
-        BuyItem item;
-        char key;
-        std::string_view label;
-        bool owned;
-    };
-    const std::array<Option, 8> options{
-        {{BuyItem::Rifle, '1', "Rifle", net.owns_slot(0)},
-         {BuyItem::Smg, '2', "SMG", net.owns_slot(1)},
-         {BuyItem::Shotgun, '3', "Shotgun", net.owns_slot(2)},
-         {BuyItem::Sniper, '4', "Sniper", net.owns_slot(3)},
-         {BuyItem::Armor, '5', "Armor", net.self_armor() >= kMaxArmor},
-         {BuyItem::Grenade, 'G', "Frag", net.self_grenades() > 0},
-         {BuyItem::Smoke, '6', "Smoke", net.self_tactical() == GrenadeKind::Smoke},
-         {BuyItem::Flash, '7', "Flash", net.self_tactical() == GrenadeKind::Flash}}};
+inline bool owns_item(const NetClient& net, BuyItem item) {
+    if (const auto slot = purchase_slot(item))
+        return net.owns_slot(*slot);
+    return (item == BuyItem::Armor && net.self_armor() >= kMaxArmor) ||
+           (item == BuyItem::Grenade && net.self_grenades() > 0) ||
+           (item == BuyItem::Smoke && net.self_tactical() == GrenadeKind::Smoke) ||
+           (item == BuyItem::Flash && net.self_tactical() == GrenadeKind::Flash);
+}
+
+inline void draw_shop(const Panel& p, const NetClient& net, const Settings& settings) {
     p.box(-182, 0, 364, 344, kPanel);
     p.box(-182, 0, 364, 3, kGold);
     p.text(-160, 27, 21, IM_COL32_WHITE, "BUY PHASE", 0);
     p.text(160, 27, 21, kGold, std::format("${}", net.money()), 1);
-    float y = 64;
-    for (const auto& option : options) {
+    float y = 56;
+    for (const auto& option : kShopOptions) {
         const int cost = price(option.item);
+        const bool owned = owns_item(net, option.item);
         const bool full = (option.item == BuyItem::Smoke || option.item == BuyItem::Flash) &&
                           net.self_tactical() != GrenadeKind::Frag;
-        const bool available = !option.owned && !full && net.money() >= cost;
+        const bool available = !owned && !full && net.money() >= cost;
         const auto tint = available ? kGold : kDim;
-        p.box(-163, y - 12, 26, 24, tint);
-        p.text(-150, y, 16, kPanel, std::string_view(&option.key, 1));
-        p.text(-124, y, 17, available ? IM_COL32_WHITE : kDim, option.label, 0);
-        p.text(160, y, 17, option.owned ? kBlue : tint,
-               option.owned ? "OWNED"
-               : full       ? "SLOT FULL"
-                            : std::format("${}", cost),
+        const auto key = binding_name(settings.bindings[static_cast<std::size_t>(option.action)]);
+        p.box(-163, y - 11, 84, 22, tint);
+        p.text(-121, y, 15, kPanel, key);
+        p.text(-64, y, 17, available ? IM_COL32_WHITE : kDim, option.label, 0);
+        p.text(160, y, 17, owned ? kBlue : tint,
+               owned  ? "OWNED"
+               : full ? "SLOT FULL"
+                      : std::format("${}", cost),
                1);
-        y += 32;
+        y += 27;
     }
     const bool opponent =
         std::any_of(net.players().begin(), net.players().end(), [&](const auto& row) {
@@ -189,7 +186,7 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
 }  // namespace search_ui
 
 inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std::uint8_t watching,
-                            const Sites& sites) {
+                            const Sites& sites, const Settings& settings) {
     using namespace search_ui;
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     if (net.objectives().mode != MatchMode::Search || screen.x <= 0 || screen.y <= 0) {
@@ -217,7 +214,7 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
     const float cy = screen.y * 0.5f;
     if (round.phase == RoundPhase::Buy) {
         if (net.self_alive()) {
-            draw_shop({draw, {cx, cy - 172 * s}, s}, net);
+            draw_shop({draw, {cx, cy - 172 * s}, s}, net, settings);
         }
     } else if (round.phase == RoundPhase::Result) {
         const Panel result{draw, {cx, cy - 42 * s}, s};

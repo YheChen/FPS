@@ -1,0 +1,109 @@
+#include "game/server/server_game.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+#include "engine/core/log.h"
+#include "engine/net/byte_buffer.h"
+#include "game/shared/weapon.h"
+
+namespace game {
+
+void ServerGame::launch(std::uint8_t shooter, const InputCommand& command,
+                        eng::IServerTransport& net) {
+    if (rockets_.size() >= kMaxRockets)
+        return;
+    auto& player = *players_[shooter];
+    const auto eye = player.state.position + glm::vec3{0, eye_height_for(player.state), 0};
+    const auto direction = shot_direction(player.loadout, command.yaw, command.pitch);
+    const auto& rocket = rockets_.emplace_back(
+        launch_rocket(shooter, command.sequence, player.team, eye, direction));
+    FireEventMsg event;
+    event.shooter = shooter;
+    event.slot = player.loadout.slot;
+    event.input_sequence = command.sequence;
+    event.from = eye;
+    event.rays.push_back({eye + rocket.view.velocity, kNoPlayer});
+    if (phase_ == MatchPhase::Playing) {
+        ++player.stats.shots;
+        highlight_.fire(tick_, event);
+    }
+    eng::ByteWriter writer;
+    write(writer, event);
+    broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
+    eng::log::debug("Rocket launched by {} at tick {} input {}", shooter, tick_, command.sequence);
+}
+
+void ServerGame::step_rockets(eng::IServerTransport& net) {
+    if (rockets_.empty())
+        return;
+
+    // Sum simultaneous impulses once in flight order. Replay adds exactly
+    // the same vector after movement, even with several blasts on one tick.
+    std::array<glm::vec3, kMaxPlayers> impulses{};
+    std::vector<RocketTarget> targets;
+    targets.reserve(2 * kMaxPlayers);
+    for (auto it = rockets_.begin(); it != rockets_.end();) {
+        const auto shooter = it->view.shooter;
+        const bool ffa = mode() == MatchMode::Ffa;
+        targets.clear();
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            const auto& player = players_[id];
+            if (id != shooter && player && player->alive && (ffa || player->team != it->team)) {
+                const auto& config = player->controller->config();
+                targets.push_back({player->state.position, config.radius,
+                                   player->state.crouching ? config.crouch_height : config.height});
+            }
+            if (sentries_[id] && (ffa || sentries_[id]->team != it->team))
+                targets.push_back({sentries_[id]->view.position - glm::vec3{0, kSentryRadius, 0},
+                                   kSentryRadius, 2.0f * kSentryRadius});
+        }
+        if (!step_rocket(*it, world_, targets)) {
+            ++it;
+            continue;
+        }
+
+        const auto position = it->view.position;
+        eng::ByteWriter writer;
+        write(writer, RocketExplodedMsg{shooter, it->view.input_sequence, position, tick_});
+        broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
+        bool hit = false;
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (sentries_[id] && (ffa || sentries_[id]->team != it->team)) {
+                const auto target = sentries_[id]->view.position;
+                const float amount = rocket_damage_at(glm::distance(position, target) -
+                                                      kSentryRadius - kRocketRadius);
+                if (amount > 0 && blast_visible(world_, position, target))
+                    damage_sentry(id, amount);
+            }
+            auto& victim = players_[id];
+            if (!victim || !victim->alive ||
+                (!ffa && !blast_can_damage(shooter, it->team, id, victim->team)))
+                continue;
+            const auto blast = rocket_blast(world_, position, victim->state, id == shooter);
+            if (blast.damage <= 0.0f)
+                continue;
+            impulses[id] += blast.impulse;
+            hit = hit || id != shooter;
+            damage_player(id, shooter, blast.damage, HitZone::Torso, net, KillSource::Rocket);
+        }
+        if (hit && phase_ == MatchPhase::Playing && players_[shooter])
+            ++players_[shooter]->stats.hits;
+        eng::log::debug("Rocket from {} burst at tick {} input {}", shooter, tick_,
+                        it->view.input_sequence);
+        it = rockets_.erase(it);
+    }
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!players_[id] || impulses[id] == glm::vec3{0.0f})
+            continue;
+        apply_impulse(players_[id]->state, impulses[id]);
+        if (phase_ == MatchPhase::Playing)
+            recorder_.record_impulse(tick_, id, impulses[id]);
+    }
+}
+
+}  // namespace game

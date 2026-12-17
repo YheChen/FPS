@@ -524,6 +524,10 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
     const Player& bot = *players_[bot_id];
     BotSenses senses;
     senses.position = bot.state.position;
+    senses.weapon_count = arsenal_.size();
+    senses.held_slot = bot.loadout.slot;
+    senses.release_trigger = !arsenal_.at(senses.held_slot).automatic &&
+                             bot.loadout.weapons[senses.held_slot].trigger_was_held;
     senses.blind_ticks = bot.blind_ticks;
     if (senses.blind_ticks > 0)
         return senses;
@@ -543,11 +547,13 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
         const bool attacking = bot.team == round_.attackers;
         senses.equipped = bot.loadout.slot;
         if (round_.phase == RoundPhase::Buy) {
-            if ((bot.wallet.owned & 15u) == 0) {
+            if ((bot.wallet.owned & 0x6fu) == 0) {
                 if (bot.wallet.money >= price(BuyItem::Rifle))
                     senses.purchase = BuyItem::Rifle;
                 else if (bot.wallet.money >= price(BuyItem::Smg))
                     senses.purchase = BuyItem::Smg;
+                else if (bot.wallet.money >= price(BuyItem::Pistol))
+                    senses.purchase = BuyItem::Pistol;
             } else if (bot.health.armor < 100 && bot.wallet.money >= price(BuyItem::Armor)) {
                 senses.purchase = BuyItem::Armor;
             } else if (bot.grenades == 0 && bot.wallet.money >= price(BuyItem::Grenade)) {
@@ -662,6 +668,9 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     for (auto& g : grenades_)
         if (g.thrower == player_id)
             g.thrower = kNoPlayer;
+    // A replacement in the same slot cannot own an earlier player's shot.
+    std::erase_if(rockets_,
+                  [player_id](const auto& rocket) { return rocket.view.shooter == player_id; });
     const auto vote = players_[player_id]->vote;
     forget_visibility(player_id);
     highlight_.forget(player_id);
@@ -857,7 +866,10 @@ void ServerGame::tick(eng::IServerTransport& net) {
                                kTickSeconds, aim, player.state.crouching);
             player.weapon_sequence = command.sequence;
             if (shot.fired) {
-                fire_hitscan(id, command, net);
+                if (arsenal_.at(player.loadout.slot).rocket)
+                    launch(id, command, net);
+                else
+                    fire_hitscan(id, command, net);
             }
             if (shot.fired || shot.reload_started || shot.reload_finished || shot.switched) {
                 send_weapon_status(player, net);
@@ -865,8 +877,10 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
     }
 
-    if (phase_ != MatchPhase::Ended && !frozen)
+    if (phase_ != MatchPhase::Ended && !frozen) {
         step_grenades(net);
+        step_rockets(net);
+    }
 
     if (phase_ == MatchPhase::Warmup) {
         // Resolve all damage before reviving anyone. A single blast must
@@ -1177,7 +1191,9 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         if (snapshot.round.carrier < kMaxPlayers && !slot->replicated.test(snapshot.round.carrier))
             snapshot.round.bomb = {};
         snapshot.money = slot->wallet.money;
-        snapshot.owned = phase_ == MatchPhase::Warmup ? 31 : slot->wallet.owned;
+        snapshot.owned = phase_ == MatchPhase::Warmup ? 255 : slot->wallet.owned;
+        for (const auto& rocket : rockets_)
+            snapshot.rockets.push_back(rocket.view);
         snapshot.streak = slot->streak.kills;
         snapshot.rewards = slot->streak.rewards;
         snapshot.uav_ticks = uav;
@@ -1449,28 +1465,7 @@ void ServerGame::step_grenades(eng::IServerTransport& net) {
         GrenadeState& g = grenades_[i];
         g.fuse_remaining -= kTickSeconds;
 
-        g.velocity.y -= kGrenadeGravity * kTickSeconds;
-        const glm::vec3 step = g.velocity * kTickSeconds;
-        const float distance = glm::length(step);
-        if (distance > 1e-5f) {
-            const glm::vec3 direction = step / distance;
-            // Raycast rather than a swept sphere: the arena is boxes and a
-            // 12 cm grenade against a wall does not need more, and this is the
-            // same primitive lag compensation already trusts.
-            if (const auto hit = world_.raycast(g.position, direction, distance + kGrenadeRadius)) {
-                // Land just off the surface, then split the velocity into the
-                // part that bounces and the part that slides. Without the
-                // friction term a grenade skates along a floor forever.
-                g.position =
-                    g.position + direction * std::max(0.0f, hit->distance - kGrenadeRadius);
-                const glm::vec3 normal = hit->normal;
-                const glm::vec3 into = normal * glm::dot(g.velocity, normal);
-                const glm::vec3 along = g.velocity - into;
-                g.velocity = along * kGrenadeFriction - into * kGrenadeRestitution;
-            } else {
-                g.position += step;
-            }
-        }
+        step_grenade_flight(g, world_);
 
         // A float countdown can leave a few microseconds after 72 or 90 ticks.
         if (g.fuse_remaining <= 1e-5f) {
@@ -1873,9 +1868,8 @@ void ServerGame::prepare_search_player(Player& player, bool survived) {
 void ServerGame::purchase(Player& player, BuyItem item, eng::IServerTransport& net) {
     if (!buy(player.wallet, item, player.health, player.grenades, arsenal_))
         return;
-    if (item >= BuyItem::Rifle && item <= BuyItem::Sniper) {
-        player.loadout.slot = static_cast<std::uint8_t>(static_cast<int>(item) - 1);
-    }
+    if (const auto slot = purchase_slot(item))
+        player.loadout.slot = *slot;
     player.weapon_sequence = player.last_processed_input;
     send_weapon_status(player, net);
 }
@@ -1921,6 +1915,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
                 encode(GrenadeExplodedMsg{next_grenade_id_++, kNoPlayer, round_.bomb}), net);
         }
         grenades_.clear();
+        rockets_.clear();
         smoke_.clear();
         strikes_ = {};
         sentries_ = {};
@@ -2189,6 +2184,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Rotate first: advance_map re-seats every controller in the new world,
     // and respawn_player below steps a controller.
     grenades_.clear();
+    rockets_.clear();
     smoke_.clear();
     strikes_ = {};
     sentries_ = {};

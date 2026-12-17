@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Generates the first-person weapon models in assets/weapons/*.glb.
+"""Generates the weapon models and the pistol, LMG and launcher configs.
 
 Pure-python GLB writer, same approach as gen_arena.py and gen_character.py:
 no dependencies, so an asset is reviewable as a diff of the script that made
 it rather than as an opaque binary.
 
-FIVE weapons, ONE armoury. The four guns were specced independently, which
+The four original guns were specced independently, which
 produced four internally coherent designs that did not agree with each other
 about the things a SET has to agree on -- bore height above the hand, the
 material palette, and where the gun sits relative to the eye. Those are
 reconciled here (see FAMILY RULES); the parts that make each weapon
 identifiable in silhouette are kept exactly as designed.
 
-FAMILY RULES (what makes five separate models read as one armoury):
+FAMILY RULES (what makes the models read as one armoury):
 
   1. The GRIP IS THE ORIGIN. (0,0,0) sits inside the hand's grasp on every
      weapon. Both consumers -- the first-person viewmodel offsetting from the
@@ -22,7 +22,7 @@ FAMILY RULES (what makes five separate models read as one armoury):
      those corrections drift apart the moment one weapon is a different
      length.
 
-  2. The BORE AXIS IS 0.105 m ABOVE THE ORIGIN on all four guns. The specs
+  2. The BORE AXIS IS 0.105 m ABOVE THE ORIGIN on all guns. The specs
      came in at 0.100 / 0.105 / 0.125 / 0.055. That is not a stylistic
      difference: the viewmodel holds the grip at one fixed offset from the
      eye, so a bore that moves per weapon makes the barrel sit at a different
@@ -30,8 +30,7 @@ FAMILY RULES (what makes five separate models read as one armoury):
      rather than the gun. One number, and swapping weapons swaps only the
      silhouette. The knife deliberately breaks this -- see below.
 
-  3. ONE MATERIAL PALETTE, shared by all five (MATERIALS below). Each weapon
-     draws 3-4 of the six. The specs each proposed their own `mat_gun_body`
+  3. ONE MATERIAL PALETTE (MATERIALS below). The specs each proposed their own `mat_gun_body`
      with a different colour; three subtly different dark greys across four
      guns is how a set stops looking like a set.
 
@@ -44,11 +43,11 @@ FAMILY RULES (what makes five separate models read as one armoury):
   5. METALLIC 0.0 EVERYWHERE, matching gen_arena.py and gen_character.py.
      These must not be the one asset that exercises an untested BRDF path.
 
-  6. LENGTH IS THE COARSEST READ, and the four guns take four bands:
+  6. LENGTH IS THE COARSEST READ, and the original guns take four bands:
      smg 0.54 m, shotgun 0.88 m, rifle 0.93 m, sniper 1.30 m, against a
      1.80 m character. The knife is 0.32 m, a quarter of the sniper.
 
-  7. THE SIGHT LINE IS LEVEL AND NOTHING STANDS IN IT. Three guns carry iron
+  7. THE SIGHT LINE IS LEVEL AND NOTHING STANDS IN IT. Six guns carry iron
      sights, and aiming aligns those sights with the eye (see SIGHTS). The
      line runs level from the eye over the top of the front sight, so any
      part that reaches above it is standing between the player and what they
@@ -59,7 +58,7 @@ THE KNIFE IS NOT A GUN. Slot 5 is melee (assets/weapons/knife.cfg,
 `melee=true`): no magazine, no reload, and arm's-reach range. It gets a
 blade, and it breaks family rule 2 on purpose -- its working edge runs
 through the hand's own line rather than 0.105 m above it, which is the
-clearest possible statement that it is not held like the other four. It has
+clearest possible statement that it is held differently. It has
 NO `muzzle` node, because it has no muzzle; the client keys the muzzle flash
 off the presence of that node, so the absence is what stops a knife swing
 from spitting fire.
@@ -77,7 +76,7 @@ Plus mesh-less marker nodes named `muzzle` and `sight` on each gun, read by
 name -- the mechanism gen_arena.py already uses for `spawn_N`. `muzzle` is
 where the flash is born, a little AHEAD of the barrel; `sight` is where the
 EYE goes when the weapon is aimed, a little behind the rear sight. Both make
-a placement a property of the ASSET, so weapons of four different lengths
+a placement a property of the ASSET, so weapons of different lengths
 need zero `if (weapon == ...)` in the client.
 
 Conventions: meters, +Y up, -Z forward (glTF standard), origin at the grip.
@@ -95,7 +94,7 @@ import struct
 import sys
 from pathlib import Path
 
-# Bore axis height above the grip origin, shared by all four guns. See family
+# Bore axis height above the grip origin, shared by all guns. See family
 # rule 2: this is the number that makes swapping weapons swap the silhouette
 # and nothing else.
 BORE = 0.105
@@ -280,6 +279,61 @@ KNIFE = [
     ("tip", "mat_gun_bright", (0.000, -0.005, -0.190), (0.010, 0.020, 0.044), 0.0),
 ]
 
+# A short, bright slide above a swept grip. All of the magazine except
+# its olive base is hidden inside the grip.
+PISTOL = [
+    ("grip", "mat_gun_grip", (0.000, -0.003, 0.003), (0.038, 0.147, 0.058), -13.0),
+    ("magazine_base", "mat_gun_mag", (0.000, -0.076, 0.020), (0.041, 0.015, 0.064), -13.0),
+    ("frame", "mat_gun_body", (0.000, 0.066, -0.057), (0.044, 0.043, 0.206), 0.0),
+    ("slide", "mat_gun_bright", (0.000, 0.104, -0.071), (0.042, 0.049, 0.232), 0.0),
+    ("barrel", "mat_gun_steel", (0.000, BORE, -0.185), (0.023, 0.023, 0.024), 0.0),
+    ("slide_catch", "mat_gun_steel", (-0.024, 0.078, -0.013), (0.010, 0.012, 0.048), 0.0),
+    ("trigger_guard", "mat_gun_body", (0.000, 0.005, -0.043), (0.020, 0.010, 0.068), 0.0),
+    ("guard_front", "mat_gun_body", (0.000, 0.028, -0.071), (0.020, 0.052, 0.012), -7.0),
+    ("front_sight", "mat_gun_steel", (0.000, 0.135, -0.169), (0.009, 0.019, 0.014), 0.0),
+    ("rear_left", "mat_gun_steel", (-0.014, 0.135, 0.028), (0.014, 0.019, 0.018), 0.0),
+    ("rear_right", "mat_gun_steel", (0.014, 0.135, 0.028), (0.014, 0.019, 0.018), 0.0),
+]
+
+# The wide, offset belt box and exposed links face the first-person camera.
+LMG = [
+    ("grip", "mat_gun_grip", (0.000, -0.010, 0.006), (0.044, 0.150, 0.068), -10.0),
+    ("receiver", "mat_gun_body", (0.000, 0.100, -0.080), (0.088, 0.098, 0.405), 0.0),
+    ("feed_cover", "mat_gun_steel", (0.000, 0.150, -0.126), (0.092, 0.032, 0.275), 0.0),
+    ("stock", "mat_gun_grip", (0.000, 0.084, 0.206), (0.056, 0.080, 0.194), 0.0),
+    ("butt_plate", "mat_gun_steel", (0.000, 0.067, 0.302), (0.060, 0.128, 0.022), 0.0),
+    ("belt_box", "mat_gun_mag", (-0.033, -0.027, -0.167), (0.157, 0.166, 0.178), 0.0),
+    ("box_lid", "mat_gun_grip", (-0.033, 0.051, -0.167), (0.166, 0.021, 0.185), 0.0),
+    *[(f"link_{i}", "mat_gun_bright", (-0.049 - 0.014 * i, 0.132 - 0.017 * i, -0.170),
+       (0.016, 0.020, 0.085), 0.0) for i in range(5)],
+    ("handguard", "mat_gun_grip", (0.000, 0.089, -0.375), (0.071, 0.078, 0.216), 0.0),
+    ("barrel", "mat_gun_steel", (0.000, BORE, -0.583), (0.036, 0.036, 0.324), 0.0),
+    ("gas_tube", "mat_gun_body", (0.000, 0.064, -0.525), (0.028, 0.032, 0.116), 0.0),
+    ("gas_block", "mat_gun_body", (0.000, 0.093, -0.581), (0.048, 0.096, 0.035), 0.0),
+    ("muzzle_brake", "mat_gun_bright", (0.000, BORE, -0.749), (0.051, 0.051, 0.076), 0.0),
+    ("front_sight", "mat_gun_steel", (0.000, 0.166, -0.581), (0.017, 0.070, 0.021), 0.0),
+    ("rear_left", "mat_gun_steel", (-0.015, 0.181, -0.038), (0.014, 0.040, 0.022), 0.0),
+    ("rear_right", "mat_gun_steel", (0.015, 0.181, -0.038), (0.014, 0.040, 0.022), 0.0),
+]
+
+# A broad, olive launch tube with stepped shoulders, a reinforced mouth
+# and a separate rear vent. The raised ladder leaves the centre clear.
+ROCKET = [
+    ("grip", "mat_gun_grip", (0.000, -0.018, 0.005), (0.047, 0.155, 0.062), -9.0),
+    ("foregrip", "mat_gun_grip", (0.000, -0.008, -0.333), (0.048, 0.141, 0.063), 5.0),
+    ("tube", "mat_gun_mag", (0.000, BORE, -0.074), (0.141, 0.103, 0.975), 0.0),
+    ("tube_spine", "mat_gun_mag", (0.000, BORE, -0.074), (0.097, 0.142, 0.974), 0.0),
+    ("vent", "mat_gun_steel", (0.000, BORE, 0.405), (0.163, 0.160, 0.080), 0.0),
+    ("shoulder_pad", "mat_gun_grip", (0.000, 0.033, 0.230), (0.111, 0.055, 0.196), 0.0),
+    ("rear_band", "mat_gun_steel", (0.000, BORE, 0.060), (0.148, 0.148, 0.046), 0.0),
+    ("front_band", "mat_gun_steel", (0.000, BORE, -0.335), (0.148, 0.148, 0.046), 0.0),
+    ("muzzle_collar", "mat_gun_body", (0.000, BORE, -0.569), (0.163, 0.162, 0.080), 0.0),
+    ("bore", "mat_gun_steel", (0.000, BORE, -0.607), (0.126, 0.127, 0.010), 0.0),
+    ("front_sight", "mat_gun_bright", (0.000, 0.199, -0.567), (0.016, 0.045, 0.020), 0.0),
+    ("rear_left", "mat_gun_body", (-0.020, 0.198, -0.334), (0.012, 0.047, 0.022), 0.0),
+    ("rear_right", "mat_gun_body", (0.020, 0.198, -0.334), (0.012, 0.047, 0.022), 0.0),
+]
+
 # name -> (parts, muzzle offset or None, HOLD).
 #
 # The muzzle offset sits ~10-30 mm in FRONT of the physical muzzle face:
@@ -290,7 +344,7 @@ KNIFE = [
 # HOLD is (pitch, roll) in degrees about the grip origin: how the hand
 # PRESENTS this weapon, as opposed to what shape it is. It is a rotation and
 # never a translation, so the origin stays inside the grip and family rule 1
-# survives. The four guns are held level, because that is what a shouldered
+# survives. The guns are held level, because that is what a shouldered
 # gun is. The knife is carried point-up and canted, which is both how a
 # knife is actually held and the only way a 0.32 m blade shares a hold with
 # a 1.30 m rifle without disappearing into the bottom corner of the frame.
@@ -303,6 +357,27 @@ WEAPONS = {
     "shotgun": (SHOTGUN, (0.000, BORE, -0.680), (0.0, 0.0)),
     "sniper": (SNIPER, (0.000, BORE, -0.950), (0.0, 0.0)),
     "knife": (KNIFE, None, (35.0, 62.0)),
+    "pistol": (PISTOL, (0.000, BORE, -0.215), (0.0, 0.0)),
+    "lmg": (LMG, (0.000, BORE, -0.807), (0.0, 0.0)),
+    "rocket": (ROCKET, (0.000, BORE, -0.635), (0.0, 0.0)),
+}
+
+# The first five configs predate this generator and stay hand-authored.
+# For new guns the model name also determines the config name and sound.
+CONFIGS = {
+    "pistol": dict(damage=17, rounds_per_minute=360, magazine_size=12,
+                   reload_seconds=1.3, range=50, spread_degrees=1.35, automatic="false",
+                   switch_seconds=0.18, head_multiplier=2.5, falloff_start_meters=12,
+                   falloff_end_meters=36, falloff_min_fraction=0.5, ads_fov_scale=0.9,
+                   ads_spread_scale=0.4, ads_seconds=0.12),
+    "lmg": dict(damage=21, rounds_per_minute=600, magazine_size=100,
+                reload_seconds=4.2, range=100, spread_degrees=1.4, automatic="true",
+                switch_seconds=0.6, falloff_start_meters=30, falloff_end_meters=75,
+                falloff_min_fraction=0.6, ads_fov_scale=0.8, ads_spread_scale=0.4,
+                ads_seconds=0.34),
+    "rocket": dict(rocket="true", damage=100, rounds_per_minute=60, magazine_size=1,
+                   reload_seconds=3, range=120, spread_degrees=0, automatic="false",
+                   switch_seconds=0.65, ads_fov_scale=0.85, ads_seconds=0.3),
 }
 
 # name -> (front sight part, eye_z). Emits the `sight` marker: the point the
@@ -335,6 +410,9 @@ SIGHTS = {
     "rifle": ("front_sight", 0.130),
     "smg": ("sight_front", 0.240),
     "shotgun": ("front_bead", 0.200),
+    "pistol": ("front_sight", 0.310),
+    "lmg": ("front_sight", 0.200),
+    "rocket": ("front_sight", 0.255),
 }
 
 
@@ -435,7 +513,7 @@ def unit_cube():
     """A unit cube with per-face normals and plain 0..1 UVs.
 
     Shared by every box in every weapon: the node's scale does the sizing, so
-    one 24-vertex mesh covers all 48 boxes in the armoury. UVs are per-face
+    one 24-vertex mesh covers every box in the armoury. UVs are per-face
     0..1 rather than gen_arena.py's world-scaled tiling because nothing here
     samples a texture -- the attribute exists only because eng::Vertex is one
     global format.
@@ -580,7 +658,7 @@ def build_glb(weapon_name):
     # The full palette ships in every file even when a weapon uses four of the
     # six. Six unused JSON objects cost ~600 bytes and keep material indices
     # identical across the set, which is what makes the table above readable
-    # as one palette rather than five.
+    # as one palette.
     materials = [
         {
             "name": name,
@@ -688,6 +766,13 @@ def main():
         print(f"wrote {out_path} ({out_path.stat().st_size} bytes), "
               f"{len(WEAPONS[name][0])} boxes, {length:.3f} m long, "
               f"x {lo[0]:+.3f}..{hi[0]:+.3f}, y {lo[1]:+.3f}..{hi[1]:+.3f}")
+        if name in CONFIGS and not args.out:
+            fields = {"name": name, **CONFIGS[name], "fire_sound": f"fire_{name}.wav"}
+            config = "# Generated by tools/gen_weapons.py\n"
+            config += "".join(f"{key}={value}\n" for key, value in fields.items())
+            config_path = out_path.with_suffix(".cfg")
+            config_path.write_text(config, encoding="utf-8")
+            print(f"wrote {config_path}")
     return 0
 
 

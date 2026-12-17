@@ -125,6 +125,7 @@ public:
     void apply_key(Key key, bool down);
     void apply_mouse_button(MouseButton button, bool down);
     void apply_mouse_delta(float dx, float dy);
+    void apply_mouse_wheel(int steps) { mouse_wheel_ += steps; }
     void apply_finger(FingerEvent event) { fingers_.push_back(event); }
     void apply_gamepad(bool connected);
     void apply_button(PadButton button, bool down);
@@ -150,6 +151,9 @@ public:
     // Accumulated relative mouse motion since begin_frame(), in pixels.
     float mouse_dx() const { return mouse_dx_; }
     float mouse_dy() const { return mouse_dy_; }
+    // Whole vertical steps this frame, positive up. SDL carries partial
+    // trackpad and high-resolution wheel steps between events.
+    std::int64_t mouse_wheel() const { return mouse_wheel_; }
 
 private:
     static constexpr std::size_t kKeyCount = static_cast<std::size_t>(Key::kCount);
@@ -170,6 +174,7 @@ private:
     std::array<float, kPadAxes> axes_{};
     float mouse_dx_ = 0.0f;
     float mouse_dy_ = 0.0f;
+    std::int64_t mouse_wheel_ = 0;
 };
 
 }  // namespace eng

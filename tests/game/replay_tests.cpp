@@ -182,6 +182,20 @@ TEST_CASE("the recorder groups commands by tick and ignores misuse", "[replay]")
     CHECK(recorder.frame_count() == 2);
 }
 
+TEST_CASE("replay commands reject invalid impulse flags, magnitudes and partial pushes",
+          "[replay][rocket]") {
+    auto replay = small_replay();
+    const auto& last = replay.frames.back();
+    REQUIRE_FALSE(last.commands.empty());
+    auto bytes = game::encode_replay(replay);
+    bytes.back() = 2;
+    CHECK_FALSE(game::decode_replay(bytes));
+    bytes.back() = 1;
+    CHECK_FALSE(game::decode_replay(bytes));
+    replay.frames.back().commands.back().impulse.x = 999.0f;
+    CHECK_FALSE(game::decode_replay(game::encode_replay(replay)));
+}
+
 TEST_CASE("a recorded replay survives a file round trip", "[replay]") {
     const auto path = std::filesystem::temp_directory_path() / "fps_replay_test.fpsr";
     std::filesystem::remove(path);

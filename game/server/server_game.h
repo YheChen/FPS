@@ -32,6 +32,7 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
+#include "game/shared/rocket.h"
 #include "game/shared/search.h"
 #include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
@@ -270,6 +271,8 @@ private:
     void send_snapshots(eng::IServerTransport& net);
 
     // Combat.
+    void launch(std::uint8_t shooter, const InputCommand& command, eng::IServerTransport& net);
+    void step_rockets(eng::IServerTransport& net);
     void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
                       eng::IServerTransport& net);
     void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
@@ -340,6 +343,7 @@ private:
     // those disappear when a player leaves and a team's kills do not.
     std::array<std::uint16_t, 2> team_kills_{};
     std::vector<GrenadeState> grenades_;
+    std::vector<RocketState> rockets_;
     std::vector<SmokeCloud> smoke_;
     std::uint8_t next_grenade_id_ = 1;
 

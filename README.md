@@ -36,6 +36,9 @@ server, the build and the deployment pipeline are the project.
 - **Profiles** — take your recovery code to another device, earn XP in
   public matches and unlock name-card colours up to level 50. Rejoin a
   running match within 60 seconds to reclaim your slot, team and equipment.
+- **Eight weapons** — draw a semi-automatic pistol, sustain fire with a
+  100-round LMG or launch a rocket. Shoot the ground to trade health for
+  height. Bots choose by distance and hold rocket fire within 5 m.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -69,7 +72,7 @@ server, the build and the deployment pipeline are the project.
 - **Map markers** — each arena defines its own spawns, flag bases, control
   points, bomb sites and up to 16 pickups. The server checks every map and
   mode in the rotation at startup and names any missing markers.
-- **Search & Destroy** — buy with `1`–`4` for guns, `5` for armor and `G` for
+- **Search & Destroy** — buy guns with `1`–`4`, `6` or `7`, armor with `5` and use `G` for
   a grenade during the ten-second freeze. Hold `E` at A or B to plant for
   three seconds or defuse for seven. Stay still and avoid damage. Survive to
   keep gear, or watch a teammate until the next round.
@@ -98,10 +101,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 36 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 37 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 27.
+  Currently protocol 28.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -115,7 +118,7 @@ server, the build and the deployment pipeline are the project.
   layer, driven either by CLI flags or by live ImGui sliders, alongside a
   prediction-error plot.
 - **Deterministic replays** — [`game/shared/replay.cpp`](game/shared/replay.cpp):
-  matches record *inputs only* and are re-simulated through the same movement
+  matches record inputs and external impulses, then replay through the same movement
   code, so a divergent replay is a determinism bug. There is a viewer with
   scrubbing, speed control and per-player cameras.
 - **Bots** — [`game/shared/bot.cpp`](game/shared/bot.cpp): a pure
@@ -399,7 +402,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            605 Catch2 test cases (602 with client off) + a shell test suite
+tests/            632 Catch2 test cases (629 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -480,8 +483,13 @@ action, 200 for winning and 100 for finishing. Each 1,000 XP adds a level
 up to 50. The highest unlocked colour in `assets/name_cards.txt` applies
 automatically. It has no effect on combat.
 
+Use `6` for the 12-round pistol, `7` for the LMG and `8` for the rocket
+launcher. Scroll through weapons with the mouse wheel. Carrying the LMG
+reduces movement speed by 10%. Search sells the pistol for $200 and the
+LMG for $2,800. The launcher stays out of Search.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
-`--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
+`--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
 `--run-seconds N`, `--verbose`.
 
@@ -492,7 +500,7 @@ Useful client flags: `--connect HOST --port N --name X`, `--map`,
 `--auto-walk`, `--aim`, `--weapon N`.
 
 In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
-right mouse to aim, `1`-`5` for weapons, `R` to reload, `Tab` for the
+right mouse to aim, `1`–`8` or the mouse wheel for weapons, `R` to reload, `Tab` for the
 scoreboard, and `T` or `Enter` for chat. Press `Escape` to close chat or open
 the session menu. Local matches, practice and replays pause in the menu. Online
 matches continue. In Search & Destroy, hold `E` to plant or defuse at a
@@ -502,8 +510,8 @@ diagnostics and `F3` for physics debug drawing.
 During results, press `1`, `2` or `3` to choose a map and mode. Press a
 different number to change your vote. A tie keeps the scheduled rotation.
 
-Throw a tactical with `Q` and cook a frag with `G`. In Search, use `6` for
-smoke ($300) or `7` for a flash ($200) in the buy phase. Keep one unused
+Throw a tactical with `Q` and cook a frag with `G`. In Search, use `9` for
+smoke ($300) or `0` for a flash ($200) in the buy phase. Keep one unused
 tactical on survival. Other modes grant a fresh smoke per life. For an online
 test, `--tactical` requests a throw on command 60.
 
@@ -581,8 +589,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**605 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 602, omitting just the three Opus codec tests. Coverage includes
+**632 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 629, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -657,9 +665,9 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replays store inputs, not positions.** Smaller, and it turns the replay
-  system into a determinism check instead of a parallel truth that can drift
-  away from the code that produced it.
+- **Replay version 3 stores inputs and knockback.** After movement, each
+  affected player receives the combined impulse for that tick. Replaying
+  the same order lets us compare every snapshot with the live simulation.
 - **`ServerGame` as a library, not just an executable.** Combat, scoring and
   match rules were the least-tested code in the project while they lived in
   `main.cpp` — nothing in `tests/` could construct one. The executable now
@@ -672,6 +680,11 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+The server resolves rocket contact, splash and knockback at 60 Hz. The
+client draws a launch from the fire event and corrects flight from snapshots.
+Movement after a blast arrives with the authoritative update. Older replay
+files cannot provide these impulses and require their original viewer.
 
 Career records belong to a profile on one server. The recovery code is a
 **bearer token**. Anyone who reads it can use your profile. ENet sends it

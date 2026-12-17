@@ -220,7 +220,7 @@ struct Column {
 
     void settings(Settings& prefs, int& section) const {
         title("SETTINGS", 143, 67);
-        segments(205, nullptr, section, std::array{"GENERAL", "DISPLAY", "GRAPHICS"});
+        segments(205, nullptr, section, std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD"});
         ImGui::PushID(section);
         switch (section) {
             case 0:
@@ -265,6 +265,17 @@ struct Column {
                 text(draw, at(0, 531), 17 * s, muted,
                      "Lower the render scale for a higher frame rate.", kMiddle);
                 break;
+            case 3:
+                slider(259, "Look speed", prefs.pad_sensitivity, 45.0f, 540.0f,
+                       std::format("{:.0f}°/s", prefs.pad_sensitivity));
+                slider(326, "Response curve", prefs.pad_curve, 1.0f, 3.0f,
+                       std::format("{:.2f}", prefs.pad_curve));
+                slider(393, "Inner deadzone", prefs.pad_inner, 0.0f, 0.4f,
+                       std::format("{:.0f}%", prefs.pad_inner * 100));
+                slider(460, "Outer deadzone", prefs.pad_outer, 0.0f, 0.3f,
+                       std::format("{:.0f}%", prefs.pad_outer * 100));
+                toggle(535, "Swap move and look sticks", prefs.pad_swap_sticks);
+                break;
         }
         ImGui::PopID();
         if (button(608, "RESTORE DEFAULTS", Icon::Back)) {
@@ -272,13 +283,64 @@ struct Column {
             defaults.name = prefs.name;
             defaults.last_ip = prefs.last_ip;
             defaults.bindings = prefs.bindings;
+            defaults.pad_bindings = prefs.pad_bindings;
             prefs = defaults;
         }
     }
 
-    void controls(Settings& prefs, int& section, std::optional<Action>& capture) const {
+    template <typename T>
+    void binding_row(float dy, float height, T action, std::optional<T>& capture,
+                     std::optional<T> conflict, std::string_view label, const char* prompt) const {
+        const float half = height * 0.5f;
+        ImGui::PushID(static_cast<int>(action));
+        ImGui::SetCursorScreenPos(at(0, dy - half));
+        if (ImGui::InvisibleButton("bind", {kWidth * s, height * s}, ImGuiButtonFlags_EnableNav))
+            capture = action;
+        const bool hot = ImGui::IsItemHovered();
+        if (hot)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const bool waiting = capture == action;
+        draw->AddLine(at(0, dy - half), at(kWidth, dy - half), line);
+        if (hot || waiting)
+            draw->AddRectFilled(at(0, dy - half), at(kWidth, dy + half), kHover);
+        text(draw, at(0, dy), 19 * s, white, action_name(action), kMiddle);
+        if (conflict && !waiting)
+            text(draw, at(kWidth - 113, dy), 15 * s, danger,
+                 std::format("Also {}", action_name(*conflict)), {1, 0.5f});
+        draw->AddRectFilled(at(kWidth - 100, dy - 12), at(kWidth, dy + 12),
+                            waiting ? accent : kField, 2 * s);
+        text(draw, at(kWidth - 50, dy), 17 * s,
+             waiting    ? ink
+             : conflict ? danger
+                        : accent,
+             waiting ? prompt : label, kCenter, true);
+        ImGui::PopID();
+    }
+
+    void controls(Settings& prefs, int& section, std::optional<Action>& capture,
+                  std::optional<PadAction>& pad_capture, bool connected) const {
         title("CONTROLS", 143, 67);
-        segments(205, nullptr, section, std::array{"PLAYER", "COMBAT", "WEAPONS"});
+        segments(205, nullptr, section, std::array{"PLAYER", "COMBAT", "WEAPONS", "GAMEPAD"});
+        if (section == 3) {
+            const char* hint = pad_capture ? "Press a gamepad button. Escape cancels."
+                               : connected ? "Select an action to change its binding."
+                                           : "Connect a gamepad to change bindings.";
+            text(draw, at(0, 245), 17 * s, pad_capture ? accent : muted, hint, kMiddle);
+            ImGui::PushID("gamepad");
+            ImGui::BeginDisabled(!connected);
+            float dy = 272;
+            for (std::size_t i = 0; i < kPadActionCount; ++i) {
+                const auto action = static_cast<PadAction>(i);
+                binding_row(dy, 27, action, pad_capture, prefs.conflict(action),
+                            binding_name(prefs.pad_bindings[i]), "PRESS BUTTON");
+                dy += 28;
+            }
+            ImGui::EndDisabled();
+            if (button(608, "RESET GAMEPAD BINDINGS", Icon::Back))
+                prefs.pad_bindings = Settings::default_pad_bindings();
+            ImGui::PopID();
+            return;
+        }
         constexpr Action player[]{Action::Forward, Action::Back,       Action::Left,
                                   Action::Right,   Action::Jump,       Action::Sprint,
                                   Action::Crouch,  Action::Scoreboard, Action::Chat};
@@ -297,30 +359,8 @@ struct Column {
         float dy = 285;
         for (const Action action : rows) {
             const auto index = static_cast<std::size_t>(action);
-            ImGui::PushID(static_cast<int>(action));
-            ImGui::SetCursorScreenPos(at(0, dy - 16));
-            if (ImGui::InvisibleButton("bind", {kWidth * s, 32 * s}, ImGuiButtonFlags_EnableNav))
-                capture = action;
-            const bool hot = ImGui::IsItemHovered();
-            if (hot)
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            const bool waiting = capture == action;
-            const auto conflict = prefs.conflict(action);
-            draw->AddLine(at(0, dy - 16), at(kWidth, dy - 16), line);
-            if (hot || waiting)
-                draw->AddRectFilled(at(0, dy - 16), at(kWidth, dy + 16), kHover);
-            text(draw, at(0, dy), 19 * s, white, action_name(action), kMiddle);
-            if (conflict && !waiting)
-                text(draw, at(kWidth - 113, dy), 15 * s, danger,
-                     std::format("Also {}", action_name(*conflict)), {1, 0.5f});
-            draw->AddRectFilled(at(kWidth - 100, dy - 12), at(kWidth, dy + 12),
-                                waiting ? accent : kField, 2 * s);
-            text(draw, at(kWidth - 50, dy), 17 * s,
-                 waiting    ? ink
-                 : conflict ? danger
-                            : accent,
-                 waiting ? "PRESS KEY" : binding_name(prefs.bindings[index]), kCenter, true);
-            ImGui::PopID();
+            binding_row(dy, 32, action, capture, prefs.conflict(action),
+                        binding_name(prefs.bindings[index]), "PRESS KEY");
             dy += 33;
         }
         if (button(608, "RESET BINDINGS", Icon::Back))
@@ -398,8 +438,9 @@ Menu::Menu(const std::filesystem::path& assets) {
 }
 
 bool Menu::back() {
-    if (capture_) {
+    if (capturing()) {
         capture_.reset();
+        pad_capture_.reset();
         return true;
     }
     if (page_ == Page::Play) {
@@ -450,14 +491,26 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                page_ == Page::Confirm || joining);
     // Capture begins on release of a row. Consume the next press before
     // drawing any widgets so a mouse binding cannot also activate a tab.
-    const bool capturing = capture_.has_value();
+    const bool was_capturing = capturing();
     if (capture_) {
-        if (const auto binding = pressed_binding(input)) {
+        // A controller can navigate onto a keyboard binding. Make it
+        // possible to leave that row without a keyboard connected.
+        if (input.was_pressed(eng::PadButton::B)) {
+            capture_.reset();
+        } else if (const auto binding = pressed_binding(input)) {
             settings.bindings[static_cast<std::size_t>(*capture_)] = *binding;
             capture_.reset();
         }
     }
-    ImGui::BeginDisabled(capturing);
+    if (pad_capture_) {
+        if (!input.gamepad_connected()) {
+            pad_capture_.reset();
+        } else if (const auto button = pressed_pad_button(input)) {
+            settings.pad_bindings[static_cast<std::size_t>(*pad_capture_)] = *button;
+            pad_capture_.reset();
+        }
+    }
+    ImGui::BeginDisabled(was_capturing);
     logo(bar);
     draw->AddLine(bar.at(0, 80), {display.x - margin, 80 * s}, line);
     if (page_ != Page::Confirm && !joining) {
@@ -529,7 +582,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             action = lobby ? MenuAction::Quit : MenuAction::Leave;
         }
     } else if (page_ == Page::Controls) {
-        body.controls(settings, controls_, capture_);
+        body.controls(settings, controls_, capture_, pad_capture_, input.gamepad_connected());
     } else if (page_ == Page::Settings) {
         body.settings(settings, preferences_);
     } else if (lobby) {
@@ -596,15 +649,19 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             text(draw, footer.at(dx + w * 0.5f, 31), 15 * s, white, key, kCenter, true);
             text(draw, footer.at(dx + w + 10, 31), 16 * s, muted, label, kMiddle);
         };
-        if (capture_) {
-            hint(0, "ESC", "Cancel");
+        const bool gamepad = input.gamepad_connected();
+        if (capturing()) {
+            hint(0, gamepad && capture_ ? "B" : "ESC", "Cancel");
         } else if (joining || page_ != Page::Play || !lobby) {
-            hint(0, "ESC", joining ? "Cancel" : page_ == Page::Play ? "Resume" : "Back");
+            hint(0, gamepad ? "B" : "ESC",
+                 joining               ? "Cancel"
+                 : page_ == Page::Play ? "Resume"
+                                       : "Back");
         } else {
-            hint(0, "TAB", "Navigate");
+            hint(0, gamepad ? "D-PAD" : "TAB", "Navigate");
         }
-        if (!capture_)
-            hint(145, "ENTER", "Select");
+        if (!capturing())
+            hint(145, gamepad ? "A" : "ENTER", "Select");
         text(draw, {display.x - margin, footer.at(0, 31).y}, 15 * s, muted,
              std::format("V {}", eng::version_string()), {1, 0.5f}, true);
     }

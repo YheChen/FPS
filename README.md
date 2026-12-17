@@ -40,6 +40,9 @@ server, the build and the deployment pipeline are the project.
   the direction of the lethal shot or blast. Bodies collide with the map.
 - **Saved settings** — adjust aim, sound, reticle, team colours, shadows,
   bloom, FXAA, and render scale in the lobby or pause menu. Rebind 23 actions.
+- **Gamepad** — play on desktop or in the browser, swap sticks, tune
+  deadzones and look response, and remap buttons. Aim assist checks the
+  current map and smoke before slowing or pulling the view.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -382,7 +385,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            498 Catch2 test cases + a shell test suite
+tests/            509 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -469,6 +472,13 @@ bindings show the other action. The controls listed here are defaults.
 Native builds save to `fps_settings.cfg`. The browser uses `fps.settings.v1`
 in local storage when available.
 
+**Gamepad defaults** use the left stick to move and its click to sprint.
+Look with the right stick, fire with RT and aim with LT. A jumps, B crouches
+or slides, X reloads on tap or uses on hold, and Y cycles owned weapons.
+RB throws a frag, LB throws a tactical, D-pad up spends a streak, and Start
+opens the menu. Adjust the sticks in **Settings → Gamepad** and rebind
+buttons in **Controls → Gamepad**.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -497,7 +507,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**498 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**509 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -588,6 +598,7 @@ the code most:
 
 ## Scope
 
+Controller assistance affects only local stick input.
 Settings stay on the device, separately for each browser origin.
 Ragdolls are local effects in live matches.
 Impact marks fade after 30 seconds and stay local to the client.

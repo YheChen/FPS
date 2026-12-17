@@ -79,6 +79,30 @@ enum class MouseButton : std::uint8_t {
     kCount,
 };
 
+// Face buttons use their positions on the Xbox layout. Positive stick Y is
+// down. Triggers provide both analog values and hysteretic button edges.
+enum class PadButton : std::uint8_t {
+    A,
+    B,
+    X,
+    Y,
+    LeftStick,
+    RightStick,
+    LB,
+    RB,
+    LT,
+    RT,
+    Up,
+    Down,
+    Left,
+    Right,
+    Start,
+    Back,
+    kCount
+};
+
+enum class PadAxis : std::uint8_t { LeftX, LeftY, RightX, RightY, LT, RT, kCount };
+
 class InputState {
 public:
     // Clears per-frame edges (pressed/released) and mouse deltas. Call once
@@ -89,6 +113,9 @@ public:
     void apply_key(Key key, bool down);
     void apply_mouse_button(MouseButton button, bool down);
     void apply_mouse_delta(float dx, float dy);
+    void apply_gamepad(bool connected);
+    void apply_button(PadButton button, bool down);
+    void apply_axis(PadAxis axis, float value);
 
     // --- queried by game code -----------------------------------------
     bool is_down(Key key) const;
@@ -98,6 +125,12 @@ public:
     bool is_down(MouseButton button) const;
     bool was_pressed(MouseButton button) const;
 
+    bool gamepad_connected() const { return gamepad_connected_; }
+    bool is_down(PadButton button) const;
+    bool was_pressed(PadButton button) const;
+    bool was_released(PadButton button) const;
+    float axis(PadAxis axis) const;
+
     // Accumulated relative mouse motion since begin_frame(), in pixels.
     float mouse_dx() const { return mouse_dx_; }
     float mouse_dy() const { return mouse_dy_; }
@@ -105,12 +138,19 @@ public:
 private:
     static constexpr std::size_t kKeyCount = static_cast<std::size_t>(Key::kCount);
     static constexpr std::size_t kButtonCount = static_cast<std::size_t>(MouseButton::kCount);
+    static constexpr std::size_t kPadButtons = static_cast<std::size_t>(PadButton::kCount);
+    static constexpr std::size_t kPadAxes = static_cast<std::size_t>(PadAxis::kCount);
 
     std::array<bool, kKeyCount> down_{};
     std::array<bool, kKeyCount> pressed_{};
     std::array<bool, kKeyCount> released_{};
     std::array<bool, kButtonCount> button_down_{};
     std::array<bool, kButtonCount> button_pressed_{};
+    bool gamepad_connected_ = false;
+    std::array<bool, kPadButtons> pad_down_{};
+    std::array<bool, kPadButtons> pad_pressed_{};
+    std::array<bool, kPadButtons> pad_released_{};
+    std::array<float, kPadAxes> axes_{};
     float mouse_dx_ = 0.0f;
     float mouse_dy_ = 0.0f;
 };

@@ -15,6 +15,7 @@ std::optional<ImGuiLayer> ImGuiLayer::create(Window& window) {
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
     ImGui::GetIO().IniFilename = nullptr;  // no imgui.ini litter
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
 
     if (!ImGui_ImplSDL3_InitForOpenGL(window.sdl_window(), window.gl_context())) {
         log::error("ImGui SDL3 backend init failed");

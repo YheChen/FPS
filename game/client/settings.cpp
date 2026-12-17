@@ -20,15 +20,17 @@ namespace {
 
 using eng::Key;
 using eng::MouseButton;
+using eng::PadButton;
 
+template <class Button>
 struct ActionInfo {
     std::string_view key;
     std::string_view label;
-    Binding initial;
+    Button initial;
 };
 
 // Config keys are stable across changes to menu wording and action order.
-constexpr ActionInfo kActions[] = {
+constexpr ActionInfo<Binding> kActions[] = {
     {"forward", "Forward", Key::W},
     {"back", "Back", Key::S},
     {"left", "Left", Key::A},
@@ -54,6 +56,26 @@ constexpr ActionInfo kActions[] = {
     {"flash", "Buy flash", Key::Num7},
 };
 static_assert(std::size(kActions) == kActionCount);
+
+constexpr ActionInfo<PadButton> kPadActions[] = {
+    {"sprint", "Sprint", PadButton::LeftStick},
+    {"fire", "Fire", PadButton::RT},
+    {"aim", "Aim", PadButton::LT},
+    {"jump", "Jump", PadButton::A},
+    {"crouch", "Crouch / slide", PadButton::B},
+    {"interact", "Reload / hold to use", PadButton::X},
+    {"cycle", "Cycle weapon", PadButton::Y},
+    {"grenade", "Frag", PadButton::RB},
+    {"tactical", "Tactical", PadButton::LB},
+    {"streak", "Streak", PadButton::Up},
+    {"menu", "Menu", PadButton::Start},
+};
+static_assert(std::size(kPadActions) == kPadActionCount);
+
+constexpr std::string_view kPadNames[] = {
+    "A",  "B",  "X",        "Y",          "L Stick",    "R Stick",     "LB",    "RB",
+    "LT", "RT", "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Start", "Back"};
+static_assert(std::size(kPadNames) == static_cast<std::size_t>(PadButton::kCount));
 
 // Escape, Enter and the debug keys have fixed functions. Leave them out of
 // both capture and parsing so a hand-edited file cannot claim them either.
@@ -96,6 +118,10 @@ constexpr Slider kSliders[] = {
     {"effects_volume", &Settings::effects_volume, 0.0f, 1.0f},
     {"crosshair_size", &Settings::crosshair_size, 0.5f, 3.0f},
     {"render_scale", &Settings::render_scale, 0.5f, 1.0f},
+    {"pad_sensitivity", &Settings::pad_sensitivity, 45.0f, 540.0f},
+    {"pad_curve", &Settings::pad_curve, 1.0f, 3.0f},
+    {"pad_inner", &Settings::pad_inner, 0.0f, 0.4f},
+    {"pad_outer", &Settings::pad_outer, 0.0f, 0.3f},
 };
 
 struct Toggle {
@@ -108,6 +134,7 @@ constexpr Toggle kToggles[] = {
     {"colourblind", &Settings::colourblind},
     {"bloom", &Settings::bloom},
     {"fxaa", &Settings::fxaa},
+    {"pad_swap_sticks", &Settings::pad_swap_sticks},
 };
 
 template <typename Number>
@@ -159,7 +186,19 @@ void read_field(Settings& s, std::string_view key, std::string_view value) {
         read_choice(s.crosshair_colour, value, CrosshairColour::Red);
     else if (key == "shadows")
         read_choice(s.shadows, value, ShadowQuality::High);
-    else if (key.starts_with("bind.")) {
+    else if (key.starts_with("pad.")) {
+        for (std::size_t i = 0; i < kPadActionCount; ++i) {
+            if (key.substr(4) != kPadActions[i].key)
+                continue;
+            for (std::size_t b = 0; b < std::size(kPadNames); ++b) {
+                if (value == kPadNames[b]) {
+                    s.pad_bindings[i] = static_cast<PadButton>(b);
+                    return;
+                }
+            }
+            return;
+        }
+    } else if (key.starts_with("bind.")) {
         for (std::size_t i = 0; i < kActionCount; ++i) {
             if (key.substr(5) == kActions[i].key) {
                 if (auto binding =
@@ -169,6 +208,18 @@ void read_field(Settings& s, std::string_view key, std::string_view value) {
             }
         }
     }
+}
+
+template <typename ActionType, typename Buttons>
+std::optional<ActionType> find_conflict(ActionType action, const Buttons& buttons) {
+    const auto index = static_cast<std::size_t>(action);
+    if (index < buttons.size()) {
+        for (std::size_t i = 0; i < buttons.size(); ++i) {
+            if (i != index && buttons[index] == buttons[i])
+                return static_cast<ActionType>(i);
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -209,14 +260,45 @@ bool Settings::pressed(const eng::InputState& input, Action action) const {
 }
 
 std::optional<Action> Settings::conflict(Action action) const {
-    const auto index = static_cast<std::size_t>(action);
-    if (index < kActionCount) {
-        for (std::size_t i = 0; i < kActionCount; ++i) {
-            if (i != index && bindings[index] == bindings[i])
-                return static_cast<Action>(i);
-        }
+    return find_conflict(action, bindings);
+}
+
+std::array<PadButton, kPadActionCount> Settings::default_pad_bindings() {
+    std::array<PadButton, kPadActionCount> result{};
+    for (std::size_t i = 0; i < kPadActionCount; ++i)
+        result[i] = kPadActions[i].initial;
+    return result;
+}
+
+std::string_view action_name(PadAction action) {
+    return action < PadAction::Count ? kPadActions[static_cast<std::size_t>(action)].label : "";
+}
+
+std::string_view binding_name(PadButton button) {
+    return button < PadButton::kCount ? kPadNames[static_cast<std::size_t>(button)] : "";
+}
+
+std::optional<PadButton> pressed_pad_button(const eng::InputState& input) {
+    for (std::size_t i = 0; i < std::size(kPadNames); ++i) {
+        const auto button = static_cast<PadButton>(i);
+        if (input.was_pressed(button))
+            return button;
     }
     return std::nullopt;
+}
+
+bool Settings::held(const eng::InputState& input, PadAction action) const {
+    return action < PadAction::Count &&
+           input.is_down(pad_bindings[static_cast<std::size_t>(action)]);
+}
+
+bool Settings::pressed(const eng::InputState& input, PadAction action) const {
+    return action < PadAction::Count &&
+           input.was_pressed(pad_bindings[static_cast<std::size_t>(action)]);
+}
+
+std::optional<PadAction> Settings::conflict(PadAction action) const {
+    return find_conflict(action, pad_bindings);
 }
 
 Settings parse_settings(std::string_view text) {
@@ -249,6 +331,9 @@ std::string serialize_settings(const Settings& settings) {
         text += std::format("last_ip={}\n", settings.last_ip);
     for (std::size_t i = 0; i < kActionCount; ++i)
         text += std::format("bind.{}={}\n", kActions[i].key, binding_name(settings.bindings[i]));
+    for (std::size_t i = 0; i < kPadActionCount; ++i)
+        text +=
+            std::format("pad.{}={}\n", kPadActions[i].key, binding_name(settings.pad_bindings[i]));
     return text;
 }
 

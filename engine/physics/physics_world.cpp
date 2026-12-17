@@ -92,9 +92,18 @@ void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transf
 }
 
 void PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half_extents) {
-    JPH::BodyCreationSettings body_settings(new JPH::BoxShape(to_jolt(half_extents)),
-                                            JPH::RVec3(to_jolt(center)), JPH::Quat::sIdentity(),
+    add_static_box(center, half_extents, glm::quat{1.0f, 0.0f, 0.0f, 0.0f}, 0);
+}
+
+void PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half_extents,
+                                  const glm::quat& rotation, std::uint32_t material) {
+    // No bevel: thin floor plates can be smaller than Jolt's default radius,
+    // and the contact surface should match the rendered cube right to its edges.
+    const JPH::Quat orientation(rotation.x, rotation.y, rotation.z, rotation.w);
+    JPH::BodyCreationSettings body_settings(new JPH::BoxShape(to_jolt(half_extents), 0.0f),
+                                            JPH::RVec3(to_jolt(center)), orientation,
                                             JPH::EMotionType::Static, kNonMoving);
+    body_settings.mUserData = material;
     impl_->system.GetBodyInterface().CreateAndAddBody(body_settings,
                                                       JPH::EActivation::DontActivate);
     impl_->broadphase_dirty = true;

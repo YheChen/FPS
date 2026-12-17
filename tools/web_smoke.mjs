@@ -421,6 +421,18 @@ async function checkUi(cdp, sessionId, waitFor, read) {
     await expect('join-room');
     await escape();
     await expect('room-back', 'lobby');
+    await click(380, 583);
+    await expect('editor');
+    await click(282, 133);
+    await expect('editor-test', 'match');
+    await escape();
+    await expect('editor-pause', 'pause');
+    await click(232, 450);
+    await expect('editor-confirm', 'confirm');
+    await click(232, 450);
+    await expect('editor-return', 'editor');
+    await escape();
+    await expect('editor-back', 'lobby');
     await click(232, 583);
     await expect('practice');
     await escape();

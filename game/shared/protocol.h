@@ -25,7 +25,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 34;
+inline constexpr std::uint16_t kProtocolVersion = 35;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -107,6 +107,7 @@ enum class MessageType : std::uint8_t {
     ClassChoice = 38,      // client -> server, reliable for the next spawn
     PingRequest = 39,      // client -> server, reliable
     Ping = 40,             // server -> sender's team, reliable
+    MapChunk = 41,         // private creator -> server -> room, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -121,7 +122,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::Ping;
+inline constexpr MessageType kLastMessageType = MessageType::MapChunk;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -399,6 +400,30 @@ struct RoomInfoMsg {
     std::string code;
     bool owner = false;  // True only for the recipient who created this room.
     RoomSettingsMsg settings;
+};
+
+// Keep the largest map below per-message transport limits, including
+// framing. RoomSettings or ServerWelcome commits the ordered chunks.
+inline constexpr std::size_t kMapChunkBytes = 8192;
+inline constexpr std::string_view kCustomMapPrefix = "maps/custom-";
+struct MapChunkMsg {
+    std::uint32_t total = 0;
+    std::uint16_t offset = 0;
+    std::string bytes;
+};
+
+std::vector<MapChunkMsg> map_chunks(std::string_view json);
+std::string custom_map_path(std::string_view json);
+
+class MapTransfer {
+public:
+    void receive(eng::ByteReader& reader);
+    // Always consumes the transfer. Empty for missing, partial or mismatched data.
+    std::string take(std::string_view path);
+
+private:
+    std::uint32_t total_ = 0;
+    std::string bytes_;
 };
 
 struct ServerWelcome {
@@ -810,6 +835,7 @@ void write(eng::ByteWriter& w, const ClientHello& m);
 void write(eng::ByteWriter& w, const ClassChoiceMsg& m);
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m);
 void write(eng::ByteWriter& w, const RoomInfoMsg& m);
+void write(eng::ByteWriter& w, const MapChunkMsg& m);
 void write(eng::ByteWriter& w, const ServerWelcome& m);
 void write(eng::ByteWriter& w, const ServerReject& m);
 void write(eng::ByteWriter& w, const PlayerJoined& m);
@@ -856,6 +882,7 @@ std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* e
 std::optional<ClassChoiceMsg> read_class_choice(eng::ByteReader& r);
 std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r);
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r);
+std::optional<MapChunkMsg> read_map_chunk(eng::ByteReader& r);
 std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r);
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r);
 std::optional<PlayerJoined> read_player_joined(eng::ByteReader& r);

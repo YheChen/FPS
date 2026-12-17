@@ -2,6 +2,17 @@
 # (pinned tags) or vendored (glad). Warnings are never enabled for these.
 include(FetchContent)
 
+# Bounded JSON documents sent by the editor. Build only the C parser,
+# including in server-only and WebAssembly configurations.
+FetchContent_Declare(yyjson
+    GIT_REPOSITORY https://github.com/ibireme/yyjson.git
+    GIT_TAG 8b4a38dc994a110abaec8a400615567bd996105f # 0.12.0
+    SOURCE_SUBDIR fps-unused
+)
+FetchContent_MakeAvailable(yyjson)
+add_library(fps_json STATIC "${yyjson_SOURCE_DIR}/src/yyjson.c")
+target_include_directories(fps_json SYSTEM PUBLIC "${yyjson_SOURCE_DIR}/src")
+
 # --- client-only: SDL3, glad, ImGui, miniaudio -----------------------------
 # Skipped entirely when FPS_BUILD_CLIENT=OFF (a dedicated-server build). SDL3
 # in particular is not merely unused there: its CMake hard-errors on a host

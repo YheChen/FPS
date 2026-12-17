@@ -72,6 +72,9 @@ server, the build and the deployment pipeline are the project.
 - **Survival** — defend as a squad or go solo. Watch the enemy count,
   revive teammates, spend rewards between waves and face an armored
   rocket boss every fifth wave. Public profiles rank by best wave.
+- **Map editor** — fly around a draft, snap boxes and markers to the
+  grid, undo and redo edits, check routes and try a match against bots.
+  Share a compressed code or send the map to a private room.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -135,10 +138,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 40 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 41 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 34.
+  Currently protocol 35.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -435,7 +438,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            775 Catch2 test cases (772 with client off) + a shell test suite
+tests/            795 Catch2 test cases (792 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -451,7 +454,16 @@ To add an arena, define its boxes, spawns and markers in
 The generator writes named empty nodes into the GLB. Number `spawn_N` and
 `pickup_<kind>_<n>` separately from zero without gaps. All four pickup kinds
 share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
-two timer slots. The client and server must ship the same map files.
+two timer slots. The client and server must ship the same built-in maps.
+
+For an editable copy, run `python3 tools/gen_arena.py --json`. The four
+examples under `assets/maps` use the same coordinates as the GLBs. Each
+document contains `name`, `author`, a list of `modes`, `boxes` and `markers`.
+A box has a name, a material from the built-in palette, a center and full
+size in metres and three rotation angles in degrees (Z, then X, then Y
+applied to local coordinates). Each marker has a name, position and yaw
+in degrees around −Y. See [arena01.json](assets/maps/arena01.json).
+The editor uses yyjson 0.12.0, pinned in the dependency build.
 
 ## Building and running
 
@@ -568,6 +580,18 @@ Keep still and avoid damage. After 15 seconds a fallen player must wait
 for the wave to end. During the 20-second break, use the Search shop
 keys, D-pad and A, or tap an item.
 
+Open MAP EDITOR from the lobby, run `fps_client --editor`, or add
+`--map maps/arena01.json` to start with an exported layout. Right-drag
+to look around and fly with WASD and Space/Shift. Click to select or
+place, drag on the grid and use the inspector for rotation and size.
+Undo with Ctrl/Cmd+Z and redo with Ctrl/Cmd+Shift+Z. Choose VALIDATE
+or PLAY. The match menu returns to the same draft.
+
+FILES & SHARE has eight slots in `fps_map_1.json` through `fps_map_8.json`
+in the working directory, or browser localStorage. Copy a code to share
+a draft. In a private match, the host can choose SEND EDITOR MAP during
+warmup or between matches. Choose a mode enabled on that draft.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -671,8 +695,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**775 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 772, omitting just the three Opus codec tests. Coverage includes
+**795 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 792, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -763,6 +787,10 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Editor maps can contain up to 400 boxes and 128 markers within a
+200 × 200 m footprint and 64 KiB file. Validation checks enclosure and
+reachability on the single-floor bot grid. Public rooms use built-in maps.
 
 Survival supports 1–15 allies. A room keeps at least one enemy slot.
 Regroup on small maps if enemies cannot spawn unseen at least 15 m away.

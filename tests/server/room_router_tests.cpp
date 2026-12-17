@@ -17,6 +17,7 @@
 #include "game/server/server_game.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
+#include "game/shared/box_map.h"
 #include "game/shared/input_command.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
@@ -76,6 +77,33 @@ struct Rooms {
         const auto messages = test::decode_to(net.sent, peer, type, read);
         REQUIRE_FALSE(messages.empty());
         return messages.back();
+    }
+
+    void upload(std::uint32_t peer, const std::string& json, Mode mode = Mode::Tdm) {
+        for (const auto& chunk : game::map_chunks(json))
+            send(peer, chunk);
+        send(peer, game::RoomSettingsMsg{game::custom_map_path(json), mode});
+    }
+
+    void check_download(std::uint32_t peer, const std::string& json) const {
+        game::MapTransfer transfer;
+        for (const auto& packet : net.sent) {
+            if (packet.peer != peer)
+                continue;
+            if (packet.type() == Type::ServerWelcome)
+                break;
+            if (packet.type() == Type::MapChunk) {
+                CHECK(packet.reliable);
+                CHECK(packet.channel == eng::NetChannel::Reliable);
+                eng::ByteReader reader{packet.data};
+                REQUIRE(game::read_message_type(reader) == Type::MapChunk);
+                transfer.receive(reader);
+            }
+        }
+        const auto welcome = last(peer, Type::ServerWelcome, game::read_server_welcome);
+        CHECK(welcome.map == game::custom_map_path(json));
+        CHECK(transfer.take(welcome.map) == json);
+        CHECK(last(peer, Type::RoomInfo, game::read_room_info).settings.map == welcome.map);
     }
 
     void join(std::uint32_t peer, std::string name, std::string code = {}, bool create = false,
@@ -285,6 +313,97 @@ TEST_CASE("Only a private room's connected creator can change valid settings", "
     h.net.clear();
     h.send(1, valid);
     CHECK(h.net.sent.empty());
+}
+
+TEST_CASE("Only the creator can share a custom map and it arrives before every private welcome",
+          "[server][rooms][box_map]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.join(3, "public");
+    h.create_private(4);
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    auto json = game::write_box_map(map);
+    REQUIRE(json.size() < game::kBoxMapBytes);
+    json.resize(game::kBoxMapBytes, ' ');  // legal JSON at the exact byte cap
+    h.net.clear();
+    h.upload(2, json);
+    h.upload(3, json);
+    CHECK(h.net.sent.empty());
+
+    h.upload(1, json);
+    h.check_download(1, json);
+    h.check_download(2, json);
+    CHECK_FALSE(h.net.anything_sent_to(3));
+    CHECK_FALSE(h.net.anything_sent_to(4));
+    CHECK_FALSE(h.router.status_json().contains("custom-"));
+    h.net.clear();
+    h.join(5, "late", code);
+    h.check_download(5, json);
+    CHECK(h.net.count_to(1, Type::MapChunk) == 0);
+
+    h.tick(60);
+    h.net.clear();
+    h.send(1, game::RoomSettingsMsg{game::custom_map_path(json), Mode::Tdm, 1, 1});
+    h.check_download(2, json);  // bot changes do not need another upload
+    CHECK(h.last(2, Type::RoomInfo, game::read_room_info).settings.bots == 1);
+
+    h.tick(60);
+    h.net.clear();
+    map.author = "Another author";  // same display name, different bytes
+    const auto edit = game::write_box_map(map);
+    h.upload(1, edit);
+    h.check_download(5, edit);
+    h.tick(60);
+    h.net.clear();
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm});
+    h.join(6, "later", code);
+    CHECK(h.last(6, Type::ServerWelcome, game::read_server_welcome).map == "maps/main.glb");
+    CHECK(h.net.count(Type::MapChunk) == 0);
+}
+
+TEST_CASE("Invalid private maps leave the current world and roster intact",
+          "[server][rooms][box_map]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    auto json = game::write_box_map(map);
+    h.net.clear();
+    SECTION("oversized transfer") {
+        json.resize(game::kBoxMapBytes + 1, ' ');
+        h.send(1, game::MapChunkMsg{65537, 0, json.substr(0, game::kMapChunkBytes)});
+        h.send(1, game::RoomSettingsMsg{game::custom_map_path(json)});
+    }
+    SECTION("malformed JSON") {
+        h.upload(1, "{");
+    }
+    SECTION("missing spawns") {
+        map.markers.clear();
+        h.upload(1, game::write_box_map(map));
+    }
+    SECTION("undeclared mode") {
+        h.upload(1, json, Mode::Ffa);
+    }
+    SECTION("untrusted path") {
+        for (const auto& chunk : game::map_chunks(json))
+            h.send(1, chunk);
+        h.send(1, game::RoomSettingsMsg{"maps/custom-other.json"});
+    }
+    SECTION("live match") {
+        h.tick(600);
+        REQUIRE(h.last(1, Type::MatchState, game::read_match_state).phase ==
+                game::MatchPhase::Playing);
+        h.net.clear();
+        h.upload(1, json);
+    }
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.map == "maps/main.glb");
+    CHECK(h.net.count(Type::MapChunk) == 0);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    CHECK_FALSE(h.net.anything_sent_to(2));
+    CHECK(h.router.player_count() == 2);
 }
 
 TEST_CASE("A settings change re-welcomes the room and preserves input and snapshot clocks",

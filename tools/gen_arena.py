@@ -535,10 +535,34 @@ def build_glb(texture_dir: Path, map_name: str):
     return bytes(out)
 
 
+def export_json(map_name: str):
+    """The same authoring coordinates as the GLB, including ramp angles."""
+    boxes, spawns, markers, yaws = LAYOUTS[map_name]
+    positions = [(f"spawn_{i}", p) for i, p in enumerate(spawns)] + markers
+    names = {name for name, _ in positions}
+    modes = ["tdm", "ffa", "gungame", "killconfirmed", "survival"]
+    for mode, required in (("ctf", {"flag_a", "flag_b"}),
+                           ("domination", {"point_0", "point_1", "point_2"}),
+                           ("search", {"site_a", "site_b"}),
+                           ("hardpoint", {"hill_0", "hill_1"})):
+        if required <= names:
+            modes.append(mode)
+    layout = {
+        "name": map_name, "author": "FPS", "modes": modes,
+        "boxes": [{"name": name, "material": material, "center": center, "size": size,
+                   "rotation": [0, 0, angle or 0]}
+                  for name, material, center, size, angle in boxes],
+        "markers": [{"name": name, "position": p, "yaw": yaws.get(name, 0)}
+                    for name, p in positions],
+    }
+    return (json.dumps(layout, allow_nan=False, separators=(",", ":")) + "\n").encode()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", choices=sorted(LAYOUTS), help="one layout (default: all)")
     parser.add_argument("--out", type=Path, help="output path; requires --map")
+    parser.add_argument("--json", action="store_true", help="export editor JSON instead of GLB")
     args = parser.parse_args()
     if args.out and not args.map:
         parser.error("--out names a single file, so it needs --map")
@@ -546,15 +570,16 @@ def main():
     root = Path(__file__).resolve().parent.parent
     texture_dir = root / "assets" / "textures"
     missing = [f for m in MATERIALS for f in m[1:3] if not (texture_dir / f).exists()]
-    if missing:
+    if missing and not args.json:
         print(f"textures missing ({', '.join(missing)}); run tools/gen_textures.py first",
               file=sys.stderr)
         return 1
 
     for name in ([args.map] if args.map else sorted(LAYOUTS)):
-        out_path = args.out or root / "assets" / "maps" / f"{name}.glb"
+        extension = "json" if args.json else "glb"
+        out_path = args.out or root / "assets" / "maps" / f"{name}.{extension}"
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(build_glb(texture_dir, name))
+        out_path.write_bytes(export_json(name) if args.json else build_glb(texture_dir, name))
         print(f"wrote {out_path} ({out_path.stat().st_size} bytes)")
     return 0
 

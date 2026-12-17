@@ -57,7 +57,7 @@ and goals that keep players coming back.
 | [x] | [M89 — Sound you can read](#m89--sound-you-can-read-occlusion-surfaces-and-on-screen-cues) | M | M73 |
 | [x] | [M90 — Jump pads and teleporters](#m90--jump-pads-and-teleporters) | M | M65 |
 | [x] | [M91 — Co-op survival against waves of bots](#m91--co-op-survival-hold-out-against-waves-of-bots) | L | M87 helps |
-| [ ] | [M92 — A map editor](#m92--a-map-editor-build-test-and-share-maps) | XL | M65, M78 |
+| [x] | [M92 — A map editor](#m92--a-map-editor-build-test-and-share-maps) | XL | M65, M78 |
 | [ ] | [M93 — Replay theater](#m93--replay-theater-rewatch-recent-matches-from-anyones-view) | L | M75, M78 |
 | [ ] | [M94 — Watch live matches without joining](#m94--watch-live-matches-without-joining) | M | M79 |
 | [ ] | [M95 — Catch aimbots and triggerbots](#m95--catch-aimbots-and-triggerbots) | L | M69, M80 |

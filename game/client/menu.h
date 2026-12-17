@@ -23,6 +23,9 @@ enum class MenuAction {
     JoinRoom,
     CreateRoom,
     ApplySettings,
+    UploadMap,
+    Edit,
+    TestMap,
     Practice,
     Resume,
     Leave,
@@ -39,6 +42,7 @@ struct MenuStatus {
     float retry_seconds = 0;
     bool touch = false;
     MatchPhase phase = MatchPhase::Playing;
+    bool testing = false;
 };
 
 class Menu {
@@ -60,11 +64,16 @@ public:
     const char* room_code() const { return code_.data(); }
     void update_room(const RoomInfoMsg& info, std::string invite);
     void leave_room();
+    void upload_result(bool sent, const std::string& path) {
+        feedback_ = sent ? Feedback::Pending : Feedback::Invalid;
+        if (sent)
+            draft_.map = path;
+    }
     const RoomSettingsMsg& room_settings() const { return draft_; }
 
 private:
     enum class Page { Play, Settings, Controls, Classes, Confirm, Bots, JoinRoom };
-    enum class Feedback { Ready, Pending, Applied, Rejected };
+    enum class Feedback { Ready, Pending, Applied, Rejected, Invalid };
     Page page_ = Page::Play;
     RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};
     // Allow an extra character so pasting an overlong code fails validation.

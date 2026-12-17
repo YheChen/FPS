@@ -169,6 +169,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
                     args.run_seconds = seconds;
                 }
             }
+        } else if (arg == "--editor") {
+            args.editor = true;
         } else if (arg == "--bots") {
             if (const auto value = next_value())
                 bot_count(*value);

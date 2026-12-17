@@ -11,9 +11,12 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "engine/assets/paths.h"
+#include "engine/core/sha1.h"
 #include "game/shared/bot.h"
+#include "game/shared/box_map.h"
 #include "game/shared/survival.h"
 
 namespace game {
@@ -830,6 +833,13 @@ void write(eng::ByteWriter& w, const RoomInfoMsg& m) {
     write_room_settings_body(w, m.settings);
 }
 
+void write(eng::ByteWriter& w, const MapChunkMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::MapChunk));
+    w.u32(m.total);
+    w.u16(m.offset);
+    w.long_str(m.bytes);
+}
+
 void write(eng::ByteWriter& w, const ServerWelcome& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::ServerWelcome));
     w.u8(m.player_id);
@@ -1373,6 +1383,58 @@ std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
         return std::nullopt;
     }
     return RoomInfoMsg{*code, *owner != 0, *settings};
+}
+
+std::optional<MapChunkMsg> read_map_chunk(eng::ByteReader& r) {
+    const auto total = r.u32();
+    const auto offset = r.u16();
+    if (!total || *total > kBoxMapBytes || !offset || *offset >= *total ||
+        *offset % kMapChunkBytes != 0)
+        return std::nullopt;
+    const auto size = std::min<std::size_t>(*total - *offset, kMapChunkBytes);
+    auto bytes = r.long_str(size);
+    if (!bytes || bytes->size() != size || !r.finished())
+        return std::nullopt;
+    return MapChunkMsg{*total, *offset, std::move(*bytes)};
+}
+
+std::vector<MapChunkMsg> map_chunks(std::string_view json) {
+    std::vector<MapChunkMsg> chunks;
+    if (json.size() > kBoxMapBytes)
+        return chunks;
+    for (std::size_t offset = 0; offset < json.size(); offset += kMapChunkBytes) {
+        chunks.push_back({static_cast<std::uint32_t>(json.size()),
+                          static_cast<std::uint16_t>(offset),
+                          std::string(json.substr(offset, kMapChunkBytes))});
+    }
+    return chunks;
+}
+
+std::string custom_map_path(std::string_view json) {
+    return std::string(kCustomMapPrefix) + eng::sha1_hex(json) + ".json";
+}
+
+void MapTransfer::receive(eng::ByteReader& reader) {
+    const auto chunk = read_map_chunk(reader);
+    if (!chunk || chunk->offset == 0)
+        *this = {};
+    if (!chunk)
+        return;
+    if (chunk->offset == 0)
+        total_ = chunk->total;
+    if (chunk->total != total_ || chunk->offset != bytes_.size()) {
+        *this = {};
+        return;
+    }
+    bytes_ += chunk->bytes;
+}
+
+std::string MapTransfer::take(std::string_view path) {
+    auto bytes = std::exchange(bytes_, {});
+    const auto total = std::exchange(total_, 0u);
+    if (bytes.empty() || bytes.size() != total || custom_map_path(bytes) != path)
+        return {};
+    return bytes;
 }
 
 std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {

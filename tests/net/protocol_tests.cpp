@@ -16,6 +16,7 @@
 #include <glm/glm.hpp>
 
 #include "engine/core/sha1.h"
+#include "game/shared/box_map.h"
 #include "game/shared/player_class.h"
 #include "game/shared/replay.h"
 #include "game/shared/weapon.h"
@@ -375,6 +376,63 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     auto bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
     bytes[6] = 2;  // owner follows the type, code length and four letters
     CHECK_FALSE(decode(bytes, info_type, game::read_room_info));
+}
+
+TEST_CASE("private map bytes round-trip in bounded ordered chunks", "[protocol][rooms]") {
+    constexpr auto type = game::MessageType::MapChunk;
+    const auto feed = [&](game::MapTransfer& transfer, const game::MapChunkMsg& chunk) {
+        const auto bytes = encode(chunk);
+        eng::ByteReader reader{bytes};
+        REQUIRE(game::read_message_type(reader) == type);
+        transfer.receive(reader);
+        CHECK(reader.finished());
+    };
+    game::MapTransfer transfer;
+    std::string json(game::kBoxMapBytes, 'a');
+    json.back() = 'z';
+    const auto path = game::custom_map_path(json);
+    CHECK(path == "maps/custom-" + eng::sha1_hex(json) + ".json");
+    CHECK(path.size() <= 64);
+    const auto chunks = game::map_chunks(json);
+    REQUIRE(chunks.size() == 8);
+    for (const auto& chunk : chunks) {
+        const auto message = decode(encode(chunk), type, game::read_map_chunk);
+        REQUIRE(message);
+        CHECK(message->total == json.size());
+        CHECK(message->bytes == json.substr(message->offset, game::kMapChunkBytes));
+        feed(transfer, chunk);
+    }
+    CHECK(transfer.take(path) == json);
+    CHECK(transfer.take(path).empty());  // cannot replay a previous upload
+    CHECK(game::map_chunks(json + "x").empty());
+
+    feed(transfer, chunks[0]);
+    CHECK(transfer.take(path).empty());
+    feed(transfer, chunks[0]);
+    feed(transfer, chunks[2]);  // a gap invalidates the prefix
+    for (std::size_t i = 1; i < chunks.size(); ++i)
+        feed(transfer, chunks[i]);
+    CHECK(transfer.take(path).empty());
+    feed(transfer, {2, 0, "{}"});
+    CHECK(transfer.take(path).empty());  // wrong digest
+    feed(transfer, {2, 0, "{}"});
+    CHECK(transfer.take(game::custom_map_path("{}")) == "{}");
+}
+
+TEST_CASE("map chunks reject oversized, misaligned and inconsistent lengths", "[protocol][rooms]") {
+    constexpr auto type = game::MessageType::MapChunk;
+    check_framing(game::MapChunkMsg{8195, 8192, "abc"}, type, game::read_map_chunk);
+    const auto rejects = [&](const game::MapChunkMsg& chunk) {
+        CHECK_FALSE(decode(encode(chunk), type, game::read_map_chunk));
+    };
+    rejects({0, 0, ""});
+    rejects({65537, 0, std::string(8192, 'x')});
+    rejects({8192, 8192, "x"});
+    rejects({10, 9, "x"});
+    rejects({8194, 8192, "x"});
+    rejects({8194, 8192, "xyz"});
+    rejects({8193, 0, std::string(8193, 'x')});
+    rejects({8193, 0, std::string(8191, 'x')});
 }
 
 TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]") {

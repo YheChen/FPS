@@ -36,7 +36,8 @@ LocalMatch::~LocalMatch() = default;
 
 std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     const std::string& path, const eng::GltfModel& arena, const MapMarkers& markers,
-    const Arsenal& arsenal, MatchMode mode, int bots, BotSkill skill, std::string& error) {
+    const Arsenal& arsenal, MatchMode mode, int bots, BotSkill skill, std::string& error,
+    std::shared_ptr<const BoxMap> custom) {
     stop();
     error.clear();
     const bool survival = mode == MatchMode::Survival;
@@ -58,6 +59,7 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     // the client just loaded. ServerGame owns the result after construction.
     MapGeometry map;
     map.name = path;
+    map.custom = std::move(custom);
     map.mode = mode;
     map.markers = markers;
     for (const auto& node : arena.nodes) {

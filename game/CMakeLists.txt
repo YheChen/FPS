@@ -1,6 +1,11 @@
 # Simulation code shared verbatim by client (prediction) and server
 # (authority). Headless-safe: links engine core only, never SDL/GL.
 add_library(game_shared STATIC
+    shared/box_geometry.cpp
+    shared/map_share.cpp
+    shared/map_share.h
+    shared/box_map.cpp
+    shared/box_map.h
     shared/bot.cpp
     shared/bot.h
     shared/bot_tactics.h
@@ -57,7 +62,7 @@ add_library(game_shared STATIC
     shared/weapon.h
 )
 add_library(fps::game_shared ALIAS game_shared)
-target_link_libraries(game_shared PUBLIC fps::engine)
+target_link_libraries(game_shared PUBLIC fps::engine PRIVATE fps_json)
 fps_set_warnings(game_shared)
 fps_enable_sanitizers(game_shared)
 
@@ -140,6 +145,10 @@ fps_set_warnings(game_voice_codec)
 fps_enable_sanitizers(game_voice_codec)
 
 add_executable(fps_client
+    client/box_scene.h
+    client/map_history.h
+    client/map_editor.cpp
+    client/map_editor.h
     client/main.cpp
     client/client_args.cpp
     client/client_args.h
@@ -258,7 +267,7 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/assets/sounds/land*.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/jumppad.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/teleport.wav")
-    file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
+    file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb" "${CMAKE_SOURCE_DIR}/assets/maps/*.json")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}
         ${weapon_files}

@@ -11,6 +11,7 @@
 
 #include "engine/core/log.h"
 #include "engine/core/sha1.h"
+#include "game/shared/box_map.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/penetration.h"
@@ -93,9 +94,12 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup)
     require_markers(map_name_, markers_, map.mode);
     if (map.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons)
         throw std::invalid_argument("Gun Game needs the complete arsenal");
-    for (const auto& [mesh, transform] : map.meshes) {
-        world_.add_static_mesh(mesh, transform);
-    }
+    if (map.custom)
+        add_box_collision(world_, *map.custom);
+    else
+        for (const auto& [mesh, transform] : map.meshes) {
+            world_.add_static_mesh(mesh, transform);
+        }
     world_.optimize();
     nav_ = build_nav(map.meshes, map_name_, markers_.traversal);
     objectives_.reset(map.mode, markers_.objectives);
@@ -2193,9 +2197,12 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     // every body of the old one in one step; adding to the existing world
     // would stack two arenas on top of each other.
     world_ = eng::PhysicsWorld{};
-    for (const auto& [mesh, transform] : next.meshes) {
-        world_.add_static_mesh(mesh, transform);
-    }
+    if (next.custom)
+        add_box_collision(world_, *next.custom);
+    else
+        for (const auto& [mesh, transform] : next.meshes) {
+            world_.add_static_mesh(mesh, transform);
+        }
     world_.optimize();
     nav_ = rotation_nav_[rotation_index_];
 

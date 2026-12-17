@@ -30,6 +30,8 @@
 // acks are surfaced for prediction reconciliation).
 namespace game {
 
+struct BoxMap;
+
 // The fire, blast and death messages share one reliable channel. Capture the
 // source before the next blast in an airstrike overwrites the previous one.
 struct DeathImpact {
@@ -117,6 +119,11 @@ public:
     }
     bool take_room_reset() { return std::exchange(room_reset_, false); }
     void apply_room_settings(const RoomSettingsMsg& settings);
+    // The map identifier is derived from the upload, never from settings.map.
+    bool upload_map(const BoxMap& map, const RoomSettingsMsg& settings);
+    std::shared_ptr<const BoxMap> custom_map(std::string_view path) const {
+        return path == server_map_ ? custom_map_ : nullptr;
+    }
     void choose_class(PlayerClass choice);
 
     std::uint8_t my_id() const { return my_id_; }
@@ -318,6 +325,8 @@ private:
     std::uint32_t latest_server_tick_ = 0;
     SnapshotHistory snapshots_;
     std::string server_map_;
+    MapTransfer download_;
+    std::shared_ptr<const BoxMap> custom_map_;
     std::vector<LeaderboardEntry> leaderboard_;
     std::vector<ViewSample> kill_cam_;
     std::uint8_t kill_cam_killer_ = kNoPlayer;

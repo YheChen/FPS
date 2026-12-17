@@ -2194,3 +2194,38 @@ best_wave 1 from the saved leaderboard. Chrome smoke and UI checks passed.
 
 - No special enemy classes or permanent upgrades.
 - No relaxation of the visibility or 15 m spawn rule on crowded maps.
+
+## M92 — build, play and share maps in the editor ✅
+
+The editor starts in an enclosed courtyard. A draft can be repaired before
+it passes validation. The client and server read one JSON schema, derive
+rotated static boxes, check markers for every selected mode and flood the
+navigation grid from spawns and traversal exits. Rendering uses built-in
+materials with the generator's UV scale. The generator now exports all
+four layouts to JSON without changing the GLBs.
+
+Editor slots store JSON. Share codes use bounded LZ compression and base64.
+Protocol 35 transfers up to eight reliable chunks. Only a private creator
+can commit a map. The server validates before replacing the room, then
+sends the same file to peers before their welcomes, including late joins.
+
+**What went wrong.** A missing wall can end at the edge of the floor.
+Treating every unwalkable cell as solid hides that opening. The flood
+now distinguishes a drop from an obstacle, checks narrow gaps and takes
+low mantles into account. The camera also keeps the editor projection
+when the player uses a different in-game field of view.
+
+**Measured results.** All 792 headless and 795 client-enabled tests passed.
+All four exports and the starter passed validation. On arena01, 7,744
+downward rays matched the GLB for hits, normals, surface tags and distance
+within 0.1 mm. A native match on its JSON ran with five bots. A live
+WebSocket test sent 65,536 bytes and then a same-name edit to a private
+room. Three clients received identical bytes. A public player stayed
+isolated and the server reported 60 Hz. Chrome smoke passed. The browser test
+opened the editor, played a bot match and returned to the same draft.
+
+**Not done, deliberately**
+
+- No public uploads, external textures or arbitrary meshes.
+- The nav grid models one walkable floor per cell. Validation cannot
+  prove containment for stacked walkways or every airborne trajectory.

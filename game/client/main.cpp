@@ -14,6 +14,7 @@
 #include <deque>
 #include <format>
 #include <functional>
+#include <memory>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -53,6 +54,7 @@
 #include "engine/scene/scene.h"
 
 #include "game/client/atmosphere.h"
+#include "game/client/box_scene.h"
 #include "game/client/class_ui.h"
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
@@ -63,6 +65,7 @@
 #include "game/client/hit_feedback.h"
 #include "game/client/impact_decals.h"
 #include "game/client/local_match.h"
+#include "game/client/map_editor.h"
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
@@ -1155,7 +1158,8 @@ using game::KillFeedEntry;
 using game::Settings;
 
 enum class Mode : std::uint8_t {
-    Menu,     // lobby, settings and controls
+    Menu,  // lobby, settings and controls
+    Editor,
     Offline,  // practice range (targets)
     Online,   // connected to a server
     Replay,   // watching a recorded match, no local player
@@ -1579,12 +1583,27 @@ int main(int argc, char** argv) {
     // whenever the server rotates the map (M51) -- because the alternative is
     // two copies of this that drift. Order matters at the end: the world is
     // rebuilt before the controller, which holds Jolt bodies belonging to it.
-    const auto load_arena = [&](const std::string& path) -> bool {
+    game::MapEditor editor;
+    std::shared_ptr<const game::BoxMap> active_boxes;
+    std::optional<eng::GltfModel> generated;
+    const auto load_arena = [&](const std::string& path,
+                                std::shared_ptr<const game::BoxMap> boxes = nullptr) -> bool {
         if (path.empty() || eng::asset_path_escapes_root(path)) {
             eng::log::error("Map '{}' is not a path inside assets/", path);
             return false;
         }
-        const eng::GltfModel* loaded = assets.model(path);
+        const eng::GltfModel* loaded = nullptr;
+        if (boxes) {
+            if (!game::validate_box_map(*boxes).empty())
+                return false;
+            const auto* palette = assets.model("maps/arena03.glb");
+            if (!palette)
+                return false;
+            generated = game::box_scene(*boxes, *palette);
+            loaded = &*generated;
+        } else if (!path.starts_with(game::kCustomMapPrefix) && path.ends_with(".glb")) {
+            loaded = assets.model(path);
+        }
         if (loaded == nullptr) {
             eng::log::error("Could not load map '{}'", path);
             return false;
@@ -1603,6 +1622,9 @@ int main(int argc, char** argv) {
         }
         arena_markers = std::move(*parsed);
         arena = loaded;
+        active_boxes = std::move(boxes);
+        if (!active_boxes)
+            generated.reset();
         map_path = path;
         atmosphere = game::atmosphere_for(map_path);
         traversal_fx = {};
@@ -1693,16 +1715,19 @@ int main(int argc, char** argv) {
         self_animation = {};
         remote_animations.clear();
         world = eng::PhysicsWorld{};
-        for (const eng::GltfNode& node : arena->nodes) {
-            if (node.mesh < 0) {
-                continue;
+        if (active_boxes)
+            game::add_box_collision(world, *active_boxes);
+        else
+            for (const eng::GltfNode& node : arena->nodes) {
+                if (node.mesh < 0) {
+                    continue;
+                }
+                for (const eng::GltfPrimitive& primitive :
+                     arena->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
+                    world.add_static_mesh(primitive.mesh, node.transform,
+                                          game::surface_tag(*arena, node, primitive));
+                }
             }
-            for (const eng::GltfPrimitive& primitive :
-                 arena->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                world.add_static_mesh(primitive.mesh, node.transform,
-                                      game::surface_tag(*arena, node, primitive));
-            }
-        }
         world.optimize();
         eng::log::info("Physics: {} static bodies", world.body_count());
 
@@ -1712,7 +1737,21 @@ int main(int argc, char** argv) {
         return true;
     };
 
-    if (!load_arena(map_path)) {
+    const bool json_map = map_path.ends_with(".json");
+    if (json_map) {
+        const auto content = eng::read_text_file(*assets_root / map_path);
+        std::string issue;
+        auto draft = content ? game::read_box_map(*content, issue) : std::nullopt;
+        if (!draft) {
+            eng::log::error("Cannot open {}: {}", map_path, issue);
+            return 1;
+        }
+        editor.replace(std::move(*draft));
+    }
+    if (json_map && !args.editor) {
+        if (!load_arena("maps/editor.json", std::make_shared<game::BoxMap>(editor.map())))
+            return 1;
+    } else if (!load_arena(json_map ? std::string{"maps/arena01.glb"} : map_path)) {
         return 1;
     }
     game::PlayerState player;
@@ -1852,6 +1891,7 @@ int main(int argc, char** argv) {
     game::HighlightPlayback highlight;
     std::unordered_map<std::uint8_t, CharacterAnimation> replay_animations;
     Mode mode = Mode::Menu;
+    bool testing_draft = false;
     std::string menu_error;
 
     // --- chat (M50) -------------------------------------------------------
@@ -1921,8 +1961,13 @@ int main(int argc, char** argv) {
             menu_error = "Could not load " + path;
             return false;
         }
-        auto transport =
-            local.start(map_path, *arena, arena_markers, arsenal, match, bots, skill, menu_error);
+        if (active_boxes && std::find(active_boxes->modes.begin(), active_boxes->modes.end(),
+                                      match) == active_boxes->modes.end()) {
+            menu_error = "This mode is not enabled in the editor.";
+            return false;
+        }
+        auto transport = local.start(map_path, *arena, arena_markers, arsenal, match, bots, skill,
+                                     menu_error, active_boxes);
         if (!transport)
             return false;
         game::ClientHello hello{settings.name};
@@ -1934,6 +1979,8 @@ int main(int argc, char** argv) {
     if (!args.error.empty()) {
         menu_error = args.error;
         eng::log::warn("{}", menu_error);
+    } else if (args.editor) {
+        mode = Mode::Editor;
     } else if (args.bots) {
         if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal))
             mode = Mode::Online;
@@ -2095,8 +2142,8 @@ int main(int argc, char** argv) {
     game::TouchInput touch;
     bool pad_view = false;
     const auto sync_cursor = [&] {
-        const bool captured = !touch_enabled && mode != Mode::Menu && !connecting() &&
-                              !session_menu && !show_debug &&
+        const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
+                              !connecting() && !session_menu && !show_debug &&
                               (mode != Mode::Replay ||
                                (playback->follow < 0 && input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
@@ -2105,7 +2152,8 @@ int main(int argc, char** argv) {
     };
     const auto leave_session = [&] {
         online = false;
-        mode = Mode::Menu;
+        mode = testing_draft ? Mode::Editor : Mode::Menu;
+        testing_draft = false;
         session_menu = false;
         show_debug = false;
         fly_mode = false;
@@ -2190,8 +2238,9 @@ int main(int argc, char** argv) {
         if (mode == Mode::Replay) {
             sync_cursor();
         }
-        if (touch_enabled && mode != Mode::Menu && mode != Mode::Replay && !session_menu &&
-            !show_debug && !connecting() && !chat_open && !fly_mode && !highlight.active()) {
+        if (touch_enabled && mode != Mode::Editor && mode != Mode::Menu && mode != Mode::Replay &&
+            !session_menu && !show_debug && !connecting() && !chat_open && !fly_mode &&
+            !highlight.active()) {
             const auto display = ImGui::GetIO().DisplaySize;
             touch.update(input, {display.x, display.y}, settings.touch_sensitivity,
                          online && game::can_choose_class(*net),
@@ -2218,7 +2267,10 @@ int main(int argc, char** argv) {
         const bool mouse_ready = window->relative_mouse();
 #endif
         if (escape) {
-            if (chat_open) {
+            if (mode == Mode::Editor) {
+                if (!ImGui::GetIO().WantTextInput)
+                    mode = Mode::Menu;
+            } else if (chat_open) {
                 chat_open = false;
             } else if (show_debug) {
                 show_debug = false;
@@ -2230,11 +2282,13 @@ int main(int argc, char** argv) {
             }
             sync_cursor();
         }
-        if (input.was_pressed(eng::Key::F2) && !chat_open && !session_menu) {
+        if (mode != Mode::Editor && input.was_pressed(eng::Key::F2) && !chat_open &&
+            !session_menu) {
             show_debug = !show_debug;
             sync_cursor();
         }
-        const bool blocked = session_menu || show_debug || connecting() || mode == Mode::Menu;
+        const bool blocked = mode == Mode::Editor || session_menu || show_debug || connecting() ||
+                             mode == Mode::Menu;
         if (online && net->uses_team_camera()) {
             fly_mode = false;
         } else if (input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
@@ -2483,7 +2537,7 @@ int main(int argc, char** argv) {
             // geometry and treat a change the server just told us how to
             // follow as a mismatch.
             if (const auto next_map = net->take_map_change()) {
-                if (load_arena(*next_map)) {
+                if (load_arena(*next_map, net->custom_map(*next_map))) {
                     rebuild_after_map_load();
                     eng::log::info("Rotated to '{}'", *next_map);
                 } else {
@@ -2522,7 +2576,7 @@ int main(int argc, char** argv) {
             std::optional<std::string> map_error;
             if (map_differs) {
                 const std::string wanted = net->server_map();
-                if (load_arena(wanted)) {
+                if (load_arena(wanted, net->custom_map(wanted))) {
                     rebuild_after_map_load();
                     eng::log::info("Server is on '{}'; loaded it and joined", wanted);
                 } else {
@@ -2622,7 +2676,7 @@ int main(int argc, char** argv) {
                 continue;  // no local player to simulate
             }
 
-            if (fly_mode || mode == Mode::Menu) {
+            if (fly_mode || mode == Mode::Menu || mode == Mode::Editor) {
                 continue;
             }
 
@@ -3013,7 +3067,7 @@ int main(int argc, char** argv) {
         // Particles advance on the render clock, not the fixed tick: they
         // are cosmetic, so they should stay smooth rather than deterministic.
         particles.update(static_cast<float>(dt));
-        if (mode != Mode::Menu && !paused)
+        if (mode != Mode::Editor && mode != Mode::Menu && !paused)
             traversal_fx.update(particles, arena_markers.traversal, static_cast<float>(dt));
         decals.update(static_cast<float>(dt));
         ragdolls.advance(static_cast<float>(dt));
@@ -3327,6 +3381,8 @@ int main(int argc, char** argv) {
         eng::Camera camera;
         if (showing_highlight) {
             camera = highlight.camera();
+        } else if (mode == Mode::Editor) {
+            camera = editor.update(input, static_cast<float>(dt), window->aspect());
         } else if (mode == Mode::Menu) {
             // Slow orbit around the arena behind the menu.
             const float angle = static_cast<float>(clock.elapsed()) * 0.15f;
@@ -3411,8 +3467,9 @@ int main(int argc, char** argv) {
         const std::uint8_t viewmodel_slot =
             showing_highlight ? arsenal.clamp_slot(highlight.hero().slot) : loadout.slot;
         const game::WeaponConfig& viewmodel_config = arsenal.at(viewmodel_slot);
-        camera.fov_y_degrees =
-            settings.fov_degrees * game::ads_lerp(viewmodel_config.ads_fov_scale, view_ads);
+        if (mode != Mode::Editor)
+            camera.fov_y_degrees =
+                settings.fov_degrees * game::ads_lerp(viewmodel_config.ads_fov_scale, view_ads);
 
         // The ears ride the camera rather than the player, so what you hear
         // always agrees with what you see -- in the killcam and the replay
@@ -3530,13 +3587,18 @@ int main(int argc, char** argv) {
         // caster missing from one of them is the classic shadow bug.
         draw_items.clear();
         joint_pool.clear();
-        scene.each([&](eng::EntityId, eng::Entity& entity) {
-            if (!entity.visible || entity.mesh < 0) {
-                return;
-            }
-            draw_items.push_back({entity.transform.to_matrix(), DrawKind::ArenaMesh, entity.mesh,
-                                  glm::vec3(entity.tint), -1, 0});
-        });
+        if (mode == Mode::Editor) {
+            for (const auto& box : editor.map().boxes)
+                draw_items.push_back({game::box_transform(box), DrawKind::Cube, -1,
+                                      game::box_swatch(box.material), -1, 0});
+        } else
+            scene.each([&](eng::EntityId, eng::Entity& entity) {
+                if (!entity.visible || entity.mesh < 0) {
+                    return;
+                }
+                draw_items.push_back({entity.transform.to_matrix(), DrawKind::ArenaMesh,
+                                      entity.mesh, glm::vec3(entity.tint), -1, 0});
+            });
 
         // Offline: an animated mannequin, so there is something skinned to
         // look at without a server. It walks the whole state table above, so
@@ -4190,7 +4252,8 @@ int main(int argc, char** argv) {
 
         using game::MenuAction;
         using game::MenuContext;
-        const bool in_menu = mode == Mode::Menu || session_menu || connecting();
+        const bool in_menu =
+            mode == Mode::Editor || mode == Mode::Menu || session_menu || connecting();
         if (in_menu) {
             const auto context = mode == Mode::Menu     ? MenuContext::Lobby
                                  : connecting()         ? MenuContext::Connecting
@@ -4204,10 +4267,18 @@ int main(int argc, char** argv) {
                                     : "Contacting server")
                              : std::string_view(menu_error);
             const Settings previous = settings;
-            const auto action =
-                menu.draw({context, message, reconnect.attempts, reconnect.seconds_until,
-                           touch_enabled, net ? net->match_phase() : game::MatchPhase::Playing},
-                          settings, menu_name, menu_ip, input);
+            auto action = MenuAction::None;
+            if (mode == Mode::Editor) {
+                const auto selected = editor.draw();
+                if (selected == game::EditorAction::Back)
+                    action = MenuAction::Leave;
+                if (selected == game::EditorAction::Play)
+                    action = MenuAction::TestMap;
+            } else
+                action = menu.draw(
+                    {context, message, reconnect.attempts, reconnect.seconds_until, touch_enabled,
+                     net ? net->match_phase() : game::MatchPhase::Playing, testing_draft},
+                    settings, menu_name, menu_ip, input);
             // The web loop never exits. Commit changes as they happen so a reload
             // from any menu page keeps the current preferences.
             settings.name = menu_name[0] ? menu_name : "player";
@@ -4271,6 +4342,19 @@ int main(int argc, char** argv) {
                 leave_session();
             } else if (action == MenuAction::Quit) {
                 running = false;
+            } else if (action == MenuAction::Edit) {
+                reconnect.stop_waiting();
+                start_session(Mode::Editor);
+            } else if (action == MenuAction::TestMap) {
+                if (load_arena("maps/editor.json", std::make_shared<game::BoxMap>(editor.map())) &&
+                    start_bots(map_path, editor.play_mode(), 5, game::BotSkill::Normal)) {
+                    testing_draft = true;
+                    start_session(Mode::Online);
+                }
+            } else if (action == MenuAction::UploadMap) {
+                const auto sent = net->upload_map(editor.map(), menu.room_settings());
+                menu.upload_result(
+                    sent, sent ? game::custom_map_path(game::write_box_map(editor.map())) : "");
             } else if (action == MenuAction::Bots) {
                 reconnect.stop_waiting();
                 const auto& setup = menu.bots();
@@ -4279,7 +4363,8 @@ int main(int argc, char** argv) {
                     start_session(Mode::Online);
             } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
-                start_session(Mode::Offline);
+                if (!active_boxes || load_arena("maps/arena01.glb"))
+                    start_session(Mode::Offline);
             } else if (action == MenuAction::CancelRetry) {
                 reconnect.stop_waiting();
             } else if (action == MenuAction::ApplySettings) {
@@ -4637,13 +4722,14 @@ int main(int argc, char** argv) {
             }
         }
 #else
-        const char* screen = mode == Mode::Menu || session_menu ? menu.page_name(session_menu)
-                             : connecting()                     ? "connecting"
-                             : scores_open                      ? "scoreboard"
-                             : chat_open                        ? "chat"
-                             : online                           ? "match"
-                             : mode == Mode::Offline            ? "practice"
-                                                                : "replay";
+        const char* screen = mode == Mode::Editor                 ? "editor"
+                             : mode == Mode::Menu || session_menu ? menu.page_name(session_menu)
+                             : connecting()                       ? "connecting"
+                             : scores_open                        ? "scoreboard"
+                             : chat_open                          ? "chat"
+                             : online                             ? "match"
+                             : mode == Mode::Offline              ? "practice"
+                                                                  : "replay";
         fps_publish_smoke(web_frames, clock.elapsed(), web_distinct_colors, web_mean_luma, screen);
 #endif
 

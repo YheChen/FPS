@@ -17,6 +17,7 @@
 #include "engine/core/log.h"
 #include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
+#include "game/shared/box_map.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/secure_random.h"
@@ -106,6 +107,9 @@ RoomRouter::RoomRouter(std::vector<MapGeometry> rotation, Arsenal arsenal, std::
       stats_(stats) {
     if (rotation_.empty() || max_rooms_ == 0 || bots_ < 0 || bots_ > kMaxPlayers)
         throw std::invalid_argument("invalid room capacity, bot count or map rotation");
+    for (const auto& entry : rotation_)
+        if (entry.custom || entry.name.starts_with(kCustomMapPrefix))
+            throw std::invalid_argument("custom maps require a private room");
     open_public(record);
 }
 
@@ -164,6 +168,14 @@ RoomRouter::Room* RoomRouter::select_room(const ClientHello& hello, std::uint32_
     return nullptr;
 }
 
+void RoomRouter::Room::send_map(std::uint32_t peer, eng::IServerTransport& net) const {
+    for (const auto& chunk : map_chunks(custom_json)) {
+        eng::ByteWriter writer;
+        write(writer, chunk);
+        net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
+    }
+}
+
 void RoomRouter::Room::send_info(std::uint32_t peer, eng::IServerTransport& net) const {
     eng::ByteWriter writer;
     write(writer, RoomInfoMsg{code, owner == peer, settings});
@@ -175,6 +187,9 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
         (room.changed_at && now - *room.changed_at < kSettingsCooldown) ||
+        (settings.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons) ||
+        (settings.mode == MatchMode::Search &&
+         (arsenal_.size() != kMaxWeapons || !arsenal_.at(4).melee)) ||
         (settings.mode == MatchMode::Survival &&
          (room.peers.size() >= kMaxPlayers || settings.bots != 0)) ||
         room.peers.size() + settings.bots > kMaxPlayers)
@@ -183,18 +198,41 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     if (settings.map == old.map && settings.mode == old.mode && settings.bots == old.bots &&
         settings.skill == old.skill)
         return false;
-    const auto map =
-        std::find_if(rotation_.begin(), rotation_.end(),
-                     [&](const MapGeometry& entry) { return entry.name == settings.map; });
-    if (map == rotation_.end() || marker_error(map->markers, settings.mode) ||
-        (settings.mode == MatchMode::Search &&
-         (arsenal_.size() != kMaxWeapons || !arsenal_.at(4).melee)))
-        return false;
-
-    auto geometry = *map;
+    MapGeometry geometry;
+    std::string json;
+    if (settings.map.starts_with(kCustomMapPrefix)) {
+        // A failed validation can cost as much as a successful one. Limit
+        // both before parsing JSON or building the navigation grid.
+        if (room.validated_at && now - *room.validated_at < kSettingsCooldown)
+            return false;
+        json = settings.map == old.map ? room.custom_json : room.upload.take(settings.map);
+        if (json.empty())
+            return false;
+        room.validated_at = now;
+        std::string error;
+        auto map = read_box_map(json, error);
+        if (!map ||
+            std::find(map->modes.begin(), map->modes.end(), settings.mode) == map->modes.end() ||
+            !validate_box_map(*map, &geometry.markers).empty())
+            return false;
+        geometry.name = custom_map_path(json);
+        geometry.meshes = box_meshes(*map);
+        geometry.custom = std::make_shared<BoxMap>(std::move(*map));
+    } else {
+        const auto map =
+            std::find_if(rotation_.begin(), rotation_.end(),
+                         [&](const MapGeometry& entry) { return entry.name == settings.map; });
+        if (map == rotation_.end() || marker_error(map->markers, settings.mode))
+            return false;
+        geometry = *map;
+    }
     geometry.mode = settings.mode;
     auto replacement = std::make_unique<ServerGame>(geometry, arsenal_);
     add_bots(*replacement, settings.bots, bot_config_for(static_cast<BotSkill>(settings.skill)));
+    // Reliable order makes the new geometry available before its welcome.
+    room.custom_json = std::move(json);
+    for (const auto peer : room.peers)
+        room.send_map(peer, net);
     // A late snapshot from before the change must never outrank a fresh one.
     replacement->resume_players(*room.game, net);
     room.game = std::move(replacement);
@@ -270,6 +308,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         room->peers.insert(peer);
         room->empty_ticks = 0;
         RoomTransport view{net, room->peers};
+        room->send_map(peer, view);
         eng::ByteWriter writer;
         write(writer, *hello);
         room->game->handle_event(
@@ -296,14 +335,22 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             room.muted.erase(peer);
             if (room.vote.disconnect(peer, room.peers.size()))
                 announce(room, view, "Vote cancelled.");
-            if (room.owner == peer)
+            if (room.owner == peer) {
                 room.owner.reset();
+                room.upload = {};
+            }
         }
         if ((type == MessageType::VoiceFrame || type == MessageType::PingRequest) &&
             room.muted.contains(peer))
             return;
         if (type == MessageType::ChatSend && handle_chat(room, event, view))
             return;
+        if (type == MessageType::MapChunk) {
+            if (room.owner == peer && event.channel == eng::NetChannel::Reliable &&
+                room.game->phase() != MatchPhase::Playing)
+                room.upload.receive(reader);
+            return;
+        }
         if (type == MessageType::RoomSettings) {
             if (room.owner == peer) {
                 const auto settings = read_room_settings(reader);
@@ -315,6 +362,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                     // or phase changed since the owner opened the menu.
                     room.send_info(peer, view);
                 }
+                room.upload = {};
             }
             return;
         }

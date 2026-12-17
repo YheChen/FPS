@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -81,7 +82,12 @@ public:
     bool walkable(glm::ivec2 cell) const {
         return in_bounds(cell) && walkable_[index_of(cell)] != 0;
     }
-    // Only meaningful for a walkable cell.
+    // A blocked cell can still have a floor. Map validation distinguishes
+    // a wall's clearance band from an exposed drop into empty space.
+    bool has_floor(glm::ivec2 cell) const {
+        return in_bounds(cell) && std::isfinite(floor_[index_of(cell)]);
+    }
+    // Only meaningful for a cell with a floor.
     float floor_height(glm::ivec2 cell) const { return floor_[index_of(cell)]; }
     // Which connected patch of floor a cell belongs to, or 0 when it is not
     // walkable. The tops of walls and pillars are regions of their own, which

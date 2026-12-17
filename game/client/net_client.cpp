@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "engine/core/log.h"
+#include "game/shared/box_map.h"
 #if defined(__EMSCRIPTEN__)
 #include "game/client/rtc_transport.h"
 #endif
@@ -93,6 +94,25 @@ void NetClient::apply_room_settings(const RoomSettingsMsg& settings) {
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 
+bool NetClient::upload_map(const BoxMap& map, const RoomSettingsMsg& settings) {
+    if (state_ != State::InGame || !room_owner_ || match_phase_ == MatchPhase::Playing ||
+        std::find(map.modes.begin(), map.modes.end(), settings.mode) == map.modes.end() ||
+        !validate_box_map(map).empty())
+        return false;
+    const auto json = write_box_map(map);
+    if (json.empty() || json.size() > kBoxMapBytes)
+        return false;
+    for (const auto& chunk : map_chunks(json)) {
+        eng::ByteWriter writer;
+        write(writer, chunk);
+        transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    }
+    auto request = settings;
+    request.map = custom_map_path(json);
+    apply_room_settings(request);
+    return true;
+}
+
 void NetClient::choose_class(PlayerClass choice) {
     // Coalesce rapid cycling and menu edits. Only the final choice should
     // leave the client once the server's rate limit clears.
@@ -161,6 +181,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         return;
     }
     switch (*type) {
+        case MessageType::MapChunk:
+            if (hello_.create_private || !hello_.room.empty())
+                download_.receive(reader);
+            break;
         case MessageType::RoomInfo: {
             if (auto info = read_room_info(reader)) {
                 eng::log::info("Private room {} ({})", info->code, info->owner ? "host" : "guest");
@@ -171,6 +195,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::ServerWelcome: {
             if (const auto welcome = read_server_welcome(reader)) {
+                const auto json = download_.take(welcome->map);
                 if (state_ == State::InGame) {
                     // resume_players assigns new IDs after any bots. Other
                     // humans' reliable PlayerJoined messages arrive in old
@@ -183,6 +208,16 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     }
                     *this = std::move(next);
                     room_reset_ = true;
+                }
+                if (welcome->map.starts_with(kCustomMapPrefix)) {
+                    std::string error;
+                    auto map = read_box_map(json, error);
+                    if (!map || !validate_box_map(*map).empty()) {
+                        eng::log::warn("Missing or invalid private map");
+                        state_ = State::Disconnected;
+                        return;
+                    }
+                    custom_map_ = std::make_shared<BoxMap>(std::move(*map));
                 }
                 my_id_ = welcome->player_id;
                 loadout_reset_pending_ = true;
@@ -238,6 +273,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // "am I on the right map?" check would fire on the next
                 // frame using the map named in a welcome from ago.
                 server_map_ = change->map;
+                custom_map_.reset();
                 pending_map_change_ = change->map;
                 snapshots_ = {};
                 highlight_.reset();

@@ -2,8 +2,16 @@
 
 #include <enet/enet.h>
 
+#if defined(_WIN32)
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#endif
+
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <random>
 #include <unordered_map>
@@ -30,6 +38,30 @@ std::uint32_t peer_id_of(const ENetPeer* peer) {
 }
 
 }  // namespace
+
+std::string normalize_address(std::string_view input) {
+    if (input.empty() || input.size() >= INET6_ADDRSTRLEN ||
+        input.find_first_not_of("0123456789abcdefABCDEF:.") != std::string_view::npos)
+        return {};
+
+    const std::string text{input};
+    char address[INET6_ADDRSTRLEN]{};
+    in_addr v4{};
+    if (inet_pton(AF_INET, text.c_str(), &v4) != 1) {
+        in6_addr v6{};
+        if (inet_pton(AF_INET6, text.c_str(), &v6) != 1)
+            return {};
+        if (!IN6_IS_ADDR_V4MAPPED(&v6)) {
+            if (!inet_ntop(AF_INET6, &v6, address, sizeof(address)))
+                return {};
+            return address;
+        }
+        std::memcpy(&v4, &v6.s6_addr[12], sizeof(v4));
+    }
+    if (!inet_ntop(AF_INET, &v4, address, sizeof(address)))
+        return {};
+    return address;
+}
 
 struct NetHost::Impl {
     ENetHost* host = nullptr;
@@ -255,6 +287,15 @@ void NetHost::disconnect(std::uint32_t peer) {
     if (it != impl_->peers.end()) {
         enet_peer_disconnect(it->second, 0);
     }
+}
+
+std::string NetHost::remote_address(std::uint32_t peer) const {
+    const auto it = impl_->peers.find(peer);
+    char address[INET_ADDRSTRLEN]{};
+    if (it == impl_->peers.end() ||
+        enet_address_get_host_ip(&it->second->address, address, sizeof(address)) != 0)
+        return {};
+    return address;
 }
 
 std::uint32_t NetHost::rtt_ms(std::uint32_t peer) const {

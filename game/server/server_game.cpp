@@ -29,9 +29,6 @@ void require_markers(const std::string& name, const MapMarkers& markers, MatchMo
 
 constexpr int kMaxInputPacketsPerSecond = 200;
 constexpr int kMaxBadMessages = 10;
-// One message per 45 ticks (0.75 s). Slow enough that nobody can flood a
-// lobby, fast enough that a real conversation never hits it.
-constexpr std::uint32_t kChatCooldownTicks = 45;
 constexpr std::size_t kVoiceBytesPerTick = 64;
 constexpr std::size_t kVoiceMinCharge = 48;
 constexpr int kMaxTalkers = 3;
@@ -200,6 +197,16 @@ void ServerGame::resume_players(const ServerGame& previous, eng::IServerTranspor
     }
 }
 
+void ServerGame::send_identity(std::uint32_t peer, eng::IServerTransport& net) const {
+    for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
+        if (players_[i] && !players_[i]->is_bot && players_[i]->peer == peer) {
+            net.send(peer, encode(PlayerJoined{i, players_[i]->name, players_[i]->team}),
+                     eng::NetChannel::Reliable, true);
+            return;
+        }
+    }
+}
+
 void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
                              eng::IServerTransport& net) {
     std::optional<std::uint8_t> slot;
@@ -251,8 +258,10 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     // Tell them about everyone already here, and everyone about them.
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (players_[i] && i != *slot) {
-            net.send(peer, encode(PlayerJoined{i, players_[i]->name, players_[i]->team}),
-                     eng::NetChannel::Reliable, true);
+            net.send(
+                peer,
+                encode(PlayerJoined{i, players_[i]->name, players_[i]->team, players_[i]->is_bot}),
+                eng::NetChannel::Reliable, true);
         }
     }
     const auto joined = encode(PlayerJoined{*slot, name, players_[*slot]->team});
@@ -434,6 +443,38 @@ void ServerGame::handle_input(Player& player, eng::ByteReader& reader, eng::ISer
                 static_cast<float>(std::max(0.0, age - kInterpolationDelayTicks) / kTickRate);
         }
     }
+}
+
+std::uint8_t ServerGame::next_slot() const {
+    for (std::uint8_t i = 0; i < kMaxPlayers; ++i)
+        if (!players_[i])
+            return i;
+    return kNoPlayer;
+}
+
+bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
+    std::size_t bots = 0;
+    for (const auto& p : players_)
+        if (p && p->is_bot)
+            ++bots;
+    if (player_count() - bots + count > kMaxPlayers)
+        return false;
+    for (std::uint8_t i = kMaxPlayers; i > 0 && bots > count; --i) {
+        const auto slot = static_cast<std::uint8_t>(i - 1);
+        if (players_[slot] && players_[slot]->is_bot) {
+            drop_player(slot, net);
+            --bots;
+        }
+    }
+    while (bots < count) {
+        const auto slot = next_slot();
+        if (!add_bot("bot" + std::to_string(bots + 1)))
+            return false;
+        const auto& bot = *players_[slot];
+        broadcast_reliable(encode(PlayerJoined{slot, bot.name, bot.team, true}), net);
+        ++bots;
+    }
+    return true;
 }
 
 bool ServerGame::add_bot(std::string name) {

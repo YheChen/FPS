@@ -30,6 +30,9 @@ server, the build and the deployment pipeline are the project.
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
   share its four-letter code or send friends an invite link.
+- **Moderation** — mute another player's chat and voice, start a kick vote
+  or remove a guest from your own private room. Operators have a local
+  console, persistent bans and a configurable word filter.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -95,7 +98,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 35 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 25.
+  Currently protocol 26.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -393,7 +396,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            560 Catch2 test cases (557 with client off) + a shell test suite
+tests/            583 Catch2 test cases (580 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -453,6 +456,14 @@ native build, set `-DFPS_CLIENT_URL=https://your-client.example/`.
 The host can change the map, mode, bot count and skill between matches.
 Choose from the server's configured maps. Use `--max-rooms N` to limit
 simultaneous matches (default 4, range 1–64).
+
+Use `/votekick <name>` in chat, then `/yes` or `/no`. A vote lasts 30 seconds
+and needs three humans and a majority of the other players. The caller
+votes yes and must wait five minutes to start another vote. A private
+room creator can remove a guest immediately. Both block rejoining for
+ten minutes. Use the [server console](docs/deploy.md#server-console) for
+`status`, `kick`, `ban`, `unban`, `mute`, `say`, `map` and `bots`.
+Edit `assets/moderation.txt` and restart to change the filtered words.
 
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
@@ -519,8 +530,8 @@ changes are saved.
 press in a browser requests microphone permission on HTTPS or localhost.
 Release to stop recording. Your team and **nearby opponents within 20 m**
 can hear you. Free-for-all uses distance alone. Hold the scoreboard
-(default `Tab`) and press the number in a player's **VOICE** column to mute
-or unmute them. Mutes last until either player disconnects. Rebind push to
+(default `Tab`) and press the number in a player's **MUTE** column to mute
+or unmute both chat and voice. Mutes last until either player disconnects. Rebind push to
 talk under **Controls → Combat**. If another action already uses that key,
 choose an unused one to enable the microphone. Adjust playback under
 **Settings → General → Voice volume**.
@@ -553,8 +564,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**560 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 557, omitting just the three Opus codec tests. Coverage includes
+**583 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 580, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -644,6 +655,10 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+The dedicated server uses addresses for bans. Players behind the same NAT
+can share a ban. Only loopback proxies can forward an address. Protect the
+console logs and ban file because they can contain IP addresses.
 
 Quick Play favours the busiest public room with a free slot. The first
 public room owns replay recording. Private rooms have no career stats.

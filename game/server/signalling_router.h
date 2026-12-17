@@ -41,7 +41,8 @@ public:
 
     // Accepts a client's offer and allocates a peer, or nullopt when the host
     // is full or the SDP is rejected.
-    virtual std::optional<std::uint32_t> accept_offer(const std::string& sdp) = 0;
+    virtual std::optional<std::uint32_t> accept_offer(const std::string& sdp,
+                                                      const std::string& address) = 0;
     virtual void add_remote_candidate(std::uint32_t peer, const std::string& candidate,
                                       const std::string& mid) = 0;
     // Drains answers and candidates the host wants delivered to its peers.
@@ -50,7 +51,7 @@ public:
 
 class SignallingRouter {
 public:
-    explicit SignallingRouter(SignallingHost& host) : host_(host) {}
+    SignallingRouter(SignallingHost& host, eng::IServerTransport& net) : host_(host), net_(net) {}
 
     // True when the event was signalling and ServerGame must not see it.
     // A Disconnected event is never swallowed: it is forwarded so the game
@@ -60,13 +61,14 @@ public:
     // Pushes the host's queued answers and candidates back to the browser
     // over the socket it offered on. ICE stalls if these are not delivered,
     // so this has to run every frame, not only when something arrived.
-    void pump(eng::IServerTransport& net);
+    void pump();
 
     // Peers mid-negotiation. Exposed for tests and the server's status log.
     std::size_t negotiating() const { return socket_to_rtc_.size(); }
 
 private:
     SignallingHost& host_;
+    eng::IServerTransport& net_;
     std::unordered_map<std::uint32_t, std::uint32_t> socket_to_rtc_;
     std::unordered_map<std::uint32_t, std::uint32_t> rtc_to_socket_;
     std::vector<SignallingHost::Signal> signals_;

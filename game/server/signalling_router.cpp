@@ -38,7 +38,12 @@ bool SignallingRouter::intercept(const eng::NetEvent& event) {
                            event.peer);
             return true;
         }
-        const auto rtc_peer = host_.accept_offer(offer->sdp);
+        // The browser controls its SDP and candidates. Use the signalling
+        // socket's address, and drop a stale offer if it already disconnected.
+        const auto address = net_.remote_address(event.peer);
+        if (address.empty())
+            return true;
+        const auto rtc_peer = host_.accept_offer(offer->sdp, address);
         if (!rtc_peer) {
             eng::log::warn("Signalling peer {}: offer rejected (host full?)", event.peer);
             return true;
@@ -63,7 +68,7 @@ bool SignallingRouter::intercept(const eng::NetEvent& event) {
     return false;
 }
 
-void SignallingRouter::pump(eng::IServerTransport& net) {
+void SignallingRouter::pump() {
     signals_.clear();
     host_.take_signals(signals_);
     for (const SignallingHost::Signal& signal : signals_) {
@@ -78,7 +83,7 @@ void SignallingRouter::pump(eng::IServerTransport& net) {
             write(writer, RtcCandidateMsg{signal.data, signal.mid});
         }
         const std::vector<std::uint8_t> bytes{writer.data().begin(), writer.data().end()};
-        net.send(found->second, bytes, eng::NetChannel::Reliable, true);
+        net_.send(found->second, bytes, eng::NetChannel::Reliable, true);
     }
 }
 

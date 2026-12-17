@@ -1829,3 +1829,27 @@ checks passed and the native client produced a screenshot.
 
 - Codes are temporary invitations. They have no persistent account owner.
 - A private game uses the maps configured on the server.
+
+## M80 — mute chat and voice, vote out disruptive players and moderate a server ✅
+
+The dedicated server reads commands from stdin, identifies peers by
+transport address and checks persistent bans before assigning a room.
+Room votes count humans only and block rejoining for ten minutes. The
+scoreboard now mutes chat and voice together. A whole-word filter masks
+chat and replaces rejected display names on every scoreboard.
+
+**What went wrong.** A WebSocket client could ignore the close handshake and
+occupy its slot after a kick. The server now releases it on the next poll.
+The Docker bridge also hid browser addresses behind one proxy address.
+Caddy now connects over loopback in a shared network namespace.
+
+**Measured results.** All 580 headless and 583 client-enabled tests passed.
+A live server processed piped status, bot count, map and announcement
+commands. It switched from three bots on arena01 to four on arena03 and
+held 60 ticks/s. Chrome smoke reached 31.7 fps and the native screenshot passed.
+Docker Compose validated the new service configuration without starting containers.
+
+**Not done, deliberately**
+
+- No remote administration, player reports, chat archive or cheat detection.
+- Address bans can affect several people behind a router.

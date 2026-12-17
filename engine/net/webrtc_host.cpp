@@ -39,6 +39,7 @@ struct WebRtcHost::Impl {
         std::shared_ptr<rtc::PeerConnection> connection;
         std::shared_ptr<rtc::DataChannel> reliable;
         std::shared_ptr<rtc::DataChannel> sequenced;
+        std::string address;
         bool announced = false;  // Connected event already emitted
         bool closed = false;
     };
@@ -183,7 +184,8 @@ std::optional<WebRtcHost> WebRtcHost::create(const Config& config) {
     return host;
 }
 
-std::optional<std::uint32_t> WebRtcHost::accept_offer(const std::string& sdp) {
+std::optional<std::uint32_t> WebRtcHost::accept_offer(const std::string& sdp,
+                                                      const std::string& address) {
     if (impl_->peers.size() >= impl_->config.max_peers) {
         log::warn("WebRTC: rejecting offer, host full ({} peers)", impl_->peers.size());
         return std::nullopt;
@@ -191,6 +193,7 @@ std::optional<std::uint32_t> WebRtcHost::accept_offer(const std::string& sdp) {
 
     const std::uint32_t peer_id = impl_->next_peer++;
     Impl::Peer peer;
+    peer.address = address;
     peer.connection = std::make_shared<rtc::PeerConnection>(make_configuration(impl_->config));
 
     Impl* impl = impl_.get();
@@ -369,6 +372,12 @@ void WebRtcHost::disconnect(std::uint32_t peer) {
     }
     found->second.connection->close();
     impl_->queue_close(peer);
+}
+
+std::string WebRtcHost::remote_address(std::uint32_t peer) const {
+    const std::lock_guard lock{impl_->mutex};
+    const auto it = impl_->peers.find(peer);
+    return it == impl_->peers.end() ? std::string{} : it->second.address;
 }
 
 std::size_t WebRtcHost::peer_count() const {

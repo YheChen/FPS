@@ -44,6 +44,24 @@ using addr_len_t = socklen_t;
 
 namespace eng {
 
+std::string websocket_client_address(std::string_view tcp_peer, std::string_view forwarded_for) {
+    const auto peer = normalize_address(tcp_peer);
+    if (!peer.starts_with("127.") && peer != "::1")
+        return peer;
+
+    // Earlier entries can be supplied by the client. Never fall back to
+    // one of them if the last hop is empty or malformed.
+    const auto comma = forwarded_for.rfind(',');
+    if (comma != std::string_view::npos)
+        forwarded_for.remove_prefix(comma + 1);
+    const auto first = forwarded_for.find_first_not_of(" \t");
+    if (first == std::string_view::npos)
+        return peer;
+    const auto last = forwarded_for.find_last_not_of(" \t");
+    const auto forwarded = normalize_address(forwarded_for.substr(first, last - first + 1));
+    return forwarded.empty() ? peer : forwarded;
+}
+
 namespace {
 
 // --- SHA-1 (for the Sec-WebSocket-Accept handshake only) -------------------
@@ -142,8 +160,10 @@ std::string base64(std::span<const std::uint8_t> data) {
     return out;
 }
 
-std::string case_insensitive_find_header(const std::string& request, const std::string& key) {
-    // key is lowercase; scan line by line.
+std::string last_header(const std::string& request, const std::string& key) {
+    // A proxy may append a second X-Forwarded-For line. Its last entry
+    // takes precedence over every earlier line, even if it is blank.
+    std::string result;
     std::size_t pos = 0;
     while (pos < request.size()) {
         const std::size_t eol = request.find("\r\n", pos);
@@ -158,9 +178,8 @@ std::string case_insensitive_find_header(const std::string& request, const std::
                 std::string value = line.substr(colon + 1);
                 std::size_t start = value.find_first_not_of(" \t");
                 std::size_t end = value.find_last_not_of(" \t");
-                if (start != std::string::npos) {
-                    return value.substr(start, end - start + 1);
-                }
+                result = start == std::string::npos ? std::string{}
+                                                    : value.substr(start, end - start + 1);
             }
         }
         if (eol == std::string::npos) {
@@ -168,7 +187,7 @@ std::string case_insensitive_find_header(const std::string& request, const std::
         }
         pos = eol + 2;
     }
-    return {};
+    return result;
 }
 
 void set_nonblocking(socket_t fd) {
@@ -198,24 +217,6 @@ std::string_view get_path(std::string_view request) {
     if (line.find_first_of(" \t\r\n") != std::string_view::npos)
         return {};
     return line.substr(0, line.find('?'));
-}
-
-// Use raw address bytes as keys so IPv6 spelling cannot change the bucket.
-// Only a local reverse proxy can supply a forwarded client address.
-std::string http_address(const in_addr& peer, const std::string& request) {
-    if (peer.s_addr == htonl(INADDR_LOOPBACK)) {
-        const auto forwarded = case_insensitive_find_header(request, "x-forwarded-for");
-        if (!forwarded.empty() && forwarded.size() < INET6_ADDRSTRLEN &&
-            forwarded.find('\0') == std::string::npos) {
-            in_addr v4{};
-            in6_addr v6{};
-            if (inet_pton(AF_INET, forwarded.c_str(), &v4) == 1)
-                return {reinterpret_cast<const char*>(&v4), sizeof(v4)};
-            if (inet_pton(AF_INET6, forwarded.c_str(), &v6) == 1)
-                return {reinterpret_cast<const char*>(&v6), sizeof(v6)};
-        }
-    }
-    return {reinterpret_cast<const char*>(&peer), sizeof(peer)};
 }
 
 constexpr std::uint8_t kOpText = 0x1;
@@ -279,7 +280,7 @@ struct WebSocketHost::Impl {
 
     struct Connection {
         socket_t fd = INVALID_SOCKET;
-        in_addr address{};
+        std::string address;
         std::chrono::steady_clock::time_point accepted_at{};
         bool handshaked = false;
         bool closing = false;
@@ -328,11 +329,11 @@ struct WebSocketHost::Impl {
         return true;
     }
 
-    void answer_get(Connection& conn, const std::string& request, std::string_view path,
+    void answer_get(Connection& conn, std::string_view path,
                     std::chrono::steady_clock::time_point now) {
         std::string_view status = "404 Not Found";
         std::string body = R"({"error":"not found"})";
-        if (!allow_get(http_address(conn.address, request), now)) {
+        if (!allow_get(conn.address, now)) {
             status = "429 Too Many Requests";
             body = R"({"error":"too many requests"})";
         } else if (get_handler && !path.empty()) {
@@ -436,12 +437,17 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
             ENG_CLOSESOCK(fd);
             continue;
         }
+        char address[INET_ADDRSTRLEN]{};
+        if (!inet_ntop(AF_INET, &remote.sin_addr, address, sizeof(address))) {
+            ENG_CLOSESOCK(fd);
+            continue;
+        }
         set_nonblocking(fd);
         set_nodelay(fd);
         const std::uint32_t id = impl_->next_peer_id++;
         auto& conn = impl_->peers[id];
         conn.fd = fd;
-        conn.address = remote.sin_addr;
+        conn.address = address;
         conn.accepted_at = std::chrono::steady_clock::now();
     }
 
@@ -452,8 +458,11 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
     for (auto& [id, conn] : impl_->peers) {
         // Read whatever is available.
         std::array<std::uint8_t, 4096> buffer;
-        bool closed = !conn.handshaked && now - conn.accepted_at > impl_->handshake_timeout;
-        while (!closed && (conn.handshaked || !conn.closing)) {
+        // An admin kick must release the slot even when the client ignores
+        // our close frame. Give queued output one last flush below.
+        bool closed =
+            conn.handshaked ? conn.closing : now - conn.accepted_at > impl_->handshake_timeout;
+        while (!closed && !conn.closing) {
             const auto room = conn.handshaked
                                   ? buffer.size()
                                   : std::min(buffer.size(), kMaxHandshakeBytes - conn.in.size());
@@ -483,12 +492,14 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
             if (header_end != std::string::npos) {
                 request.resize(header_end + 4);
                 const auto path = get_path(request);
-                const std::string key = case_insensitive_find_header(request, "sec-websocket-key");
-                auto upgrade = case_insensitive_find_header(request, "upgrade");
+                conn.address =
+                    websocket_client_address(conn.address, last_header(request, "x-forwarded-for"));
+                const std::string key = last_header(request, "sec-websocket-key");
+                auto upgrade = last_header(request, "upgrade");
                 for (char& c : upgrade)
                     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                 if (upgrade != "websocket") {
-                    impl_->answer_get(conn, request, path, now);
+                    impl_->answer_get(conn, path, now);
                 } else if (path.empty() || key.empty() || impl_->upgraded >= impl_->max_peers) {
                     closed = true;
                 } else {
@@ -657,6 +668,13 @@ void WebSocketHost::disconnect(std::uint32_t peer) {
         impl_->queue_close(it->second);
         impl_->flush(it->second);
     }
+}
+
+std::string WebSocketHost::remote_address(std::uint32_t peer) const {
+    const auto it = impl_->peers.find(peer);
+    if (it == impl_->peers.end() || !it->second.handshaked)
+        return {};
+    return it->second.address;
 }
 
 std::size_t WebSocketHost::peer_count() const {

@@ -124,7 +124,7 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             ui::text(draw, {x + 105 * s, mid}, 26 * s, ui::white,
                      std::to_string(net.team_score(team)), {0, 0.5f}, true);
         }
-        ui::text(draw, {voice, mid}, 14 * s, ui::muted, "VOICE", {1, 0.5f}, true);
+        ui::text(draw, {voice, mid}, 14 * s, ui::muted, "MUTE", {1, 0.5f}, true);
         ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
         ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
         y += 38 * s;
@@ -151,7 +151,9 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             // which key mutes someone. The left column remains the rank.
             const bool muted = net.muted(id);
             const bool talking = !muted && net.talking(id);
-            const auto badge = mine ? std::string("YOU")
+            const bool bot = it != net.players().end() && it->second.bot;
+            const auto badge = mine  ? std::string("YOU")
+                               : bot ? std::string("BOT")
                                : net.match_phase() == MatchPhase::Ended
                                    ? std::string{}
                                    : std::format("[{}]", id + 1);
@@ -380,7 +382,7 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     }
     if (!ended) {
         cell(draw, {origin.x, y + (h - 22) * s}, (w - 40) * s, 16 * s, ui::muted,
-             "Hold scoreboard and press 1-8 under VOICE to mute or unmute.");
+             "Press 1-8 under MUTE to toggle chat and voice.");
     }
 }
 
@@ -545,8 +547,14 @@ void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double ti
         }
         draw->AddRectFilled({x, y}, {x + std::min(extent.x + 22 * s, w), y + h},
                             fade(ui::panel, alpha));
-        draw->AddText(font, size, {x + 11 * s, y + 5 * s},
-                      fade(it->mine ? ui::accent : ui::white, alpha), line.c_str(), nullptr, wrap);
+        // A player can type "Server" as a name, but only the reserved
+        // sender gets the coloured stripe and text.
+        constexpr ImU32 server = IM_COL32(120, 224, 255, 255);
+        if (it->server)
+            draw->AddRectFilled({x, y}, {x + 3 * s, y + h}, fade(server, alpha));
+        const auto colour = it->server ? server : it->mine ? ui::accent : ui::white;
+        draw->AddText(font, size, {x + 11 * s, y + 5 * s}, fade(colour, alpha), line.c_str(),
+                      nullptr, wrap);
         y -= 3 * s;
     }
 }

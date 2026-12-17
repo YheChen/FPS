@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -29,6 +30,10 @@ public:
     }
     void broadcast(std::span<const std::uint8_t>, eng::NetChannel, bool) override { ++broadcasts; }
     void disconnect(std::uint32_t peer) override { disconnected.push_back(peer); }
+    std::string remote_address(std::uint32_t peer) const override {
+        return address_prefix + std::to_string(peer);
+    }
+    std::string address_prefix;
     std::uint32_t rtt_ms(std::uint32_t peer) const override { return delay + peer; }
     std::uint32_t delay = 0;
     std::size_t peer_count() const override { return peer_count_value; }
@@ -82,6 +87,11 @@ TEST_CASE("composite routes send/disconnect to the owning child", "[composite]")
     composite.send(peer_a, payload_a, eng::NetChannel::Reliable, true);
     composite.send(peer_b, payload_b, eng::NetChannel::Reliable, true);
     b_raw->delay = 100;
+    a_raw->address_prefix = "192.0.2.";
+    b_raw->address_prefix = "198.51.100.";
+    CHECK(composite.remote_address(peer_a) == "192.0.2.7");
+    CHECK(composite.remote_address(peer_b) == "198.51.100.42");
+    CHECK(composite.remote_address(eng::CompositeTransport::make_global(2, 7)).empty());
     CHECK(composite.rtt_ms(peer_a) == 7);
     CHECK(composite.rtt_ms(peer_b) == 142);
     CHECK(composite.rtt_ms(eng::CompositeTransport::make_global(2, 7)) == 0);

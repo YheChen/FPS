@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 25, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 26, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -27,7 +27,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 1  | ClientHello     | C→S | R | once | 26 B | version, name, room action and optional code |
 | 2  | ServerWelcome   | S→C | R | join or private room reset | 74 B | id, rates, tick, map, team |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
-| 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
+| 4  | PlayerJoined    | S→C | R | on join | 21 B | id, name, team, bot (u8, 0 or 1) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 50 B | redundant window of 3 |
 | 7  | Snapshot        | S→C | U | 20/s | 18 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + round B | full state for each included player |
@@ -78,8 +78,12 @@ It never redirects a failed private join to a public match.
 ### ServerReject (S→C, reliable, once)
 
 The single `u8` reason is 1 for a version mismatch, 2 for a full room or
-server, 3 for an invalid name, or 4 for a malformed room request or an
-unknown code.
+server, 3 for an invalid name, 4 for a malformed room request or an
+unknown code, and 5 for a ban. Protocol 26 adds the ban reason and a
+bot flag to PlayerJoined so the scoreboard can track human mutes
+when a room host changes the bot count. If the server changes the
+requested name, it also sends the player their own PlayerJoined entry
+after the welcome so that the local scoreboard shows the assigned name.
 
 ### ServerWelcome (S→C, reliable)
 
@@ -300,7 +304,7 @@ past the caller's own limit rather than allocating on the claim.
 | **ChatSend** (client -> server) | | |
 | text | str | u8 length prefix, <= 120 bytes |
 | **ChatMessage** (server -> everyone) | | |
-| sender | u8 | < 8; the SERVER's answer, not the client's |
+| sender | u8 | 0–7 for a player or 255 for a server announcement (M80) |
 | text | str | u8 length prefix, <= 120 bytes, already sanitized |
 
 `ChatSend` carries **no sender field**. There is nothing to forge: the server

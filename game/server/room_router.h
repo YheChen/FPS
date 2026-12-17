@@ -3,15 +3,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "engine/net/transport.h"
+#include "game/server/moderation.h"
 #include "game/server/server_game.h"
 #include "game/server/stats_store.h"
+#include "game/server/vote_kick.h"
 #include "game/shared/bot.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
@@ -26,6 +30,8 @@ public:
                int bots = 0, BotConfig config = {}, StatsStore* stats = nullptr,
                std::optional<std::filesystem::path> record = std::nullopt);
 
+    void enable_moderation(const std::filesystem::path& bans, const std::filesystem::path& words);
+    bool admin(std::string_view line, eng::IServerTransport& net);
     void handle_event(const eng::NetEvent& event, eng::IServerTransport& net);
     void tick(eng::IServerTransport& net);
     std::string status_json() const;
@@ -38,7 +44,11 @@ private:
     struct Room {
         std::unique_ptr<ServerGame> game;
         std::set<std::uint32_t> peers;  // humans only
-        std::size_t number = 0;         // stable in logs, never the invite code
+        std::map<std::uint32_t, std::string> names;
+        std::map<std::uint32_t, std::uint32_t> last_command;
+        std::set<std::uint32_t> muted;
+        VoteKick vote;
+        std::size_t number = 0;  // stable in logs, never the invite code
         std::uint32_t empty_ticks = 0;
         std::string code;  // empty for a public match
         std::optional<std::uint32_t> owner;
@@ -48,6 +58,11 @@ private:
         void send_info(std::uint32_t peer, eng::IServerTransport& net) const;
     };
 
+    static std::int64_t wall_seconds();
+    static void announce(const Room& room, eng::IServerTransport& net, std::string_view text,
+                         std::optional<std::uint32_t> recipient = std::nullopt);
+    bool handle_chat(Room& room, const eng::NetEvent& event, eng::IServerTransport& net);
+    bool change_map(const AdminCommand& command, eng::IServerTransport& net);
     Room& open_public(const std::optional<std::filesystem::path>& record);
     Room* select_room(const ClientHello& hello, std::uint32_t peer);
     bool configure(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net);
@@ -61,6 +76,8 @@ private:
     std::size_t next_number_ = 1;
     std::vector<Room> rooms_;
     std::set<std::uint32_t> awaiting_hello_;
+    BanStore bans_;
+    WordFilter filter_;
 };
 
 }  // namespace game

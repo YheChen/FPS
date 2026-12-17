@@ -325,6 +325,7 @@ void write(eng::ByteWriter& w, const PlayerJoined& m) {
     w.u8(m.player_id);
     w.str(m.name);
     w.u8(static_cast<std::uint8_t>(m.team));
+    w.u8(m.bot ? 1u : 0u);
 }
 
 void write(eng::ByteWriter& w, const PlayerLeft& m) {
@@ -771,7 +772,7 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r) {
     const auto reason = r.u8();
     if (!reason || *reason < static_cast<std::uint8_t>(RejectReason::VersionMismatch) ||
-        *reason > static_cast<std::uint8_t>(RejectReason::RoomNotFound) || !r.finished()) {
+        *reason > static_cast<std::uint8_t>(RejectReason::Banned) || !r.finished()) {
         return std::nullopt;
     }
     return ServerReject{static_cast<RejectReason>(*reason)};
@@ -781,10 +782,12 @@ std::optional<PlayerJoined> read_player_joined(eng::ByteReader& r) {
     const auto id = r.u8();
     const auto name = r.str(kMaxNameLength);
     const auto team = r.u8();
-    if (!id || *id >= kMaxPlayers || !name || !team || *team > 1 || !r.finished()) {
+    const auto bot = r.u8();
+    if (!id || *id >= kMaxPlayers || !name || !team || *team > 1 || !bot || *bot > 1 ||
+        !r.finished()) {
         return std::nullopt;
     }
-    return PlayerJoined{*id, *name, static_cast<Team>(*team)};
+    return PlayerJoined{*id, *name, static_cast<Team>(*team), *bot != 0};
 }
 
 std::optional<PlayerLeft> read_player_left(eng::ByteReader& r) {
@@ -1444,7 +1447,7 @@ std::optional<ChatSendMsg> read_chat_send(eng::ByteReader& r) {
 std::optional<ChatMessageMsg> read_chat_message(eng::ByteReader& r) {
     const auto sender = r.u8();
     const auto text = r.str(kMaxChatLength);
-    if (!sender || *sender >= kMaxPlayers || !text || !r.finished()) {
+    if (!sender || (*sender >= kMaxPlayers && *sender != kNoPlayer) || !text || !r.finished()) {
         return std::nullopt;
     }
     return ChatMessageMsg{*sender, *text};

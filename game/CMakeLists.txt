@@ -62,7 +62,11 @@ add_library(game_server STATIC
     server/status.h
 )
 if(NOT EMSCRIPTEN)
-    target_sources(game_server PRIVATE server/room_router.cpp server/room_router.h)
+    target_sources(game_server PRIVATE
+        server/room_router.cpp server/room_router.h
+        server/moderation.cpp server/moderation.h
+        server/vote_kick.cpp server/vote_kick.h
+        server/room_admin.cpp)
     if(WIN32)
         target_link_libraries(game_server PRIVATE bcrypt)
     endif()

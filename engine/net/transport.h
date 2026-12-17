@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Thin ENet wrapper. Two channels (docs/packet-format.md):
@@ -13,6 +14,10 @@
 // Peers are referenced by stable uint32 ids; ENet types never leak out.
 // Main thread only.
 namespace eng {
+
+// Canonical numeric IP for address comparisons. IPv4-mapped IPv6 addresses
+// share the IPv4 key. Invalid addresses (including names and ports) return "".
+std::string normalize_address(std::string_view input);
 
 enum class NetChannel : std::uint8_t {
     Reliable = 0,
@@ -64,6 +69,8 @@ public:
     virtual void broadcast(std::span<const std::uint8_t> data, NetChannel channel,
                            bool reliable) = 0;
     virtual void disconnect(std::uint32_t peer) = 0;
+    // Numeric IP without a port. Empty for unknown peers or local transports.
+    virtual std::string remote_address(std::uint32_t) const { return {}; }
     // Zero for transports without a peer round-trip estimate.
     virtual std::uint32_t rtt_ms(std::uint32_t) const { return 0; }
     virtual std::size_t peer_count() const = 0;
@@ -94,6 +101,7 @@ public:
 
     // Graceful disconnect; the Disconnected event arrives via poll().
     void disconnect(std::uint32_t peer) override;
+    std::string remote_address(std::uint32_t peer) const override;
 
     // Round-trip time estimate for a peer, milliseconds (0 if unknown).
     std::uint32_t rtt_ms(std::uint32_t peer) const override;

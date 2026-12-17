@@ -151,19 +151,19 @@ std::vector<std::uint8_t> masked_frame_with_declared_length(std::uint64_t declar
 }
 
 // Pumps the host until a peer is announced as connected, or gives up.
-bool poll_until_connected(eng::WebSocketHost& host, int attempts = 400) {
+std::optional<std::uint32_t> poll_until_connected(eng::WebSocketHost& host, int attempts = 400) {
     std::vector<eng::NetEvent> events;
     for (int i = 0; i < attempts; ++i) {
         events.clear();
         host.poll(events);
         for (const eng::NetEvent& event : events) {
             if (event.type == eng::NetEvent::Type::Connected) {
-                return true;
+                return event.peer;
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    return false;
+    return std::nullopt;
 }
 
 // Pumps the host until it reports the peer gone, or gives up.
@@ -180,6 +180,67 @@ bool poll_until_disconnected(eng::WebSocketHost& host) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     return false;
+}
+
+TEST_CASE("only a loopback peer can supply X-Forwarded-For", "[websocket]") {
+    using eng::websocket_client_address;
+    constexpr auto chain = "192.0.2.7, \t198.51.100.1  ";
+    CHECK(websocket_client_address("203.0.113.2", chain) == "203.0.113.2");
+    CHECK(websocket_client_address("10.0.0.1", chain) == "10.0.0.1");
+    CHECK(websocket_client_address("2001:db8::1", chain) == "2001:db8::1");
+    CHECK(websocket_client_address("127.0.0.1", chain) == "198.51.100.1");
+    CHECK(websocket_client_address("::1", chain) == "198.51.100.1");
+    CHECK(websocket_client_address("127.0.0.1", "192.0.2.7,  ") == "127.0.0.1");
+    CHECK(websocket_client_address("127.0.0.1", "192.0.2.7, bad") == "127.0.0.1");
+    CHECK(websocket_client_address("127.0.0.1", "192.0.2.7:80") == "127.0.0.1");
+}
+
+TEST_CASE("WebSocket upgrades remember the last address on the final proxy header", "[websocket]") {
+    constexpr std::uint16_t port = 47819;
+    auto host = eng::WebSocketHost::create_server(port, 2);
+    REQUIRE(host);
+    RawClient direct{port};
+    REQUIRE(direct.send_text(kHandshake));
+    const auto first = poll_until_connected(*host);
+    REQUIRE(first);
+    CHECK(host->remote_address(*first) == "127.0.0.1");
+
+    std::optional<std::uint32_t> second;
+    {
+        RawClient proxy{port};
+        std::string handshake = kHandshake;
+        handshake.insert(handshake.size() - 2,
+                         "X-Forwarded-For: 192.0.2.7\r\n"
+                         "x-FORWARDED-for: 192.0.2.8, \t2001:0DB8:0::9 \r\n");
+        REQUIRE(proxy.send_text(handshake));
+        second = poll_until_connected(*host);
+        REQUIRE(second);
+        CHECK(host->remote_address(*second) == "2001:db8::9");
+    }
+    REQUIRE(poll_until_disconnected(*host));
+    CHECK(host->remote_address(*second).empty());
+    CHECK(host->remote_address(*first) == "127.0.0.1");
+}
+
+TEST_CASE("a kicked WebSocket peer cannot keep its slot by ignoring the close", "[websocket]") {
+    constexpr std::uint16_t port = 47820;
+    auto host = eng::WebSocketHost::create_server(port, 1);
+    REQUIRE(host);
+    RawClient player{port};
+    REQUIRE(player.send_text(kHandshake));
+    const auto peer = poll_until_connected(*host);
+    REQUIRE(peer);
+    REQUIRE(player.send_all(masked_frame_with_declared_length(1, 1)));
+    host->disconnect(*peer);
+
+    // The socket stays open and the client never acknowledges the close.
+    std::vector<eng::NetEvent> events;
+    host->poll(events);
+    REQUIRE(events.size() == 1);
+    CHECK(events.front().type == eng::NetEvent::Type::Disconnected);
+    CHECK(events.front().peer == *peer);
+    CHECK(host->peer_count() == 0);
+    CHECK(host->remote_address(*peer).empty());
 }
 
 // A 64-bit length is entirely peer-controlled, and every use of it is a hazard:

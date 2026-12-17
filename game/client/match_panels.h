@@ -30,6 +30,7 @@ struct ChatEntry {
     std::string text;
     double received = 0.0;
     bool mine = false;
+    bool server = false;
 };
 
 std::string match_player_name(const NetClient& net, std::uint8_t id);

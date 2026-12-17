@@ -185,7 +185,7 @@ TEST_CASE("a DataChannel peer connects, and both channels carry traffic", "[webr
                client.connection.gatheringState() == rtc::PeerConnection::GatheringState::Complete;
     }));
 
-    const auto peer = host->accept_offer(client.offer);
+    const auto peer = host->accept_offer(client.offer, "2001:db8::1");
     REQUIRE(peer.has_value());
     CHECK(host->peer_count() == 1);
 
@@ -221,6 +221,7 @@ TEST_CASE("a DataChannel peer connects, and both channels carry traffic", "[webr
         });
     }));
     REQUIRE(wait_for([&] { return client.open(); }));
+    CHECK(host->remote_address(*peer) == "2001:db8::1");
 
     // Server -> client on both channels.
     host->send(*peer, bytes_of("hello-reliable"), eng::NetChannel::Reliable, true);
@@ -265,13 +266,13 @@ TEST_CASE("a full host refuses further offers", "[webrtc]") {
 
     FakeClient first;
     REQUIRE(wait_for([&] { return first.offer_ready.load(); }));
-    REQUIRE(host->accept_offer(first.offer).has_value());
+    REQUIRE(host->accept_offer(first.offer, "192.0.2.1").has_value());
 
     FakeClient second;
     REQUIRE(wait_for([&] { return second.offer_ready.load(); }));
     // Rejected rather than over-subscribed: the game sizes its player array
     // from this limit.
-    CHECK_FALSE(host->accept_offer(second.offer).has_value());
+    CHECK_FALSE(host->accept_offer(second.offer, "192.0.2.2").has_value());
     CHECK(host->peer_count() == 1);
 }
 
@@ -279,8 +280,8 @@ TEST_CASE("a malformed offer is rejected without leaking a peer", "[webrtc]") {
     auto host = eng::WebRtcHost::create({.max_peers = 4, .ice_servers = {}});
     REQUIRE(host.has_value());
 
-    CHECK_FALSE(host->accept_offer("this is not sdp").has_value());
-    CHECK_FALSE(host->accept_offer("").has_value());
+    CHECK_FALSE(host->accept_offer("this is not sdp", "192.0.2.1").has_value());
+    CHECK_FALSE(host->accept_offer("", "192.0.2.1").has_value());
     // The half-built peer must be cleaned up, or a client can exhaust the
     // host by spamming garbage.
     CHECK(host->peer_count() == 0);
@@ -294,6 +295,7 @@ TEST_CASE("operations on an unknown peer are ignored", "[webrtc]") {
     host->send(999, bytes_of("nobody"), eng::NetChannel::Reliable, true);
     host->add_remote_candidate(999, "candidate:0 1 UDP 1 127.0.0.1 1 typ host", "0");
     host->disconnect(999);
+    CHECK(host->remote_address(999).empty());
     host->broadcast(bytes_of("nobody"), eng::NetChannel::Sequenced, false);
     CHECK(host->peer_count() == 0);
 

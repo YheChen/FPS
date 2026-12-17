@@ -42,7 +42,7 @@ MSG_CLIENT_HELLO = 1
 MSG_SERVER_WELCOME = 2
 MSG_SERVER_REJECT = 3
 
-REJECT_REASONS = {1: "version mismatch", 2: "server full", 3: "bad name"}
+REJECT_REASONS = {1: "version mismatch", 2: "server full", 3: "bad name", 4: "room not found", 5: "banned"}
 REJECT_VERSION_MISMATCH = 1
 
 EXIT_VERSION_MISMATCH = 3

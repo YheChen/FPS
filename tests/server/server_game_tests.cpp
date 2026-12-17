@@ -2241,16 +2241,32 @@ TEST_CASE("a team match with bots actually fights", "[server][team]") {
     REQUIRE(h.join(9, "witness"));
     h.tick(1200);  // twenty seconds
 
-    const auto damage = decode_all(h.net.sent, MsgType::PlayerDamaged, game::read_player_damaged);
-    REQUIRE(!damage.empty());
-    int bot_on_bot = 0;
-    for (const game::PlayerDamagedMsg& hit : damage) {
-        CHECK(hit.attacker != hit.victim);
-        if (hit.attacker < 4 && hit.victim < 4) {
-            ++bot_on_bot;
+    // An earned airstrike can hurt its owner even with grenades disabled.
+    // Only the fire events isolate rifle targeting. This fixture joins in
+    // A/B order with no departures, so even and odd slots are opponents.
+    const auto shots = decode_all(h.net.sent, MsgType::FireEvent, game::read_fire_event);
+    int bot_hits = 0;
+    for (const auto& shot : shots) {
+        for (const auto& ray : shot.rays) {
+            if (ray.hit_player == game::kNoPlayer)
+                continue;
+            CHECK(shot.shooter % 2 != ray.hit_player % 2);
+            if (shot.shooter < 4 && ray.hit_player < 4)
+                ++bot_hits;
         }
     }
-    CHECK(bot_on_bot > 0);
+    CHECK(bot_hits > 0);
+
+    const auto damage = decode_all(h.net.sent, MsgType::PlayerDamaged, game::read_player_damaged);
+    int bot_damage = 0;
+    for (const auto& hit : damage) {
+        if (hit.attacker == hit.victim)
+            continue;
+        CHECK(hit.attacker % 2 != hit.victim % 2);
+        if (hit.attacker < 4 && hit.victim < 4)
+            ++bot_damage;
+    }
+    CHECK(bot_damage > 0);
 }
 
 // --- grenades (M55) ---------------------------------------------------------

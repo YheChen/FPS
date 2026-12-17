@@ -2029,7 +2029,9 @@ teammates. Updated scoreboards and eight new colours cover all slots.
 
 **What went wrong.** A changed spawn exposed a team targeting test in which
 a grenade could legitimately hit its thrower. That test now isolates
-rifle fire. The full-lobby test checks every pair of spawns and visibility
+rifle fire. Ubuntu also caught a bot inside its own airstrike. The test
+checks rifle rays directly and requires damage between opposing bots.
+The full-lobby test checks every pair of spawns and visibility
 from each seat on open ground.
 
 **Measured results.** All 720 headless and 723 client-enabled tests passed.

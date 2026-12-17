@@ -1556,3 +1556,27 @@ the vote. A maximum protocol 23 packet occupies 32,746 bytes.
 
 - No archives, extra clips or clips for kill-free matches.
 - Late joins during results get the summary and current vote directly.
+
+## M71 — Impact decals ✅
+
+**Visible result.** Every pellet leaves a mark, including the far side of
+penetrable cover. A frag or airstrike leaves a scorch below the blast. A hit
+can leave blood on a surface up to two metres behind the player.
+
+**Design.** A ring holds 256 surface-aligned quads. They fade over the last
+five seconds of a 30-second life. Physics returns the static mesh material.
+One RGBA atlas supplies all four marks and a render-only generator rotates
+each stamp. Online shots wait for the server endpoint so prediction cannot
+double-stamp the wall.
+
+**What went wrong.** The metal props have the same metallic factor as their
+surroundings. The client also checks the arena generator's material name.
+Two triangles on a seam can return the same crossing, so the client merges
+coincident hits.
+
+**Measured results.** 488 tests passed in both native configurations. All five weapon slots ran with `--auto-fire` facing a wall 1.35 m from spawn. Chrome passed the WebGL smoke test. The new atlas adds 91,741 bytes. Regeneration left all eight previous textures byte-identical.
+
+**Not done, deliberately**
+
+- Decals do not affect simulation or replay data.
+- Quads follow the impact plane and do not wrap around corners.

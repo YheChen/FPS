@@ -22,12 +22,14 @@ struct RayHit {
     glm::vec3 position{0.0f};
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
     float distance = 0.0f;
+    std::uint32_t material = 0;
 };
 
 struct SurfaceCrossing {
     float distance;
     glm::vec3 normal;
     std::uint32_t body;
+    std::uint32_t material = 0;
 };
 
 class PhysicsWorld {
@@ -40,7 +42,9 @@ public:
     PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
     // Static collision geometry. `transform` is baked into the vertices.
-    void add_static_mesh(const MeshData& mesh, const glm::mat4& transform);
+    // The caller's material tag is returned on either side of the mesh.
+    void add_static_mesh(const MeshData& mesh, const glm::mat4& transform,
+                         std::uint32_t material = 0);
     void add_static_box(const glm::vec3& center, const glm::vec3& half_extents);
 
     // Call once after all static geometry is added (broadphase rebuild).

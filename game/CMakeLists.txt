@@ -52,6 +52,8 @@ add_executable(fps_client
     client/main.cpp
     client/highlight_playback.cpp
     client/highlight_playback.h
+    client/impact_decals.cpp
+    client/impact_decals.h
     client/match_hud.cpp
     client/match_hud.h
     client/match_panels.cpp
@@ -121,6 +123,7 @@ if(EMSCRIPTEN)
     file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}
+        "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
         "${CMAKE_SOURCE_DIR}/web/shell.html"
         "${CMAKE_SOURCE_DIR}/assets/ui/lobby.jpg"
         "${CMAKE_SOURCE_DIR}/assets/ui/Barlow-SemiBold.ttf"

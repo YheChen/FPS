@@ -38,6 +38,7 @@
 #include "engine/platform/window.h"
 #include "engine/rendering/camera.h"
 #include "engine/rendering/debug_draw.h"
+#include "engine/rendering/decal_renderer.h"
 #include "engine/rendering/gl_util.h"
 #include "engine/rendering/gpu_mesh.h"
 #include "engine/rendering/joint_texture.h"
@@ -55,6 +56,7 @@
 #include "game/client/fly_camera.h"
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
+#include "game/client/impact_decals.h"
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
@@ -1579,6 +1581,10 @@ int main(int argc, char** argv) {
         eng::log::error("Could not locate the assets/ directory");
         return 1;
     }
+    auto decal_renderer = eng::DecalRenderer::create(*assets_root / "textures/decals.png");
+    if (!decal_renderer)
+        return 1;
+    game::ImpactDecals decals;
     game::ui::configure(*assets_root);
     game::Menu menu{*assets_root};
     eng::AssetCache assets{*assets_root};
@@ -1937,6 +1943,7 @@ int main(int argc, char** argv) {
 
         // --- physics ------------------------------------------------------------
         // A FRESH world: adding to the old one would stack two arenas.
+        decals.clear();
         world = eng::PhysicsWorld{};
         for (const eng::GltfNode& node : arena->nodes) {
             if (node.mesh < 0) {
@@ -1944,7 +1951,8 @@ int main(int argc, char** argv) {
             }
             for (const eng::GltfPrimitive& primitive :
                  arena->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                world.add_static_mesh(primitive.mesh, node.transform);
+                world.add_static_mesh(primitive.mesh, node.transform,
+                                      game::impact_material(*arena, primitive));
             }
         }
         world.optimize();
@@ -2307,6 +2315,7 @@ int main(int argc, char** argv) {
         prediction.reset();
         playback.reset();
         highlight = {};
+        decals.clear();
         replay_animations.clear();
         kill_feed.clear();
         recent_commands.clear();
@@ -2998,6 +3007,7 @@ int main(int argc, char** argv) {
                     }
                     tracers.push_back({eye + dir * 0.4f - glm::vec3{0.0f, 0.06f, 0.0f},
                                        eye + dir * hit_t, 0.08f});
+                    decals.shot(world, eye, eye + dir * hit_t, hit_target != nullptr);
                     if (hit_target != nullptr) {
                         emit_blood(particles, eye + dir * hit_t, -dir, seed);
                     } else if (trace.distance < weapon_config.range) {
@@ -3056,6 +3066,7 @@ int main(int argc, char** argv) {
         // Particles advance on the render clock, not the fixed tick: they
         // are cosmetic, so they should stay smooth rather than deterministic.
         particles.update(static_cast<float>(dt));
+        decals.update(static_cast<float>(dt));
         for (DamageNumber& number : damage_numbers) {
             number.ttl -= static_cast<float>(dt);
             number.world.y += static_cast<float>(dt) * 0.6f;  // float upward
@@ -3124,6 +3135,9 @@ int main(int argc, char** argv) {
                     }
                 }
                 for (const game::FireRay& ray : fire.rays) {
+                    // Long-lived marks wait for the server's endpoint, even
+                    // when we already predicted the tracer and sparks.
+                    decals.shot(world, fire.from, ray.to, ray.hit_player != game::kNoPlayer);
                     if (!predicted) {
                         tracers.push_back(
                             {fire.from + glm::vec3{0.0f, -0.06f, 0.0f}, ray.to, 0.08f});
@@ -3298,6 +3312,7 @@ int main(int argc, char** argv) {
                 viewmodel = {};
                 tracers.clear();
                 particles.clear();
+                decals.clear();
                 replay_animations.clear();
                 muzzle_flash_armed = false;
                 chat_open = false;
@@ -3497,6 +3512,7 @@ int main(int argc, char** argv) {
                 if (showing_highlight)
                     continue;
                 if (blast.kind == game::GrenadeKind::Frag) {
+                    decals.blast(world, blast.position);
                     emit_grenade_blast(particles, blast.position, blast.id);
                     sound_at("explosion.wav", blast.position, 1.0f);
                 } else if (blast.kind == game::GrenadeKind::Flash) {
@@ -3943,6 +3959,10 @@ int main(int argc, char** argv) {
         sky->draw(view_projection, camera.position, glm::normalize(kSunDirection), sky_params);
         ++draw_calls;
 
+        if (!showing_highlight && decals.pool().alive() != 0) {
+            decal_renderer->draw(decals.pool(), view_projection);
+            ++draw_calls;
+        }
         if (online && !showing_highlight) {
             draw_calls += smoke.draw(net->smoke_clouds(), net->server_tick(), view_projection,
                                      camera.position, static_cast<float>(clock.elapsed()));

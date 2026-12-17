@@ -34,7 +34,7 @@ more weapons and modes, and polish.
 | [x] | [M68 — Smoke and flash grenades](#m68--smoke-and-flash-grenades) | M | — |
 | [x] | [M69 — Fog of war](#m69--fog-of-war-stop-sending-enemies-a-player-cannot-see) | L | M68 helps |
 | [x] | [M70 — Play of the Game](#m70--play-of-the-game) | L | M67 |
-| [ ] | [M71 — Bullet holes, scorch marks and blood](#m71--bullet-holes-scorch-marks-and-blood-on-the-walls) | M | — |
+| [x] | [M71 — Bullet holes, scorch marks and blood](#m71--bullet-holes-scorch-marks-and-blood-on-the-walls) | M | — |
 | [ ] | [M72 — Ragdolls](#m72--ragdolls) | L | — |
 | [ ] | [M73 — Settings that persist, in the browser too](#m73--settings-that-persist-in-the-browser-too) | M | — |
 | [ ] | [M74 — Gamepad with aim assist](#m74--gamepad-with-aim-assist) | M | M73 |

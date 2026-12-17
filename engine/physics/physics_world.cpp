@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <tuple>
 
@@ -56,7 +57,8 @@ PhysicsWorld::~PhysicsWorld() = default;
 PhysicsWorld::PhysicsWorld(PhysicsWorld&&) noexcept = default;
 PhysicsWorld& PhysicsWorld::operator=(PhysicsWorld&&) noexcept = default;
 
-void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transform) {
+void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transform,
+                                   std::uint32_t material) {
     ENG_ASSERT(mesh.indices.size() % 3 == 0, "static mesh must be triangles");
 
     JPH::VertexList vertices;
@@ -83,6 +85,7 @@ void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transf
     JPH::BodyCreationSettings body_settings(result.Get(), JPH::RVec3::sZero(),
                                             JPH::Quat::sIdentity(), JPH::EMotionType::Static,
                                             kNonMoving);
+    body_settings.mUserData = material;
     const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(
         body_settings, JPH::EActivation::DontActivate);
     impl_->bodies.push_back(id);
@@ -123,6 +126,7 @@ std::optional<RayHit> PhysicsWorld::raycast(const glm::vec3& from, const glm::ve
 
     const JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), result.mBodyID);
     if (lock.Succeeded()) {
+        hit.material = static_cast<std::uint32_t>(lock.GetBody().GetUserData());
         hit.normal = from_jolt(lock.GetBody().GetWorldSpaceSurfaceNormal(
             result.mSubShapeID2, ray.GetPointOnRay(result.mFraction)));
     }
@@ -143,8 +147,9 @@ std::vector<SurfaceCrossing> PhysicsWorld::crossings(glm::vec3 from, glm::vec3 d
         if (lock.Succeeded()) {
             const auto normal = from_jolt(lock.GetBody().GetWorldSpaceSurfaceNormal(
                 hit.mSubShapeID2, ray.GetPointOnRay(hit.mFraction)));
-            result.push_back(
-                {hit.mFraction * max_distance, normal, hit.mBodyID.GetIndexAndSequenceNumber()});
+            result.push_back({hit.mFraction * max_distance, normal,
+                              hit.mBodyID.GetIndexAndSequenceNumber(),
+                              static_cast<std::uint32_t>(lock.GetBody().GetUserData())});
         }
     }
     std::sort(result.begin(), result.end(), [](const SurfaceCrossing& a, const SurfaceCrossing& b) {

@@ -12,7 +12,8 @@ inline constexpr std::size_t kChallengeCount = 6;
 inline constexpr std::size_t kAchievementCount = 40;
 inline constexpr std::uint32_t kLastChallengeDay = 2'932'896;  // 9999-12-31
 inline constexpr std::array<std::uint8_t, 4> kBadgeThresholds{1, 5, 15, 30};
-inline constexpr std::uint8_t kMaxChallengeBadge = kBadgeThresholds.size();
+inline constexpr std::uint8_t kMaxChallengeBadge =
+    static_cast<std::uint8_t>(kBadgeThresholds.size());
 
 enum class Metric : std::uint8_t {
     Kill,

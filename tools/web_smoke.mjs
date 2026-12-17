@@ -31,6 +31,8 @@
 //   --zero-canvas  hold the canvas at zero height for the first few seconds,
 //                  recreating the startup race deliberately (CI runs both).
 //   --ui           exercise the menus and offline practice at 1280x720.
+//   --bots N       start a local TDM match and check that the player joins.
+//   --full-match   wait for the authoritative scoreboard with --bots.
 //   --screenshots  save a PNG at each UI step in the given directory.
 
 import { createServer } from 'node:http';
@@ -424,6 +426,14 @@ async function checkUi(cdp, sessionId, waitFor, read) {
     await expect('confirm');
     await click(232, 450);
     await expect('return', 'lobby');
+    await click(232, 476);
+    await expect('bots');
+    await click(232, 510);
+    await expect('local-match', 'match');
+    await escape();
+    await expect('local-pause', 'pause');
+    await click(232, 371);
+    await expect('local-resume', 'match');
 }
 
 async function main() {
@@ -507,7 +517,8 @@ async function main() {
             }, sessionId);
         }
 
-        const url = `http://127.0.0.1:${port}/${PAGE}`;
+        const bots = Number(flag('--bots', 0));
+        const url = `http://127.0.0.1:${port}/${PAGE}` + (bots ? `?bots=${bots}` : '');
         log(`loading ${url}`);
         await cdp.send('Page.navigate', { url }, sessionId);
 
@@ -606,6 +617,16 @@ async function main() {
                 failures.push(
                     `${fps.toFixed(2)} fps (need >= ${MIN_FPS}) -- this threshold is set low ` +
                     'enough that only a pathological regression trips it');
+            }
+            if (bots) {
+                if (after.ui !== 'match' || !consoleLines.some(l => l.text.includes(`: ${bots} bots, skill`)))
+                    failures.push('Local TDM did not start with the requested number of bots');
+                if (has('--full-match') && !failures.length) {
+                    const result = () => consoleLines.find(l =>
+                        l.text.includes(`Match summary received: ${bots + 1} players`));
+                    if (await waitFor(() => result(), 480000)) log(result().text);
+                    else failures.push('No complete local match summary');
+                }
             }
             if (UI) {
                 try {

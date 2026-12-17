@@ -45,6 +45,30 @@ target_link_libraries(game_shared PUBLIC fps::engine)
 fps_set_warnings(game_shared)
 fps_enable_sanitizers(game_shared)
 
+# The client and the dedicated executable run the same authoritative
+# game. Only the dedicated executable opens network listeners.
+add_library(game_server STATIC
+    server/server_game.cpp
+    server/server_game.h
+    # Deliberately NOT gated on FPS_ENABLE_WEBRTC: the router talks to a
+    # narrow SignallingHost interface, not to libdatachannel, so it builds
+    # and is tested in the default configuration -- which is the one CI
+    # runs and therefore the only one whose tests are ever green.
+    server/signalling_router.cpp
+    server/signalling_router.h
+    server/stats_store.cpp
+    server/stats_store.h
+    server/status.cpp
+    server/status.h
+)
+add_library(fps::game_server ALIAS game_server)
+# PUBLIC: ServerGame's headers expose engine and shared-game types, so
+# anything linking game_server needs both anyway -- and must NOT name
+# them again itself, or each archive lands on the link line twice.
+target_link_libraries(game_server PUBLIC fps::engine fps::game_shared)
+fps_set_warnings(game_server)
+fps_enable_sanitizers(game_server)
+
 # Client rules tested headlessly. Keep platform backends out of this target.
 if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
     add_library(game_client_core STATIC
@@ -74,6 +98,8 @@ fps_enable_sanitizers(game_voice_codec)
 
 add_executable(fps_client
     client/main.cpp
+    client/local_match.cpp
+    client/local_match.h
     client/controller_view.h
     client/settings_store.cpp
     client/settings_store.h
@@ -101,7 +127,8 @@ add_executable(fps_client
     client/rtc_transport.cpp
     client/rtc_transport.h
 )
-target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core stb game_voice_codec)
+target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core
+    fps::game_server stb game_voice_codec)
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
 
@@ -187,33 +214,6 @@ endif()  # FPS_BUILD_CLIENT
 
 # The dedicated server is native-only (no browser build).
 if(NOT EMSCRIPTEN)
-    # The server's authoritative game logic, as a library so tests can reach
-    # it. It used to be compiled straight into the executable, which meant
-    # nothing in tests/ could construct a ServerGame: the combat, scoring and
-    # match-phase rules were the least tested code in the project despite
-    # being the rules everyone actually plays by.
-    add_library(game_server STATIC
-        server/server_game.cpp
-        server/server_game.h
-        # Deliberately NOT gated on FPS_ENABLE_WEBRTC: the router talks to a
-        # narrow SignallingHost interface, not to libdatachannel, so it builds
-        # and is tested in the default configuration -- which is the one CI
-        # runs and therefore the only one whose tests are ever green.
-        server/signalling_router.cpp
-        server/signalling_router.h
-        server/stats_store.cpp
-        server/stats_store.h
-        server/status.cpp
-        server/status.h
-    )
-    add_library(fps::game_server ALIAS game_server)
-    # PUBLIC: ServerGame's headers expose engine and shared-game types, so
-    # anything linking game_server needs both anyway -- and must NOT name
-    # them again itself, or each archive lands on the link line twice.
-    target_link_libraries(game_server PUBLIC fps::engine fps::game_shared)
-    fps_set_warnings(game_server)
-    fps_enable_sanitizers(game_server)
-
     # The executable is now only the parts that are inherently untestable:
     # argument parsing, asset loading off disk, and the run loop.
     add_executable(fps_server

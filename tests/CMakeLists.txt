@@ -43,6 +43,7 @@ add_executable(engine_tests
     game/weapon_tests.cpp
     net/byte_buffer_tests.cpp
     net/composite_transport_tests.cpp
+    net/loopback_tests.cpp
     net/protocol_tests.cpp
     net/transport_tests.cpp
     net/websocket_host_tests.cpp
@@ -56,23 +57,16 @@ add_executable(engine_tests
     scene/scene_tests.cpp
 )
 
-# The server library is native-only (see game/CMakeLists.txt), so anything
-# testing it has to be too. stats_store.cpp used to be compiled in here
-# directly as a one-off because the server was an executable; now that it is
-# a library, it links like anything else.
-#
-# game_server pulls in fps::engine and fps::game_shared PUBLICly, so naming
-# them again here would put each archive on the link line twice (ld warns).
-# Under Emscripten there is no game_server, so they are named directly.
+# The server library now also powers the local client. The standalone
+# server tests still use native filesystem and signalling fixtures.
+target_link_libraries(engine_tests PRIVATE fps::game_server)
 if(NOT EMSCRIPTEN)
     target_sources(engine_tests PRIVATE
+        server/loopback_match_tests.cpp
         server/server_game_tests.cpp
         server/signalling_router_tests.cpp
-    server/stats_store_tests.cpp
+        server/stats_store_tests.cpp
     )
-    target_link_libraries(engine_tests PRIVATE fps::game_server)
-else()
-    target_link_libraries(engine_tests PRIVATE fps::engine fps::game_shared)
 endif()
 # The WebRTC tests drive libdatachannel directly as the client half, so they
 # only exist when the transport is built.

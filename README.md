@@ -26,6 +26,8 @@ server, the build and the deployment pipeline are the project.
   state (positions, health, weapons, hits, deaths, scores, team assignment,
   match timer), consumes one validated input per player per tick, broadcasts
   20 Hz snapshots. Clients never send positions or hit claims.
+- **Play vs Bots** — choose the arena, mode, bot count and skill without
+  connecting to a server. The practice range remains available separately.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -92,7 +94,7 @@ server, the build and the deployment pipeline are the project.
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
   Currently protocol 24.
-- **Three interchangeable transports** — ENet/UDP for native clients, a
+- **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
   WebRTC DataChannels configured unordered with no retransmits
@@ -389,7 +391,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            541 Catch2 test cases (538 with client off) + a shell test suite
+tests/            546 Catch2 test cases (543 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -424,7 +426,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 
 ```sh
 ./build/debug/game/fps_server --port 7777 --ws-port 7778 --bots 3
-./build/debug/game/fps_client                    # Lobby with Join Match and Offline Practice
+./build/debug/game/fps_client                    # Lobby, local matches and the practice range
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
@@ -437,6 +439,10 @@ For an objective rotation use
 Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
 Search & Destroy requires `site_a` and `site_b`.
+
+Choose **Play vs Bots** in the lobby, including during a failed connection.
+For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
+to the web address. Use `Escape` to pause the whole local match.
 
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
@@ -452,7 +458,7 @@ Useful client flags: `--connect HOST --port N --name X`, `--map`,
 In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
 right mouse to aim, `1`-`5` for weapons, `R` to reload, `Tab` for the
 scoreboard, and `T` or `Enter` for chat. Press `Escape` to close chat or open
-the session menu. Practice and replays pause while the menu is open. Online
+the session menu. Local matches, practice and replays pause in the menu. Online
 matches continue. In Search & Destroy, hold `E` to plant or defuse at a
 marked site. Use `F1` for the fly camera outside Search & Destroy, `F2` for
 diagnostics and `F3` for physics debug drawing.
@@ -535,8 +541,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**541 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 538, omitting just the three Opus codec tests. Coverage includes
+**546 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 543, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -626,6 +632,9 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Local games run the authoritative match code in the client and keep their
+scores off the public leaderboard.
 
 This personal project supports eight players and five match modes across
 four arenas. Three arenas have eight pickups each. The Search yard uses the

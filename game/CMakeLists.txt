@@ -147,6 +147,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/settings.cpp
         client/settings.h
         client/stick.h
+        client/tutorial.cpp
+        client/tutorial.h
         client/touch.cpp
         client/touch.h
         client/voice_jitter.cpp
@@ -194,6 +196,10 @@ add_executable(fps_client
     client/highlight_playback.h
     client/impact_decals.cpp
     client/impact_decals.h
+    client/tutorial_hud.cpp
+    client/tutorial_hud.h
+    client/tutorial_capture.h
+    client/tutorial_range.h
     client/match_hud.cpp
     client/match_hud.h
     client/survival_hud.h

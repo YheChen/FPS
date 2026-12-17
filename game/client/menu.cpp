@@ -808,6 +808,10 @@ const char* Menu::page_name(bool paused) const {
             return "join-room";
         case Page::Recent:
             return "recent";
+        case Page::TutorialOffer:
+            return "tutorial-offer";
+        case Page::TutorialComplete:
+            return "tutorial-complete";
         case Page::Play:
             if (paused && !room_.code.empty())
                 return "room";
@@ -824,6 +828,13 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     }
     const float s = std::min({scale(), display.x / 520, display.y / 720});
     const bool lobby = status.context == MenuContext::Lobby;
+    // Direct joins and connection errors take precedence over the first-run offer.
+    if (status.context == MenuContext::TutorialComplete)
+        page_ = Page::TutorialComplete;
+    else if (lobby && page_ == Page::Play && status.message.empty() && status.attempts == 0 &&
+             offer_tutorial(settings))
+        page_ = Page::TutorialOffer;
+    const bool tutorial = page_ == Page::TutorialOffer || page_ == Page::TutorialComplete;
     auto profile_tier = lobby ? last_tier_ : std::optional<RankTier>{};
     if (status.net && !status.net->spectator()) {
         const auto& players = status.net->players();
@@ -874,7 +885,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     ImGui::BeginDisabled(was_capturing);
     logo(bar);
     draw->AddLine(bar.at(0, 80), {display.x - margin, 80 * s}, line);
-    if (page_ != Page::Confirm && !joining) {
+    if (page_ != Page::Confirm && !joining && !tutorial) {
         const bool narrow = display.x < 840 * s;
         const auto tab = [&](float center, float width, const char* label, Page page) {
             ImGui::SetCursorScreenPos(bar.at(center - width * 0.5f, 6));
@@ -944,6 +955,30 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (body.button(467, "CANCEL", Icon::Back)) {
             action = MenuAction::Leave;
         }
+    } else if (tutorial) {
+        const bool complete = page_ == Page::TutorialComplete;
+        body.icon(Icon::Practice, 13, 178, accent);
+        text(draw, body.at(40, 178), 20 * s, accent,
+             complete ? "TUTORIAL COMPLETE" : "PRACTICE RANGE   /   2 MINUTES", kMiddle, true);
+        body.title(complete ? "READY TO PLAY" : "WELCOME", 233, 74);
+        text(draw, body.at(0, 293), 22 * s, white,
+             complete ? "Join an offline match with five easy bots."
+                      : "Learn to move, shoot and plant a bomb.",
+             kMiddle);
+        text(draw, body.at(0, 323), 19 * s, muted,
+             complete ? "This match won't affect your stats."
+                      : "Skip anytime or replay from the lobby.",
+             kMiddle);
+        if (body.button(395, complete ? "PLAY VS BOTS" : "START TUTORIAL", Icon::Play, true)) {
+            action = complete ? MenuAction::TutorialBots : MenuAction::Tutorial;
+            reset();
+        }
+        ImGui::SetItemDefaultFocus();
+        if (body.button(474, complete ? "RETURN TO LOBBY" : "SKIP FOR NOW", Icon::Back)) {
+            if (complete)
+                action = MenuAction::Leave;
+            reset();
+        }
     } else if (page_ == Page::Confirm) {
         body.title(lobby ? "QUIT GAME?" : "LEAVE SESSION?", 278, 68);
         if (body.button(371, "CANCEL", Icon::Back, true)) {
@@ -1007,6 +1042,11 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             reset();
     } else if (lobby) {
         body.title("LOBBY", 119, 55);
+        if (body.half_button(119, true, "TUTORIAL")) {
+            // A player can also start here while a connection error defers the offer.
+            settings.tutorial_offered = true;
+            action = MenuAction::Tutorial;
+        }
         body.field(173, "PLAYER NAME", "player", Icon::Player, name);
         body.field(255, "SERVER ADDRESS", "Enter a server address", Icon::Server, address);
         if (body.button(349, "QUICK PLAY", Icon::Play, true))
@@ -1184,6 +1224,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (status.touch) {
             text(draw, footer.at(0, 31), 19 * s, muted,
                  "Left side to move    /    Right side to look", kMiddle);
+        } else if (tutorial) {
+            hint(0, gamepad ? "B" : "ESC", lobby ? "Skip" : "Lobby");
         } else if (capturing()) {
             hint(0, gamepad && capture_ ? "B" : "ESC", "Cancel");
         } else if (joining || page_ != Page::Play || !lobby) {

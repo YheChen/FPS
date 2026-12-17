@@ -206,6 +206,9 @@ ClientArgs parse_client_args(int argc, char** argv) {
             args.vsync = false;
         } else if (arg == "--quality") {
             quality(next_value().value_or(""));
+        } else if (arg == "--tutorial-capture") {
+            if (const auto value = next_value())
+                args.tutorial_capture = std::string(*value);
         } else if (arg == "--screenshot-at") {
             if (const auto value = next_value()) {
                 double seconds = 0.0;

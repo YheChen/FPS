@@ -27,7 +27,7 @@ void draw_ping_markers(const eng::Camera& camera, const PingMarkers& pings);
 // The local loadout includes prediction. Only health, scores and grenades come
 // from the network. Practice has no connection and keeps a local tally.
 void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Arsenal& arsenal,
-                     const NetClient* net, int practice_kills, int practice_deaths);
+                     const NetClient* net, int practice_kills, int practice_deaths, bool tutorial);
 
 // World position of the label's anchor. Drawn underneath scoreboard and menus.
 void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,

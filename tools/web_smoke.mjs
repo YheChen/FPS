@@ -432,6 +432,12 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false) {
         log(`UI ${name}: ${ready.ui} at frame ${ready.frames}`);
     };
 
+    if (!PWA) {
+        await expect('tutorial-offer');
+        await click(284, 395);
+        await expect('first-lesson', 'tutorial');
+        await escape();
+    }
     await expect('lobby');
     if (nextMap) {
         await click(232, 527);
@@ -442,6 +448,10 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false) {
         await expect('second-map-match', 'match');
         return;
     }
+    await click(387, 119);
+    await expect('tutorial-again', 'tutorial');
+    await escape();
+    await expect('skip-tutorial', 'lobby');
     await click(381, 40);
     await expect('settings');
     await click(517, 40);

@@ -93,6 +93,10 @@
 #include "game/client/touch.h"
 #include "game/client/touch_hud.h"
 #include "game/client/traversal_effects.h"
+#include "game/client/tutorial.h"
+#include "game/client/tutorial_capture.h"
+#include "game/client/tutorial_hud.h"
+#include "game/client/tutorial_range.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
 #include "game/client/web_maps.h"
@@ -1833,6 +1837,13 @@ int main(int argc, char** argv) {
     for (Target& target : targets) {
         target.position = target.home;
     }
+    const auto ordinary_targets = targets;
+    std::optional<game::Tutorial> tutorial;
+    game::TrainingFrag training_frag;
+#if !defined(__EMSCRIPTEN__)
+    game::TutorialCapture walkthrough;
+    bool start_walkthrough = args.tutorial_capture.has_value();
+#endif
     int kills = 0;
     int deaths = 0;
     std::vector<Tracer> tracers;
@@ -1993,7 +2004,7 @@ int main(int argc, char** argv) {
             menu_error = "Recording is damaged or from an older game version.";
         else if (watch(std::move(*loaded)))
             mode = Mode::Replay;
-    } else if (args.run_seconds) {
+    } else if (args.run_seconds && !args.tutorial_capture) {
         mode = Mode::Offline;  // automated runs go straight to the range
     }
     bool online = mode == Mode::Online;
@@ -2118,6 +2129,8 @@ int main(int argc, char** argv) {
         }
     };
     const auto leave_session = [&] {
+        tutorial.reset();
+        training_frag = {};
         online = false;
         mode = testing_draft ? Mode::Editor : Mode::Menu;
         testing_draft = false;
@@ -2265,6 +2278,9 @@ int main(int argc, char** argv) {
             } else if (connecting()) {
                 reconnect.stop_waiting();
                 leave_session();
+            } else if (tutorial) {
+                game::advance_tutorial(*tutorial, {.skip = true});
+                leave_session();
             } else if (!menu.back() && mode != Mode::Menu) {
                 session_menu = !session_menu;
             }
@@ -2279,7 +2295,7 @@ int main(int argc, char** argv) {
                              mode == Mode::Menu;
         if (observing() || (online && (net->uses_team_camera() || net->paused()))) {
             fly_mode = false;
-        } else if (input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
+        } else if (!tutorial && input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
             fly_mode = !fly_mode;
             eng::log::debug("fly mode: {}", fly_mode);
         }
@@ -2975,6 +2991,20 @@ int main(int argc, char** argv) {
             if (args.auto_walk) {
                 game::set_button(command, game::Button::Forward, true);
             }
+            if (tutorial) {
+                // Keep a reloadable gun equipped during the shooting lessons.
+                if (tutorial->lesson < game::Lesson::Switch)
+                    command.weapon_slot = desired_slot = game::kRifleSlot;
+#if !defined(__EMSCRIPTEN__)
+                if (args.tutorial_capture) {
+                    walkthrough.drive(tutorial->lesson, player, command);
+                    desired_slot = command.weapon_slot;
+                    view_yaw = command.yaw;
+                    view_pitch = command.pitch;
+                }
+#endif
+            }
+            bool target_hit = false;
             const bool was_on_ground = player.on_ground;
             const auto crossing =
                 game::advance_player(player, command, game::kTickSeconds, *controller, world,
@@ -3053,6 +3083,7 @@ int main(int argc, char** argv) {
                                            weapon_config, hit_t))
                         sync_cover(practice_cover.broken, false);
                     if (hit_target != nullptr) {
+                        target_hit = !weapon_config.melee;
                         emit_blood(particles, eye + dir * hit_t, -dir, seed);
                     } else if (trace.distance < weapon_config.range) {
                         // Only a wall hit has a surface to spark off; a shot
@@ -3073,6 +3104,18 @@ int main(int argc, char** argv) {
 
             game::step_practice_rockets(practice_rockets, world, player, targets, rocket_burst,
                                         damage_target);
+            if (tutorial) {
+                const bool thrown =
+                    training_frag.step(*tutorial, player, command, world, rocket_burst);
+                game::advance_tutorial(
+                    *tutorial, {command, previous_player, player, target_hit, shot.reload_started,
+                                loadout.ads_fraction, shot.switched, thrown});
+                if (tutorial->lesson == game::Lesson::Complete) {
+                    session_menu = true;
+                    sync_cursor();
+                    break;
+                }
+            }
             // --- targets --------------------------------------------------
             for (std::size_t t = 0; t < targets.size(); ++t) {
                 Target& target = targets[t];
@@ -3686,7 +3729,7 @@ int main(int argc, char** argv) {
         // look at without a server. It walks the whole state table above, so
         // the blends, the cycle rate and every one-shot are visible from the
         // practice range.
-        if (mode == Mode::Offline) {
+        if (mode == Mode::Offline && !tutorial) {
             const float cycle =
                 kMannequinPhaseSeconds * static_cast<float>(kMannequinPhases.size());
             const float phase = std::fmod(static_cast<float>(clock.elapsed()), cycle);
@@ -3916,6 +3959,10 @@ int main(int argc, char** argv) {
                                 });
         };
         if (mode == Mode::Offline) {
+            if (const auto& g = training_frag.grenade; g && !g->in_hand)
+                draw_items.push_back({glm::scale(glm::translate(glm::mat4{1}, g->position),
+                                                 glm::vec3{2 * game::kGrenadeRadius}),
+                                      DrawKind::Cube, -1, glm::vec3{0.12f}, -1, 0});
             for (const auto& rocket : practice_rockets)
                 draw_rocket(rocket.view);
         } else if (online && !showing_highlight) {
@@ -4358,7 +4405,8 @@ int main(int argc, char** argv) {
         const bool in_menu =
             mode == Mode::Editor || mode == Mode::Menu || session_menu || connecting();
         if (in_menu) {
-            const auto context = mode == Mode::Menu     ? MenuContext::Lobby
+            const auto context = tutorial               ? MenuContext::TutorialComplete
+                                 : mode == Mode::Menu   ? MenuContext::Lobby
                                  : connecting()         ? MenuContext::Connecting
                                  : local.active()       ? MenuContext::Bots
                                  : online               ? MenuContext::Match
@@ -4377,12 +4425,25 @@ int main(int argc, char** argv) {
                     action = MenuAction::Leave;
                 if (selected == game::EditorAction::Play)
                     action = MenuAction::TestMap;
-            } else
+            }
+#if defined(__EMSCRIPTEN__)
+            else if (launch_bots)
+                action = MenuAction::Bots;
+#else
+            else if (std::exchange(start_walkthrough, false))
+                action = MenuAction::Tutorial;
+#endif
+            else
                 action =
                     menu.draw({context, message, reconnect.attempts, reconnect.seconds_until,
                                touch_enabled, net ? net->match_phase() : game::MatchPhase::Playing,
                                testing_draft, online ? &*net : nullptr},
                               settings, menu_name, menu_ip, input);
+#if !defined(__EMSCRIPTEN__)
+            if (args.tutorial_capture && tutorial && tutorial->lesson == game::Lesson::Complete &&
+                walkthrough.current == game::Lesson::Complete && walkthrough.captured)
+                action = MenuAction::TutorialBots;
+#endif
             // The web loop never exits. Commit changes as they happen so a reload
             // from any menu page keeps the current preferences.
             settings.name = menu_name[0] ? menu_name : "player";
@@ -4398,6 +4459,10 @@ int main(int argc, char** argv) {
 
             const auto start_session = [&](Mode next) {
                 menu_error.clear();
+                session_menu = false;
+                tutorial.reset();
+                training_frag = {};
+                targets = ordinary_targets;
                 player = {};
                 player.position = spawn;
                 previous_player = player;
@@ -4445,7 +4510,7 @@ int main(int argc, char** argv) {
                     return launch_bots ? args.map : menu.bots().map;
                 if (action == MenuAction::Replay)
                     return theater.replay_map();
-                if (action == MenuAction::TestMap ||
+                if (action == MenuAction::TestMap || action == MenuAction::Tutorial ||
                     (action == MenuAction::Practice && active_boxes))
                     return "maps/arena01.glb";
                 return {};
@@ -4493,6 +4558,26 @@ int main(int argc, char** argv) {
                 if (start_bots(setup.map, setup.mode, setup.bots,
                                static_cast<game::BotSkill>(setup.skill)))
                     start_session(Mode::Online);
+            } else if (action == MenuAction::Tutorial) {
+                reconnect.stop_waiting();
+                if (map_path == "maps/arena01.glb" || load_arena("maps/arena01.glb")) {
+                    start_session(Mode::Offline);
+                    tutorial.emplace();
+                    player.position = game::kTutorialStart;
+                    previous_player = player;
+                    controller->set_position(player.position);
+                    view_yaw = game::kTutorialYaw;
+                    desired_slot = game::kRifleSlot;
+                    const auto feet = game::kTutorialTarget - glm::vec3{0, 1, 0};
+                    targets = {{.home = feet, .position = feet, .health = {50.0f, 50.0f}}};
+                } else {
+                    menu_error = "Could not open the practice range.";
+                }
+            } else if (action == MenuAction::TutorialBots) {
+                if (start_bots("maps/arena01.glb", game::MatchMode::Tdm, 5, game::BotSkill::Easy))
+                    start_session(Mode::Online);
+                else
+                    leave_session();
             } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
                 if (!active_boxes || load_arena("maps/arena01.glb"))
@@ -4733,8 +4818,13 @@ int main(int argc, char** argv) {
                                  IM_COL32(255, 220, 90, static_cast<int>(255 * fade)), text);
             }
 
-            game::draw_player_hud(player, loadout, arsenal, online ? &*net : nullptr, kills,
-                                  deaths);
+            game::draw_player_hud(player, loadout, arsenal, online ? &*net : nullptr, kills, deaths,
+                                  tutorial.has_value());
+            if (tutorial)
+                game::draw_tutorial(
+                    *tutorial, camera, settings, player, loadout, arsenal, touch_enabled,
+                    pad_view || pad.active ||
+                        (tutorial->lesson == game::Lesson::Look && input.gamepad_connected()));
         }
 #if defined(__EMSCRIPTEN__)
         if (!in_menu && window->relative_mouse() && !locked && !chat_open && !scores_open &&
@@ -4794,6 +4884,9 @@ int main(int argc, char** argv) {
             first_frame_elapsed = clock.elapsed();
         }
         const double render_seconds = clock.elapsed() - first_frame_elapsed;
+        if (tutorial && args.tutorial_capture)
+            walkthrough.save(*args.tutorial_capture, *tutorial, window->width_px(),
+                             window->height_px());
         const bool screenshot_due =
             args.screenshot && !screenshot_written &&
             (args.screenshot_at ? render_seconds >= *args.screenshot_at && window->width_px() > 0 &&
@@ -4815,6 +4908,7 @@ int main(int argc, char** argv) {
                              : scores_open                        ? "scoreboard"
                              : chat_open                          ? "chat"
                              : online                             ? "match"
+                             : tutorial                           ? "tutorial"
                              : mode == Mode::Offline              ? "practice"
                                                                   : "replay";
         fps_publish_smoke(web_frames, clock.elapsed(), web_distinct_colors, web_mean_luma, screen);

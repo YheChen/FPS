@@ -675,7 +675,7 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
 }
 
 void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Arsenal& arsenal,
-                     const NetClient* net, int practice_kills, int practice_deaths) {
+                     const NetClient* net, int practice_kills, int practice_deaths, bool tutorial) {
     const auto display = ImGui::GetIO().DisplaySize;
     const float s = hud_scale();
     if (s <= 0.0f || display.y <= 0.0f) {
@@ -686,7 +686,7 @@ void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Ar
     const float w = display.x / s;
     const float bottom = display.y - 22 * s;
     const float y = bottom - 68 * s;
-    if (!net) {
+    if (!net && !tutorial) {
         draw_practice({draw, {cx, 13 * s}, s}, practice_kills, practice_deaths);
     }
     draw_health({draw, {22 * s, y}, s}, net);

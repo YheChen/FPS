@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <variant>
 
 #include "game/shared/protocol.h"
@@ -143,6 +144,7 @@ struct Toggle {
 
 constexpr Toggle kToggles[] = {
     {"touch_configured", &Settings::touch_configured},
+    {"tutorial_offered", &Settings::tutorial_offered},
     {"invert_y", &Settings::invert_y},
     {"colourblind", &Settings::colourblind},
     {"sound_cues", &Settings::sound_cues},
@@ -297,9 +299,14 @@ void apply_touch_defaults(Settings& settings) {
     settings.fxaa = false;
 }
 
+bool offer_tutorial(Settings& settings) {
+    return !std::exchange(settings.tutorial_offered, true);
+}
+
 void reset_preferences(Settings& settings, bool touch) {
     Settings defaults;
     defaults.touch_configured = settings.touch_configured;
+    defaults.tutorial_offered = settings.tutorial_offered;
     if (touch)
         apply_touch_defaults(defaults);
     defaults.name = settings.name;

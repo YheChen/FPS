@@ -98,6 +98,9 @@ server, the build and the deployment pipeline are the project.
   survivor shows on radar every ten seconds. Hold out for three minutes.
 - **One in the Chamber** — three lives, a knife and a one-shot pistol.
   Get a kill to refill the chamber. The last player with lives wins.
+- **Tutorial** — start from the first-run offer or the lobby. Practice
+  movement, sliding, mantling, shooting, throwing a frag and planting
+  at site B. Finish with an optional match against five Easy bots.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -462,7 +465,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            898 Catch2 test cases (895 with client off) + a shell test suite
+tests/            907 Catch2 test cases (904 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -677,6 +680,11 @@ or `--bots 6 --mode oitc`. In One in the Chamber use `5` for the knife
 and `6` for the pistol. A miss leaves you with the knife until a kill or
 respawn. Reloading cannot refill the chamber.
 
+Press `Esc`, the controller menu button or the touch menu icon to skip
+the tutorial. Prompts follow your bindings. Use the rifle through the
+sights lesson. At site B, stand still and hold Use for three seconds.
+For a scripted run, see [Tutorial walkthrough](docs/build.md#tutorial-walkthrough).
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -781,8 +789,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**898 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 895, omitting just the three Opus codec tests. Coverage includes
+**907 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 904, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -873,6 +881,9 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+The tutorial runs offline on Arena01. Settings remember the first offer,
+including a skip. Reopen **Tutorial** in the lobby to start over.
 
 Party modes need at least two players including bots. Neither has pickups,
 killstreaks or ranked play. Late arrivals join the infected or wait for

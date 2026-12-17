@@ -182,6 +182,27 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
 }
 
+TEST_CASE("the first tutorial offer persists even when skipped or preferences reset",
+          "[settings][tutorial]") {
+    Settings fresh;
+    CHECK(game::offer_tutorial(fresh));
+    CHECK_FALSE(game::offer_tutorial(fresh));
+    auto saved = game::parse_settings(game::serialize_settings(fresh));
+    CHECK_FALSE(game::offer_tutorial(saved));
+    game::reset_preferences(saved, true);
+    CHECK_FALSE(game::offer_tutorial(saved));
+    game::reset_preferences(saved, false);
+    CHECK_FALSE(game::offer_tutorial(saved));
+}
+
+TEST_CASE("old saves and invalid flags still get the tutorial offer", "[settings][tutorial]") {
+    for (const auto* value :
+         {"name=Echo", "tutorial_offered=0", "tutorial_offered=2", "tutorial_offered=1x"}) {
+        auto saved = game::parse_settings(value);
+        CHECK(game::offer_tutorial(saved));
+    }
+}
+
 TEST_CASE("visual sound cues are opt-in and reset with display preferences", "[settings]") {
     CHECK_FALSE(game::parse_settings("colourblind=1").sound_cues);
     CHECK_FALSE(game::parse_settings("sound_cues=2").sound_cues);

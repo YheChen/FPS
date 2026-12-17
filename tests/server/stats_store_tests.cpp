@@ -1,4 +1,5 @@
 #include "game/server/stats_store.h"
+#include "game/server/status.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -187,4 +188,16 @@ TEST_CASE("the leaderboard is ordered and stable", "[stats]") {
     }
     other.record_kill("low");
     CHECK(store.serialize() == other.serialize());
+}
+
+TEST_CASE("HTTP leaderboard uses career order and stops at ten names", "[stats][status]") {
+    game::StatsStore stats;
+    for (int i = 0; i < 12; ++i)
+        for (int kill = 0; kill <= i; ++kill)
+            stats.record_kill("p" + std::to_string(i));
+    const auto json = game::leaderboard_json(stats);
+    CHECK(json.starts_with(R"([{"name":"p11","kills":12,"deaths":0,"matches":0})"));
+    CHECK(json.ends_with(R"({"name":"p2","kills":3,"deaths":0,"matches":0}])"));
+    CHECK_FALSE(json.contains(R"("p1")"));
+    CHECK_FALSE(json.contains(R"("p0")"));
 }

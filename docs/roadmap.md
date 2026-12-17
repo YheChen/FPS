@@ -38,7 +38,7 @@ more weapons and modes, and polish.
 | [x] | [M72 — Ragdolls](#m72--ragdolls) | L | — |
 | [x] | [M73 — Settings that persist, in the browser too](#m73--settings-that-persist-in-the-browser-too) | M | — |
 | [x] | [M74 — Gamepad with aim assist](#m74--gamepad-with-aim-assist) | M | M73 |
-| [ ] | [M75 — Live server status and a leaderboard](#m75--live-server-status-and-a-leaderboard-on-the-landing-page) | M | — |
+| [x] | [M75 — Live server status and a leaderboard](#m75--live-server-status-and-a-leaderboard-on-the-landing-page) | M | — |
 | [ ] | [M76 — Touch controls for phones](#m76--touch-controls-for-phones) | L | M73 |
 | [ ] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
 | [ ] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |

@@ -91,6 +91,89 @@
     cursor: pointer;
   }
   #retry:hover, #retry:focus-visible { background: #ffe098; }
+
+  /* Float above the lobby art. Leave the canvas and its input coordinates alone. */
+  #server {
+    --muted: #b5c2d0;
+    position: fixed;
+    right: min(6.4vw, 13.9vh);
+    bottom: 13vh;
+    width: min(22rem, 40vw);
+    box-sizing: border-box;
+    padding: .85rem 1rem;
+    background: rgba(11, 16, 23, .94);
+    border-top: 3px solid #ffcf45;
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%);
+    font-size: .875rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+  }
+  #live, #board summary { display: flex; align-items: center; gap: .5rem; }
+  #live { font-weight: 700; }
+  #live::before {
+    content: "";
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    background: var(--muted);
+    flex: none;
+  }
+  #live.online::before { background: #65ebbd; }
+  #clock { margin-left: auto; color: #ffcf45; }
+  #match { margin: .16rem 0 0 1rem; color: var(--muted); overflow-wrap: anywhere; }
+  #match:empty { margin: 0; }
+  #board { margin-top: .75rem; border-top: 1px solid #364452; }
+  #board summary {
+    padding-top: .7rem;
+    font-weight: 800;
+    font-size: .75rem;
+    text-transform: uppercase;
+    letter-spacing: .09em;
+    cursor: pointer;
+    list-style: none;
+  }
+  #board summary::-webkit-details-marker { display: none; }
+  #board summary:hover, #board summary:focus-visible { color: #ffcf45; }
+  #board summary::after { content: "+"; margin-left: auto; color: #ffcf45; font-size: 1rem; }
+  #board[open] summary::after { content: "−"; }
+  #standings {
+    max-height: min(50vh, calc(74vh - 8rem));
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #536372 transparent;
+  }
+  #standings p { margin: .5rem 0 0; color: var(--muted); font-size: .75rem; }
+  #server table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  #server th, #server td {
+    text-align: right;
+    padding: .25rem 0;
+    border-bottom: 1px solid #ffffff17;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  #server th { color: var(--muted); font-size: .75rem; }
+  #server :is(th, td):first-child { text-align: left; width: 58%; }
+  #server tbody tr:first-child { color: #ffcf45; }
+  #server .rank { display: inline-block; width: 1.65rem; color: var(--muted); }
+  @media (max-width: 700px), (max-aspect-ratio: 6/5), (max-height: 500px) {
+    #server { font-size: .75rem; padding: .45rem .75rem; }
+    #board { margin-top: .35rem; }
+    #board summary { padding-top: .25rem; font-size: .65rem; }
+  }
+  @media (max-aspect-ratio: 6/5) {
+    #server { width: 92%; bottom: .5rem; right: 4%; }
+    #board { margin: 0; border: none; }
+    #board summary { position: absolute; right: .75rem; top: .3rem; }
+    #clock { margin: 0; }
+  }
+  @media (max-width: 375px) {
+    #board summary { position: static; }
+  }
+  @media (max-width: 1200px) {
+    #splash:not([hidden]) + #server { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -108,6 +191,22 @@
     <button id="retry" hidden>Reload game</button>
   </div>
 </div>
+<aside id="server" data-origin="@FPS_STATUS_ORIGIN@" aria-label="Game server">
+  <div role="status" aria-atomic="true">
+    <div id="live"><span id="population">Checking server</span><span id="clock"></span></div>
+    <div id="match"></div>
+  </div>
+  <details id="board">
+    <summary>Leaderboard</summary>
+    <div id="standings">
+      <table hidden aria-label="Top players by career kills">
+        <thead><tr><th scope="col">Player</th><th scope="col">Kills</th><th scope="col">Deaths</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p>Loading scores…</p>
+    </div>
+  </details>
+</aside>
 <script type="text/javascript">
   var Module = (function () {
     var canvas = document.getElementById('canvas');
@@ -172,6 +271,98 @@
       printErr: function (text) { console.error(text); },
       onAbort: function () { fail('Game stopped unexpectedly'); },
     };
+  })();
+</script>
+<script>
+  (function () {
+    const panel = document.getElementById('server');
+    const board = document.getElementById('board');
+    const live = document.getElementById('live');
+    const population = document.getElementById('population');
+    const clock = document.getElementById('clock');
+    const match = document.getElementById('match');
+    const table = board.querySelector('table');
+    const note = board.querySelector('p');
+    const modes = { ffa: 'FFA', tdm: 'TDM', ctf: 'CTF', domination: 'Domination', search: 'Search & Destroy' };
+    const compact = matchMedia('(max-width: 700px), (max-aspect-ratio: 6/5), (max-height: 500px)');
+    board.open = !compact.matches;
+    compact.onchange = () => { board.open = !compact.matches; };
+
+    function showStatus(data) {
+      const online = Array.isArray(data?.players) && typeof data.map === 'string' &&
+                     Number.isInteger(data.seconds_remaining);
+      live.classList.toggle('online', online);
+      if (!online) {
+        population.textContent = 'Server offline';
+        clock.textContent = match.textContent = '';
+        return;
+      }
+      const bots = data.players.filter(player => player.bot).length;
+      const people = data.players.length - bots;
+      population.textContent = people + ' playing' + (bots ? ' + ' + bots + (bots === 1 ? ' bot' : ' bots') : '');
+      const seconds = Math.max(0, data.seconds_remaining);
+      clock.textContent = data.phase === 'warmup' ? 'Warmup' : data.phase === 'ended' ? 'Results' :
+        Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' left';
+      const arena = data.map.split('/').pop().replace(/\.glb$/i, '');
+      match.textContent = (modes[data.mode] || data.mode) + ' on ' + arena;
+    }
+
+    function showScores(entries) {
+      const rows = document.createDocumentFragment();
+      if (Array.isArray(entries)) {
+        for (const [index, entry] of entries.slice(0, 10).entries()) {
+          const row = document.createElement('tr');
+          const rank = document.createElement('span');
+          rank.className = 'rank';
+          rank.textContent = String(index + 1).padStart(2, '0');
+          // Never interpret player names as markup or let directionality
+          // in a name reorder its rank.
+          const name = document.createElement('bdi');
+          name.textContent = entry.name;
+          row.insertCell().append(rank, name);
+          row.insertCell().textContent = entry.kills;
+          row.insertCell().textContent = entry.deaths;
+          rows.appendChild(row);
+        }
+      }
+      table.tBodies[0].replaceChildren(rows);
+      table.hidden = !table.tBodies[0].rows.length;
+      note.textContent = !table.hidden ? 'Career stats by player name · Unverified' :
+        Array.isArray(entries) ? 'No scores recorded yet' : 'Scores unavailable';
+    }
+
+    // Neither request participates in the game loader. A missing stats
+    // endpoint must not hide the live player count or reject a runtime promise.
+    async function read(path, display) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const response = await fetch(panel.dataset.origin + path, {
+          signal: controller.signal, credentials: 'omit', redirect: 'error'
+        });
+        display(response.ok ? await response.json() : null);
+      } catch {
+        display(null);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    function refresh() {
+      read('/status.json', showStatus);
+      read('/leaderboard.json', showScores);
+    }
+    let timer;
+    Module.setLobby = function (visible) {
+      panel.hidden = !visible;
+      if (visible && !timer) {
+        refresh();
+        timer = setInterval(refresh, 10000);
+      } else if (!visible) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    Module.setLobby(true);
   })();
 </script>
 {{{ SCRIPT }}}

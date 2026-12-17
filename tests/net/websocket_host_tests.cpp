@@ -4,11 +4,18 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
+
+#if !defined(__EMSCRIPTEN__)
+#include "game/server/status.h"
+#endif
 
 // Same shim as websocket_host.cpp: the client half of these tests is a raw
 // socket, because there is no native WebSocket client in the engine (the
@@ -23,6 +30,7 @@ using socket_t = SOCKET;
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 using socket_t = int;
@@ -80,6 +88,34 @@ public:
     }
 
     bool send_text(const std::string& text) const { return send_all({text.begin(), text.end()}); }
+
+    std::string http_response(eng::WebSocketHost& host) const {
+        std::string response;
+        std::vector<eng::NetEvent> events;
+        for (int attempt = 0; attempt < 400; ++attempt) {
+            host.poll(events);
+            REQUIRE(events.empty());
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(fd_, &readable);
+            timeval wait{0, 2000};
+#if defined(_WIN32)
+            constexpr int width = 0;
+#else
+            const int width = fd_ + 1;
+#endif
+            if (select(width, &readable, nullptr, nullptr, &wait) <= 0)
+                continue;
+            std::array<char, 2048> buffer{};
+            const auto n = recv(fd_, buffer.data(), 2048, 0);
+            REQUIRE(n >= 0);
+            if (n == 0)
+                return response;
+            response.append(buffer.data(), static_cast<std::size_t>(n));
+        }
+        FAIL("server did not close the HTTP connection");
+        return {};
+    }
 
 private:
     socket_t fd_ = INVALID_SOCKET;
@@ -358,4 +394,92 @@ TEST_CASE("a peer cannot flood the pre-upgrade buffer", "[websocket]") {
     CHECK(closed);
 }
 
+std::string fetch(eng::WebSocketHost& host, std::uint16_t port, const std::string& request) {
+    RawClient client(port);
+    REQUIRE(client.valid());
+    REQUIRE(client.send_text(request + " HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+    return client.http_response(host);
+}
+
+TEST_CASE("HTTP paths return JSON or 404 and close without game events", "[websocket][http]") {
+    constexpr std::uint16_t port = 47816;
+    auto host = eng::WebSocketHost::create_server(port, 1);
+    REQUIRE(host);
+    host->set_get_handler([](std::string_view path) -> std::optional<std::string> {
+        if (path == "/status.json")
+            return R"({"ok":true})";
+        if (path == "/leaderboard.json")
+            return "[]";
+        return std::nullopt;
+    });
+    const auto status = fetch(*host, port, "GET /status.json?refresh=1");
+    CHECK(status.starts_with("HTTP/1.1 200 OK\r\n"));
+    CHECK(status.contains("Content-Type: application/json"));
+    CHECK(status.contains("Content-Length: 11\r\n"));
+    CHECK(status.contains("Access-Control-Allow-Origin: *\r\n"));
+    CHECK(status.contains("Cache-Control: max-age=2\r\n"));
+    CHECK(status.contains("Connection: close\r\n"));
+    CHECK(status.ends_with("\r\n\r\n{\"ok\":true}"));
+    CHECK(fetch(*host, port, "GET /leaderboard.json").ends_with("\r\n\r\n[]"));
+    const auto missing = fetch(*host, port, "GET /status.json/extra");
+    CHECK(missing.starts_with("HTTP/1.1 404 "));
+    CHECK(missing.contains("Access-Control-Allow-Origin: *\r\n"));
+    CHECK(fetch(*host, port, "POST /status.json").starts_with("HTTP/1.1 404 "));
+    CHECK(host->peer_count() == 0);
+}
+
+TEST_CASE("GET still works at WebSocket capacity without opening another player slot",
+          "[websocket][http]") {
+    constexpr std::uint16_t port = 47817;
+    auto host = eng::WebSocketHost::create_server(port, 1);
+    REQUIRE(host);
+    host->set_get_handler([](std::string_view) { return std::string{"{}"}; });
+    RawClient player(port);
+    REQUIRE(player.send_text(kHandshake));
+    REQUIRE(poll_until_connected(*host));
+    CHECK(fetch(*host, port, "GET /").starts_with("HTTP/1.1 200 "));
+    RawClient extra(port);
+    REQUIRE(extra.send_text(kHandshake));
+    CHECK_FALSE(poll_until_connected(*host, 20));
+    CHECK(host->peer_count() == 1);
+}
+
+TEST_CASE("the HTTP limit follows the address across connections and leaves upgrades available",
+          "[websocket][http]") {
+    constexpr std::uint16_t port = 47818;
+    auto host = eng::WebSocketHost::create_server(port, 1);
+    REQUIRE(host);
+    unsigned calls = 0;
+    host->set_get_handler([&](std::string_view) {
+        ++calls;
+        return std::string{"{}"};
+    });
+    for (unsigned i = 0; i < eng::WebSocketHost::kGetsPerTenSeconds; ++i)
+        REQUIRE(fetch(*host, port, "GET /").starts_with("HTTP/1.1 200 "));
+    CHECK(fetch(*host, port, "GET /another").starts_with("HTTP/1.1 429 "));
+    CHECK(calls == eng::WebSocketHost::kGetsPerTenSeconds);
+    RawClient other(port);
+    REQUIRE(other.send_text("GET / HTTP/1.1\r\nX-Forwarded-For: 2001:db8::1\r\n\r\n"));
+    CHECK(other.http_response(*host).starts_with("HTTP/1.1 200 "));
+    RawClient player(port);
+    REQUIRE(player.send_text(kHandshake));
+    CHECK(poll_until_connected(*host));
+}
+
 }  // namespace
+
+#if !defined(__EMSCRIPTEN__)
+TEST_CASE("public JSON quotes hostile names and replaces malformed UTF-8", "[websocket][status]") {
+    CHECK(game::json_string("a\"b\\c") == R"("a\"b\\c")");
+    CHECK(game::json_string(std::string{"\0\t\n\r\x1f", 5}) ==
+          R"("\u0000\u0009\u000a\u000d\u001f")");
+    const std::string valid = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x8e\xae";
+    CHECK(game::json_string(valid) == "\"" + valid + "\"");
+    // Stray continuation, overlong slash, surrogate, out-of-range code point,
+    // and a truncated sequence followed by an ASCII delimiter.
+    CHECK(game::json_string("\x80\xc0\xaf") == R"("\ufffd\ufffd\ufffd")");
+    CHECK(game::json_string("\xed\xa0\x80") == R"("\ufffd\ufffd\ufffd")");
+    CHECK(game::json_string("\xf4\x90\x80\x80") == R"("\ufffd\ufffd\ufffd\ufffd")");
+    CHECK(game::json_string("\xe2\x82\"") == R"("\ufffd\ufffd\"")");
+}
+#endif

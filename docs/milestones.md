@@ -1656,3 +1656,32 @@ assertion in the cover test. The fixture now clears the 5 cm convex radius.
 
 - No server aim correction or new movement fields.
 - One active controller, with no split screen.
+
+## M75 — Live server status and leaderboard ✅
+
+**Visible result.** The landing page shows people and bots separately,
+the mode and map, time left or match phase, and up to ten career records.
+Both requests run independently of the loader. The lobby stops polling
+during play and recovers from a failed request at the next refresh.
+
+**Design.** A GET callback on the WebSocket listener returns JSON or a 404.
+Only upgraded connections generate game events. Status reuses match state
+and the leaderboard reuses the career store. The 16 KiB header and ten-second
+limits still apply. Responses allow all origins, cache for two seconds and
+close. A fixed ten-second window permits 60 GETs per address. Only a loopback
+proxy may supply a single forwarded IP. The table holds at most 4,096 keys.
+Names are UTF-8 checked, quoted and displayed as plain text.
+
+**What went wrong.** With every WebSocket slot occupied an HTTP request
+could be dropped before the first header arrived. Eight extra pre-upgrade
+slots allow status checks at capacity while preserving the player limit.
+The first lobby capture clipped the tenth row at 720p, so the panel now
+allows more vertical space at desktop sizes.
+
+**Measured results.** All 516 tests passed with and without the native client. Chrome passed startup and interface checks. A 75-second server run with six bots and two WebSocket clients returned a 600-byte status body during warmup, then the page showed the live CTF clock. All ten synthetic career rows fit the final 720p layout. HTML-like player names rendered literally.
+
+**Not done, deliberately**
+
+- No changes to Caddy or deployment. A non-loopback proxy shares its
+  address limit across clients.
+- No authenticated rankings or live player locations.

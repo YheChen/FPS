@@ -1,10 +1,14 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "engine/net/transport.h"
@@ -29,6 +33,12 @@ public:
     // seconds is far past what a real upgrade takes and far short of what an
     // attacker needs.
     static constexpr std::chrono::milliseconds kDefaultHandshakeTimeout{10'000};
+
+    // Ordinary GETs are served during poll, before a peer is announced.
+    // The handler receives only the path and returns JSON, or nullopt for 404.
+    using GetHandler = std::function<std::optional<std::string>(std::string_view path)>;
+    void set_get_handler(GetHandler handler);
+    static constexpr unsigned kGetsPerTenSeconds = 60;
 
     static std::optional<WebSocketHost> create_server(
         std::uint16_t port, std::size_t max_peers,

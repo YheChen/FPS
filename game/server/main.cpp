@@ -393,6 +393,15 @@ int main(int argc, char** argv) try {
         if (!host) {
             return 1;
         }
+        // The listener calls this from net.poll() on the simulation thread.
+        // The server outlives the composite transport, including this handler.
+        host->set_get_handler([&server](std::string_view path) -> std::optional<std::string> {
+            if (path == "/status.json")
+                return server.status_json();
+            if (path == "/leaderboard.json")
+                return server.leaderboard_json();
+            return std::nullopt;
+        });
         transports.push_back(std::make_unique<eng::WebSocketHost>(std::move(*host)));
     }
     // The WebRTC host is a CompositeTransport child like any other, so

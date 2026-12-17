@@ -538,123 +538,6 @@ bool ServerGame::add_bot(std::string name) {
     return true;
 }
 
-// Gathers what a bot can perceive: the nearest living enemy, whether it has
-// line of sight, and how much room is ahead. Kept here rather than in
-// decide() so the decision layer stays pure and testable.
-BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
-    const Player& bot = *players_[bot_id];
-    BotSenses senses;
-    senses.position = bot.state.position;
-    senses.weapon_count = arsenal_.size();
-    senses.held_slot = bot.loadout.slot;
-    senses.owned = bot.wallet.owned;
-    if (mode() == MatchMode::GunGame)
-        senses.equipped = bot.loadout.slot;
-    senses.release_trigger = !arsenal_.at(senses.held_slot).automatic &&
-                             bot.loadout.weapons[senses.held_slot].trigger_was_held;
-    senses.blind_ticks = bot.blind_ticks;
-    if (senses.blind_ticks > 0)
-        return senses;
-    int earlier_bots = 0;
-    for (std::uint8_t id = 0; id < bot_id; ++id) {
-        if (players_[id] && players_[id]->is_bot && players_[id]->team == bot.team)
-            ++earlier_bots;
-    }
-    senses.objective = objective_goal(objectives_.state, objectives_.layout.bases, senses.position,
-                                      bot.team, bot_id, earlier_bots == 1);
-    const auto& enemy_flag =
-        objectives_.state.flags[static_cast<std::size_t>(other_team(bot.team))];
-    if (phase_ == MatchPhase::Warmup) {
-        senses.objective.reset();
-    } else if (mode() == MatchMode::Search) {
-        const auto& sites = markers_.sites;
-        const bool attacking = bot.team == round_.attackers;
-        senses.equipped = bot.loadout.slot;
-        if (round_.phase == RoundPhase::Buy) {
-            if ((bot.wallet.owned & 0x6fu) == 0) {
-                if (bot.wallet.money >= price(BuyItem::Rifle))
-                    senses.purchase = BuyItem::Rifle;
-                else if (bot.wallet.money >= price(BuyItem::Smg))
-                    senses.purchase = BuyItem::Smg;
-                else if (bot.wallet.money >= price(BuyItem::Pistol))
-                    senses.purchase = BuyItem::Pistol;
-            } else if (bot.health.armor < 100 && bot.wallet.money >= price(BuyItem::Armor)) {
-                senses.purchase = BuyItem::Armor;
-            } else if (bot.grenades == 0 && bot.wallet.money >= price(BuyItem::Grenade)) {
-                senses.purchase = BuyItem::Grenade;
-            }
-        } else if (round_.phase == RoundPhase::Planted) {
-            senses.objective = round_.bomb;
-            senses.interact = !attacking && (round_.progress == 0 || round_.actor == bot_id) &&
-                              glm::distance(senses.position, round_.bomb) < 1.7f;
-        } else if (attacking) {
-            senses.objective =
-                round_.carrier == kNoPlayer ? round_.bomb : sites[round_.number % 2u];
-            senses.interact = round_.carrier == bot_id &&
-                              glm::distance(senses.position, *senses.objective) < 2.5f;
-        } else {
-            senses.objective = sites[static_cast<std::size_t>(earlier_bots) % 2u];
-        }
-    } else if (enemy_flag.carrier != bot_id && mode() != MatchMode::GunGame &&
-               (mode() == MatchMode::Ctf || mode() == MatchMode::Domination || !senses.objective)) {
-        if (const auto supply = pickup_goal(senses.position, bot.health, bot.loadout, arsenal_,
-                                            markers_.pickups, pickup_ticks_)) {
-            senses.objective = supply;
-        }
-    }
-    senses.yaw = bot.view_yaw;
-    senses.on_ground = bot.state.on_ground;
-    senses.sliding = bot.state.tech.slide_ticks > 0;
-    senses.ready_to_slide =
-        bot.state.sprinting && bot.state.tech.slide_cooldown == 0 &&
-        glm::length(glm::vec2{bot.state.velocity.x, bot.state.velocity.z}) >= kMove.max_speed;
-    // Without this a bot pulls a pin it does not have: decide() would commit
-    // to a throw, hold the button, and wait forever for a grenade the server
-    // already refused to give it.
-    senses.has_grenade = bot.grenades > 0 && !bot.cooking;
-
-    const glm::vec3 eye = bot.state.position + glm::vec3{0.0f, 1.6f, 0.0f};
-
-    // Target selection is a shared rule, not a loop here: see nearest_enemy
-    // in bot.h for why it had to leave this function.
-    std::array<BotTarget, kMaxPlayers> candidates{};
-    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
-        if (id == bot_id || !players_[id]) {
-            continue;
-        }
-        const auto chest = players_[id]->state.position + glm::vec3{0.0f, 1.1f, 0.0f};
-        // Exclude a concealed enemy even from route selection. Another
-        // enemy in plain sight may still be a valid target.
-        if (smoke_blocks(smoke_, eye, chest, tick_))
-            continue;
-        candidates[id] = BotTarget{players_[id]->state.position,
-                                   free_for_all(mode()) ? other_team(bot.team) : players_[id]->team,
-                                   players_[id]->alive};
-    }
-    if (const auto target_index = nearest_enemy(bot.state.position, bot.team, candidates)) {
-        senses.has_target = true;
-        senses.target_position = candidates[*target_index].position;
-
-        // Line of sight: a wall between us closer than the target blocks it.
-        const glm::vec3 aim = senses.target_position + glm::vec3{0.0f, 1.1f, 0.0f};
-        const glm::vec3 to_aim = aim - eye;
-        const float length = glm::length(to_aim);
-        senses.target_visible = true;
-        if (length > 0.01f) {
-            const auto wall = world_.raycast(eye, to_aim / length, length);
-            senses.target_visible = !wall.has_value();
-        }
-    }
-
-    const glm::vec3 forward = view_direction(bot.view_yaw, 0.0f);
-    // Cast from knee height: the floor is not an obstacle, but a crate is.
-    const glm::vec3 probe = bot.state.position + glm::vec3{0.0f, 0.6f, 0.0f};
-    if (const auto hit = world_.raycast(probe, forward, 8.0f)) {
-        senses.forward_clearance = hit->distance;
-    }
-    return senses;
-}
-
 void ServerGame::start_recording(std::filesystem::path path) {
     replay_path_ = std::move(path);
     recorder_.begin(map_name_, static_cast<std::uint16_t>(std::lround(1.0f / kTickSeconds)));
@@ -758,7 +641,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
         // scoring and recording code rather than a parallel imitation of it.
         InputCommand command = player.last_command;
         if (player.is_bot) {
-            BotSenses senses = sense_for_bot(id);
+            const auto config = bot_personality(bot_config_, id);
+            BotSenses senses = sense_for_bot(id, config);
             if (player.blind_ticks != 0)
                 --player.blind_ticks;
             // The route (M58): toward the enemy the senses picked, or nowhere
@@ -766,12 +650,19 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // where its body lies would only be dropped on respawn.
             if (player.alive && senses.blind_ticks == 0) {
                 const std::optional<glm::vec3> chase =
-                    senses.objective    ? senses.objective
+                    senses.objective                         ? senses.objective
+                    : senses.heard && !senses.target_visible ? senses.heard
                     : senses.has_target ? std::optional<glm::vec3>{senses.target_position}
                                         : std::nullopt;
-                if (const auto waypoint =
-                        navigate(player.bot_state, nav_, player.state.position, chase, bot_config_,
-                                 kTickSeconds, hash_combine(tick_, id))) {
+                if (player.memory.cover) {
+                    // The cover scan verified this short segment is walkable.
+                    // Going directly also drops any stale attacking waypoint.
+                    player.bot_state.route = {};
+                    senses.has_waypoint = true;
+                    senses.waypoint = *player.memory.cover;
+                } else if (const auto waypoint = navigate(
+                               player.bot_state, nav_, player.state.position, chase, config,
+                               kTickSeconds, hash_combine(tick_, id), teammate_paths(id))) {
                     senses.has_waypoint = true;
                     senses.waypoint = *waypoint;
                 }
@@ -780,8 +671,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             senses.use_reward = tick_ % 30 == 0 && reward != Reward::None &&
                                 (reward != Reward::Airstrike || senses.target_visible);
             senses.mark_strike = senses.use_reward && reward == Reward::Airstrike;
-            command = decide(player.bot_state, senses, bot_config_, kTickSeconds,
-                             hash_combine(tick_, id));
+            command =
+                decide(player.bot_state, senses, config, kTickSeconds, hash_combine(tick_, id));
             command.sequence = ++player.last_processed_input;
         } else {
             // Consume exactly one input per tick, in order. When starved
@@ -851,7 +742,9 @@ void ServerGame::tick(eng::IServerTransport& net) {
             continue;
         }
 
+        const auto before = player.state.position;
         advance_player(player.state, command, kTickSeconds, *player.controller, world_);
+        bot_step(id, before);
         player.history.push(tick_, player.state.position, player.state.crouching);
         // At the snapshot rate, not the tick rate: 60 Hz would triple the
         // message for motion nobody can see at playback speed.
@@ -892,6 +785,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
                                kTickSeconds, aim, player.state.crouching);
             player.weapon_sequence = command.sequence;
             if (shot.fired) {
+                if (!arsenal_.at(player.loadout.slot).melee)
+                    bot_noise(id, kGunshotRange);
                 if (arsenal_.at(player.loadout.slot).rocket)
                     launch(id, command, net);
                 else
@@ -1845,6 +1740,8 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     // A route planned from where the body fell describes a walk from
     // somewhere the bot no longer is.
     player.bot_state.route = BotRoute{};
+    player.memory = {};
+    player.stride = 0.0f;
     const glm::vec3 spawn = pick_spawn(player.team);
     player.state = {};
     player.state.position = spawn;
@@ -1959,6 +1856,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
     if (before == RoundPhase::Result) {
         if (round_.ticks != 0)
             return;
+        bomb_spotted_ = false;
         start_round(round_, static_cast<std::uint8_t>(round_.number + 1));
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (players_[id])
@@ -2260,6 +2158,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     strikes_ = {};
     sentries_ = {};
     gun_winner_ = kNoPlayer;
+    bomb_spotted_ = false;
     if (!rotate || !advance_map(net)) {
         objectives_.reset(mode(), markers_.objectives);
     }

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <utility>
@@ -155,9 +156,17 @@ bool straight_walk_clear(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to);
 
 // A* from `from` to `to`. Returns the points to walk through in order, not
 // including where the bot already is and ending at `to`'s cell; empty when
-// either end is off the grid or there is no route. Deterministic: the same
-// grid and endpoints give the same route, which replays and tests rely on.
-std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, const glm::vec3& to);
+// either end is off the grid or there is no route. Pass samples along the
+// remaining legs of teammates' routes (about a metre apart) to favour a
+// different lane. A shared doorway or destination is still reachable.
+std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, const glm::vec3& to,
+                                 std::span<const glm::vec3> teammates = {});
+
+// A nearby floor point the bot can walk straight to while under fire.
+// blocked(threat_eye, candidate_chest) tests the sight line in world space.
+// At most 48 such tests, even when the entire floor is exposed.
+std::optional<glm::vec3> find_cover(const NavGrid& grid, glm::vec3 position, glm::vec3 threat_eye,
+                                    const std::function<bool(glm::vec3, glm::vec3)>& blocked);
 
 // A walkable point chosen by `seed` from the region `near` stands in, for a
 // bot with nowhere in particular to be. nullopt when `near` is nowhere near

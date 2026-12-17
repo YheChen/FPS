@@ -381,7 +381,41 @@ std::optional<glm::ivec2> nearest_walkable(const NavGrid& grid, const glm::vec3&
     return best;
 }
 
-bool straight_walk_clear(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to) {
+namespace {
+
+// Paint a narrow band around the other routes once per search. A* sees the
+// same surcharge however densely the caller sampled a leg, and does not
+// have to scan the samples for every edge it visits.
+std::vector<std::uint8_t> teammate_cells(const NavGrid& grid, std::span<const glm::vec3> samples) {
+    if (samples.empty()) {
+        return {};
+    }
+    constexpr float kRadius = 1.25f;
+    const int radius = static_cast<int>(std::ceil(kRadius / grid.cell_size()));
+    std::vector<std::uint8_t> busy(static_cast<std::size_t>(grid.width() * grid.depth()), 0);
+    for (const glm::vec3& point : samples) {
+        const auto cell = grid.cell_of(point);
+        if (!cell) {
+            continue;
+        }
+        for (int z = cell->y - radius; z <= cell->y + radius; ++z) {
+            for (int x = cell->x - radius; x <= cell->x + radius; ++x) {
+                const glm::ivec2 candidate{x, z};
+                if (!grid.walkable(candidate)) {
+                    continue;
+                }
+                const glm::vec3 delta = grid.center_of(candidate) - point;
+                if (glm::dot(delta, delta) <= kRadius * kRadius) {
+                    busy[grid.index_of(candidate)] = 1;
+                }
+            }
+        }
+    }
+    return busy;
+}
+
+bool clear_leg(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to,
+               std::span<const std::uint8_t> busy) {
     if (!grid.walkable(from) || !grid.walkable(to)) {
         return false;
     }
@@ -430,12 +464,16 @@ bool straight_walk_clear(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to) {
         if (!grid.can_step(current, next)) {
             return false;
         }
+        // Pull straight within a lane, but preserve the turns that leave
+        // or rejoin a teammate's lane. Otherwise a shortcut across open
+        // floor would undo the detour A* just found.
+        if (!busy.empty() && busy[grid.index_of(next)] != busy[grid.index_of(from)]) {
+            return false;
+        }
         current = next;
     }
     return current == to;
 }
-
-namespace {
 
 struct OpenNode {
     float f;
@@ -465,7 +503,8 @@ float heuristic(glm::ivec2 a, glm::ivec2 b, float cell) {
 }
 
 // The cells of the route from `start` to `goal` inclusive, or empty.
-std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 goal) {
+std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 goal,
+                              std::span<const std::uint8_t> busy) {
     const std::size_t count =
         static_cast<std::size_t>(grid.width()) * static_cast<std::size_t>(grid.depth());
     constexpr std::size_t kNoParent = std::numeric_limits<std::size_t>::max();
@@ -506,7 +545,8 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
                 continue;
             }
             const bool diagonal = offset.x != 0 && offset.y != 0;
-            const float next_cost = cost[index] + (diagonal ? kSqrt2 : 1.0f) * cell;
+            const float weight = !busy.empty() && busy[next_index] ? 2.0f : 1.0f;
+            const float next_cost = cost[index] + (diagonal ? kSqrt2 : 1.0f) * cell * weight;
             if (next_cost < cost[next_index]) {
                 cost[next_index] = next_cost;
                 parent[next_index] = node.index;
@@ -528,7 +568,12 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
 
 }  // namespace
 
-std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, const glm::vec3& to) {
+bool straight_walk_clear(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to) {
+    return clear_leg(grid, from, to, {});
+}
+
+std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, const glm::vec3& to,
+                                 std::span<const glm::vec3> teammates) {
     const auto start = nearest_walkable(grid, from);
     const auto goal = nearest_walkable(grid, to);
     if (!start || !goal) {
@@ -543,7 +588,8 @@ std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, con
     if (grid.region(*start) != grid.region(*goal)) {
         return {};
     }
-    const std::vector<glm::ivec2> cells = astar(grid, *start, *goal);
+    const auto busy = teammate_cells(grid, teammates);
+    const std::vector<glm::ivec2> cells = astar(grid, *start, *goal, busy);
     if (cells.empty()) {
         return {};
     }
@@ -555,13 +601,41 @@ std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, con
     std::size_t anchor = 0;
     while (anchor + 1 < cells.size()) {
         std::size_t far = anchor + 1;
-        while (far + 1 < cells.size() && straight_walk_clear(grid, cells[anchor], cells[far + 1])) {
+        while (far + 1 < cells.size() && clear_leg(grid, cells[anchor], cells[far + 1], busy)) {
             ++far;
         }
         points.push_back(grid.center_of(cells[far]));
         anchor = far;
     }
     return points;
+}
+
+std::optional<glm::vec3> find_cover(const NavGrid& grid, glm::vec3 position, glm::vec3 threat_eye,
+                                    const std::function<bool(glm::vec3, glm::vec3)>& blocked) {
+    const auto start = nearest_walkable(grid, position);
+    if (!start) {
+        return std::nullopt;
+    }
+    // Sample three successively larger squares, out to just under six
+    // metres at the far corners. Reject cells across walls and on crate
+    // tops before spending a sight ray. A long route round a wall would
+    // keep the bot exposed for the whole reload.
+    constexpr glm::vec2 kOffsets[] = {{2, 0},  {-2, 0},  {0, 2},  {0, -2}, {2, 1},  {2, -1},
+                                      {-2, 1}, {-2, -1}, {1, 2},  {-1, 2}, {1, -2}, {-1, -2},
+                                      {2, 2},  {-2, 2},  {2, -2}, {-2, -2}};
+    for (const float scale : {0.75f, 1.25f, 2.0f}) {
+        for (const auto offset : kOffsets) {
+            const auto cell = grid.cell_of(position + glm::vec3{offset.x, 0.0f, offset.y} * scale);
+            if (!cell || *cell == *start || !straight_walk_clear(grid, *start, *cell)) {
+                continue;
+            }
+            const glm::vec3 candidate = grid.center_of(*cell);
+            if (blocked(threat_eye, candidate + glm::vec3{0.0f, 1.1f, 0.0f})) {
+                return candidate;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<glm::vec3> random_walkable_point(const NavGrid& grid, std::uint32_t seed,

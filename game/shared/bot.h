@@ -156,6 +156,9 @@ std::optional<glm::vec3> objective_goal(const ObjectiveState& objectives,
                                         Team team, std::uint8_t id, bool defend);
 
 BotConfig bot_config_for(BotSkill skill);
+// Keep the skill preset's aim and timing. Aggressive bots close sooner,
+// careful ones prefer to fight from farther away.
+BotConfig bot_personality(const BotConfig& config, std::uint8_t id);
 const char* bot_skill_name(BotSkill skill);
 std::optional<BotSkill> bot_skill_from_name(std::string_view name);
 
@@ -172,6 +175,9 @@ struct BotSenses {
     // False when the target is known but behind cover: the bot keeps moving
     // toward its last seen position without shooting a wall.
     bool target_visible = false;
+    // Most recent enemy sound, while the server still considers it fresh.
+    // A bearing to investigate, never enough information to shoot.
+    std::optional<glm::vec3> heard;
 
     // Distance to the nearest obstacle straight ahead. Large means clear.
     float forward_clearance = 1000.0f;
@@ -193,7 +199,7 @@ struct BotSenses {
     std::optional<glm::vec3> objective;
     BuyItem purchase = BuyItem::None;
     bool interact = false;
-    std::optional<std::uint8_t> equipped;  // Search locks bots to their actual purchases.
+    std::optional<std::uint8_t> equipped;  // Forced slot, e.g. the current Gun Game rung.
     std::size_t weapon_count = kMaxWeapons;
     std::uint8_t owned = 0xff;
     std::uint8_t held_slot = kRifleSlot;
@@ -238,6 +244,7 @@ struct BotState {
     // the bot already knows it is there, and re-reacting on every flicker of
     // line-of-sight would be its own artefact.
     float target_seen_seconds = 0.0f;
+    float heard_seconds = 0.0f;  // listening never primes the visual reaction timer
     // Trigger discipline: seconds left in the current burst or pause.
     float burst_timer = 0.0f;
     bool bursting = false;
@@ -260,10 +267,11 @@ struct BotState {
 // it the bot roams, picking somewhere reachable and far enough away to be a
 // walk. Pure, like decide(): the grid is immutable data, the randomness is a
 // hash of `seed`, and the only thing written is `state.route`. Gathering
-// `chase` -- the objective or nearest living enemy -- is the server's job.
+// `chase` and teammates' routes is the server's job.
 std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const glm::vec3& position,
                                   const std::optional<glm::vec3>& chase, const BotConfig& config,
-                                  float dt, std::uint32_t seed);
+                                  float dt, std::uint32_t seed,
+                                  std::span<const glm::vec3> teammates = {});
 
 // Yaw that points from `from` toward `to`, in the project's convention
 // (yaw 0 looks down -Z, positive yaw turns toward +X).

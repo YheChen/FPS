@@ -1944,7 +1944,10 @@ active rules. Protocol 30 sends only the objective fields for that mode.
 
 **What went wrong.** A duel fixture left fire held across a respawn. The server
 correctly reused the last command and the opponent advanced another rung.
-The test now explicitly releases the trigger.
+The test now explicitly releases the trigger. A five-entry mode list
+in the vote log could also read past its end at restart. Status and vote
+logging now share one mode lookup, and all three bot matches run through
+restart.
 
 **Measured results.** All 676 headless and 679 client-enabled tests passed.
 Six bots on arena01 finished each of the three modes with a winner.

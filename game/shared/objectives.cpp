@@ -65,6 +65,28 @@ bool gun_game_kill(std::uint8_t& killer_rung, std::uint8_t& victim_rung, std::ui
     return false;
 }
 
+std::string_view match_mode_name(MatchMode mode) {
+    switch (mode) {
+        case MatchMode::Ffa:
+            return "ffa";
+        case MatchMode::Tdm:
+            return "tdm";
+        case MatchMode::Ctf:
+            return "ctf";
+        case MatchMode::Domination:
+            return "domination";
+        case MatchMode::Search:
+            return "search";
+        case MatchMode::GunGame:
+            return "gungame";
+        case MatchMode::KillConfirmed:
+            return "killconfirmed";
+        case MatchMode::Hardpoint:
+            return "hardpoint";
+    }
+    return "unknown";
+}
+
 std::optional<MatchMode> match_mode_from_name(std::string_view name) {
     if (name == "search" || name == "snd")
         return MatchMode::Search;

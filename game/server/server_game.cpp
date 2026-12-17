@@ -2136,9 +2136,8 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     const bool rotate = phase_ == MatchPhase::Ended;
     if (rotate) {
         const auto& winner = tally_.choices[winning_option(tally_)];
-        constexpr std::array modes{"ffa", "tdm", "ctf", "domination", "search"};
-        eng::log::info("Vote won by {}:{} with {} votes", winner.map,
-                       modes[static_cast<std::size_t>(winner.mode)], winner.votes);
+        eng::log::info("Vote won by {}:{} with {} votes", winner.map, match_mode_name(winner.mode),
+                       winner.votes);
     }
     phase_ = rotate && warmup_enabled_ ? MatchPhase::Warmup : MatchPhase::Playing;
     warmup_ = {};

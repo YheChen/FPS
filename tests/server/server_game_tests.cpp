@@ -29,6 +29,7 @@
 #include "game/shared/break_collision.h"
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
+#include "game/shared/challenges.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
@@ -1557,6 +1558,111 @@ TEST_CASE("a bot finds its way round a wall to an enemy it cannot see", "[server
     }
     CHECK(rounded_the_end);
     CHECK_FALSE(ever_inside_the_wall);
+}
+
+TEST_CASE("Public kills pay First Blood once and only the owner receives the goal history",
+          "[server][challenges]") {
+    game::StatsStore store;
+    const auto profile = eng::sha1_hex(code_a);
+    for (std::uint32_t day : {20804u, 20805u}) {
+        Harness h;
+        h.game.set_stats(&store);
+        h.game.refresh_challenges(day, h.net);
+        const auto d = set_up_duel(h, true);
+        const auto progress = [&] {
+            return decode_to(h.net.sent, d.shooter_peer, MsgType::ChallengeProgress,
+                             game::read_challenge_progress);
+        };
+        const auto initial = progress();
+        REQUIRE(initial.size() == 1);
+        CHECK(initial.front().completed == 0);
+        CHECK(initial.front().progress.day == day);
+        CHECK(initial.front().progress.earned[0] == (day == 20804 ? 0u : 20804u));
+        h.net.clear();
+        REQUIRE(h.drive_until(d.shooter_peer, d.fire, MsgType::PlayerDied, 60) > 0);
+        const auto updates = progress();
+        REQUIRE(updates.size() == 1);
+        CHECK(h.net.count_to(d.victim_peer, MsgType::ChallengeProgress) == 0);
+        CHECK(updates.front().completed ==
+              (day == 20804 ? (std::uint64_t{1} << game::kChallengeCount) : 0));
+        const auto* row = store.find_profile(profile);
+        REQUIRE(row);
+        CHECK(row->xp == game::achievement_definition(0).xp);
+        CHECK(row->challenges == updates.front().progress);
+        CHECK(row->challenges.earned[0] == 20804);
+        CHECK(row->challenges.achievements[3] == day - 20803);  // rifle kills
+        CHECK(row->challenges.achievements[30] == 1);           // best life streak
+        if (day == 20804) {
+            const auto badges = decode_to(h.net.sent, d.victim_peer, MsgType::ProfileProgress,
+                                          game::read_profile_progress);
+            REQUIRE(badges.size() == 1);
+            CHECK(badges.front().badge == 1);
+        }
+        h.net.clear();
+        h.game.refresh_challenges(day + 1, h.net);
+        h.game.refresh_challenges(day + 1, h.net);
+        const auto next = progress();
+        REQUIRE(next.size() == 1);
+        CHECK(next.front().progress.day == day + 1);
+        CHECK(next.front().progress.earned[0] == 20804);
+        CHECK(next.front().completed == 0);
+    }
+}
+
+TEST_CASE("Match challenges need two playing humans, including guests", "[server][challenges]") {
+    game::StatsStore store;
+    Harness h;
+    h.game.set_stats(&store);
+    h.game.refresh_challenges(20804, h.net);
+    h.tick(17900);
+    REQUIRE(h.join(1, "player", code_a));
+    bool eligible = false;
+    SECTION("an active guest counts") {
+        REQUIRE(h.join(2, "guest"));
+        eligible = true;
+    }
+    SECTION("a bot cannot stand in for the other player") {
+        REQUIRE(h.game.add_bot("sparring"));
+    }
+    SECTION("a disconnected profile with a reserved slot is absent") {
+        REQUIRE(h.join(2, "other", code_b));
+        h.net.queue_disconnect(2);
+        h.pump();
+    }
+    h.net.clear();
+    h.tick(110);
+    const auto* row = store.find_profile(eng::sha1_hex(code_a));
+    REQUIRE(row);
+    CHECK(row->matches == 1);
+    CHECK(row->challenges.achievements[33] == (eligible ? 1 : 0));
+    CHECK(h.net.count_to(1, MsgType::ChallengeProgress) == (eligible ? 1u : 0u));
+    CHECK(h.net.count_to(2, MsgType::ChallengeProgress) == 0);
+}
+
+TEST_CASE("Even with two humans a bot victim earns no kill challenge", "[server][challenges]") {
+    auto weapons = test_arsenal();
+    weapons.weapons[0].damage = 200.0f;
+    game::StatsStore store;
+    Harness h{test::floor(25), {{0, 1, 0}, {8, 1, 0}, {0, 1, 8}}, weapons};
+    h.game.set_stats(&store);
+    REQUIRE(h.join(1, "guest") == 0);
+    REQUIRE(h.join(2, "player", code_b) == 1);
+    REQUIRE(h.game.add_bot("target"));
+    h.tick(3);
+    const auto shooter = h.observed(2, 1);
+    const auto target = h.observed(2, 2);
+    REQUIRE(shooter);
+    REQUIRE(target);
+    h.net.clear();
+    h.drive_tick(2, aim_at(shooter->position, target->position, true));
+    const auto deaths = decode_to(h.net.sent, 2, MsgType::PlayerDied, game::read_player_died);
+    REQUIRE(deaths.size() == 1);
+    CHECK(deaths.front().victim == 2);
+    CHECK(h.net.count(MsgType::ChallengeProgress) == 0);
+    const auto* row = store.find_profile(eng::sha1_hex(code_b));
+    REQUIRE(row);
+    CHECK(row->kills == 1);
+    CHECK(row->challenges == game::ChallengeProgress{});
 }
 
 TEST_CASE("public matches pool career updates and private matches have no store",

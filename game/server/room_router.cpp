@@ -509,6 +509,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
 }
 
 void RoomRouter::tick(eng::IServerTransport& net) {
+    const auto today = ServerGame::utc_day();
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         if (it != rooms_.begin() && it->peers.empty() && ++it->empty_ticks >= kEmptyTicks) {
             eng::log::info("Room {} closed after 60 seconds without human players", it->number);
@@ -521,6 +522,8 @@ void RoomRouter::tick(eng::IServerTransport& net) {
         RoomTransport view{net, it->peers};
         if (!it->code.empty())
             prepare_competition(*it, net);
+        else
+            it->game->refresh_challenges(today, view);
         const auto before = it->game->phase();
         it->game->tick(view);
         if (!it->code.empty())

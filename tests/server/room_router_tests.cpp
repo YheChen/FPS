@@ -357,6 +357,19 @@ TEST_CASE("A private room holds its creator's slot and ownership for the same pr
     CHECK(h.router.player_count() == game::kMaxPlayers);
 }
 
+TEST_CASE("Only public players receive challenge history", "[server][rooms][challenges]") {
+    Rooms h{2};
+    const auto room = h.create_private(1, kSecret);
+    h.join(2, "guest", room, false, kOtherSecret);
+    REQUIRE(h.router.player_count() == 2);
+    CHECK(h.net.count(Type::ChallengeProgress) == 0);
+    h.leave(2);
+    h.join(3, "public", {}, false, kOtherSecret);
+    CHECK(h.net.count_to(3, Type::ChallengeProgress) == 1);
+    h.watch(4);
+    CHECK(h.net.count_to(4, Type::ChallengeProgress) == 0);
+}
+
 TEST_CASE("A connected profile cannot join twice, even across rooms", "[server][rooms][profile]") {
     Rooms h{2};
     h.join(1, "creator", {}, false, kSecret);

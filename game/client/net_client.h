@@ -15,6 +15,7 @@
 #include <memory>
 
 #include "engine/net/client_transport.h"
+#include "game/client/challenge_feed.h"
 #include "game/client/rocket_view.h"
 #include "game/client/voice_chat.h"
 #include "game/shared/grenade.h"
@@ -51,6 +52,7 @@ struct DeathEvent {
 struct NameCard {
     std::uint8_t level = 0;
     RankTier tier = RankTier::Unranked;
+    std::uint8_t badge = 0;
 };
 
 struct NetPlayer {
@@ -61,8 +63,9 @@ struct NetPlayer {
     std::optional<std::uint32_t> xp;
     std::uint16_t best_wave = 0;
     RankTier tier = RankTier::Unranked;
+    std::uint8_t badge = 0;
     std::uint8_t level() const { return xp ? profile_level(*xp) : 0; }
-    NameCard name_card() const { return {level(), tier}; }
+    NameCard name_card() const { return {level(), tier, badge}; }
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
     float yaw = 0.0f;
@@ -191,6 +194,7 @@ public:
     // Includes legacy records. Names are display labels and may repeat.
     const LeaderboardMsg& leaderboard() const { return leaderboard_; }
     bool level_up() const { return level_up_; }
+    ChallengeFeed& challenges() { return challenges_; }
     NameCard summary_card(std::uint8_t id) const { return summary_cards_[id]; }
     float self_health() const { return self_health_; }
     std::uint8_t self_armor() const { return self_armor_; }
@@ -355,6 +359,7 @@ private:
     MapTransfer download_;
     std::shared_ptr<const BoxMap> custom_map_;
     LeaderboardMsg leaderboard_;
+    ChallengeFeed challenges_;
     std::vector<ViewSample> kill_cam_;
     std::uint8_t kill_cam_killer_ = kNoPlayer;
     std::uint32_t last_processed_input_ = 0;

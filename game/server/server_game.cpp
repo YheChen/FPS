@@ -1925,6 +1925,8 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
         return;
     }
     ++victim.stats.deaths;
+    victim.human_streak = 0;
+    victim.recent_kills = {};
     if (mode() == MatchMode::Infected && victim.team == Team::A)
         infect(victim_id, net);
     if (mode() == MatchMode::Survival && victim.team == Team::A) {
@@ -1935,11 +1937,15 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
         objectives_.drop_tag(victim.team, victim.state.position);
     const bool credited = killer_id != kNoPlayer && killer_id != victim_id && players_[killer_id];
     if (credited) {
+        if (!victim.is_bot)
+            challenge_kill(killer_id, source, weapon, headshot, net);
         highlight_.kill(tick_, killer_id, victim_id, headshot);
         highlight_kill_ = true;
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (id != killer_id && players_[id] && victim.assists.earned(id, tick_)) {
                 ++players_[id]->stats.assists;
+                if (!victim.is_bot)
+                    challenge_event(id, net, {{Metric::Assist}});
                 if (mode() == MatchMode::Survival && players_[id]->team == Team::A)
                     pay(players_[id]->wallet, 150);
             }
@@ -1995,6 +2001,8 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     // Carrying the previous life's trail into this one would show a future
     // victim footage from before the killer was even alive.
     player.assists = {};
+    player.recent_kills = {};
+    player.human_streak = 0;
     player.down = {};
     player.life_ticks = 0;
     player.trail.clear();
@@ -2261,6 +2269,9 @@ void ServerGame::step_search(eng::IServerTransport& net) {
     if (round_.actor < kMaxPlayers && players_[round_.actor] &&
         (round_.phase == RoundPhase::Planted || round_.reason == RoundReason::Defused)) {
         ++players_[round_.actor]->stats.objectives;
+        challenge_event(
+            round_.actor, net,
+            {{round_.phase == RoundPhase::Planted ? Metric::BombPlant : Metric::BombDefuse}});
         highlight_.objective(tick_, round_.actor);
         record_mark(false, round_.actor);
         pay(players_[round_.actor]->wallet, 300);
@@ -2635,6 +2646,9 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         player.observing = false;
         player.streak = {};
         player.stats = {};
+        player.human_streak = 0;
+        player.recent_kills = {};
+        player.human_kill = false;
         player.ping_budget = {};
         player.snapshots = {};
         player.damage_dealt = 0;

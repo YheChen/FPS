@@ -397,10 +397,17 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     it->second.xp = progress->xp;
                     it->second.best_wave = progress->best_wave;
                     it->second.tier = progress->tier;
-                    if (progress->player_id == my_id_)
-                        level_up_ = progress->level_up;
+                    it->second.badge = progress->badge;
+                    // Challenge XP may cross a level before the match payout.
+                    if (progress->player_id == my_id_ && progress->level_up)
+                        level_up_ = true;
                 }
             }
+            break;
+        }
+        case MessageType::ChallengeProgress: {
+            if (const auto update = read_challenge_progress(reader); update && !spectator())
+                challenges_.receive(*update);
             break;
         }
         case MessageType::Leaderboard: {
@@ -655,6 +662,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (const auto m = read_match_state(reader)) {
                 match_mode_ = m->mode;
                 if (match_phase_ != m->phase) {
+                    if (match_phase_ == MatchPhase::Ended)
+                        level_up_ = false;
                     pings_.clear();
                     // A reset discards projectiles without a blast event.
                     grenades_.clear();
@@ -665,7 +674,6 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 match_phase_ = m->phase;
                 if (match_phase_ != MatchPhase::Ended) {
                     summary_.reset();
-                    level_up_ = false;
                     highlight_.reset();
                     vote_choices_.clear();
                 }

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "engine/net/byte_buffer.h"
+#include "game/shared/challenges.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/profile.h"
 
@@ -77,6 +78,9 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
     const auto& saved = *entry.saved;
     player.team = saved.team;
     player.stats = saved.stats;
+    player.human_streak = saved.human_streak;
+    player.recent_kills = saved.recent_kills;
+    player.human_kill = saved.human_kill;
     player.damage_dealt = saved.damage_dealt;
     player.streak = saved.streak;
     player.life_ticks = saved.life_ticks;
@@ -121,15 +125,18 @@ void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net
             continue;
         const auto* record = stats_->find_profile(player->profile);
         eng::ByteWriter writer;
-        write(writer, ProfileProgressMsg{id, record ? record->xp : 0u, false,
-                                         record ? record->best_wave : std::uint16_t{0},
-                                         record ? rank_tier(record->rating) : RankTier::Unranked});
+        write(writer,
+              ProfileProgressMsg{id, record ? record->xp : 0u, false,
+                                 record ? record->best_wave : std::uint16_t{0},
+                                 record ? rank_tier(record->rating) : RankTier::Unranked,
+                                 record ? challenge_badge(record->challenges) : std::uint8_t{0}});
         for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
             if ((id == newcomer || recipient == newcomer) && players_[recipient] &&
                 !players_[recipient]->is_bot)
                 net.send(players_[recipient]->peer, writer.data(), eng::NetChannel::Reliable, true);
         }
     }
+    send_challenges(newcomer, net);
 }
 
 void ServerGame::credit_profiles(eng::IServerTransport& net) {
@@ -144,6 +151,11 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
             continue;
         const bool won = summary_.winner ==
                          (free_for_all(mode()) ? row.id : static_cast<std::uint8_t>(player.team));
+        const bool flawless = won && !row.deaths && player.human_kill;
+        challenge_event(row.id, net,
+                        {{Metric::Match},
+                         {Metric::Win, static_cast<std::uint16_t>(won)},
+                         {Metric::FlawlessWin, static_cast<std::uint16_t>(flawless)}});
         const auto* previous = stats_->find_profile(player.profile);
         const auto level = profile_level(previous ? previous->xp : 0u);
         auto objectives = row.objectives;
@@ -157,7 +169,8 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
             eng::ByteWriter writer;
             write(writer,
                   ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level,
-                                     updated->best_wave, rank_tier(updated->rating)});
+                                     updated->best_wave, rank_tier(updated->rating),
+                                     challenge_badge(updated->challenges)});
             broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
         }
     }

@@ -19,6 +19,7 @@
 #include "engine/core/sha1.h"
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
+#include "game/shared/challenges.h"
 #include "game/shared/party.h"
 #include "game/shared/series.h"
 #include "game/shared/survival.h"
@@ -1180,6 +1181,24 @@ void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u8(m.level_up ? 1u : 0u);
     w.u16(m.best_wave);
     w.u8(static_cast<std::uint8_t>(m.tier));
+    w.u8(m.badge);
+}
+
+void write_challenge_state(eng::ByteWriter& w, const ChallengeProgress& state) {
+    w.u32(state.day);
+    for (const auto count : state.challenges)
+        w.u16(count);
+    for (const auto count : state.achievements)
+        w.u16(count);
+    for (const auto day : state.earned)
+        w.u32(day);
+}
+
+void write(eng::ByteWriter& w, const ChallengeProgressMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ChallengeProgress));
+    write_challenge_state(w, m.progress);
+    w.u32(static_cast<std::uint32_t>(m.completed));
+    w.u32(static_cast<std::uint32_t>(m.completed >> 32));
 }
 
 void write(eng::ByteWriter& w, const KillCamMsg& m) {
@@ -2037,11 +2056,45 @@ std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r) {
     const auto level_up = r.u8();
     const auto best_wave = r.u16();
     const auto tier = read_tier(r);
+    const auto badge = r.u8();
     if (!id || *id >= kMaxPlayers || !xp || !level_up || *level_up > 1 || !best_wave ||
-        *best_wave > kMaxSurvivalWave || !tier || !r.finished()) {
+        *best_wave > kMaxSurvivalWave || !tier || !badge || *badge > kMaxChallengeBadge ||
+        !r.finished()) {
         return std::nullopt;
     }
-    return ProfileProgressMsg{*id, *xp, *level_up != 0, *best_wave, *tier};
+    return ProfileProgressMsg{*id, *xp, *level_up != 0, *best_wave, *tier, *badge};
+}
+
+std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r) {
+    ChallengeProgress state;
+    state.day = r.u32().value_or(0);
+    for (auto& count : state.challenges)
+        count = r.u16().value_or(0);
+    for (auto& count : state.achievements)
+        count = r.u16().value_or(0);
+    for (auto& day : state.earned)
+        day = r.u32().value_or(0);
+    // A single short read poisons the reader for the entire block.
+    if (!r.ok() || !valid_challenges(state))
+        return std::nullopt;
+    return state;
+}
+
+std::optional<ChallengeProgressMsg> read_challenge_progress(eng::ByteReader& r) {
+    const auto state = read_challenge_state(r);
+    const auto low = r.u32();
+    const auto high = r.u32();
+    if (!state || state->day == 0 || !low || !high || !r.finished())
+        return std::nullopt;
+    const auto completed = (static_cast<std::uint64_t>(*high) << 32) | *low;
+    if ((completed & ~completed_challenges(*state)) != 0)
+        return std::nullopt;
+    const auto achievements = completed >> kChallengeCount;
+    for (std::size_t i = 0; i < state->earned.size(); ++i) {
+        if ((achievements & (std::uint64_t{1} << i)) && state->earned[i] != state->day)
+            return std::nullopt;
+    }
+    return ChallengeProgressMsg{*state, completed};
 }
 
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r) {

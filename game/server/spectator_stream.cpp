@@ -1,4 +1,5 @@
 #include "game/server/spectator_stream.h"
+#include "game/shared/challenges.h"
 
 #include <utility>
 
@@ -45,7 +46,8 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
                     if (game.stats_ && !p->profile.empty()) {
                         if (const auto* row = game.stats_->find_profile(p->profile))
                             frame.profiles[id] = encode_observer(ProfileProgressMsg{
-                                id, row->xp, false, row->best_wave, rank_tier(row->rating)});
+                                id, row->xp, false, row->best_wave, rank_tier(row->rating),
+                                challenge_badge(row->challenges)});
                     }
                     frame.scores[id] =
                         encode_observer(ScoreUpdateMsg{id, p->stats.kills, p->stats.deaths});

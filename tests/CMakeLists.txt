@@ -24,6 +24,7 @@ add_executable(engine_tests
     client/mode_display_tests.cpp
     client/settings_tests.cpp
     client/tutorial_tests.cpp
+    client/challenge_feed_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp
     core/input_tests.cpp
@@ -51,6 +52,7 @@ add_executable(engine_tests
     game/match_flow_tests.cpp
     game/nav_tests.cpp
     game/objectives_tests.cpp
+    game/challenges_tests.cpp
     game/profile_tests.cpp
     game/rating_tests.cpp
     game/player_class_tests.cpp

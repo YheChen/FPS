@@ -55,6 +55,14 @@ void ServerGame::step_objectives(eng::IServerTransport& net) {
              event.kind == ObjectiveKind::PointCaptured || event.kind == ObjectiveKind::Confirmed ||
              event.kind == ObjectiveKind::Denied)) {
             ++players_[event.player]->stats.objectives;
+            if (event.kind == ObjectiveKind::Captured)
+                challenge_event(event.player, net, {{Metric::FlagCapture}});
+            else if (event.kind == ObjectiveKind::Returned)
+                challenge_event(event.player, net, {{Metric::FlagReturn}});
+            else if (event.kind == ObjectiveKind::PointCaptured)
+                challenge_event(event.player, net, {{Metric::PointCapture}});
+            else if (event.kind == ObjectiveKind::Confirmed)
+                challenge_event(event.player, net, {{Metric::TagConfirm}});
             if (event.kind == ObjectiveKind::Captured || event.kind == ObjectiveKind::Confirmed)
                 highlight_.objective(tick_, event.player);
         }

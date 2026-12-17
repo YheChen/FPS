@@ -36,7 +36,7 @@ more weapons and modes, and polish.
 | [x] | [M70 — Play of the Game](#m70--play-of-the-game) | L | M67 |
 | [x] | [M71 — Bullet holes, scorch marks and blood](#m71--bullet-holes-scorch-marks-and-blood-on-the-walls) | M | — |
 | [x] | [M72 — Ragdolls](#m72--ragdolls) | L | — |
-| [ ] | [M73 — Settings that persist, in the browser too](#m73--settings-that-persist-in-the-browser-too) | M | — |
+| [x] | [M73 — Settings that persist, in the browser too](#m73--settings-that-persist-in-the-browser-too) | M | — |
 | [ ] | [M74 — Gamepad with aim assist](#m74--gamepad-with-aim-assist) | M | M73 |
 | [ ] | [M75 — Live server status and a leaderboard](#m75--live-server-status-and-a-leaderboard-on-the-landing-page) | M | — |
 | [ ] | [M76 — Touch controls for phones](#m76--touch-controls-for-phones) | L | M73 |

@@ -45,11 +45,25 @@ target_link_libraries(game_shared PUBLIC fps::engine)
 fps_set_warnings(game_shared)
 fps_enable_sanitizers(game_shared)
 
+# Client rules tested headlessly. Keep platform backends out of this target.
+if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
+    add_library(game_client_core STATIC
+        client/settings.cpp
+        client/settings.h
+    )
+    add_library(fps::game_client_core ALIAS game_client_core)
+    target_link_libraries(game_client_core PUBLIC fps::game_shared)
+    fps_set_warnings(game_client_core)
+    fps_enable_sanitizers(game_client_core)
+endif()
+
 # The graphical client. Skipped for a dedicated-server build, which does not
 # have engine_platform at all (see engine/CMakeLists.txt).
 if(FPS_BUILD_CLIENT)
 add_executable(fps_client
     client/main.cpp
+    client/settings_store.cpp
+    client/settings_store.h
     client/highlight_playback.cpp
     client/highlight_playback.h
     client/impact_decals.cpp
@@ -71,7 +85,7 @@ add_executable(fps_client
     client/rtc_transport.cpp
     client/rtc_transport.h
 )
-target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_shared stb)
+target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core stb)
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
 

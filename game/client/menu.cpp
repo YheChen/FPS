@@ -4,10 +4,13 @@
 #include <stb_image.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <string>
 
 #include "engine/core/log.h"
 #include "engine/core/version.h"
@@ -166,48 +169,162 @@ struct Column {
         ImGui::PopID();
     }
 
-    void settings(Settings& prefs) const {
-        title("SETTINGS", 177, 76);
-        slider(257, "Mouse sensitivity", prefs.sensitivity, 0.0002f, 0.02f,
-               std::format("{:.4f}", prefs.sensitivity));
-        slider(346, "Field of view", prefs.fov_degrees, 50.0f, 120.0f,
-               std::format("{:.0f}°", prefs.fov_degrees));
-        slider(435, "Master volume", prefs.volume, 0.0f, 1.0f,
-               std::format("{:.0f}%", prefs.volume * 100));
-        if (button(553, "RESTORE DEFAULTS", Icon::Back)) {
-            const Settings defaults;
-            prefs.sensitivity = defaults.sensitivity;
-            prefs.fov_degrees = defaults.fov_degrees;
-            prefs.volume = defaults.volume;
+    // Segments serve both as the category strip and short lists of choices.
+    template <class Selection, std::size_t N>
+    void segments(float dy, const char* label, Selection& value,
+                  const std::array<const char*, N>& options) const {
+        const float left = label ? (N > 3 ? 96.0f : 162.0f) : 0.0f;
+        const float width = (kWidth - left + 4) / static_cast<float>(N);
+        if (label)
+            text(draw, at(0, dy), 21 * s, white, label, kMiddle);
+        ImGui::PushID(label ? label : "section");
+        for (std::size_t i = 0; i < N; ++i) {
+            const float dx = left + static_cast<float>(i) * width;
+            const ImVec2 corner = at(dx, dy - 18);
+            ImGui::SetCursorScreenPos(corner);
+            if (ImGui::InvisibleButton(options[i], {(width - 4) * s, 36 * s},
+                                       ImGuiButtonFlags_EnableNav))
+                value = static_cast<Selection>(i);
+            const bool hot = ImGui::IsItemHovered();
+            if (hot)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const bool chosen = static_cast<std::size_t>(value) == i;
+            draw->AddRectFilled(corner, at(dx + width - 4, dy + 18),
+                                chosen ? accent
+                                : hot  ? kHover
+                                       : kField,
+                                2 * s);
+            text(draw, at(dx + width * 0.5f - 2, dy), 18 * s, chosen ? ink : white, options[i],
+                 kCenter, true);
+        }
+        ImGui::PopID();
+    }
+
+    void toggle(float dy, const char* label, bool& value) const {
+        ImGui::SetCursorScreenPos(at(0, dy - 20));
+        if (ImGui::InvisibleButton(label, {kWidth * s, 40 * s}, ImGuiButtonFlags_EnableNav))
+            value = !value;
+        const bool hot = ImGui::IsItemHovered();
+        if (hot)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        text(draw, at(0, dy), 21 * s, white, label, kMiddle);
+        text(draw, at(kWidth - 66, dy), 17 * s, value ? accent : muted, value ? "ON" : "OFF",
+             {1, 0.5f}, true);
+        draw->AddRectFilled(at(kWidth - 54, dy - 13), at(kWidth, dy + 13),
+                            value ? accent
+                            : hot ? kHover
+                                  : kField,
+                            15 * s);
+        draw->AddCircleFilled(at(kWidth - (value ? 13.0f : 41.0f), dy), 9 * s, value ? ink : white);
+    }
+
+    void settings(Settings& prefs, int& section) const {
+        title("SETTINGS", 143, 67);
+        segments(205, nullptr, section, std::array{"GENERAL", "DISPLAY", "GRAPHICS"});
+        ImGui::PushID(section);
+        switch (section) {
+            case 0:
+                slider(259, "Mouse sensitivity", prefs.sensitivity, 0.0002f, 0.02f,
+                       std::format("{:.4f}", prefs.sensitivity));
+                slider(326, "Aim sensitivity", prefs.ads_multiplier, 0.1f, 2.0f,
+                       std::format("{:.2f}x", prefs.ads_multiplier));
+                toggle(401, "Invert Y axis", prefs.invert_y);
+                draw->AddLine(at(0, 434), at(kWidth, 434), line);
+                slider(464, "Master volume", prefs.volume, 0.0f, 1.0f,
+                       std::format("{:.0f}%", prefs.volume * 100));
+                slider(531, "Effects volume", prefs.effects_volume, 0.0f, 1.0f,
+                       std::format("{:.0f}%", prefs.effects_volume * 100));
+                break;
+            case 1:
+                slider(259, "Field of view", prefs.fov_degrees, 50.0f, 120.0f,
+                       std::format("{:.0f}°", prefs.fov_degrees));
+                segments(335, "Crosshair", prefs.crosshair_style,
+                         std::array{"CROSS", "DOT", "CIRCLE"});
+                segments(390, "Colour", prefs.crosshair_colour,
+                         std::array{"WHITE", "GREEN", "CYAN", "YELLOW", "RED"});
+                slider(441, "Crosshair size", prefs.crosshair_size, 0.5f, 3.0f,
+                       std::format("{:.2f}x", prefs.crosshair_size));
+                // Preview the actual HUD shape, including its outline against dark scenery.
+                {
+                    const auto center = at(kWidth - 37, 137);
+                    draw->AddCircleFilled(center, 37 * s, kField);
+                    draw->AddCircle(center, 37 * s, line);
+                    Settings preview = prefs;
+                    preview.crosshair_size *= s;
+                    draw_reticle(*draw, center, 7 * s, 1.0f, preview);
+                }
+                toggle(523, "Colourblind team colours", prefs.colourblind);
+                break;
+            case 2:
+                segments(265, "Shadows", prefs.shadows, std::array{"OFF", "LOW", "HIGH"});
+                toggle(326, "Bloom", prefs.bloom);
+                toggle(386, "Anti-aliasing (FXAA)", prefs.fxaa);
+                draw->AddLine(at(0, 424), at(kWidth, 424), line);
+                slider(467, "Render scale", prefs.render_scale, 0.5f, 1.0f,
+                       std::format("{:.0f}%", prefs.render_scale * 100));
+                text(draw, at(0, 531), 17 * s, muted,
+                     "Lower the render scale for a higher frame rate.", kMiddle);
+                break;
+        }
+        ImGui::PopID();
+        if (button(608, "RESTORE DEFAULTS", Icon::Back)) {
+            Settings defaults;
+            defaults.name = prefs.name;
+            defaults.last_ip = prefs.last_ip;
+            defaults.bindings = prefs.bindings;
+            prefs = defaults;
         }
     }
 
-    void controls() const {
-        title("CONTROLS", 147, 70);
-        struct Binding {
-            const char* action;
-            const char* key;
-        };
-        constexpr Binding keys[]{{"Move", "W A S D"},
-                                 {"Jump / mantle", "SPACE"},
-                                 {"Sprint", "SHIFT"},
-                                 {"Crouch / slide", "CTRL"},
-                                 {"Fire / aim", "LMB / RMB"},
-                                 {"Reload", "R"},
-                                 {"Switch weapon", "1 - 5"},
-                                 {"Frag / tactical (online)", "G / Q"},
-                                 {"Streak reward (online)", "K"},
-                                 {"Scoreboard", "TAB"},
-                                 {"Use objective (online)", "E"},
-                                 {"Chat", "T / ENTER"},
-                                 {"Session menu", "ESC"}};
-        float dy = 210;
-        for (const auto& binding : keys) {
+    void controls(Settings& prefs, int& section, std::optional<Action>& capture) const {
+        title("CONTROLS", 143, 67);
+        segments(205, nullptr, section, std::array{"PLAYER", "COMBAT", "WEAPONS"});
+        constexpr Action player[]{Action::Forward, Action::Back,       Action::Left,
+                                  Action::Right,   Action::Jump,       Action::Sprint,
+                                  Action::Crouch,  Action::Scoreboard, Action::Chat};
+        constexpr Action combat[]{Action::Fire,     Action::Aim, Action::Reload, Action::Grenade,
+                                  Action::Tactical, Action::Use, Action::Streak};
+        constexpr Action weapons[]{Action::Weapon1, Action::Weapon2, Action::Weapon3,
+                                   Action::Weapon4, Action::Weapon5, Action::Smoke,
+                                   Action::Flash};
+        const std::span<const Action> rows = section == 0   ? std::span<const Action>(player)
+                                             : section == 1 ? std::span<const Action>(combat)
+                                                            : std::span<const Action>(weapons);
+        text(draw, at(0, 248), 17 * s, capture ? accent : muted,
+             capture ? "Press a key or mouse button. Escape cancels."
+                     : "Select an action to change its binding.",
+             kMiddle);
+        float dy = 285;
+        for (const Action action : rows) {
+            const auto index = static_cast<std::size_t>(action);
+            ImGui::PushID(static_cast<int>(action));
+            ImGui::SetCursorScreenPos(at(0, dy - 16));
+            if (ImGui::InvisibleButton("bind", {kWidth * s, 32 * s}, ImGuiButtonFlags_EnableNav))
+                capture = action;
+            const bool hot = ImGui::IsItemHovered();
+            if (hot)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const bool waiting = capture == action;
+            const auto conflict = prefs.conflict(action);
             draw->AddLine(at(0, dy - 16), at(kWidth, dy - 16), line);
-            text(draw, at(0, dy), 19 * s, white, binding.action, kMiddle);
-            text(draw, at(kWidth, dy), 19 * s, accent, binding.key, {1, 0.5f}, true);
-            dy += 32;
+            if (hot || waiting)
+                draw->AddRectFilled(at(0, dy - 16), at(kWidth, dy + 16), kHover);
+            text(draw, at(0, dy), 19 * s, white, action_name(action), kMiddle);
+            if (conflict && !waiting)
+                text(draw, at(kWidth - 113, dy), 15 * s, danger,
+                     std::format("Also {}", action_name(*conflict)), {1, 0.5f});
+            draw->AddRectFilled(at(kWidth - 100, dy - 12), at(kWidth, dy + 12),
+                                waiting ? accent : kField, 2 * s);
+            text(draw, at(kWidth - 50, dy), 17 * s,
+                 waiting    ? ink
+                 : conflict ? danger
+                            : accent,
+                 waiting ? "PRESS KEY" : binding_name(prefs.bindings[index]), kCenter, true);
+            ImGui::PopID();
+            dy += 33;
         }
+        if (button(608, "RESET BINDINGS", Icon::Back))
+            prefs.bindings = Settings{}.bindings;
     }
 };
 
@@ -281,6 +398,10 @@ Menu::Menu(const std::filesystem::path& assets) {
 }
 
 bool Menu::back() {
+    if (capture_) {
+        capture_.reset();
+        return true;
+    }
     if (page_ == Page::Play) {
         return false;
     }
@@ -303,12 +424,12 @@ const char* Menu::page_name(bool paused) const {
 }
 
 MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<char> name,
-                      std::span<char> address) {
+                      std::span<char> address, const eng::InputState& input) {
     const auto display = ImGui::GetIO().DisplaySize;
     if (display.x < 1 || display.y < 1) {
         return MenuAction::None;
     }
-    const float s = std::min({scale(), display.x / 520, display.y / 646});
+    const float s = std::min({scale(), display.x / 520, display.y / 720});
     const bool lobby = status.context == MenuContext::Lobby;
     const bool joining = status.context == MenuContext::Connecting;
     MenuAction action = MenuAction::None;
@@ -327,6 +448,16 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     const Column body{draw, margin, display.y * 0.5f - 360 * s, s};
     background(draw, (lobby || joining) && art_ ? &*art_ : nullptr, display,
                page_ == Page::Confirm || joining);
+    // Capture begins on release of a row. Consume the next press before
+    // drawing any widgets so a mouse binding cannot also activate a tab.
+    const bool capturing = capture_.has_value();
+    if (capture_) {
+        if (const auto binding = pressed_binding(input)) {
+            settings.bindings[static_cast<std::size_t>(*capture_)] = *binding;
+            capture_.reset();
+        }
+    }
+    ImGui::BeginDisabled(capturing);
     logo(bar);
     draw->AddLine(bar.at(0, 80), {display.x - margin, 80 * s}, line);
     if (page_ != Page::Confirm && !joining) {
@@ -398,9 +529,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             action = lobby ? MenuAction::Quit : MenuAction::Leave;
         }
     } else if (page_ == Page::Controls) {
-        body.controls();
+        body.controls(settings, controls_, capture_);
     } else if (page_ == Page::Settings) {
-        body.settings(settings);
+        body.settings(settings, preferences_);
     } else if (lobby) {
         body.title("LOBBY", 167);
         body.field(258, "PLAYER NAME", "player", Icon::Player, name);
@@ -465,15 +596,19 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             text(draw, footer.at(dx + w * 0.5f, 31), 15 * s, white, key, kCenter, true);
             text(draw, footer.at(dx + w + 10, 31), 16 * s, muted, label, kMiddle);
         };
-        if (joining || page_ != Page::Play || !lobby) {
+        if (capture_) {
+            hint(0, "ESC", "Cancel");
+        } else if (joining || page_ != Page::Play || !lobby) {
             hint(0, "ESC", joining ? "Cancel" : page_ == Page::Play ? "Resume" : "Back");
         } else {
             hint(0, "TAB", "Navigate");
         }
-        hint(145, "ENTER", "Select");
+        if (!capture_)
+            hint(145, "ENTER", "Select");
         text(draw, {display.x - margin, footer.at(0, 31).y}, 15 * s, muted,
              std::format("V {}", eng::version_string()), {1, 0.5f}, true);
     }
+    ImGui::EndDisabled();
     ImGui::End();
     ImGui::PopStyleVar(2);
     return action;

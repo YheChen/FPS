@@ -38,6 +38,8 @@ server, the build and the deployment pipeline are the project.
   cover. Blasts scorch the ground and nearby walls catch blood behind hits.
 - **Ragdolls** — the last animated pose falls with the player’s momentum and
   the direction of the lethal shot or blast. Bodies collide with the map.
+- **Saved settings** — adjust aim, sound, reticle, team colours, shadows,
+  bloom, FXAA, and render scale in the lobby or pause menu. Rebind 23 actions.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -380,7 +382,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            493 Catch2 test cases + a shell test suite
+tests/            498 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -461,6 +463,12 @@ It adds 150 ms each way. The server logs enemy counts every five seconds.
 
 Press `Space` during Play of the Game to go straight to the summary.
 
+Use **Settings** for aim, display, audio and graphics. In **Controls**, pick
+an action and press a key or mouse button. `Esc` cancels and duplicate
+bindings show the other action. The controls listed here are defaults.
+Native builds save to `fps_settings.cfg`. The browser uses `fps.settings.v1`
+in local storage when available.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -489,7 +497,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**493 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**498 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -580,6 +588,7 @@ the code most:
 
 ## Scope
 
+Settings stay on the device, separately for each browser origin.
 Ragdolls are local effects in live matches.
 Impact marks fade after 30 seconds and stay local to the client.
 Highlights are transient and play only after the match ends.

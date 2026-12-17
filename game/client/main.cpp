@@ -14,7 +14,6 @@
 #include <cstring>
 #include <deque>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <numbers>
 #include <optional>
@@ -65,6 +64,7 @@
 #include "game/client/pickup_items.h"
 #include "game/client/ragdolls.h"
 #include "game/client/search_hud.h"
+#include "game/client/settings_store.h"
 #include "game/client/streak_hud.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/ui.h"
@@ -207,7 +207,8 @@ uniform sampler2D u_normal_map;
 uniform float u_normal_strength;   // 0 disables the map without a rebind
 uniform sampler2DShadow u_shadow_map;
 uniform mat4 u_light_view_projection;
-uniform float u_shadow_texel;   // 1.0 / shadow map resolution
+uniform float u_shadow_texel;   // 1.0 / shadow map resolution, zero disables shadows
+uniform bool u_soft_shadows;
 uniform vec3 u_tint;
 uniform vec3 u_light_direction;
 uniform vec3 u_light_color;
@@ -218,6 +219,9 @@ out vec4 o_color;
 // Returns 1.0 in full light, 0.0 in full shadow. 3x3 PCF on top of the
 // hardware's own 2x2 comparison filtering.
 float sun_visibility(vec3 normal, vec3 to_light) {
+    if (u_shadow_texel == 0.0) {
+        return 1.0;
+    }
     vec4 light_clip = u_light_view_projection * vec4(v_world_pos, 1.0);
     vec3 proj = light_clip.xyz / light_clip.w * 0.5 + 0.5;
 
@@ -232,6 +236,10 @@ float sun_visibility(vec3 normal, vec3 to_light) {
     // texel, so they need more slack before a texel shadows itself.
     float slope = clamp(1.0 - dot(normal, to_light), 0.0, 1.0);
     float bias = 0.0012 + 0.0045 * slope;
+    if (!u_soft_shadows) {
+        // Low uses one hardware-filtered lookup with twice the texel width.
+        return texture(u_shadow_map, vec3(proj.xy, proj.z - 2.0 * bias));
+    }
 
     float sum = 0.0;
     for (int y = -1; y <= 1; ++y) {
@@ -821,9 +829,13 @@ constexpr std::array<MannequinPhase, 9> kMannequinPhases{{
     {{0.0f, 0.0f, 0.0f}, true, false, false},   // dead; wrapping revives it
 }};
 
-// 2048^2 over a ~45 m arena is roughly 2 cm per texel, which is enough for
-// crisp pillar and player shadows without a cascade split.
-constexpr int kShadowResolution = 2048;
+// WebGL validates the comparison sampler even if the shader skips the lookup.
+// Keep a one-texel depth texture bound while shadows are disabled.
+constexpr int shadow_resolution(game::ShadowQuality quality) {
+    if (quality == game::ShadowQuality::Off)
+        return 1;
+    return quality == game::ShadowQuality::Low ? 1024 : 2048;
+}
 
 // Enough for a shotgun blast (8 impacts) plus several older bursts still
 // fading. Bursts are clipped rather than queued when it fills.
@@ -1380,58 +1392,6 @@ struct Tracer {
 using game::KillFeedEntry;
 using game::Settings;
 
-constexpr const char* kSettingsFile = "fps_settings.cfg";
-constexpr std::size_t kAddressCapacity = 256;
-
-Settings load_settings() {
-    Settings s;
-    const auto text = eng::read_text_file(kSettingsFile, /*required=*/false);
-    if (!text) {
-        return s;  // first run
-    }
-    std::string_view rest = *text;
-    while (!rest.empty()) {
-        const std::size_t nl = rest.find('\n');
-        std::string_view line = rest.substr(0, nl);
-        rest = (nl == std::string_view::npos) ? std::string_view{} : rest.substr(nl + 1);
-        const std::size_t eq = line.find('=');
-        if (eq == std::string_view::npos) {
-            continue;
-        }
-        const std::string_view key = line.substr(0, eq);
-        const std::string_view value = line.substr(eq + 1);
-        const auto to_float = [&](float& out) {
-            std::from_chars(value.data(), value.data() + value.size(), out);
-        };
-        if (key == "sensitivity") {
-            to_float(s.sensitivity);
-        } else if (key == "fov") {
-            to_float(s.fov_degrees);
-        } else if (key == "volume") {
-            to_float(s.volume);
-        } else if (key == "name" && !value.empty() && value.size() <= game::kMaxNameLength) {
-            s.name = std::string(value);
-        } else if (key == "last_ip" && !value.empty() && value.size() < kAddressCapacity) {
-            s.last_ip = std::string(value);
-        }
-    }
-    s.sensitivity = std::clamp(s.sensitivity, 0.0002f, 0.02f);
-    s.fov_degrees = std::clamp(s.fov_degrees, 50.0f, 120.0f);
-    s.volume = std::clamp(s.volume, 0.0f, 1.0f);
-    return s;
-}
-
-void save_settings(const Settings& s) {
-    std::string out = std::format("sensitivity={}\nfov={}\nvolume={}\nname={}\nlast_ip={}\n",
-                                  s.sensitivity, s.fov_degrees, s.volume, s.name, s.last_ip);
-    std::ofstream file(kSettingsFile, std::ios::binary | std::ios::trunc);
-    if (file) {
-        file << out;
-    } else {
-        eng::log::warn("Could not save settings to {}", kSettingsFile);
-    }
-}
-
 enum class Mode : std::uint8_t {
     Menu,     // lobby, settings and controls
     Offline,  // practice range (targets)
@@ -1507,29 +1467,27 @@ WeaponModel load_weapon_model(eng::AssetCache& assets, const char* name, bool me
     return model;
 }
 
-game::InputCommand make_command(const eng::InputState& input, float yaw, float pitch,
-                                std::uint32_t sequence, std::uint8_t weapon_slot) {
+game::InputCommand make_command(const eng::InputState& input, const Settings& settings, float yaw,
+                                float pitch, std::uint32_t sequence, std::uint8_t weapon_slot) {
     game::InputCommand command;
     command.sequence = sequence;
     command.yaw = yaw;
     command.pitch = pitch;
     command.weapon_slot = weapon_slot;
-    game::set_button(command, game::Button::Forward, input.is_down(eng::Key::W));
-    game::set_button(command, game::Button::Back, input.is_down(eng::Key::S));
-    game::set_button(command, game::Button::Left, input.is_down(eng::Key::A));
-    game::set_button(command, game::Button::Right, input.is_down(eng::Key::D));
-    game::set_button(command, game::Button::Jump, input.is_down(eng::Key::Space));
-    game::set_button(command, game::Button::Fire, input.is_down(eng::MouseButton::Left));
-    game::set_button(command, game::Button::Reload, input.is_down(eng::Key::R));
-    game::set_button(command, game::Button::Sprint, input.is_down(eng::Key::LeftShift));
-    game::set_button(command, game::Button::Crouch, input.is_down(eng::Key::LeftControl));
-    game::set_button(command, game::Button::Aim, input.is_down(eng::MouseButton::Right));
-    // Held, not tapped: the server reads the press as the pin and the release
-    // as the throw, so holding G is what cooks it.
-    game::set_button(command, game::Button::Grenade, input.is_down(eng::Key::G));
-    game::set_button(command, game::Button::Tactical, input.is_down(eng::Key::Q));
-    game::set_button(command, game::Button::Streak, input.is_down(eng::Key::K));
-    game::set_button(command, game::Button::Use, input.is_down(eng::Key::E));
+    game::set_button(command, game::Button::Forward, settings.held(input, game::Action::Forward));
+    game::set_button(command, game::Button::Back, settings.held(input, game::Action::Back));
+    game::set_button(command, game::Button::Left, settings.held(input, game::Action::Left));
+    game::set_button(command, game::Button::Right, settings.held(input, game::Action::Right));
+    game::set_button(command, game::Button::Jump, settings.held(input, game::Action::Jump));
+    game::set_button(command, game::Button::Fire, settings.held(input, game::Action::Fire));
+    game::set_button(command, game::Button::Reload, settings.held(input, game::Action::Reload));
+    game::set_button(command, game::Button::Sprint, settings.held(input, game::Action::Sprint));
+    game::set_button(command, game::Button::Crouch, settings.held(input, game::Action::Crouch));
+    game::set_button(command, game::Button::Aim, settings.held(input, game::Action::Aim));
+    game::set_button(command, game::Button::Grenade, settings.held(input, game::Action::Grenade));
+    game::set_button(command, game::Button::Tactical, settings.held(input, game::Action::Tactical));
+    game::set_button(command, game::Button::Streak, settings.held(input, game::Action::Streak));
+    game::set_button(command, game::Button::Use, settings.held(input, game::Action::Use));
     return command;
 }
 
@@ -1557,6 +1515,7 @@ int main(int argc, char** argv) {
     if (!window) {
         return 1;
     }
+    Settings settings = game::load_settings();
     auto imgui = eng::ImGuiLayer::create(*window);
     // Both vertex stages get the same skinning helper prepended, so the two
     // passes cannot disagree about where a skinned vertex ends up.
@@ -1565,9 +1524,11 @@ int main(int argc, char** argv) {
     auto lit_shader = eng::Shader::create("lit", lit_vertex, kLitFragmentSource);
     auto depth_shader = eng::Shader::create("shadow_depth", depth_vertex, kDepthFragmentSource);
     auto debug_draw = eng::DebugDraw::create();
-    auto shadow_map = eng::ShadowMap::create(kShadowResolution);
+    auto shadow_quality = settings.shadows;
+    auto shadow_map = eng::ShadowMap::create(shadow_resolution(shadow_quality));
     auto particle_renderer = eng::ParticleRenderer::create(kMaxParticles);
-    auto postfx = eng::PostFx::create(window->width_px(), window->height_px());
+    auto postfx =
+        eng::PostFx::create(window->width_px(), window->height_px(), settings.render_scale);
     auto sky = eng::Sky::create();
     game::SmokeRenderer smoke;
     auto joint_texture = eng::JointTexture::create(kMaxJoints);
@@ -1989,13 +1950,14 @@ int main(int argc, char** argv) {
     // value of hearing it at all.
     const auto sound = [&](const char* name, float volume = 1.0f, float pitch = 1.0f) {
         if (audio) {
-            audio->play(*assets_root / "sounds" / name, volume, pitch);
+            audio->play(*assets_root / "sounds" / name, volume * settings.effects_volume, pitch);
         }
     };
     const auto sound_at = [&](const char* name, const glm::vec3& position, float volume = 1.0f,
                               float pitch = 1.0f) {
         if (audio) {
-            audio->play_at(*assets_root / "sounds" / name, position, volume, pitch);
+            audio->play_at(*assets_root / "sounds" / name, position,
+                           volume * settings.effects_volume, pitch);
         }
     };
 
@@ -2101,7 +2063,6 @@ int main(int argc, char** argv) {
     double sim_time = 0.0;
 
     // --- settings, menu state, networking ---------------------------------
-    Settings settings = load_settings();
     if (args.name != "player") {
         settings.name = args.name;  // CLI overrides the saved name
     }
@@ -2157,14 +2118,13 @@ int main(int argc, char** argv) {
         return std::min(15.0f, 1.5f * static_cast<float>(attempts));
     };
     char menu_name[game::kMaxNameLength + 1]{};
-    char menu_ip[kAddressCapacity]{};
+    char menu_ip[game::kAddressCapacity]{};
     std::snprintf(menu_name, sizeof(menu_name), "%s", settings.name.c_str());
     std::snprintf(menu_ip, sizeof(menu_ip), "%s", settings.last_ip.c_str());
 #if defined(__EMSCRIPTEN__)
     // Browsers connect over WebSockets; default to a ws:// URL. A deployed
     // build bakes in its server via -DFPS_WEB_SERVER_URL=wss://host (see
-    // docs/deploy.md); otherwise default to a local dev server. Settings are
-    // not persisted in the browser, so last_ip is always the native default.
+    // docs/deploy.md); otherwise default to a local dev server. Keep a saved URL when present.
     if (std::string_view(menu_ip).find("://") == std::string_view::npos) {
 #if defined(FPS_WEB_SERVER_URL)
         std::snprintf(menu_ip, sizeof(menu_ip), "%s", FPS_WEB_SERVER_URL);
@@ -2384,6 +2344,7 @@ int main(int argc, char** argv) {
     // and the browser's requestAnimationFrame callback (emscripten owns the
     // loop there and code must not block).
     const auto frame = [&]() {
+        game::ui::colourblind = settings.colourblind;
         if (!window->poll(input, &*imgui)) {
             running = false;
         }
@@ -2436,12 +2397,13 @@ int main(int argc, char** argv) {
         // Weapon selection is state, not an edge: we keep sending the chosen
         // slot every tick so a dropped packet cannot lose the switch.
         if (!blocked && !chat_open && !highlight.active()) {
-            const std::array<eng::Key, 5> slot_keys = {
-                eng::Key::Num1, eng::Key::Num2, eng::Key::Num3, eng::Key::Num4, eng::Key::Num5};
+            constexpr std::array slot_keys = {game::Action::Weapon1, game::Action::Weapon2,
+                                              game::Action::Weapon3, game::Action::Weapon4,
+                                              game::Action::Weapon5};
             const bool buying = online && net->search_frozen() &&
                                 net->round().phase == game::RoundPhase::Buy && net->self_alive();
             for (std::uint8_t i = 0; i < slot_keys.size(); ++i) {
-                if (!input.was_pressed(slot_keys[i])) {
+                if (!settings.pressed(input, slot_keys[i])) {
                     continue;
                 }
                 if (online && net->match_phase() == game::MatchPhase::Ended) {
@@ -2452,11 +2414,11 @@ int main(int argc, char** argv) {
                     desired_slot = i;
                 }
             }
-            if (buying && input.was_pressed(eng::Key::G)) {
+            if (buying && settings.pressed(input, game::Action::Grenade)) {
                 pending_buy = game::BuyItem::Grenade;
-            } else if (buying && input.was_pressed(eng::Key::Num6)) {
+            } else if (buying && settings.pressed(input, game::Action::Smoke)) {
                 pending_buy = game::BuyItem::Smoke;
-            } else if (buying && input.was_pressed(eng::Key::Num7)) {
+            } else if (buying && settings.pressed(input, game::Action::Flash)) {
                 pending_buy = game::BuyItem::Flash;
             }
         }
@@ -2469,7 +2431,7 @@ int main(int argc, char** argv) {
         // to in offline practice, and a stray T there would silently eat the
         // player's next few keystrokes.
         if (online && !chat_open && !blocked && !highlight.active() &&
-            (input.was_pressed(eng::Key::T) || input.was_pressed(eng::Key::Enter))) {
+            (settings.pressed(input, game::Action::Chat) || input.was_pressed(eng::Key::Enter))) {
             chat_open = true;
             chat_focus_pending = true;
             chat_input[0] = '\0';
@@ -2485,14 +2447,15 @@ int main(int argc, char** argv) {
             // the entire point of having scoped.
             const float aim_sensitivity =
                 settings.sensitivity *
+                game::ads_lerp(settings.ads_multiplier, loadout.ads_fraction) *
                 game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
             view_yaw += input.mouse_dx() * aim_sensitivity;
-            view_pitch -= input.mouse_dy() * aim_sensitivity;
+            view_pitch += (settings.invert_y ? 1.0f : -1.0f) * input.mouse_dy() * aim_sensitivity;
             view_pitch = std::clamp(view_pitch, -eng::Camera::kMaxPitchRadians,
                                     eng::Camera::kMaxPitchRadians);
         }
 
-        const bool reload_requested = !blocked && input.was_pressed(eng::Key::R);
+        const bool reload_requested = !blocked && settings.pressed(input, game::Action::Reload);
         bool reload_consumed = false;
 
         if (online) {
@@ -2737,8 +2700,8 @@ int main(int argc, char** argv) {
                 // Predict locally with the shared movement code; the server
                 // corrects us via reconcile() below. While dead, inputs keep
                 // flowing (so acks stay in sync) but nothing is predicted.
-                game::InputCommand command =
-                    make_command(input, view_yaw, view_pitch, input_sequence++, desired_slot);
+                game::InputCommand command = make_command(input, settings, view_yaw, view_pitch,
+                                                          input_sequence++, desired_slot);
                 if (!mouse_ready && !args.auto_fire) {
                     game::set_button(command, game::Button::Fire, false);  // menu clicks
                 }
@@ -2938,7 +2901,7 @@ int main(int argc, char** argv) {
             }
 
             game::InputCommand command =
-                make_command(input, view_yaw, view_pitch, input_sequence++, desired_slot);
+                make_command(input, settings, view_yaw, view_pitch, input_sequence++, desired_slot);
             if (chat_open || blocked) {
                 command.buttons = 0;
             }
@@ -3828,9 +3791,16 @@ int main(int argc, char** argv) {
         // Skipped while the drawable is degenerate -- the browser canvas
         // reports 0x0 until it is laid out, and reallocating every frame
         // against that would churn for nothing.
-        if (window->width_px() > 0 && window->height_px() > 0 &&
-            (window->width_px() != postfx->width() || window->height_px() != postfx->height())) {
-            postfx->resize(window->width_px(), window->height_px());
+        if (window->width_px() > 0 && window->height_px() > 0) {
+            postfx->resize(window->width_px(), window->height_px(), settings.render_scale);
+        }
+        if (settings.shadows != shadow_quality) {
+            if (auto target = eng::ShadowMap::create(shadow_resolution(settings.shadows))) {
+                shadow_map = std::move(target);
+                shadow_quality = settings.shadows;
+            } else {
+                settings.shadows = shadow_quality;
+            }
         }
 
         // Uploads a draw item's joint matrices, or turns skinning off. Used
@@ -3851,44 +3821,49 @@ int main(int argc, char** argv) {
         // Pass 1: depth from the sun. Front faces are culled so the depth
         // recorded is the caster's back face, which pushes self-shadowing
         // acne to surfaces that are facing away from the light anyway.
-        depth_shader->bind();
-        depth_shader->set_mat4("u_light_view_projection", light_view_projection);
-        shadow_map->begin_depth_pass();
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_FRONT);
-        for (const DrawItem& item : draw_items) {
-            depth_shader->set_mat4("u_model", item.model);
-            bind_joints(*depth_shader, item);
-            switch (item.kind) {
-                case DrawKind::Character:
-                    character_mesh.draw();
-                    break;
-                case DrawKind::Cube:
-                    cube.draw();
-                    break;
-                case DrawKind::ArenaMesh:
-                    for (const RenderPrimitive& primitive :
-                         render_meshes[static_cast<std::size_t>(item.mesh)]) {
-                        primitive.gpu.draw();
-                    }
-                    break;
-                case DrawKind::Weapon:
-                    // A held weapon DOES cast, unlike the viewmodel: this one
-                    // is a real object in the arena, and a figure whose shadow
-                    // is empty-handed is the tell that the gun is a decal.
-                    if (const WeaponModel* weapon =
-                            weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
-                        for (const WeaponModel::Box& box : weapon->boxes) {
-                            depth_shader->set_mat4("u_model", item.model * box.local);
-                            weapon->primitives[static_cast<std::size_t>(box.primitive)].gpu.draw();
+        const bool shadows = shadow_quality != game::ShadowQuality::Off;
+        if (shadows) {
+            glEnable(GL_DEPTH_TEST);
+            depth_shader->bind();
+            depth_shader->set_mat4("u_light_view_projection", light_view_projection);
+            shadow_map->begin_depth_pass();
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_FRONT);
+            for (const DrawItem& item : draw_items) {
+                depth_shader->set_mat4("u_model", item.model);
+                bind_joints(*depth_shader, item);
+                switch (item.kind) {
+                    case DrawKind::Character:
+                        character_mesh.draw();
+                        break;
+                    case DrawKind::Cube:
+                        cube.draw();
+                        break;
+                    case DrawKind::ArenaMesh:
+                        for (const RenderPrimitive& primitive :
+                             render_meshes[static_cast<std::size_t>(item.mesh)]) {
+                            primitive.gpu.draw();
                         }
-                    }
-                    break;
+                        break;
+                    case DrawKind::Weapon:
+                        // A held weapon DOES cast, unlike the viewmodel: this one
+                        // is a real object in the arena, and a figure whose shadow
+                        // is empty-handed is the tell that the gun is a decal.
+                        if (const WeaponModel* weapon =
+                                weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
+                            for (const WeaponModel::Box& box : weapon->boxes) {
+                                depth_shader->set_mat4("u_model", item.model * box.local);
+                                weapon->primitives[static_cast<std::size_t>(box.primitive)]
+                                    .gpu.draw();
+                            }
+                        }
+                        break;
+                }
             }
+            glCullFace(GL_BACK);
+            glDisable(GL_CULL_FACE);
+            shadow_map->end_depth_pass(window->width_px(), window->height_px());
         }
-        glCullFace(GL_BACK);
-        glDisable(GL_CULL_FACE);
-        shadow_map->end_depth_pass(window->width_px(), window->height_px());
 
         // Pass 2: lit, from the camera, into the HDR post-processing target.
         // The clear colour is black and is never meant to be seen: the sky
@@ -3910,7 +3885,8 @@ int main(int argc, char** argv) {
         lit_shader->set_int("u_normal_map", 3);
         lit_shader->set_mat4("u_light_view_projection", light_view_projection);
         lit_shader->set_float("u_shadow_texel",
-                              1.0f / static_cast<float>(shadow_map->resolution()));
+                              shadows ? 1.0f / static_cast<float>(shadow_map->resolution()) : 0.0f);
+        lit_shader->set_int("u_soft_shadows", shadow_quality == game::ShadowQuality::High ? 1 : 0);
         shadow_map->bind_depth(1);
 
         // Texture binds are the only per-draw GL state here, so track the
@@ -4103,6 +4079,8 @@ int main(int argc, char** argv) {
         // Resolve the HDR scene to the screen. Everything below this point
         // (HUD, ImGui) draws straight to the default framebuffer, so it is
         // never tonemapped, bloomed or blurred -- text must stay crisp.
+        postfx_settings.bloom = settings.bloom;
+        postfx_settings.fxaa = settings.fxaa;
         postfx->resolve(postfx_settings);
         draw_calls += postfx->last_pass_count();
 
@@ -4140,18 +4118,22 @@ int main(int argc, char** argv) {
                                     ? "Waiting for the server to accept your player"
                                     : "Contacting server")
                              : std::string_view(menu_error);
-            const float last_volume = settings.volume;
+            const Settings previous = settings;
             const auto action =
                 menu.draw({context, message, reconnect.attempts, reconnect.seconds_until}, settings,
-                          menu_name, menu_ip);
-            if (audio && last_volume != settings.volume) {
+                          menu_name, menu_ip, input);
+            // The web loop never exits. Commit changes as they happen so a reload
+            // from any menu page keeps the current preferences.
+            settings.name = menu_name[0] ? menu_name : "player";
+            if (menu_ip[0])
+                settings.last_ip = menu_ip;
+            if (settings != previous)
+                game::save_settings(settings);
+            if (audio && previous.volume != settings.volume) {
                 audio->set_master_volume(settings.volume);
             }
 
             const auto start_session = [&](Mode next) {
-                settings.name = menu_name[0] != '\0' ? menu_name : "player";
-                settings.last_ip = menu_ip;
-                save_settings(settings);
                 menu_error.clear();
                 player = {};
                 player.position = spawn;
@@ -4282,10 +4264,11 @@ int main(int argc, char** argv) {
             ImGui::Checkbox("fly mode (F1)", &fly_mode);
 
             if (ImGui::CollapsingHeader("post-processing")) {
-                ImGui::Text("scene target: %s", postfx->hdr() ? "RGBA16F" : "RGBA8 (no HDR)");
-                ImGui::Checkbox("bloom", &postfx_settings.bloom);
+                ImGui::Text("scene target: %dx%d %s", postfx->width(), postfx->height(),
+                            postfx->hdr() ? "RGBA16F" : "RGBA8 (no HDR)");
+                ImGui::Checkbox("bloom", &settings.bloom);
                 ImGui::SameLine();
-                ImGui::Checkbox("fxaa", &postfx_settings.fxaa);
+                ImGui::Checkbox("fxaa", &settings.fxaa);
                 ImGui::SliderFloat("exposure", &postfx_settings.exposure, 0.1f, 4.0f);
                 ImGui::SliderFloat("bloom threshold", &postfx_settings.bloom_threshold, 0.0f, 4.0f);
                 ImGui::SliderFloat("bloom knee", &postfx_settings.bloom_knee, 0.0f, 1.0f);
@@ -4373,7 +4356,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        const bool scores_open = online && (input.is_down(eng::Key::Tab) ||
+        const bool scores_open = online && (settings.held(input, game::Action::Scoreboard) ||
                                             net->match_phase() == game::MatchPhase::Ended);
         if (showing_highlight && !in_menu) {
             highlight.draw_card();
@@ -4438,16 +4421,7 @@ int main(int argc, char** argv) {
                 return static_cast<int>(std::clamp(a, 0.0f, 1.0f) * 255.0f);
             };
 
-            const auto arm = [&](float x, float y) {
-                const ImVec2 a{center.x + gap * x, center.y + gap * y};
-                const ImVec2 b{a.x + 8 * x, a.y + 8 * y};
-                overlay->AddLine(a, b, IM_COL32(0, 0, 0, reticle_alpha(0.68f * (1 - scope))), 4);
-                overlay->AddLine(a, b, IM_COL32(255, 255, 255, reticle_alpha(1 - scope)), 2);
-            };
-            arm(1, 0);
-            arm(-1, 0);
-            arm(0, 1);
-            arm(0, -1);
+            game::ui::draw_reticle(*overlay, center, gap, 1.0f - scope, settings);
 
             if (scope > 0.0f) {
                 const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -4589,7 +4563,7 @@ int main(int argc, char** argv) {
 
     settings.name = menu_name[0] != '\0' ? menu_name : settings.name;
     settings.last_ip = menu_ip[0] != '\0' ? menu_ip : settings.last_ip;
-    save_settings(settings);
+    game::save_settings(settings);
 #endif
     eng::log::info("FPS client shutting down cleanly");
     return 0;

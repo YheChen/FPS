@@ -1,0 +1,255 @@
+#include "game/client/settings.h"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <format>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <variant>
+
+#include "game/shared/protocol.h"
+
+namespace game {
+namespace {
+
+using eng::Key;
+using eng::MouseButton;
+
+struct ActionInfo {
+    std::string_view key;
+    std::string_view label;
+    Binding initial;
+};
+
+// Config keys are stable across changes to menu wording and action order.
+constexpr ActionInfo kActions[] = {
+    {"forward", "Forward", Key::W},
+    {"back", "Back", Key::S},
+    {"left", "Left", Key::A},
+    {"right", "Right", Key::D},
+    {"jump", "Jump", Key::Space},
+    {"sprint", "Sprint", Key::LeftShift},
+    {"crouch", "Crouch / slide", Key::LeftControl},
+    {"fire", "Fire", MouseButton::Left},
+    {"aim", "Aim", MouseButton::Right},
+    {"reload", "Reload", Key::R},
+    {"grenade", "Frag", Key::G},
+    {"tactical", "Tactical", Key::Q},
+    {"use", "Use", Key::E},
+    {"streak", "Streak", Key::K},
+    {"scoreboard", "Scoreboard", Key::Tab},
+    {"chat", "Chat", Key::T},
+    {"weapon1", "Rifle", Key::Num1},
+    {"weapon2", "SMG", Key::Num2},
+    {"weapon3", "Shotgun", Key::Num3},
+    {"weapon4", "Sniper", Key::Num4},
+    {"weapon5", "Knife", Key::Num5},
+    {"smoke", "Buy smoke", Key::Num6},
+    {"flash", "Buy flash", Key::Num7},
+};
+static_assert(std::size(kActions) == kActionCount);
+
+// Escape, Enter and the debug keys have fixed functions. Leave them out of
+// both capture and parsing so a hand-edited file cannot claim them either.
+constexpr std::string_view kKeyNames[] = {
+    "A",      "B",     "C",     "D",  "E",    "F",    "G",     "H",       "I",         "J",
+    "K",      "L",     "M",     "N",  "O",    "P",    "Q",     "R",       "S",         "T",
+    "U",      "V",     "W",     "X",  "Y",    "Z",    "1",     "2",       "3",         "4",
+    "5",      "6",     "7",     "8",  "9",    "0",    "Space", "L Shift", "R Shift",   "L Ctrl",
+    "R Ctrl", "L Alt", "R Alt", "Up", "Down", "Left", "Right", "Tab",     "Backspace", "Caps Lock",
+};
+constexpr std::string_view kMouseNames[] = {"Mouse 1", "Mouse 2", "Mouse 3", "Mouse 4", "Mouse 5"};
+static_assert(std::size(kKeyNames) == static_cast<std::size_t>(Key::Escape));
+static_assert(std::size(kMouseNames) == static_cast<std::size_t>(MouseButton::kCount));
+
+template <typename Matches>
+std::optional<Binding> find_binding(Matches matches) {
+    for (std::size_t i = 0; i < std::size(kKeyNames); ++i) {
+        if (matches(static_cast<Key>(i), kKeyNames[i]))
+            return static_cast<Key>(i);
+    }
+    for (std::size_t i = 0; i < std::size(kMouseNames); ++i) {
+        if (matches(static_cast<MouseButton>(i), kMouseNames[i]))
+            return static_cast<MouseButton>(i);
+    }
+    return std::nullopt;
+}
+
+struct Slider {
+    std::string_view key;
+    float Settings::* member;
+    float lo;
+    float hi;
+};
+
+constexpr Slider kSliders[] = {
+    {"sensitivity", &Settings::sensitivity, 0.0002f, 0.02f},
+    {"ads_multiplier", &Settings::ads_multiplier, 0.1f, 2.0f},
+    {"fov", &Settings::fov_degrees, 50.0f, 120.0f},
+    {"volume", &Settings::volume, 0.0f, 1.0f},
+    {"effects_volume", &Settings::effects_volume, 0.0f, 1.0f},
+    {"crosshair_size", &Settings::crosshair_size, 0.5f, 3.0f},
+    {"render_scale", &Settings::render_scale, 0.5f, 1.0f},
+};
+
+struct Toggle {
+    std::string_view key;
+    bool Settings::* member;
+};
+
+constexpr Toggle kToggles[] = {
+    {"invert_y", &Settings::invert_y},
+    {"colourblind", &Settings::colourblind},
+    {"bloom", &Settings::bloom},
+    {"fxaa", &Settings::fxaa},
+};
+
+template <typename Number>
+std::optional<Number> number(std::string_view text) {
+    Number n{};
+    const auto* last = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), last, n);
+    if (result.ec != std::errc{} || result.ptr != last || !std::isfinite(n))
+        return std::nullopt;
+    return n;
+}
+
+template <typename Choice>
+void read_choice(Choice& target, std::string_view text, Choice last) {
+    if (const auto index = number<int>(text);
+        index && *index >= 0 && *index <= static_cast<int>(last))
+        target = static_cast<Choice>(*index);
+}
+
+bool valid_text(std::string_view text, std::size_t limit) {
+    return !text.empty() && text.size() <= limit &&
+           std::none_of(text.begin(), text.end(), [](char ch) {
+               return static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f;
+           });
+}
+
+void read_field(Settings& s, std::string_view key, std::string_view value) {
+    for (const auto& slider : kSliders) {
+        if (key == slider.key) {
+            if (const auto n = number<float>(value))
+                s.*slider.member = std::clamp(*n, slider.lo, slider.hi);
+            return;
+        }
+    }
+    for (const auto& toggle : kToggles) {
+        if (key == toggle.key) {
+            if (value == "0" || value == "1")
+                s.*toggle.member = value == "1";
+            return;
+        }
+    }
+    if (key == "name" && valid_text(value, kMaxNameLength))
+        s.name = value;
+    else if (key == "last_ip" && valid_text(value, kAddressCapacity - 1))
+        s.last_ip = value;
+    else if (key == "crosshair_style")
+        read_choice(s.crosshair_style, value, CrosshairStyle::Circle);
+    else if (key == "crosshair_colour")
+        read_choice(s.crosshair_colour, value, CrosshairColour::Red);
+    else if (key == "shadows")
+        read_choice(s.shadows, value, ShadowQuality::High);
+    else if (key.starts_with("bind.")) {
+        for (std::size_t i = 0; i < kActionCount; ++i) {
+            if (key.substr(5) == kActions[i].key) {
+                if (auto binding =
+                        find_binding([&](auto, std::string_view name) { return value == name; }))
+                    s.bindings[i] = *binding;
+                return;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+std::array<Binding, kActionCount> Settings::default_bindings() {
+    std::array<Binding, kActionCount> result{};
+    for (std::size_t i = 0; i < kActionCount; ++i)
+        result[i] = kActions[i].initial;
+    return result;
+}
+
+std::string_view action_name(Action action) {
+    return action < Action::Count ? kActions[static_cast<std::size_t>(action)].label : "";
+}
+
+std::string_view binding_name(Binding binding) {
+    if (auto* key = std::get_if<Key>(&binding)) {
+        const auto index = static_cast<std::size_t>(*key);
+        return index < std::size(kKeyNames) ? kKeyNames[index] : "";
+    }
+    const auto index = static_cast<std::size_t>(std::get<MouseButton>(binding));
+    return index < std::size(kMouseNames) ? kMouseNames[index] : "";
+}
+
+std::optional<Binding> pressed_binding(const eng::InputState& input) {
+    return find_binding([&](auto button, std::string_view) { return input.was_pressed(button); });
+}
+
+bool Settings::held(const eng::InputState& input, Action action) const {
+    return action < Action::Count && std::visit([&](auto button) { return input.is_down(button); },
+                                                bindings[static_cast<std::size_t>(action)]);
+}
+
+bool Settings::pressed(const eng::InputState& input, Action action) const {
+    return action < Action::Count &&
+           std::visit([&](auto button) { return input.was_pressed(button); },
+                      bindings[static_cast<std::size_t>(action)]);
+}
+
+std::optional<Action> Settings::conflict(Action action) const {
+    const auto index = static_cast<std::size_t>(action);
+    if (index < kActionCount) {
+        for (std::size_t i = 0; i < kActionCount; ++i) {
+            if (i != index && bindings[index] == bindings[i])
+                return static_cast<Action>(i);
+        }
+    }
+    return std::nullopt;
+}
+
+Settings parse_settings(std::string_view text) {
+    Settings settings;
+    while (!text.empty()) {
+        const auto nl = text.find('\n');
+        auto line = text.substr(0, nl);
+        text = nl == std::string_view::npos ? std::string_view{} : text.substr(nl + 1);
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
+        if (const auto eq = line.find('='); eq != std::string_view::npos)
+            read_field(settings, line.substr(0, eq), line.substr(eq + 1));
+    }
+    return settings;
+}
+
+std::string serialize_settings(const Settings& settings) {
+    std::string text;
+    for (const auto& slider : kSliders)
+        text += std::format("{}={}\n", slider.key, settings.*slider.member);
+    for (const auto& toggle : kToggles)
+        text += std::format("{}={}\n", toggle.key, static_cast<int>(settings.*toggle.member));
+    text += std::format("crosshair_style={}\ncrosshair_colour={}\nshadows={}\n",
+                        static_cast<int>(settings.crosshair_style),
+                        static_cast<int>(settings.crosshair_colour),
+                        static_cast<int>(settings.shadows));
+    if (valid_text(settings.name, kMaxNameLength))
+        text += std::format("name={}\n", settings.name);
+    if (valid_text(settings.last_ip, kAddressCapacity - 1))
+        text += std::format("last_ip={}\n", settings.last_ip);
+    for (std::size_t i = 0; i < kActionCount; ++i)
+        text += std::format("bind.{}={}\n", kActions[i].key, binding_name(settings.bindings[i]));
+    return text;
+}
+
+}  // namespace game

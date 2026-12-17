@@ -14,7 +14,7 @@ namespace eng {
 // Usage per frame:
 //     postfx.begin_scene();      // bind the HDR target and clear it
 //     ... draw the 3D world, particles, debug lines ...
-//     postfx.resolve();          // run the chain to the default framebuffer
+//     postfx.resolve(settings);  // run the chain to the default framebuffer
 //     ... draw the HUD / ImGui, which must NOT be tonemapped or blurred ...
 //
 // Five fullscreen passes at most (bright, blur x2, composite+tonemap, FXAA).
@@ -31,7 +31,7 @@ public:
         float bloom_intensity = 0.55f;
     };
 
-    static std::optional<PostFx> create(int width, int height);
+    static std::optional<PostFx> create(int width, int height, float render_scale = 1.0f);
 
     ~PostFx();
     PostFx(PostFx&& other) noexcept;
@@ -39,16 +39,16 @@ public:
     PostFx(const PostFx&) = delete;
     PostFx& operator=(const PostFx&) = delete;
 
-    // Recreates the targets. Cheap enough to call on every resize event, but
-    // it does reallocate, so only call it when the size actually changed.
-    bool resize(int width, int height);
+    // Width and height are drawable pixels. Only the scene targets are
+    // scaled. Reallocate only when the resulting pixel dimensions change.
+    bool resize(int width, int height, float render_scale = 1.0f);
 
     // Binds the HDR scene target, clears it, and re-enables the depth test
     // that resolve() turns off.
     void begin_scene(const glm::vec4& clear_color) const;
 
     // Runs the chain into the default framebuffer, restoring the viewport to
-    // the target size. Leaves depth test and blending disabled.
+    // the full drawable size for the HUD. Leaves depth test and blending disabled.
     void resolve(const Settings& settings);
 
     int width() const { return width_; }
@@ -75,6 +75,7 @@ private:
     std::optional<Shader> fxaa_;
 
     std::uint32_t empty_vao_ = 0;  // core profile needs a VAO bound to draw
+    glm::ivec2 drawable_{1, 1};
     int width_ = 0;
     int height_ = 0;
     int last_pass_count_ = 0;

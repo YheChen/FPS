@@ -1,0 +1,85 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+
+#include "engine/platform/input.h"
+
+namespace game {
+
+inline constexpr std::size_t kAddressCapacity = 256;
+
+enum class CrosshairStyle { Cross, Dot, Circle };
+enum class CrosshairColour { White, Green, Cyan, Yellow, Red };
+enum class ShadowQuality { Off, Low, High };
+
+enum class Action : std::uint8_t {
+    Forward,
+    Back,
+    Left,
+    Right,
+    Jump,
+    Sprint,
+    Crouch,
+    Fire,
+    Aim,
+    Reload,
+    Grenade,
+    Tactical,
+    Use,
+    Streak,
+    Scoreboard,
+    Chat,
+    Weapon1,
+    Weapon2,
+    Weapon3,
+    Weapon4,
+    Weapon5,
+    Smoke,
+    Flash,
+    Count,
+};
+
+inline constexpr std::size_t kActionCount = static_cast<std::size_t>(Action::Count);
+using Binding = std::variant<eng::Key, eng::MouseButton>;
+
+std::string_view action_name(Action action);
+std::string_view binding_name(Binding binding);
+std::optional<Binding> pressed_binding(const eng::InputState& input);
+
+struct Settings {
+    float sensitivity = 0.002f;  // radians per pixel
+    float ads_multiplier = 1.0f;
+    bool invert_y = false;
+    float fov_degrees = 70.0f;
+    float volume = 1.0f;
+    float effects_volume = 1.0f;
+    std::string name = "player";
+    std::string last_ip = "127.0.0.1";
+    CrosshairStyle crosshair_style = CrosshairStyle::Cross;
+    CrosshairColour crosshair_colour = CrosshairColour::White;
+    float crosshair_size = 1.0f;
+    bool colourblind = false;
+    ShadowQuality shadows = ShadowQuality::High;
+    bool bloom = true;
+    bool fxaa = true;
+    float render_scale = 1.0f;
+    std::array<Binding, kActionCount> bindings = default_bindings();
+
+    static std::array<Binding, kActionCount> default_bindings();
+    bool held(const eng::InputState& input, Action action) const;
+    bool pressed(const eng::InputState& input, Action action) const;
+    std::optional<Action> conflict(Action action) const;
+    bool operator==(const Settings&) const = default;
+};
+
+// Both storage backends use the same line-oriented format and validation.
+Settings parse_settings(std::string_view text);
+std::string serialize_settings(const Settings& settings);
+
+}  // namespace game

@@ -3,20 +3,13 @@
 #include <filesystem>
 #include <optional>
 #include <span>
-#include <string>
 #include <string_view>
 
+#include "engine/platform/input.h"
 #include "engine/rendering/texture.h"
+#include "game/client/settings.h"
 
 namespace game {
-
-struct Settings {
-    float sensitivity = 0.002f;  // radians per pixel
-    float fov_degrees = 70.0f;
-    float volume = 1.0f;
-    std::string name = "player";
-    std::string last_ip = "127.0.0.1";
-};
 
 enum class MenuContext { Lobby, Connecting, Practice, Match, Replay };
 enum class MenuAction { None, Join, Practice, Resume, Leave, Quit, Reload, CancelRetry };
@@ -33,14 +26,20 @@ public:
     explicit Menu(const std::filesystem::path& assets);
 
     MenuAction draw(const MenuStatus& status, Settings& settings, std::span<char> name,
-                    std::span<char> address);
-    void reset() { page_ = Page::Play; }
+                    std::span<char> address, const eng::InputState& input);
+    void reset() {
+        page_ = Page::Play;
+        capture_.reset();
+    }
     bool back();  // true if a subpage consumed Escape
     const char* page_name(bool paused) const;
 
 private:
     enum class Page { Play, Settings, Controls, Confirm };
     Page page_ = Page::Play;
+    int preferences_ = 0;
+    int controls_ = 0;
+    std::optional<Action> capture_;
     std::optional<eng::Texture2D> art_;
 };
 

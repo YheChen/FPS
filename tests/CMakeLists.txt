@@ -13,6 +13,7 @@ add_executable(engine_tests
     assets/gltf_loader_tests.cpp
     assets/paths_tests.cpp
     audio/audio_listener_tests.cpp
+    client/settings_tests.cpp
     core/input_tests.cpp
     core/log_tests.cpp
     core/time_tests.cpp
@@ -77,7 +78,7 @@ if(FPS_ENABLE_WEBRTC)
     target_link_libraries(engine_tests PRIVATE LibDataChannel::LibDataChannelStatic)
 endif()
 
-target_link_libraries(engine_tests PRIVATE Catch2::Catch2WithMain)
+target_link_libraries(engine_tests PRIVATE Catch2::Catch2WithMain fps::game_client_core)
 fps_set_warnings(engine_tests)
 fps_enable_sanitizers(engine_tests)
 

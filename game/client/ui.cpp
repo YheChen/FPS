@@ -1,8 +1,10 @@
 #include "game/client/ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
+#include <cstddef>
 
 namespace game::ui {
 namespace {
@@ -17,6 +19,35 @@ ImFont* face(float size, bool bold) {
     return io.Fonts->Fonts[std::min(index, io.Fonts->Fonts.Size - 1)];
 }
 }  // namespace
+
+void draw_reticle(ImDrawList& draw, ImVec2 center, float gap, float opacity,
+                  const Settings& settings) {
+    const int alpha = static_cast<int>(255 * std::clamp(opacity, 0.0f, 1.0f));
+    const ImU32 outline = IM_COL32(0, 0, 0, alpha * 2 / 3);
+    const std::array<ImU32, 5> colours{IM_COL32(255, 255, 255, alpha),
+                                       IM_COL32(106, 255, 94, alpha), IM_COL32(40, 239, 255, alpha),
+                                       IM_COL32(255, 223, 71, alpha), IM_COL32(255, 86, 78, alpha)};
+    const auto color = colours[static_cast<std::size_t>(settings.crosshair_colour)];
+    const float size = settings.crosshair_size;
+    if (settings.crosshair_style == CrosshairStyle::Dot) {
+        draw.AddCircleFilled(center, 2.5f * size + 1, outline);
+        draw.AddCircleFilled(center, 2.5f * size, color);
+    } else if (settings.crosshair_style == CrosshairStyle::Circle) {
+        draw.AddCircle(center, gap * size, outline, 0, 2 * size + 2);
+        draw.AddCircle(center, gap * size, color, 0, 2 * size);
+    } else {
+        const auto arm = [&](float x, float y) {
+            const ImVec2 a{center.x + gap * x, center.y + gap * y};
+            const ImVec2 b{a.x + 8 * x * size, a.y + 8 * y * size};
+            draw.AddLine(a, b, outline, 2 * size + 2);
+            draw.AddLine(a, b, color, 2 * size);
+        };
+        arm(1, 0);
+        arm(-1, 0);
+        arm(0, 1);
+        arm(0, -1);
+    }
+}
 
 void configure(const std::filesystem::path& assets) {
     auto& io = ImGui::GetIO();

@@ -54,8 +54,9 @@ void HighlightPlayback::advance(NetClient& net, float dt, bool skip) {
         *this = {};
         clip_ = std::move(clip);
         for (const auto& track : clip_->tracks) {
-            actors_[track.id].color = net.match_mode() == MatchMode::Ffa ? player_color(track.id)
-                                                                         : team_color(track.team);
+            actors_[track.id].color = net.match_mode() == MatchMode::Ffa
+                                          ? player_color(track.id)
+                                          : ui::team_tint(track.team);
             if (track.id == hero_id()) {
                 name_ = track.name;
                 // A hero who joined mid-window has no view before this tick.

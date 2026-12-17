@@ -28,7 +28,7 @@ std::string match_player_name(const NetClient& net, std::uint8_t id) {
 glm::vec3 match_player_color(const NetClient& net, std::uint8_t id) {
     if (net.match_mode() != MatchMode::Ffa) {
         if (const auto it = net.players().find(id); it != net.players().end()) {
-            return team_color(it->second.team);
+            return ui::team_tint(it->second.team);
         }
     }
     return player_color(id);
@@ -109,7 +109,7 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
     const float deaths = right - 14 * s;
     float y = origin.y;
     for (const Team team : {net.my_team(), other_team(net.my_team())}) {
-        const glm::vec3 rgb = team_color(team);
+        const glm::vec3 rgb = ui::team_tint(team);
         const ImU32 tint =
             ffa ? ui::accent : ImGui::ColorConvertFloat4ToU32({rgb.r, rgb.g, rgb.b, 1});
         draw->AddRectFilled({x, y}, {right, y + 38 * s}, fade(tint, 0.13f));
@@ -270,7 +270,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         const bool mine = row.id == net.my_id() && row.name == match_player_name(net, row.id);
         rect(22, top, 916, 32, fade(mine ? ui::accent : ui::white, mine ? 0.14f : 0.045f));
         const float cy = top + 16;
-        chip(draw, at(34, cy), s, ffa ? player_color(row.id) : team_color(row.team));
+        chip(draw, at(34, cy), s, ffa ? player_color(row.id) : ui::team_tint(row.team));
         if (!ffa) {
             label(46, cy, 15, 16, ui::muted, team_name(row.team));
         }

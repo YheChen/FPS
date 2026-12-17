@@ -187,6 +187,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (m->kind == GrenadeKind::Smoke) {
                     smoke_clouds_.push_back({m->position, m->tick});
                 }
+                if (m->kind == GrenadeKind::Frag)
+                    last_blast_ = m->position;
                 grenade_blasts_.push_back(*m);
             }
             break;
@@ -329,6 +331,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::FireEvent: {
             if (const auto m = read_fire_event(reader)) {
+                for (const auto& ray : m->rays) {
+                    if (auto hit = players_.find(ray.hit_player); hit != players_.end())
+                        hit->second.last_hit_ray = ray.to - m->from;
+                }
                 fire_events_.push_back(*m);
             }
             break;
@@ -356,6 +362,19 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     self_health_ = 0.0f;
                     self_armor_ = 0;
                 }
+                if (auto victim = players_.find(m->victim); victim != players_.end()) {
+                    auto& hit = victim->second.death_impact.emplace();
+                    hit.source = m->source;
+                    if (m->source == KillSource::Weapon) {
+                        hit.ray = victim->second.last_hit_ray;
+                    } else if (m->source == KillSource::Sentry) {
+                        for (const auto& sentry : sentries_)
+                            if (sentry.owner == m->killer)
+                                hit.origin = sentry.position;
+                    } else {
+                        hit.origin = last_blast_;
+                    }
+                }
                 death_events_.push_back(*m);
             }
             break;
@@ -372,6 +391,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     kill_cam_.clear();
                     kill_cam_killer_ = kNoPlayer;
                     loadout_reset_pending_ = true;
+                }
+                if (auto player = players_.find(m->player); player != players_.end()) {
+                    player->second.death_impact.reset();
+                    player->second.last_hit_ray = {};
                 }
                 respawn_events_.push_back(*m);
             }

@@ -1,14 +1,18 @@
 #include "engine/animation/skeleton.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "engine/animation/ragdoll_rig.h"
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
 
@@ -440,6 +444,56 @@ TEST_CASE("the stances that lower the body keep it out of the floor", "[skeleton
             CHECK(lowest > -0.01f);
         }
     }
+}
+
+TEST_CASE("the ragdoll drives every animated joint and the weapon grip", "[skeleton][ragdoll]") {
+    const eng::GltfModel* model = load_character();
+    REQUIRE(model != nullptr);
+    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
+    REQUIRE(skeleton);
+    const auto clips = eng::build_clips(*model, *skeleton);
+    const auto* run = eng::find_clip(clips, "run");
+    REQUIRE(run);
+    eng::Pose pose;
+    eng::sample_clip(*skeleton, *run, 0.17f, true, pose);
+    std::vector<glm::mat4> animated;
+    eng::pose_to_joint_matrices(*skeleton, pose, animated);
+    const auto world = glm::rotate(glm::translate(glm::mat4{1.0f}, {6.0f, 2.0f, -1.0f}), 0.74f,
+                                   glm::vec3{0, 1, 0});
+    auto rig = eng::RagdollRig::create(*skeleton, world, animated);
+    REQUIRE(rig);
+    eng::RagdollPose frames;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        const auto& bone = rig->parts()[i];
+        REQUIRE(glm::distance(bone.start, bone.end) > 2.0f * bone.radius);
+        frames[i] = glm::translate(glm::mat4{1.0f}, 0.5f * (bone.start + bone.end));
+    }
+    rig->bind(frames);
+
+    // Move each capsule a distinct amount. The file stores right limbs first,
+    // and the right hand must move with the lower arm.
+    for (std::size_t i = 0; i < frames.size(); ++i)
+        frames[i][3].y += static_cast<float>(i + 1);
+    constexpr std::array<int, 12> lift_by_joint{1, 2, 3, 6, 7, 4, 5, 10, 11, 8, 9, 7};
+    REQUIRE(lift_by_joint.size() == skeleton->joint_count());
+    std::vector<glm::mat4> skinned(animated.size());
+    rig->skin(frames, skinned);
+    for (std::size_t j = 0; j < animated.size(); ++j) {
+        INFO(skeleton->joints()[j].name);
+        auto expected = animated[j];
+        expected[3].y += static_cast<float>(lift_by_joint[j]);
+        for (int column = 0; column < 4; ++column)
+            CHECK(glm::distance(skinned[j][column], expected[column]) < 1e-4f);
+    }
+}
+
+TEST_CASE("an incomplete rig falls back to animation", "[skeleton][ragdoll]") {
+    const auto model = two_joint_model();
+    const auto skeleton = eng::Skeleton::from_gltf(model, model.skins[0]);
+    REQUIRE(skeleton);
+    std::vector<glm::mat4> matrices;
+    skeleton->rest_pose(matrices);
+    CHECK_FALSE(eng::RagdollRig::create(*skeleton, glm::mat4{1.0f}, matrices));
 }
 
 TEST_CASE("the death clip is a one-shot that settles", "[skeleton]") {

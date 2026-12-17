@@ -25,7 +25,17 @@
 // acks are surfaced for prediction reconciliation).
 namespace game {
 
+// The fire, blast and death messages share one reliable channel. Capture the
+// source before the next blast in an airstrike overwrites the previous one.
+struct DeathImpact {
+    KillSource source = KillSource::Weapon;
+    glm::vec3 ray{0.0f};
+    std::optional<glm::vec3> origin;
+};
+
 struct NetPlayer {
+    glm::vec3 last_hit_ray{0.0f};
+    std::optional<DeathImpact> death_impact;
     std::string name;
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
@@ -277,6 +287,7 @@ private:
     Team my_team_ = Team::A;
     std::vector<GrenadeStateMsg::Live> grenades_;
     std::vector<GrenadeExplodedMsg> grenade_blasts_;
+    std::optional<glm::vec3> last_blast_;
     std::uint8_t self_grenades_ = 0;
     GrenadeKind self_tactical_ = GrenadeKind::Frag;
     std::vector<SmokeCloud> smoke_clouds_;

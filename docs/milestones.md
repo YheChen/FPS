@@ -1580,3 +1580,28 @@ coincident hits.
 
 - Decals do not affect simulation or replay data.
 - Quads follow the impact plane and do not wrap around corners.
+
+## M72 — Ragdolls ✅
+
+**Visible result.** A fatal shot pushes a player along the shot direction.
+A blast pushes them away from its centre. Their weapon follows their hand.
+
+**Design.** The client binds all twelve joints to eleven Jolt capsules at
+death. Swing-twist constraints connect adjacent segments. A separate moving
+layer excludes the bodies from character motion, hitscan, and one another.
+The server sends the relevant explosion or shot before the death on the
+reliable channel. The client uses those events to apply a torso impulse
+and carries over the last live velocity. Eight slots expire on respawn or
+after ten seconds. Invalid rigs fall back to the authored death clip.
+
+**What went wrong.** A perfectly upright two-metre drop left some limbs
+moving 35 mm in the last quarter second. The solver now takes two collision
+steps per tick and damps movement more. The test drops a character leaning
+forward so the feet cannot balance in the symmetrical bind pose.
+
+**Measured results.** 493 tests passed with the client off and on. All eleven capsule centres stayed above the floor for 180 ticks and each moved less than 15 mm over the last 15 ticks. Captured four frames from a live two-player CTF kill through ground contact, then observed another ragdoll after respawn. The Chrome smoke test passed.
+
+**Not done, deliberately**
+
+- No server corpses or new wire messages.
+- Recorded playbacks and the practice mannequin retain authored animation.

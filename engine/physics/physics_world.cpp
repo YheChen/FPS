@@ -86,9 +86,8 @@ void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transf
                                             JPH::Quat::sIdentity(), JPH::EMotionType::Static,
                                             kNonMoving);
     body_settings.mUserData = material;
-    const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(
-        body_settings, JPH::EActivation::DontActivate);
-    impl_->bodies.push_back(id);
+    impl_->system.GetBodyInterface().CreateAndAddBody(body_settings,
+                                                      JPH::EActivation::DontActivate);
     impl_->broadphase_dirty = true;
 }
 
@@ -96,9 +95,8 @@ void PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half
     JPH::BodyCreationSettings body_settings(new JPH::BoxShape(to_jolt(half_extents)),
                                             JPH::RVec3(to_jolt(center)), JPH::Quat::sIdentity(),
                                             JPH::EMotionType::Static, kNonMoving);
-    const JPH::BodyID id = impl_->system.GetBodyInterface().CreateAndAddBody(
-        body_settings, JPH::EActivation::DontActivate);
-    impl_->bodies.push_back(id);
+    impl_->system.GetBodyInterface().CreateAndAddBody(body_settings,
+                                                      JPH::EActivation::DontActivate);
     impl_->broadphase_dirty = true;
 }
 
@@ -116,7 +114,8 @@ std::optional<RayHit> PhysicsWorld::raycast(const glm::vec3& from, const glm::ve
 
     const JPH::RRayCast ray{JPH::RVec3(to_jolt(from)), to_jolt(direction * max_distance)};
     JPH::RayCastResult result;
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result)) {
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(
+            ray, result, impl_->system.GetDefaultBroadPhaseLayerFilter(kMoving))) {
         return std::nullopt;
     }
 
@@ -139,7 +138,8 @@ std::vector<SurfaceCrossing> PhysicsWorld::crossings(glm::vec3 from, glm::vec3 d
     JPH::RayCastSettings settings;
     settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
     JPH::AllHitCollisionCollector<JPH::CastRayCollector> hits;
-    impl_->system.GetNarrowPhaseQuery().CastRay(ray, settings, hits);
+    impl_->system.GetNarrowPhaseQuery().CastRay(
+        ray, settings, hits, impl_->system.GetDefaultBroadPhaseLayerFilter(kMoving));
     std::vector<SurfaceCrossing> result;
     result.reserve(hits.mHits.size());
     for (const auto& hit : hits.mHits) {
@@ -161,11 +161,13 @@ std::vector<SurfaceCrossing> PhysicsWorld::crossings(glm::vec3 from, glm::vec3 d
 
 void PhysicsWorld::step(float dt) {
     optimize();
-    impl_->system.Update(dt, 1, &impl_->temp_allocator, &impl_->job_system);
+    // Resolve contacts twice per tick so the narrow limb capsules settle
+    // without feeding floor corrections back through the chain of joints.
+    impl_->system.Update(dt, 2, &impl_->temp_allocator, &impl_->job_system);
 }
 
 std::size_t PhysicsWorld::body_count() const {
-    return impl_->bodies.size();
+    return impl_->system.GetNumBodies();
 }
 
 }  // namespace eng

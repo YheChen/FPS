@@ -64,6 +64,8 @@ add_executable(fps_client
     client/ui.h
     client/net_client.cpp
     client/net_client.h
+    client/ragdolls.cpp
+    client/ragdolls.h
     # Browser-only, and guarded by #if __EMSCRIPTEN__ so a native build
     # compiles it away to nothing rather than needing a second source list.
     client/rtc_transport.cpp

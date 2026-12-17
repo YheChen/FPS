@@ -37,8 +37,10 @@ jobs:
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DFPS_WARNINGS_AS_ERRORS=ON
 
+      # Without a count, Make can start an unbounded number of compilers.
+      # Limit peak memory on hosted runners, especially with libdatachannel.
       - name: Build
-        run: cmake --build build --config Debug --parallel
+        run: cmake --build build --config Debug --parallel 4
 
       - name: Test
         run: ctest --test-dir build --build-config Debug --output-on-failure --timeout 120
@@ -67,7 +69,7 @@ jobs:
                 -DFPS_ENABLE_WEBRTC=ON -DFPS_WARNINGS_AS_ERRORS=ON
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 4
 
       # --timeout because a deadlock is a real failure mode here, not a
       # hypothetical: this teardown path produced one in M19a, and produced
@@ -96,7 +98,7 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DFPS_ENABLE_WEBRTC=ON -DFPS_WARNINGS_AS_ERRORS=ON
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 4
 
       # The loopback test runs a real DataChannel connection in-process, so it
       # exercises ICE, DTLS and SCTP without a browser or a network.

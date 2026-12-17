@@ -52,6 +52,9 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/gamepad.h
         client/settings.cpp
         client/settings.h
+        client/stick.h
+        client/touch.cpp
+        client/touch.h
     )
     add_library(fps::game_client_core ALIAS game_client_core)
     target_link_libraries(game_client_core PUBLIC fps::game_shared)
@@ -77,6 +80,7 @@ add_executable(fps_client
     client/match_panels.h
     client/menu.cpp
     client/menu.h
+    client/touch_hud.h
     client/ui.cpp
     client/ui.h
     client/net_client.cpp

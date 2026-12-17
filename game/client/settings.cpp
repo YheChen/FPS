@@ -112,6 +112,7 @@ struct Slider {
 
 constexpr Slider kSliders[] = {
     {"sensitivity", &Settings::sensitivity, 0.0002f, 0.02f},
+    {"touch_sensitivity", &Settings::touch_sensitivity, 0.1f, 3.0f},
     {"ads_multiplier", &Settings::ads_multiplier, 0.1f, 2.0f},
     {"fov", &Settings::fov_degrees, 50.0f, 120.0f},
     {"volume", &Settings::volume, 0.0f, 1.0f},
@@ -130,6 +131,7 @@ struct Toggle {
 };
 
 constexpr Toggle kToggles[] = {
+    {"touch_configured", &Settings::touch_configured},
     {"invert_y", &Settings::invert_y},
     {"colourblind", &Settings::colourblind},
     {"bloom", &Settings::bloom},
@@ -223,6 +225,14 @@ std::optional<ActionType> find_conflict(ActionType action, const Buttons& button
 }
 
 }  // namespace
+
+void apply_touch_defaults(Settings& settings) {
+    settings.touch_configured = true;
+    settings.shadows = ShadowQuality::Off;
+    settings.render_scale = 0.7f;
+    settings.bloom = false;
+    settings.fxaa = false;
+}
 
 std::array<Binding, kActionCount> Settings::default_bindings() {
     std::array<Binding, kActionCount> result{};

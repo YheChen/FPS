@@ -51,6 +51,10 @@ public:
     void set_relative_mouse(bool enabled);
     bool relative_mouse() const;
 
+    // Route touches to the game as fingers. ImGui still gets SDL's emulated
+    // mouse for menu taps.
+    void set_touch_controls(bool enabled) { touch_controls_ = enabled; }
+
     // Native handles for platform-coupled subsystems (ImGui backend).
     SDL_Window* sdl_window() const { return window_; }
     void* gl_context() const { return gl_context_; }
@@ -64,6 +68,7 @@ private:
     void* gl_context_ = nullptr;  // SDL_GLContext
     int width_px_ = 0;
     int height_px_ = 0;
+    bool touch_controls_ = false;
 };
 
 }  // namespace eng

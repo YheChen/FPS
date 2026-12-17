@@ -27,6 +27,34 @@
     border: 0;
     outline: none;
   }
+  .touch #canvas, #rotate {
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #rotate { display: none; }
+  @media (orientation: portrait) {
+    .touch #splash[hidden] ~ #rotate {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 1.5rem;
+      background: radial-gradient(ellipse at 50% 45%, #192635, #0b1017 68%);
+      font-size: 1.25rem;
+      font-weight: 700;
+    }
+    #rotate::before {
+      content: "";
+      width: 4.5rem;
+      height: 2.25rem;
+      border: .2rem solid #ffcf45;
+      border-right-width: .55rem;
+      border-radius: .45rem;
+    }
+  }
   #splash {
     position: fixed;
     inset: 0;
@@ -207,6 +235,7 @@
     </div>
   </details>
 </aside>
+<div id="rotate" role="status">Rotate your phone to play</div>
 <script type="text/javascript">
   var Module = (function () {
     var canvas = document.getElementById('canvas');
@@ -215,6 +244,24 @@
     var phase = document.getElementById('phase');
     var percent = document.getElementById('percent');
     var retry = document.getElementById('retry');
+    var touchEnabled = matchMedia('(pointer: coarse)').matches ||
+                       new URLSearchParams(location.search).get('touch') === '1';
+    if (touchEnabled) {
+      var root = document.documentElement;
+      root.classList.add('touch');
+      // Fullscreen belongs to the page, including the lobby and rotate hint.
+      // SDL's document listener would mark the canvas fullscreen and ignore
+      // the subsequent window resize when the phone turns landscape.
+      root.addEventListener('fullscreenchange', function (event) {
+        if (event.target === root) event.stopPropagation();
+      });
+      // Touch activation starts on release. Keep the tap available to SDL
+      // and retain the portrait hint if either browser request is denied.
+      document.addEventListener('pointerup', async function () {
+        try { await root.requestFullscreen?.(); } catch {}
+        try { await screen.orientation?.lock?.('landscape'); } catch {}
+      }, { capture: true, once: true });
+    }
 
     function fail(message) {
       if (!retry.hidden) return;
@@ -246,6 +293,7 @@
 
     return {
       canvas: canvas,
+      touchEnabled: touchEnabled,
       setStatus: function (text) {
         if (!retry.hidden) return;
         if (!text) {

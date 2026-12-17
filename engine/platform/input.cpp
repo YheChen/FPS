@@ -19,6 +19,7 @@ void InputState::begin_frame() {
     pressed_.fill(false);
     released_.fill(false);
     button_pressed_.fill(false);
+    fingers_.clear();
     pad_pressed_.fill(false);
     pad_released_.fill(false);
     mouse_dx_ = 0.0f;

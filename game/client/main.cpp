@@ -69,6 +69,8 @@
 #include "game/client/settings_store.h"
 #include "game/client/streak_hud.h"
 #include "game/client/tactical_effects.h"
+#include "game/client/touch.h"
+#include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -1523,6 +1525,16 @@ int main(int argc, char** argv) {
         return 1;
     }
     Settings settings = game::load_settings();
+#if defined(__EMSCRIPTEN__)
+    const bool touch_enabled = EM_ASM_INT({ return Module.touchEnabled ? 1 : 0; }) != 0;
+    window->set_touch_controls(touch_enabled);
+    if (touch_enabled && !settings.touch_configured) {
+        game::apply_touch_defaults(settings);
+        game::save_settings(settings);
+    }
+#else
+    constexpr bool touch_enabled = false;
+#endif
     auto imgui = eng::ImGuiLayer::create(*window);
     // Both vertex stages get the same skinning helper prepended, so the two
     // passes cannot disagree about where a skinned vertex ends up.
@@ -2268,9 +2280,11 @@ int main(int argc, char** argv) {
     };
     eng::InputState input;
     game::GamepadInput pad;
+    game::TouchInput touch;
     bool pad_view = false;
     const auto sync_cursor = [&] {
-        const bool captured = mode != Mode::Menu && !connecting() && !session_menu && !show_debug &&
+        const bool captured = !touch_enabled && mode != Mode::Menu && !connecting() &&
+                              !session_menu && !show_debug &&
                               (mode != Mode::Replay ||
                                (playback->follow < 0 && input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
@@ -2360,10 +2374,15 @@ int main(int argc, char** argv) {
         if (mode == Mode::Replay) {
             sync_cursor();
         }
+        if (touch_enabled && mode != Mode::Menu && mode != Mode::Replay && !session_menu &&
+            !show_debug && !connecting() && !chat_open && !fly_mode && !highlight.active()) {
+            const auto display = ImGui::GetIO().DisplaySize;
+            touch.update(input, {display.x, display.y}, settings.touch_sensitivity);
+        }
         const bool pad_menu = !menu.capturing() && settings.pressed(input, game::PadAction::Menu);
         const bool pad_back = !menu.capturing() && (mode == Mode::Menu || session_menu) &&
                               input.was_pressed(eng::PadButton::B);
-        bool escape = input.was_pressed(eng::Key::Escape) || pad_menu || pad_back;
+        bool escape = input.was_pressed(eng::Key::Escape) || pad_menu || pad_back || touch.menu;
 #if defined(__EMSCRIPTEN__)
         // Browsers can consume Escape themselves when releasing pointer lock.
         // SDL still reports relative mode until we explicitly turn it off.
@@ -2456,29 +2475,32 @@ int main(int argc, char** argv) {
                                  input.is_down(eng::MouseButton::Right);
         if (blocked || chat_open || fly_mode || mode == Mode::Replay || highlight.active() ||
             pad_menu || pad_back) {
+            touch = {};
             pad = {};
             pad_view = false;
         } else {
             const float seconds = static_cast<float>(std::min(dt, 0.1));
             pad.update(input, settings, seconds);
-            if (mouse_input || !input.gamepad_connected()) {
+            if (mouse_input || touch.look != glm::vec2{} || !input.gamepad_connected()) {
                 pad_view = false;
             } else if (pad.look != glm::vec2{} || settings.pressed(input, game::PadAction::Aim) ||
                        settings.pressed(input, game::PadAction::Fire)) {
                 pad_view = true;
             }
-            if (pad.cycle && (!online || !net->search_frozen()))
+            if ((pad.cycle || touch.cycle) && (!online || !net->search_frozen()))
                 desired_slot = game::cycle_weapon(desired_slot, arsenal, online ? &*net : nullptr);
 
             const float zoom =
                 game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
+            const float aim_scale =
+                zoom * game::ads_lerp(settings.ads_multiplier, loadout.ads_fraction);
             if (mouse_ready) {
-                const float sensitivity =
-                    settings.sensitivity * zoom *
-                    game::ads_lerp(settings.ads_multiplier, loadout.ads_fraction);
+                const float sensitivity = settings.sensitivity * aim_scale;
                 view_yaw += input.mouse_dx() * sensitivity;
                 view_pitch += (settings.invert_y ? 1.0f : -1.0f) * input.mouse_dy() * sensitivity;
             }
+            view_yaw += touch.look.x * aim_scale;
+            view_pitch += (settings.invert_y ? -1.0f : 1.0f) * touch.look.y * aim_scale;
             if (pad_view && pad.active && (!online || net->self_alive())) {
                 game::AssistTargets candidates;
                 std::span<const game::SmokeCloud> clouds;
@@ -2762,6 +2784,7 @@ int main(int argc, char** argv) {
                     game::set_button(command, game::Button::Aim, false);
                 }
                 pad.apply(command);
+                touch.apply(command);
                 if (args.auto_fire) {
                     game::set_button(command, game::Button::Fire, auto_fire_now);
                 }
@@ -2958,6 +2981,7 @@ int main(int argc, char** argv) {
             }
             game::set_button(command, game::Button::Reload, reload_requested && !reload_consumed);
             pad.apply(command);
+            touch.apply(command);
             if (chat_open || blocked) {
                 command.buttons = 0;
             }
@@ -4170,9 +4194,9 @@ int main(int argc, char** argv) {
                                     : "Contacting server")
                              : std::string_view(menu_error);
             const Settings previous = settings;
-            const auto action =
-                menu.draw({context, message, reconnect.attempts, reconnect.seconds_until}, settings,
-                          menu_name, menu_ip, input);
+            const auto action = menu.draw(
+                {context, message, reconnect.attempts, reconnect.seconds_until, touch_enabled},
+                settings, menu_name, menu_ip, input);
             // The web loop never exits. Commit changes as they happen so a reload
             // from any menu page keeps the current preferences.
             settings.name = menu_name[0] ? menu_name : "player";
@@ -4407,8 +4431,9 @@ int main(int argc, char** argv) {
             }
         }
 
-        const bool scores_open = online && (settings.held(input, game::Action::Scoreboard) ||
-                                            net->match_phase() == game::MatchPhase::Ended);
+        const bool scores_open =
+            online && (touch.scoreboard || settings.held(input, game::Action::Scoreboard) ||
+                       net->match_phase() == game::MatchPhase::Ended);
         if (showing_highlight && !in_menu) {
             highlight.draw_card();
         } else if (online && !in_menu) {
@@ -4538,6 +4563,10 @@ int main(int argc, char** argv) {
 #endif
         if (online && !in_menu && !showing_highlight) {
             game::draw_flash(net->flash_strength());
+        }
+        if (touch_enabled && !in_menu && !scores_open && !showing_highlight && !fly_mode &&
+            !chat_open && mode != Mode::Replay) {
+            game::draw_touch_hud(touch);
         }
         imgui->end_frame();
 #if !defined(__EMSCRIPTEN__)

@@ -1,0 +1,158 @@
+#include "game/client/touch.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <numbers>
+
+#include "game/client/stick.h"
+
+namespace game {
+
+namespace {
+
+constexpr std::size_t index(TouchButton button) {
+    return static_cast<std::size_t>(button);
+}
+
+}  // namespace
+
+TouchLayout touch_layout(glm::vec2 display) {
+    TouchLayout layout;
+    // Leave a clear strip above the ammo HUD and an open drag area beside
+    // the reticle. Limit radii on narrower screens so targets stay separate.
+    const float unit = std::min(display.y, 0.65f * display.x);
+    layout.stick_radius = 0.16f * unit;
+    const auto place = [&](TouchButton button, float x, float y, float radius = 0.063f) {
+        layout.buttons[index(button)] = {{display.x * x, display.y * y}, unit * radius};
+    };
+    place(TouchButton::Menu, 0.06f, 0.22f);
+    place(TouchButton::Scoreboard, 0.16f, 0.22f);
+    place(TouchButton::Streak, 0.26f, 0.22f);
+    place(TouchButton::Use, 0.715f, 0.30f);
+    place(TouchButton::Aim, 0.825f, 0.275f);
+    place(TouchButton::Grenade, 0.94f, 0.30f);
+    place(TouchButton::Reload, 0.72f, 0.50f);
+    place(TouchButton::Fire, 0.86f, 0.49f, 0.09f);
+    place(TouchButton::Cycle, 0.73f, 0.71f);
+    place(TouchButton::Crouch, 0.84f, 0.72f);
+    place(TouchButton::Jump, 0.945f, 0.69f);
+    return layout;
+}
+
+glm::vec2 touch_stick(glm::vec2 offset, float radius) {
+    // Ignore fingertip jitter without shifting the 90% sprint threshold.
+    const float distance = glm::length(offset);
+    if (radius <= 0.0f || distance <= 0.12f * radius)
+        return {};
+    return offset / std::max(distance, radius);
+}
+
+glm::vec2 touch_drag(glm::vec2 delta, float height, float sensitivity) {
+    if (height <= 0.0f)
+        return {};
+    // Equal physical travel on either axis turns the same angle. Finger
+    // motion is already a displacement, independent of the render rate.
+    return glm::vec2{delta.x, -delta.y} * (std::numbers::pi_v<float> * sensitivity / height);
+}
+
+std::size_t TouchInput::hit_test(glm::vec2 point) const {
+    for (std::size_t i = 0; i < layout.buttons.size(); ++i) {
+        const auto& circle = layout.buttons[i];
+        if (glm::distance(point, circle.center) <= circle.radius)
+            return i;
+    }
+    return point.x < display_.x * 0.5f ? kMove : kLook;
+}
+
+bool TouchInput::held(TouchButton button) const {
+    return fingers_[index(button)].has_value();
+}
+
+void TouchInput::update(const eng::InputState& input, glm::vec2 display, float sensitivity) {
+    if (display != display_) {
+        *this = {};
+        display_ = display;
+        layout = touch_layout(display);
+    }
+    if (display.x <= 0.0f || display.y <= 0.0f)
+        return;
+
+    look = {};
+    cycle = menu = scoreboard = false;
+    for (const auto& event : input.fingers()) {
+        using eng::FingerPhase;
+        if (event.phase == FingerPhase::CancelAll) {
+            *this = {};
+            display_ = display;
+            layout = touch_layout(display);
+            continue;
+        }
+
+        // Only a Down can claim a control. A finger keeps that control even
+        // when crossing the centre line or dragging over another button.
+        const glm::vec2 point = glm::vec2{event.x, event.y} * display;
+        std::size_t slot = 0;
+        while (slot < fingers_.size() && (!fingers_[slot] || fingers_[slot]->id != event.id))
+            ++slot;
+        if (event.phase == FingerPhase::Down) {
+            if (slot != fingers_.size())
+                continue;
+            slot = hit_test(point);
+            if (fingers_[slot])
+                continue;
+            fingers_[slot] = Finger{event.id, point};
+            if (slot == kMove)
+                stick_origin = point;
+            if (slot < kTouchButtonCount)
+                pending_[slot] = true;
+            if (slot == index(TouchButton::Aim))
+                aim = !aim;
+            if (slot == index(TouchButton::Cycle))
+                cycle = true;
+            if (slot == index(TouchButton::Menu))
+                menu = true;
+            if (slot == index(TouchButton::Scoreboard))
+                scoreboard = true;
+            continue;
+        }
+        if (slot == fingers_.size())
+            continue;
+        if (event.phase == FingerPhase::Cancel) {
+            if (slot < kTouchButtonCount)
+                pending_[slot] = false;
+            fingers_[slot].reset();
+            continue;
+        }
+        if (slot == kLook || slot == index(TouchButton::Fire))
+            look += touch_drag(point - fingers_[slot]->position, display.y, sensitivity);
+        fingers_[slot]->position = point;
+        if (event.phase == FingerPhase::Up)
+            fingers_[slot].reset();
+    }
+    scoreboard = scoreboard || held(TouchButton::Scoreboard);
+    moving = fingers_[kMove].has_value();
+    stick = moving ? touch_stick(fingers_[kMove]->position - stick_origin, layout.stick_radius)
+                   : glm::vec2{};
+    sprint = glm::length(stick) > 0.9f;
+}
+
+void TouchInput::apply(InputCommand& command) {
+    InputCommand touch;
+    set_stick_direction(touch, stick);
+    set_button(touch, Button::Sprint, sprint);
+    set_button(touch, Button::Aim, aim);
+    const auto map_button = [&](TouchButton control, Button button) {
+        set_button(touch, button, held(control) || pending_[index(control)]);
+    };
+    map_button(TouchButton::Fire, Button::Fire);
+    map_button(TouchButton::Jump, Button::Jump);
+    map_button(TouchButton::Crouch, Button::Crouch);
+    map_button(TouchButton::Reload, Button::Reload);
+    map_button(TouchButton::Use, Button::Use);
+    map_button(TouchButton::Grenade, Button::Grenade);
+    map_button(TouchButton::Streak, Button::Streak);
+    command.buttons |= touch.buttons;
+    pending_ = {};
+}
+
+}  // namespace game

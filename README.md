@@ -45,6 +45,8 @@ server, the build and the deployment pipeline are the project.
   current map and smoke before slowing or pulling the view.
 - **Browser lobby** — see the arena, mode, time left, human and bot counts,
   and ten leading career records before joining.
+- **Phone controls** — drag to move or look and keep firing as you turn.
+  The browser offers fullscreen and starts touch devices on low graphics.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -387,7 +389,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            516 Catch2 test cases + a shell test suite
+tests/            525 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -486,6 +488,15 @@ Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Names are unauthenticated.
 The browser polls every ten seconds while the lobby is visible.
 
+**Touch** turns on automatically with a coarse primary pointer. Append
+`?touch=1` to force it. Rotate to landscape, then drag anywhere on the left
+to move. Push beyond 90% to sprint and press crouch to slide. Drag on the
+right or from the fire button to turn. Tap the sight to toggle aim, hold
+**USE** to plant or defuse and hold the chart to see scores. The Controls
+page explains the icons. Adjust touch sensitivity under Settings. The first
+touch session uses 70% render scale with shadows, bloom and FXAA off. Later
+changes are saved.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -514,7 +525,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**516 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**525 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -605,6 +616,7 @@ the code most:
 
 ## Scope
 
+Touch controls are available in landscape in the browser.
 Public lobby data excludes positions and network addresses.
 Controller assistance affects only local stick input.
 Settings stay on the device, separately for each browser origin.

@@ -1685,3 +1685,32 @@ allows more vertical space at desktop sizes.
 - No changes to Caddy or deployment. A non-loopback proxy shares its
   address limit across clients.
 - No authenticated rankings or live player locations.
+
+## M76 — Touch controls for phones ✅
+
+**Visible result.** A phone can open the same link and join a game. The
+[portrait hint](screenshots/touch-portrait.png) gives way to the
+[landscape controls](screenshots/touch-landscape.png). The left stick appears
+where the thumb lands. Dragging from the fire button also turns the view.
+The Controls page shows the gestures and the eleven icons.
+
+**Design.** SDL finger IDs keep ownership of a stick, a drag or a button until
+release. A press survives until a simulation tick consumes it. Turning uses
+screen height, the saved touch sensitivity and the sight multiplier. The
+controller and virtual stick share eight-way movement. The same circles
+drive hit testing and drawing. Losing focus or resizing releases the inputs.
+The page asks for fullscreen and landscape once, on the first tap.
+
+**What went wrong.** SDL also synthesizes mouse clicks for touch. Menus need
+those clicks, while passing them into gameplay can fire a shot. The platform
+layer lets ImGui see them and keeps them out of the gameplay input. Touch
+play never requests pointer lock.
+
+**Measured results.** Chrome at 844 × 390 CSS pixels and 2× density reported a coarse pointer. A first tap in portrait entered fullscreen and turning back restored a 1688 × 780 canvas. Two simultaneous contacts moved the player and fired the rifle from 30 to 17 rounds, then taps selected the SMG, toggled aim and paused and resumed practice without pointer lock. The 525 tests include eight touch cases and a frame-order test. Desktop WebGL smoke and a native 2560 × 1440 capture also passed.
+
+**Not done, deliberately**
+
+- The browser decides whether fullscreen and orientation lock are available.
+- Desktop and native clients keep their existing controls. The phone layout
+  covers the core actions. Text chat and numeric buy and vote shortcuts
+  still require a keyboard.

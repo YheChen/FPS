@@ -74,7 +74,9 @@ std::string_view binding_name(eng::PadButton button);
 std::optional<eng::PadButton> pressed_pad_button(const eng::InputState& input);
 
 struct Settings {
-    float sensitivity = 0.002f;  // radians per pixel
+    float sensitivity = 0.002f;      // radians per pixel
+    float touch_sensitivity = 1.0f;  // multiplier for a drag on the look side
+    bool touch_configured = false;
     float ads_multiplier = 1.0f;
     bool invert_y = false;
     float fov_degrees = 70.0f;
@@ -108,6 +110,9 @@ struct Settings {
     std::optional<PadAction> conflict(PadAction action) const;
     bool operator==(const Settings&) const = default;
 };
+
+// Applied once on the first touch launch and when restoring defaults on a phone.
+void apply_touch_defaults(Settings& settings);
 
 // Both storage backends use the same line-oriented format and validation.
 Settings parse_settings(std::string_view text);

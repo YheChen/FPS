@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <bitset>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -80,6 +82,7 @@ public:
     void tick(eng::IServerTransport& net);
 
     std::uint32_t current_tick() const { return tick_; }
+    std::uint32_t last_snapshot_rays() const { return last_snapshot_rays_; }
 
     // Starts recording every input the simulation actually consumes. Must be
     // called before the first tick; the file is written by write_replay().
@@ -173,6 +176,12 @@ private:
         PositionHistory history;
         std::uint32_t view_tick = 0;
 
+        // Per viewpoint, so a dead teammate sees the same hold window
+        // as the player being watched, including when that player is a bot.
+        std::array<std::optional<std::uint32_t>, kMaxPlayers> last_visible{};
+        std::bitset<kMaxPlayers> replicated;
+        float input_rtt_seconds = 0.0f;
+
         // Basic abuse accounting.
         int input_packets_this_second = 0;
         int bad_messages = 0;
@@ -198,6 +207,8 @@ private:
     BotSenses sense_for_bot(std::uint8_t bot_id) const;
     void drop_player(std::uint8_t player_id, eng::IServerTransport& net);
     std::optional<std::uint8_t> find_player_by_peer(std::uint32_t peer) const;
+    std::uint8_t viewpoint(std::uint8_t recipient) const;
+    void forget_visibility(std::uint8_t id);
     void send_snapshots(eng::IServerTransport& net);
 
     // Combat.
@@ -263,6 +274,7 @@ private:
     ReplayRecorder recorder_;
     std::filesystem::path replay_path_;
     std::uint32_t tick_ = 0;
+    std::uint32_t last_snapshot_rays_ = 0;
     std::size_t next_spawn_ = 0;
     // Team kills, indexed by Team. Not derived from the per-player scores:
     // those disappear when a player leaves and a team's kills do not.

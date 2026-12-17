@@ -66,6 +66,9 @@ const char* NetClient::state_name() const {
 }
 
 void NetClient::poll() {
+    for (auto& [id, player] : players_) {
+        player.new_track = false;
+    }
     std::vector<eng::NetEvent> events;
     transport_->poll(events);
     for (const eng::NetEvent& event : events) {
@@ -139,6 +142,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // frame using the map named in a welcome from ago.
                 server_map_ = change->map;
                 pending_map_change_ = change->map;
+                for (auto& [id, player] : players_) {
+                    player.seen_in_snapshot = false;
+                    player.history = {};
+                }
                 objectives_ = {};
                 round_ = {};
                 grenades_.clear();
@@ -313,6 +320,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     player.history.push(RemoteSample{snapshot->server_tick, sp.position, sp.yaw,
                                                      sp.pitch, sp.flags, sp.tech.slide_ticks > 0,
                                                      sp.tech.mantle_ticks > 0});
+                    if (player.history.size() == 1)
+                        player.new_track = true;
                 }
             }
             break;

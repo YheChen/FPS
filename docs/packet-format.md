@@ -30,7 +30,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 50 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 18 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + round B | full state |
+| 7  | Snapshot        | S→C | U | 20/s | 18 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + round B | full state for each included player |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry) |
@@ -95,6 +95,19 @@ connection on the packet that crosses it; the counter resets every 60 ticks.
 Ten malformed messages (`kMaxBadMessages`) also kick.
 
 ### Snapshot (S→C, unreliable, 20/s)
+
+M69 filters the player list separately for each recipient. A missing entry
+means the client must stop drawing and sounding that player until a fresh
+sample arrives. A gap longer than two snapshot intervals starts a new track.
+The observer follows the same mask as the teammate they watch. The roster
+still comes from reliable joins and departures.
+
+Hidden flag and bomb carriers retain their ids but their marker positions
+are zeroed. Enemy respawn notifications omit the precise spawn by writing
+zero coordinates. Damage events report zero remaining health to recipients
+who lack the victim's state. Use the death event to identify a kill.
+The packet layouts and version are unchanged.
+
 
 | Field                     | Type | Notes |
 |---------------------------|------|-------|

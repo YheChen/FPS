@@ -33,6 +33,8 @@ add_library(game_shared STATIC
     shared/replay.h
     shared/shot_prediction.cpp
     shared/shot_prediction.h
+    shared/visibility.cpp
+    shared/visibility.h
     shared/weapon.cpp
     shared/weapon.h
 )

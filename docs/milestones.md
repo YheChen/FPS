@@ -1480,3 +1480,48 @@ then ran at 29.2 fps. A six-bot warmup ran at 60 ticks/s.
 **Not done, deliberately**
 
 - Bots still throw only frags. Incendiaries and gas remain out of scope.
+
+## M69 — Fog of war ✅
+
+**Visible result.** The server decides who belongs in each snapshot. The
+viewer can see from the current eye, either shoulder or a projected eye.
+A ray to the current chest is checked before extrapolating a moving
+target. The full test samples the head, chest, hips and feet. It includes
+half the bounded round trip, 6.5 interpolation ticks and 50 ms of margin.
+Walls and smoke also constrain projected movement.
+
+Footstep gain determines the hearing exception. Crouch reaches 10 m, a
+run about 41 m, a sprint at most 60 m. A direct contact starts a 30-tick
+hold. A teammate being watched and their observer share the same mask.
+The client clears cached poses and footsteps and snaps to a new track
+after more than two missed intervals.
+
+**What went wrong.** A server penetration test used the shooter's view to
+position its hidden victim. It now uses each participant's own snapshot to
+establish the scene. The first version of the visibility loop projected
+every moving target before testing its current chest. Checking the chest
+first cut the measured ray count from 49.85 to 41.15 per snapshot tick.
+
+**Measured results.** Debug build on the development Mac, eight normal
+bots on arena02 TDM. A local benchmark enabled snapshot sends to all
+eight bot slots using FakeTransport, since bots normally have no socket.
+After 300 settling ticks, the same 1,800 ticks supplied 600 snapshot
+samples. Times include the entire tick.
+
+| Build | Mean tick | Mean snapshot tick | p95 | p99 | Visibility rays per snapshot tick |
+|---|---:|---:|---:|---:|---:|
+| M68 | 0.523 ms | 0.589 ms | 1.006 ms | 1.497 ms | 0 |
+| M69 | 0.660 ms | 0.999 ms | 1.932 ms | 2.588 ms | 41.15 |
+
+The mean and 95th percentile fit 2 ms. The 99th percentile exceeded it.
+With `--fake-latency 150` on ENet, a stationary opponent behind a corner
+was [hidden at z = 1.70](screenshots/corner-before.png) and
+[visible at z = −0.10](screenshots/corner-after.png) along the same walk.
+The server logged one enemy sent to the viewer before the wall cleared.
+All 477 tests passed.
+
+**Not done, deliberately**
+
+- Hearing, UAVs, recent sightings, fire events and killcams still reveal
+  some information. These exceptions limit its use as an anti-cheat measure.
+- The wire layout remains unchanged at protocol 22.

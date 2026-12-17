@@ -30,6 +30,8 @@ server, the build and the deployment pipeline are the project.
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
   and bots. Face away from a flash to reduce the whiteout and muffled audio.
+- **Fog of war** — each client receives enemies in view, within hearing
+  range, briefly after contact or revealed by a team UAV. Smoke blocks sight.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -103,10 +105,10 @@ server, the build and the deployment pipeline are the project.
   the server ships as a Docker image behind a TLS reverse proxy and redeploys
   itself, with protocol-version guards in both directions.
 
-Not implemented, and deliberately: snapshot delta compression and
-quantization (measured bandwidth does not justify them), and anti-cheat beyond
-server authority — clients receive full state, so this stops packet forgery and
-impossible actions, not aimbots or wallhacks.
+Snapshot compression and quantization remain on hold while bandwidth stays
+within budget. Filtering limits what a modified client can see through walls.
+It still receives nearby footsteps, UAV contacts, recent sightings, gunfire
+and killcams. The server cannot determine whether a human aimed a shot.
 
 ## Demo
 
@@ -200,7 +202,7 @@ server tick M
   consume exactly one queued command per player (reuse last if starved)
   advance_player(authoritative state) ──▶ position history[M]
   resolve fire against victims rewound to clamp(view_tick, M-15, M)
-  every 3rd tick: broadcast Snapshot{tick=M, last_processed_input, players[]}
+  every 3rd tick: send each peer Snapshot{tick=M, last_processed_input, visible_players[]}
 
 client, on snapshot
   remote players ──▶ SnapshotBuffer, rendered at (newest_tick - 6.5)
@@ -223,7 +225,7 @@ Authoritative client-server. Detail and rationale live in
 | Server simulation | 60 Hz fixed timestep, decoupled from render rate |
 | Client simulation | 60 Hz fixed timestep, same tick length and same code |
 | Input rate | 60 packets/s, each carrying the newest command plus the previous 2 |
-| Snapshot rate | 20 Hz (every 3rd tick), full state, `10 + 34·players` bytes on the wire |
+| Snapshot rate | 20 Hz (every 3rd tick), per-viewer player list and shared match state |
 | Interpolation delay | 6.5 ticks (~108 ms): 2 snapshot intervals plus jitter margin |
 | Rewind window | 15 ticks (~250 ms), hard-clamped server-side |
 | Max players | 8 |
@@ -263,8 +265,8 @@ Damage is then per-pellet distance falloff times a per-weapon hit-zone
 multiplier, accumulated per victim so a shotgun blast is one damage event.
 
 **Loss, dup and reordering.** Inputs are sent redundantly, so a single lost
-packet costs nothing. Snapshots are full-state: a lost one only widens
-interpolation. Stale snapshots are dropped by tick number, duplicate and
+packet costs nothing. Each snapshot stands alone. The client interpolates
+over a single missing packet and resets a track after a longer gap. Stale snapshots are dropped by tick number, duplicate and
 out-of-order inputs by sequence number. When a player's queue starves, the
 server reuses their last command for a few ticks and then fast-forwards, rather
 than freezing them.
@@ -372,7 +374,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            468 Catch2 test cases + a shell test suite
+tests/            477 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -448,6 +450,9 @@ smoke ($300) or `7` for a flash ($200) in the buy phase. Keep one unused
 tactical on survival. Other modes grant a fresh smoke per life. For an online
 test, `--tactical` requests a throw on command 60.
 
+To check corner visibility, use `--fake-latency 150` on the native client.
+It adds 150 ms each way. The server logs enemy counts every five seconds.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -476,7 +481,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**468 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**477 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -508,10 +513,10 @@ Beyond unit tests, [CI](.github/workflows/ci.yml) runs:
 
 Measured numbers that exist today, all reproducible from the repo:
 
-- Snapshot size is `10 + 34·players` bytes from the encoder — ~282 B at 8
-  players, 20/s, ≈ 5.6 kB/s per client before framing;
-  [docs/deploy.md](docs/deploy.md) works that out to ~0.45 Mbit/s upstream for
-  a full server with WebSocket + TLS + TCP overhead.
+- Snapshot size varies by visibility, mode and active abilities. On arena02
+  with eight TDM bots representing eight recipients, the server encoded
+  2,817 bytes per snapshot tick on average, about 7 kB/s per viewer at
+  20 Hz before framing. See [the wire layout](docs/packet-format.md).
 - Bot lethality per difficulty over a deterministic 60 s four-bot match
   (kills and average life per skill level) is tabulated in
   [docs/build.md](docs/build.md#bot-difficulty).
@@ -567,12 +572,11 @@ the code most:
 
 ## Scope
 
-The server controls tactical inventory, detonation and exposure.
-Warmup and voting run on the dedicated server.
 This personal project supports eight players and five match modes. It ships
-four arenas. Three have eight pickups each, and the Search yard uses the buy phase.
-New arenas can define their objectives
-and up to 16 pickups without a C++ change. Accounts, matchmaking and
+four arenas. Three have eight pickups each, and the Search yard uses the
+buy phase. New arenas can define their objectives and up to 16 pickups
+without a C++ change. The dedicated server owns warmup, voting, tactical
+equipment and visibility decisions. Accounts, matchmaking and
 production anti-cheat are outside the scope of the game. See
 [docs/milestones.md](docs/milestones.md) for what shipped and
 [docs/roadmap.md](docs/roadmap.md) for planned work.

@@ -318,12 +318,17 @@ void draw_flags(const Block& b, const NetClient& net, const eng::Camera& camera,
         const glm::vec3 color = accent(team);
         std::string status = "HOME";
         glm::vec3 position = flag.position;
+        bool show_marker = true;
         if (flag.status == FlagStatus::Dropped) {
             status = std::format("DOWN {}s", (flag.return_ticks + 59) / 60);
         } else if (flag.status == FlagStatus::Carried) {
             status = flag.carrier == net.my_id() ? "YOU" : "CARRIED";
             // The carrier is rendered a few ticks behind the raw snapshot.
-            if (const auto it = net.players().find(flag.carrier); it != net.players().end()) {
+            // Keep the public CARRIED status when fog hides the carrier.
+            // Neither a stale sample nor the masked origin is a valid marker.
+            const auto it = net.players().find(flag.carrier);
+            show_marker = it != net.players().end() && it->second.seen_in_snapshot;
+            if (show_marker) {
                 if (const auto sample = it->second.history.sample(render_tick)) {
                     position = sample->position;
                 }
@@ -336,9 +341,11 @@ void draw_flags(const Block& b, const NetClient& net, const eng::Camera& camera,
             continue;
         }
         constexpr glm::vec3 lift{0.0f, 2.3f, 0.0f};
-        const auto label = std::format("FLAG {}   {}   {:.0f}m", team_name(team), status,
-                                       glm::distance(position, camera.position));
-        markers.add(camera, position + lift, label, color);
+        if (show_marker) {
+            const auto label = std::format("FLAG {}   {}   {:.0f}m", team_name(team), status,
+                                           glm::distance(position, camera.position));
+            markers.add(camera, position + lift, label, color);
+        }
         if (team == net.my_team() && flag.status != FlagStatus::Home) {
             markers.add(camera, layout.bases[i] + lift, "YOUR BASE", color);
         }

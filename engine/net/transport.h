@@ -64,6 +64,8 @@ public:
     virtual void broadcast(std::span<const std::uint8_t> data, NetChannel channel,
                            bool reliable) = 0;
     virtual void disconnect(std::uint32_t peer) = 0;
+    // Zero for transports without a peer round-trip estimate.
+    virtual std::uint32_t rtt_ms(std::uint32_t) const { return 0; }
     virtual std::size_t peer_count() const = 0;
     virtual const NetStats& stats() const = 0;
 };
@@ -94,7 +96,7 @@ public:
     void disconnect(std::uint32_t peer) override;
 
     // Round-trip time estimate for a peer, milliseconds (0 if unknown).
-    std::uint32_t rtt_ms(std::uint32_t peer) const;
+    std::uint32_t rtt_ms(std::uint32_t peer) const override;
 
     std::size_t peer_count() const override;
     const NetStats& stats() const override;

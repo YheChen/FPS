@@ -20,8 +20,8 @@
 // system. Hence also the local hash inside footsteps.cpp instead of
 // game/shared/rng.h.
 //
-// Client-side logic; it lives in game/shared so it can be unit tested
-// headlessly, the same reason interpolation.h does.
+// The server uses the same gait curve to estimate the hearing range of a
+// moving player. Step accumulation, pitch and gain jitter stay client-side.
 namespace game {
 
 inline constexpr std::uint32_t kFootstepVariants = 4;
@@ -83,6 +83,10 @@ struct FootstepConfig {
 };
 
 inline constexpr FootstepConfig kFootsteps{};
+
+// Metres at which nominal step gain falls to that of a crouched player
+// ten metres away. The caller checks that the player is on the ground.
+float footstep_hearing_range(float speed, bool crouching);
 
 // Per-figure accumulator. One of these per player the client can hear,
 // including the local one.

@@ -303,7 +303,9 @@ Duel set_up_duel(Harness& h) {
     h.tick(60);  // a second of falling, so both are standing on the floor
 
     const auto shooter_seen = h.observed(duel.shooter_peer, duel.shooter_id);
-    const auto victim_seen = h.observed(duel.shooter_peer, duel.victim_id);
+    // A penetration test deliberately aims at a hidden victim. Read
+    // each participant's own authoritative position for the test fixture.
+    const auto victim_seen = h.observed(duel.victim_peer, duel.victim_id);
     REQUIRE(shooter_seen);
     REQUIRE(victim_seen);
 
@@ -1168,6 +1170,45 @@ TEST_CASE("bots play the match and are never sent anything", "[server]") {
     REQUIRE_FALSE(shots.empty());
     CHECK(std::any_of(shots.begin(), shots.end(),
                       [&](const game::FireEventMsg& shot) { return shot.shooter != *human_id; }));
+}
+
+TEST_CASE("snapshots hide an enemy behind a wall until they step out", "[server][visibility]") {
+    auto meshes = test::floor(25);
+    meshes.push_back(test::box({0, 2, 0}, {1, 4, 4}));
+    Harness h{std::move(meshes), {{-8, 0.1f, 0}, {8, 0.1f, 0}}};
+    REQUIRE(h.join(1, "watcher") == 0);
+    REQUIRE(h.join(2, "runner") == 1);
+    h.tick(60);
+    REQUIRE(h.observed(1, 0));
+    REQUIRE(h.observed(2, 1));
+    CHECK_FALSE(h.observed(1, 1));
+    CHECK_FALSE(h.observed(2, 0));
+    CHECK(h.game.last_snapshot_rays() > 0);
+
+    // Crouch-walk beyond hearing range so only sight can reveal the target.
+    game::InputCommand creep;
+    game::set_button(creep, game::Button::Crouch, true);
+    game::set_button(creep, game::Button::Forward, true);
+    h.drive(2, creep, 210);
+    const auto visible = h.observed(1, 1);
+    REQUIRE(visible);
+    CHECK(visible->position.z < -6.0f);
+
+    SECTION("a sighting does not follow a reused id") {
+        h.net.queue_disconnect(2);
+        h.pump();
+        REQUIRE(h.join(3, "replacement") == 1);
+        h.tick(3);
+        CHECK_FALSE(h.observed(1, 1));
+    }
+    SECTION("the visibility hold does not renew itself") {
+        game::set_button(creep, game::Button::Forward, false);
+        game::set_button(creep, game::Button::Back, true);
+        h.drive(2, creep, 210);
+        h.drive(2, {}, 90);
+        REQUIRE(h.observed(2, 1));
+        CHECK_FALSE(h.observed(1, 1));
+    }
 }
 
 TEST_CASE("a bot finds its way round a wall to an enemy it cannot see", "[server][route]") {
@@ -2527,6 +2568,14 @@ TEST_CASE("rewound shots lose damage through thin cover and stop in thick cover"
     } else {
         REQUIRE(hits.size() == 1);
         CHECK(std::abs(hits[0].amount - 13.75f) < 0.01f);
+        // Hit feedback is still reliable; it cannot expose remaining
+        // health through the surface that blocked the snapshot.
+        CHECK_FALSE(h.observed(1, duel.victim_id));
+        CHECK(hits[0].health == 0.0f);
+        const auto received =
+            decode_to(h.net.sent, 2, MsgType::PlayerDamaged, game::read_player_damaged);
+        REQUIRE(received.size() == 1);
+        CHECK(received.front().health > 0.0f);
     }
 }
 
@@ -2610,12 +2659,16 @@ struct StreakDuel {
 };
 }  // namespace
 
-TEST_CASE("UAV requires three kills, lasts 600 ticks and remains private", "[server][streak]") {
+TEST_CASE("UAV requires three kills and lasts 600 ticks for the team", "[server][streak]") {
     StreakDuel d;
     d.earn(3);
     REQUIRE(d.latest().rewards == 1);
+    REQUIRE(d.h.join(3, "teammate") == 2);
     d.use();
     CHECK(d.latest().uav_ticks == 598);
+    CHECK(d.latest(3).uav_ticks == 598);
+    d.h.net.queue_disconnect(3);
+    d.h.pump();
     CHECK(d.latest(2).uav_ticks == 0);
     CHECK(d.latest().rewards == 0);
     d.h.tick(597);
@@ -2745,6 +2798,38 @@ struct SearchDuel {
 };
 
 }  // namespace
+
+TEST_CASE("a late Search observer shares the living teammate's fog of war",
+          "[server][visibility][search]") {
+    auto map = rotation_entry(kMapName, 30);
+    map.mode = game::MatchMode::Search;
+    map.meshes.push_back(test::box({0, 2, 0}, {1, 4, 8}));
+    map.markers.spawns = {{-18, 0.1f, 0}, {18, 0.1f, 0}, {-18, 0.1f, 15}};
+    Harness h(map);
+    REQUIRE(h.join(1, "carrier") == 0);
+    REQUIRE(h.join(2, "defender") == 1);
+    h.tick(603);
+    // Third spawn looks around the wall, but an observer there must see
+    // the carrier's view, not the one from their own unused spawn.
+    REQUIRE(h.join(3, "watcher") == 2);
+    h.tick(3);
+    REQUIRE(h.observed(3, 0));
+    REQUIRE(h.observed(3, 2));
+    CHECK(h.observed(3, 2)->position.z == 15.0f);
+    CHECK_FALSE(h.observed(1, 1));
+    CHECK_FALSE(h.observed(3, 1));
+    CHECK_FALSE(h.observed(2, 0));
+
+    // The bomb marker tracks a carried bomb only on the side that
+    // actually receives the player, including the dead teammate.
+    for (std::uint32_t peer : {1u, 2u, 3u}) {
+        const auto snapshots = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(snapshots.empty());
+        const auto& round = snapshots.back().round;
+        REQUIRE(round.carrier == 0);
+        CHECK(round.bomb.x == (peer == 2 ? 0.0f : -18.0f));
+    }
+}
 
 TEST_CASE("a tactical survives a won Search round but not death", "[server][tactical][search]") {
     SearchDuel d({{-8, 0.1f, 0}, {8, 0.1f, 0}});

@@ -3,6 +3,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "game/shared/protocol.h"
+
 namespace game {
 
 namespace {
@@ -18,6 +20,11 @@ float lerp_angle(float a, float b, float t) {
 void SnapshotBuffer::push(const RemoteSample& sample) {
     if (!samples_.empty() && sample.tick <= samples_.back().tick) {
         return;
+    }
+    // Bridge a single missed packet. After a longer absence the server
+    // may have hidden this player on the other side of a wall.
+    if (!samples_.empty() && sample.tick - samples_.back().tick > 2u * kSnapshotDivisor) {
+        samples_.clear();
     }
     samples_.push_back(sample);
     // Hard cap: ~2 seconds of snapshots.

@@ -50,7 +50,7 @@ void check_framing(const Message& message, game::MessageType type, Decoder read)
 TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
     for (const game::RejectReason reason :
          {game::RejectReason::VersionMismatch, game::RejectReason::ServerFull,
-          game::RejectReason::BadName}) {
+          game::RejectReason::BadName, game::RejectReason::RoomNotFound}) {
         const auto bytes = encode(game::ServerReject{reason});
         eng::ByteReader r{{bytes.data(), bytes.size()}};
         REQUIRE(game::read_message_type(r) == game::MessageType::ServerReject);
@@ -58,6 +58,8 @@ TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
         REQUIRE(m.has_value());
         CHECK(m->reason == reason);
     }
+    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(5)}),
+                       game::MessageType::ServerReject, game::read_server_reject));
 }
 
 TEST_CASE("every reject reason has a name a player could read", "[protocol]") {
@@ -66,6 +68,8 @@ TEST_CASE("every reject reason has a name a player could read", "[protocol]") {
     CHECK(std::string_view{game::reject_reason_name(game::RejectReason::ServerFull)} ==
           "server full");
     CHECK(std::string_view{game::reject_reason_name(game::RejectReason::BadName)} == "bad name");
+    CHECK(std::string_view{game::reject_reason_name(game::RejectReason::RoomNotFound)} ==
+          "room not found");
     // A value off the end of the enum must still produce a string: this is
     // reached from a decoded packet, and the alternative is falling off the
     // end of a function that returns a pointer someone then prints.
@@ -118,6 +122,101 @@ TEST_CASE("hello/welcome/joined/left round-trip", "[protocol]") {
         REQUIRE(game::read_message_type(r) == game::MessageType::PlayerLeft);
         CHECK(game::read_player_left(r)->player_id == 2);
     }
+}
+
+TEST_CASE("hello distinguishes Quick Play, creation and joining by code", "[protocol][rooms]") {
+    constexpr auto type = game::MessageType::ClientHello;
+    const auto read = [](eng::ByteReader& r) { return game::read_client_hello(r); };
+    for (const auto& hello : {game::ClientHello{"alice"}, game::ClientHello{"alice", {}, true},
+                              game::ClientHello{"alice", "AZQJ"}}) {
+        check_framing(hello, type, read);
+        const auto packet = decode(encode(hello), type, read);
+        REQUIRE(packet);
+        CHECK(packet->name == hello.name);
+        CHECK(packet->room == hello.room);
+        CHECK(packet->create_private == hello.create_private);
+    }
+}
+
+TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]") {
+    const auto rejects = [](std::span<const std::uint8_t> bytes, game::RejectReason expected) {
+        eng::ByteReader reader{bytes};
+        REQUIRE(game::read_message_type(reader) == game::MessageType::ClientHello);
+        auto reason = static_cast<game::RejectReason>(0);
+        CHECK_FALSE(game::read_client_hello(reader, &reason));
+        CHECK(reason == expected);
+    };
+    // A real v24 hello ends after the name. Check its version before trying to read the action.
+    const std::uint8_t old[] = {1, 24, 0, 1, 'x'};
+    rejects(old, game::RejectReason::VersionMismatch);
+    rejects(encode(game::ClientHello{""}), game::RejectReason::BadName);
+    rejects(encode(game::ClientHello{std::string(17, 'x')}), game::RejectReason::BadName);
+
+    constexpr auto bad_room = game::RejectReason::RoomNotFound;
+    for (const auto* code : {"A", "ABC", "ABCDE", "ABCI", "ABCO", "abcD", "AB2D", "AB-D"}) {
+        CAPTURE(code);
+        rejects(encode(game::ClientHello{"alice", code}), bad_room);
+    }
+    rejects(encode(game::ClientHello{"alice", "ABCD", true}), bad_room);
+    auto bytes = encode(game::ClientHello{"alice"});
+    bytes.back() = 3;  // unknown action
+    rejects(bytes, bad_room);
+    bytes.back() = 1;  // join with an empty code
+    bytes.push_back(0);
+    rejects(bytes, bad_room);
+}
+
+TEST_CASE("private room settings and per-recipient room info round-trip", "[protocol][rooms]") {
+    constexpr auto settings_type = game::MessageType::RoomSettings;
+    constexpr auto info_type = game::MessageType::RoomInfo;
+    const game::RoomSettingsMsg settings{"maps/arena04.glb", game::MatchMode::Search, 7, 3};
+    const auto check_settings = [&](const game::RoomSettingsMsg& received) {
+        CHECK(received.map == settings.map);
+        CHECK(received.mode == settings.mode);
+        CHECK(received.bots == settings.bots);
+        CHECK(received.skill == settings.skill);
+    };
+    check_framing(settings, settings_type, game::read_room_settings);
+    const auto request = decode(encode(settings), settings_type, game::read_room_settings);
+    REQUIRE(request);
+    check_settings(*request);
+    for (bool owner : {false, true}) {
+        const game::RoomInfoMsg info{"WXYZ", owner, settings};
+        check_framing(info, info_type, game::read_room_info);
+        const auto packet = decode(encode(info), info_type, game::read_room_info);
+        REQUIRE(packet);
+        CHECK(packet->code == info.code);
+        CHECK(packet->owner == owner);
+        check_settings(packet->settings);
+    }
+}
+
+TEST_CASE("room requests and replies enforce the same settings bounds", "[protocol][rooms]") {
+    constexpr auto settings_type = game::MessageType::RoomSettings;
+    constexpr auto info_type = game::MessageType::RoomInfo;
+    const game::RoomSettingsMsg valid{std::string(64, 'x'), game::MatchMode::Ffa, 0, 0};
+    CHECK(decode(encode(valid), settings_type, game::read_room_settings));
+    const auto rejects = [&](const game::RoomSettingsMsg& settings) {
+        CHECK_FALSE(decode(encode(settings), settings_type, game::read_room_settings));
+        CHECK_FALSE(decode(encode(game::RoomInfoMsg{"ABCD", false, settings}), info_type,
+                           game::read_room_info));
+    };
+    rejects({""});
+    rejects({std::string(65, 'x')});
+    rejects({"../outside.glb"});
+    rejects({"/maps/arena01.glb"});
+    rejects({std::string("foo\0bar", 7)});
+    rejects({valid.map, static_cast<game::MatchMode>(5)});
+    rejects({valid.map, valid.mode, game::kMaxPlayers, 0});
+    rejects({valid.map, valid.mode, 0, 4});
+
+    for (const auto* code : {"", "ABC", "ABCDE", "OIAB", "AbCD"}) {
+        CHECK_FALSE(
+            decode(encode(game::RoomInfoMsg{code, false, valid}), info_type, game::read_room_info));
+    }
+    auto bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
+    bytes[6] = 2;  // owner follows the type, code length and four letters
+    CHECK_FALSE(decode(bytes, info_type, game::read_room_info));
 }
 
 TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]") {
@@ -1384,16 +1483,7 @@ TEST_CASE("hostile packets are rejected", "[protocol]") {
         w.u8(static_cast<std::uint8_t>(game::MessageType::ClientHello));
         w.u16(game::kProtocolVersion + 1);
         w.str("x");
-        eng::ByteReader r{w.data()};
-        game::read_message_type(r);
-        CHECK(game::read_client_hello(r) == std::nullopt);
-    }
-    // Name too long.
-    {
-        eng::ByteWriter w;
-        w.u8(static_cast<std::uint8_t>(game::MessageType::ClientHello));
-        w.u16(game::kProtocolVersion);
-        w.str("this-name-is-way-too-long-for-us");
+        w.u8(0);
         eng::ByteReader r{w.data()};
         game::read_message_type(r);
         CHECK(game::read_client_hello(r) == std::nullopt);

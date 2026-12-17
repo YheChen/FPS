@@ -1799,3 +1799,33 @@ completed 900 ticks in 15 seconds.
 
 - Local play opens no network listeners and writes no career records.
 - The browser still needs the client assets available to start.
+
+## M79 — find public games or invite friends into private rooms ✅
+
+Quick Play chooses the public game with the most humans and space
+for another. Each room has its own simulation and a transport that
+limits packets to its members. Unoccupied rooms expire after a minute
+except for the first public game. It owns the replay recording. Public
+games share one career store, and private games do not use it.
+
+Creators get a code drawn from OS randomness and a shareable link.
+Only the creator can change settings. The router checks the map, markers,
+mode, free slots and phase before replacing a private game.
+
+**What went wrong.** A fresh simulation would have reset server ticks
+and input acknowledgements. Clients would discard new snapshots, and
+the server would reject their next commands as too far ahead. The new
+game keeps both counters and welcomes the same humans again.
+
+**Measured results.** All 557 headless and 560 client-enabled tests passed.
+The 14 room cases passed 366 assertions. A live three-room server ran
+900 ticks in 15 seconds. Two private clients switched together to arena03
+CTF with three bots. A fourth room and a malformed code were rejected.
+The public status response exposed only the public roster. A Chrome guest
+joined a native host using an invite URL. Browser UI and rendering smoke
+checks passed and the native client produced a screenshot.
+
+**Not done, deliberately**
+
+- Codes are temporary invitations. They have no persistent account owner.
+- A private game uses the maps configured on the server.

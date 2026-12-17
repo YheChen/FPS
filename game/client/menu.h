@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -10,19 +11,24 @@
 #include "engine/platform/input.h"
 #include "engine/rendering/texture.h"
 #include "game/client/settings.h"
-#include "game/shared/bot.h"
 #include "game/shared/protocol.h"
 
 namespace game {
 
 enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots };
-enum class MenuAction { None, Join, Practice, Resume, Leave, Quit, Reload, CancelRetry, Bots };
-
-struct LocalMatchConfig {
-    std::string map;
-    MatchMode mode = MatchMode::Tdm;
-    int bots = 5;
-    BotSkill skill = BotSkill::Normal;
+enum class MenuAction {
+    None,
+    Join,
+    JoinRoom,
+    CreateRoom,
+    ApplySettings,
+    Practice,
+    Resume,
+    Leave,
+    Quit,
+    Reload,
+    CancelRetry,
+    Bots
 };
 
 struct MenuStatus {
@@ -31,6 +37,7 @@ struct MenuStatus {
     int attempts = 0;
     float retry_seconds = 0;
     bool touch = false;
+    MatchPhase phase = MatchPhase::Playing;
 };
 
 class Menu {
@@ -47,12 +54,24 @@ public:
     bool capturing() const { return capture_.has_value() || pad_capture_.has_value(); }
     bool back();  // true if a subpage consumed Escape
     const char* page_name(bool paused) const;
-    const LocalMatchConfig& bots() const { return bots_; }
+    const RoomSettingsMsg& bots() const { return bots_; }
+    const char* room_code() const { return code_.data(); }
+    void update_room(const RoomInfoMsg& info, std::string invite);
+    void leave_room();
+    const RoomSettingsMsg& room_settings() const { return draft_; }
 
 private:
-    enum class Page { Play, Settings, Controls, Confirm, Bots };
+    enum class Page { Play, Settings, Controls, Confirm, Bots, JoinRoom };
+    enum class Feedback { Ready, Pending, Applied, Rejected };
     Page page_ = Page::Play;
-    LocalMatchConfig bots_;
+    RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};
+    // Allow an extra character so pasting an overlong code fails validation.
+    std::array<char, kRoomCodeLength + 2> code_{};
+    RoomInfoMsg room_;
+    RoomSettingsMsg draft_;
+    std::string invite_;
+    double copied_until_ = 0.0;
+    Feedback feedback_ = Feedback::Ready;
     std::vector<std::string> maps_;
     int preferences_ = 0;
     int controls_ = 0;

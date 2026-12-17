@@ -44,7 +44,7 @@ and goals that keep players coming back.
 | [x] | [M76 — Touch controls for phones](#m76--touch-controls-for-phones) | L | M73 |
 | [x] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
 | [x] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |
-| [ ] | [M79 — Rooms: quick play and private matches](#m79--rooms-quick-play-and-private-matches) | L | M75 helps |
+| [x] | [M79 — Rooms: quick play and private matches](#m79--rooms-quick-play-and-private-matches) | L | M75 helps |
 | [ ] | [M80 — Moderation](#m80--moderation-admin-console-vote-kick-mute-and-a-name-filter) | L | — |
 | [ ] | [M81 — Player profiles, levels and reconnecting](#m81--player-profiles-a-saved-identity-levels-and-reconnecting) | L | M67, M73 |
 | [ ] | [M82 — Pistol, machine gun and rocket launcher](#m82--new-weapons-a-pistol-a-light-machine-gun-and-a-rocket-launcher) | L | — |

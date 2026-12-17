@@ -6,8 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <string>
 #include <string_view>
 #include <type_traits>
+
+#include "engine/assets/paths.h"
+#include "game/shared/bot.h"
 
 namespace game {
 
@@ -17,6 +21,15 @@ constexpr float kMaxPitch = 1.5533f;  // ~89 degrees
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::uint8_t kKnownPlayerFlags =
     kFlagOnGround | kFlagAlive | kFlagCrouching | kFlagTeamB | kFlagSprinting;
+
+enum class RoomAction : std::uint8_t { QuickPlay = 0, Join = 1, Create = 2 };
+
+void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
+    w.str(m.map);
+    w.u8(static_cast<std::uint8_t>(m.mode));
+    w.u8(m.bots);
+    w.u8(m.skill);
+}
 
 void write_position(eng::ByteWriter& w, const glm::vec3& position) {
     w.f32(position.x);
@@ -260,12 +273,36 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
 
 }  // namespace
 
+bool valid_room_code(std::string_view code) {
+    return code.size() == kRoomCodeLength &&
+           code.find_first_not_of(kRoomAlphabet) == std::string_view::npos;
+}
+
 // --- encode -----------------------------------------------------------------
 
 void write(eng::ByteWriter& w, const ClientHello& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::ClientHello));
     w.u16(kProtocolVersion);
     w.str(m.name);
+    const auto action = m.create_private
+                            ? RoomAction::Create
+                            : (m.room.empty() ? RoomAction::QuickPlay : RoomAction::Join);
+    w.u8(static_cast<std::uint8_t>(action));
+    if (!m.room.empty()) {
+        w.str(m.room);
+    }
+}
+
+void write(eng::ByteWriter& w, const RoomSettingsMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::RoomSettings));
+    write_room_settings_body(w, m);
+}
+
+void write(eng::ByteWriter& w, const RoomInfoMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::RoomInfo));
+    w.str(m.code);
+    w.u8(m.owner ? 1u : 0u);
+    write_room_settings_body(w, m.settings);
 }
 
 void write(eng::ByteWriter& w, const ServerWelcome& m) {
@@ -647,16 +684,67 @@ std::optional<MessageType> read_message_type(eng::ByteReader& r) {
     return static_cast<MessageType>(*value);
 }
 
-std::optional<ClientHello> read_client_hello(eng::ByteReader& r) {
+std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* error) {
+    const auto reject = [error](RejectReason reason) {
+        if (error) {
+            *error = reason;
+        }
+        return std::nullopt;
+    };
     const auto version = r.u16();
     if (!version || *version != kProtocolVersion) {
-        return std::nullopt;
+        return reject(RejectReason::VersionMismatch);
     }
     const auto name = r.str(kMaxNameLength);
-    if (!name || !r.finished()) {
+    if (!name) {
+        return reject(RejectReason::BadName);
+    }
+    const auto action = r.u8();
+    if (!action || *action > static_cast<std::uint8_t>(RoomAction::Create)) {
+        return reject(RejectReason::RoomNotFound);
+    }
+    ClientHello hello{*name};
+    hello.create_private = *action == static_cast<std::uint8_t>(RoomAction::Create);
+    if (*action == static_cast<std::uint8_t>(RoomAction::Join)) {
+        const auto code = r.str(kRoomCodeLength);
+        if (!code || !valid_room_code(*code)) {
+            return reject(RejectReason::RoomNotFound);
+        }
+        hello.room = *code;
+    }
+    if (!r.finished()) {
+        return reject(RejectReason::RoomNotFound);
+    }
+    return hello;
+}
+
+std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r) {
+    const auto map = r.str(64);
+    const auto mode = read_mode(r);
+    const auto bots = r.u8();
+    const auto skill = r.u8();
+    if (!map || eng::normalize_asset_path(*map) != *map || eng::asset_path_escapes_root(*map) ||
+        map->contains(':') ||
+        std::any_of(map->begin(), map->end(),
+                    [](char c) { return static_cast<unsigned char>(c) < 32 || c == 127; }) ||
+        !mode || !bots || *bots >= kMaxPlayers || !skill ||
+        *skill > static_cast<std::uint8_t>(BotSkill::Deadly) || !r.finished()) {
         return std::nullopt;
     }
-    return ClientHello{*name};
+    return RoomSettingsMsg{*map, *mode, *bots, *skill};
+}
+
+std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
+    const auto code = r.str(kRoomCodeLength);
+    const auto owner = r.u8();
+    if (!code || !valid_room_code(*code) || !owner || *owner > 1) {
+        return std::nullopt;
+    }
+    const auto settings = read_room_settings(r);
+    if (!settings) {
+        return std::nullopt;
+    }
+    return RoomInfoMsg{*code, *owner != 0, *settings};
 }
 
 std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
@@ -682,7 +770,8 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
 
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r) {
     const auto reason = r.u8();
-    if (!reason || *reason < 1 || *reason > 3 || !r.finished()) {
+    if (!reason || *reason < static_cast<std::uint8_t>(RejectReason::VersionMismatch) ||
+        *reason > static_cast<std::uint8_t>(RejectReason::RoomNotFound) || !r.finished()) {
         return std::nullopt;
     }
     return ServerReject{static_cast<RejectReason>(*reason)};

@@ -63,6 +63,7 @@ target_link_libraries(engine_tests PRIVATE fps::game_server)
 if(NOT EMSCRIPTEN)
     target_sources(engine_tests PRIVATE
         server/loopback_match_tests.cpp
+        server/room_router_tests.cpp
         server/server_game_tests.cpp
         server/signalling_router_tests.cpp
         server/stats_store_tests.cpp

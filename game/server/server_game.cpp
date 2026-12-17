@@ -174,10 +174,11 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
 
 void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
                               eng::IServerTransport& net) {
-    const auto hello = read_client_hello(reader);
+    RejectReason reason = RejectReason::VersionMismatch;
+    const auto hello = read_client_hello(reader, &reason);
     if (!hello) {
-        eng::log::warn("Peer {}: invalid hello (version/name), rejecting", peer);
-        const auto reject = encode(ServerReject{RejectReason::VersionMismatch});
+        eng::log::warn("Peer {} rejected: {}", peer, reject_reason_name(reason));
+        const auto reject = encode(ServerReject{reason});
         net.send(peer, reject, eng::NetChannel::Reliable, true);
         net.disconnect(peer);
         return;
@@ -186,6 +187,21 @@ void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
         return;  // duplicate hello; ignore
     }
 
+    join_player(peer, hello->name, 0, net);
+}
+
+void ServerGame::resume_players(const ServerGame& previous, eng::IServerTransport& net) {
+    // Clients discard snapshots older than their latest tick. Likewise,
+    // resetting the input window rejects all subsequent commands past 64.
+    tick_ = previous.tick_;
+    for (const auto& player : previous.players_) {
+        if (player && !player->is_bot)
+            join_player(player->peer, player->name, player->last_processed_input, net);
+    }
+}
+
+void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
+                             eng::IServerTransport& net) {
     std::optional<std::uint8_t> slot;
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (!players_[i]) {
@@ -202,7 +218,9 @@ void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
 
     Player player;
     player.peer = peer;
-    player.name = hello->name;
+    player.last_processed_input = sequence;
+    player.weapon_sequence = sequence;
+    player.name = name;
     player.team = assign_team();
     const glm::vec3 spawn = pick_spawn(player.team);
     player.state.position = spawn;
@@ -217,9 +235,9 @@ void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
         }
     }
     players_[*slot] = std::move(player);
-    recorder_.add_player(*slot, hello->name, spawn);
+    recorder_.add_player(*slot, name, spawn);
 
-    eng::log::info("Player {} '{}' joined (peer {})", *slot, hello->name, peer);
+    eng::log::info("Player {} '{}' joined (peer {})", *slot, name, peer);
 
     // Welcome the new player.
     ServerWelcome welcome;
@@ -237,7 +255,7 @@ void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
                      eng::NetChannel::Reliable, true);
         }
     }
-    const auto joined = encode(PlayerJoined{*slot, hello->name, players_[*slot]->team});
+    const auto joined = encode(PlayerJoined{*slot, name, players_[*slot]->team});
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (players_[i] && i != *slot && !players_[i]->is_bot) {
             net.send(players_[i]->peer, joined, eng::NetChannel::Reliable, true);
@@ -579,7 +597,7 @@ bool ServerGame::write_replay() const {
 void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net) {
     // A match lasts five minutes and a session can end at any point in one,
     // so waiting for match end to persist would drop most of what happened.
-    if (phase_ == MatchPhase::Playing && stats_enabled_ && players_[player_id] &&
+    if (phase_ == MatchPhase::Playing && stats_ && players_[player_id] &&
         !players_[player_id]->is_bot) {
         save_stats();
     }
@@ -1147,27 +1165,24 @@ void ServerGame::send_weapon_status(const Player& player, eng::IServerTransport&
     net.send(player.peer, encode(status), eng::NetChannel::Reliable, true);
 }
 
-void ServerGame::set_stats_path(std::filesystem::path path) {
-    stats_ = StatsStore::open(std::move(path));
-    stats_enabled_ = true;
-}
-
 void ServerGame::save_stats() const {
-    if (phase_ != MatchPhase::Warmup && stats_enabled_) {
-        stats_.save();  // failures are logged by the store, and are not fatal
+    if (phase_ != MatchPhase::Warmup && stats_) {
+        stats_->save();  // failures are logged by the store, and are not fatal
     }
 }
 
 LeaderboardMsg ServerGame::leaderboard() const {
     LeaderboardMsg message;
-    for (const PlayerRecord& record : stats_.top(kLeaderboardSize)) {
+    if (!stats_)
+        return message;
+    for (const PlayerRecord& record : stats_->top(kLeaderboardSize)) {
         message.entries.push_back({record.name, record.kills, record.deaths, record.matches});
     }
     return message;
 }
 
 void ServerGame::send_leaderboard(std::uint32_t peer, eng::IServerTransport& net) const {
-    if (!stats_enabled_) {
+    if (!stats_) {
         return;
     }
     const LeaderboardMsg message = leaderboard();
@@ -1708,12 +1723,12 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     }
     // Bots are excluded on purpose. They exist so the server is never empty,
     // and a career table topped by `bot3` says nothing about anyone.
-    if (stats_enabled_) {
+    if (stats_) {
         if (!victim.is_bot) {
-            stats_.record_death(victim.name);
+            stats_->record_death(victim.name);
         }
         if (credited && !players_[killer_id]->is_bot) {
-            stats_.record_kill(players_[killer_id]->name);
+            stats_->record_kill(players_[killer_id]->name);
         }
     }
     // Unicast to the victim before the death broadcast, so it has arrived by
@@ -1972,8 +1987,8 @@ void ServerGame::end_match(eng::IServerTransport& net) {
             }
         }
         summary_.rows.push_back(std::move(row));
-        if (stats_enabled_ && !player.is_bot)
-            stats_.record_match(player.name);
+        if (stats_ && !player.is_bot)
+            stats_->record_match(player.name);
     }
     if (mode() != MatchMode::Ffa && state.score_a != state.score_b)
         summary_.winner =
@@ -1984,7 +1999,7 @@ void ServerGame::end_match(eng::IServerTransport& net) {
     open_vote();
     broadcast_reliable(encode(tally_), net);
     eng::log::info("Vote opened: {} choices", tally_.choices.size());
-    if (stats_enabled_) {
+    if (stats_) {
         save_stats();
         broadcast_reliable(encode(leaderboard()), net);
     }

@@ -9,9 +9,8 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
-#include <cstring>
+#include <cstdio>
 #include <deque>
 #include <format>
 #include <functional>
@@ -53,6 +52,7 @@
 #include "engine/rendering/texture.h"
 #include "engine/scene/scene.h"
 
+#include "game/client/client_args.h"
 #include "game/client/controller_view.h"
 #include "game/client/fly_camera.h"
 #include "game/client/gamepad.h"
@@ -334,253 +334,6 @@ void main() {
 constexpr std::string_view kDepthFragmentSource = R"(
 void main() {}
 )";
-
-struct ClientArgs {
-    std::optional<double> run_seconds;
-    int bots = 0;
-    std::optional<std::string> connect_host;  // online mode when set
-    std::uint16_t port = 7777;
-    std::string name = "player";
-    bool vsync = true;          // --no-vsync: automated multi-window runs must not
-                                // block on swap (macOS throttles occluded windows)
-    eng::NetSimConfig net_sim;  // --fake-latency/--fake-jitter/--fake-loss
-    // Automated-verification hooks (harmless in normal play):
-    bool auto_fire = false;  // pull the trigger every other tick
-    // --aim: hold the sights up. Exists for the same reason --auto-fire
-    // does: aim down sights changes the FOV, the cone and the reticle,
-    // and none of that could be captured in a screenshot without a way
-    // to hold the right mouse button from a command line.
-    bool aim = false;
-    bool auto_walk = false;  // hold W: bob needs distance actually travelled
-    // --grenade SECONDS: pull the pin one second in, hold for SECONDS, throw.
-    // Exists for the same reason --aim and --auto-fire do: a grenade needs a
-    // held button AND a release, and neither can be produced from a command
-    // line without this. ONLINE ONLY, and that is not an oversight -- grenades
-    // are server-owned and offline practice has no server to own them.
-    std::optional<double> grenade_cook;
-    bool tactical = false;                  // --tactical throws one second after joining
-    std::optional<std::uint8_t> weapon;     // start on this slot (1-based, as the keys are)
-    std::optional<float> fixed_yaw;         // lock the view yaw (radians)
-    std::optional<float> fixed_pitch;       // lock the view pitch (radians, + is up)
-    std::optional<std::string> screenshot;  // PNG written on the final frame
-    // --screenshot-at S: write the PNG at S seconds instead of on the final
-    // frame. Without it, anything that only exists DURING a transition -- the
-    // sights rising, a map rotating, a reload arcing, a weapon coming up --
-    // could not be captured at all, because --screenshot only ever caught the
-    // frame the run ended on, by which time every transition has finished.
-    std::optional<double> screenshot_at;
-    std::optional<std::string> replay_path;  // --replay: watch a recording
-    bool audio_trace = false;                // dump every spatialized sound
-    // Geometry is loaded before the menu for offline practice and the fallback backdrop.
-    // So the map has to be chosen before the server can be asked which one it
-    // is running; a mismatch is caught at the welcome instead.
-    std::string map = "maps/arena01.glb";  // --map
-};
-
-#if defined(__EMSCRIPTEN__)
-// A browser has no argv, so connection details come from the query string:
-//   fps_client.html?connect=rtc://host:port&name=bob
-// That doubles as a shareable join link for a deployed build, and it is the
-// only way to drive the client without clicking through the menu -- which is
-// what makes an automated browser test of the connection path possible.
-// clang-format off
-EM_JS(int, fps_read_query_param, (const char* key, char* out, int max), {
-    var params = new URLSearchParams(window.location.search);
-    var value = params.get(UTF8ToString(key));
-    if (!value) { return 0; }
-    stringToUTF8(value, out, max);
-    return 1;
-});
-// WebSocket construction throws synchronously for a malformed URL.
-// Reject it in the menu so the player can edit the address and retry.
-EM_JS(int, fps_valid_address, (const char* address, int port), {
-    const host = UTF8ToString(address);
-    if (host.includes(' ') || host.includes('#')) return 0;
-    try {
-        const url = new URL(host.includes('://') ? host.replace(/^rtc/, 'ws') : 'ws://' + host + ':' + port);
-        return (url.protocol === 'ws:' || url.protocol === 'wss:') && !url.username && !url.password;
-    } catch (e) {
-        return 0;
-    }
-});
-// clang-format on
-
-std::optional<std::string> query_param(const char* key) {
-    constexpr int kMax = 256;
-    std::string buffer(kMax, '\0');
-    if (fps_read_query_param(key, buffer.data(), kMax) == 0) {
-        return std::nullopt;
-    }
-    return std::string(buffer.c_str());
-}
-#endif
-
-// CLI and lobby both accept host:port. A WebSocket or RTC URL carries
-// its own port, so it must reach the browser transport intact.
-std::string server_host(std::string_view address, std::uint16_t& port) {
-    const auto colon = address.find(':');
-    if (colon != std::string_view::npos && colon == address.rfind(':') &&
-        !address.contains("://")) {
-        const auto tail = address.substr(colon + 1);
-        std::uint16_t parsed = 0;
-        const auto* end = tail.data() + tail.size();
-        const auto result = std::from_chars(tail.data(), end, parsed);
-        if (result.ec == std::errc{} && result.ptr == end && parsed != 0) {
-            port = parsed;
-            address = address.substr(0, colon);
-        }
-    }
-    return std::string(address);
-}
-
-ClientArgs parse_args(int argc, char** argv) {
-    ClientArgs args;
-    const auto bot_count = [&](std::string_view value) {
-        int count = 0;
-        const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
-        if (result.ec == std::errc{} && result.ptr == value.data() + value.size() && count > 0 &&
-            count < game::kMaxPlayers)
-            args.bots = count;
-        else
-            eng::log::warn("Choose a bot count between 1 and {}", game::kMaxPlayers - 1);
-    };
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg = argv[i];
-        const auto next_value = [&]() -> std::optional<std::string_view> {
-            if (i + 1 < argc) {
-                return std::string_view{argv[++i]};
-            }
-            return std::nullopt;
-        };
-        if (arg == "--run-seconds") {
-            if (const auto value = next_value()) {
-                double seconds = 0.0;
-                if (std::from_chars(value->data(), value->data() + value->size(), seconds).ec ==
-                    std::errc{}) {
-                    args.run_seconds = seconds;
-                }
-            }
-        } else if (arg == "--bots") {
-            if (const auto value = next_value())
-                bot_count(*value);
-        } else if (arg == "--connect") {
-            if (const auto value = next_value()) {
-                args.connect_host = server_host(*value, args.port);
-            }
-        } else if (arg == "--port") {
-            if (const auto value = next_value()) {
-                std::uint16_t port = 0;
-                if (std::from_chars(value->data(), value->data() + value->size(), port).ec ==
-                    std::errc{}) {
-                    args.port = port;
-                }
-            }
-        } else if (arg == "--name") {
-            if (const auto value = next_value()) {
-                args.name = std::string(*value);
-            }
-        } else if (arg == "--map") {
-            if (const auto value = next_value()) {
-                args.map = std::string(*value);
-            }
-        } else if (arg == "--no-vsync") {
-            args.vsync = false;
-        } else if (arg == "--screenshot-at") {
-            if (const auto value = next_value()) {
-                double seconds = 0.0;
-                if (std::from_chars(value->data(), value->data() + value->size(), seconds).ec ==
-                        std::errc{} &&
-                    seconds >= 0.0) {
-                    args.screenshot_at = seconds;
-                } else {
-                    eng::log::warn("--screenshot-at '{}' is not a non-negative number", *value);
-                }
-            }
-        } else if (arg == "--screenshot") {
-            if (const auto value = next_value()) {
-                args.screenshot = std::string(*value);
-            }
-        } else if (arg == "--replay") {
-            if (const auto value = next_value()) {
-                args.replay_path = std::string(*value);
-            }
-        } else if (arg == "--tactical") {
-            args.tactical = true;
-        } else if (arg == "--grenade") {
-            if (const auto value = next_value()) {
-                double seconds = 0.0;
-                if (std::from_chars(value->data(), value->data() + value->size(), seconds).ec ==
-                        std::errc{} &&
-                    seconds >= 0.0) {
-                    args.grenade_cook = seconds;
-                }
-            }
-        } else if (arg == "--auto-fire") {
-            args.auto_fire = true;
-        } else if (arg == "--aim") {
-            args.aim = true;
-        } else if (arg == "--auto-walk") {
-            args.auto_walk = true;
-        } else if (arg == "--weapon") {
-            if (const auto value = next_value()) {
-                std::uint8_t slot = 0;
-                if (std::from_chars(value->data(), value->data() + value->size(), slot).ec ==
-                        std::errc{} &&
-                    slot >= 1) {
-                    args.weapon = static_cast<std::uint8_t>(slot - 1);
-                }
-            }
-        } else if (arg == "--audio-trace") {
-            args.audio_trace = true;
-        } else if (arg == "--fixed-yaw") {
-            if (const auto value = next_value()) {
-                float yaw = 0.0f;
-                if (std::from_chars(value->data(), value->data() + value->size(), yaw).ec ==
-                    std::errc{}) {
-                    args.fixed_yaw = yaw;
-                }
-            }
-        } else if (arg == "--fixed-pitch") {
-            if (const auto value = next_value()) {
-                float pitch = 0.0f;
-                if (std::from_chars(value->data(), value->data() + value->size(), pitch).ec ==
-                    std::errc{}) {
-                    args.fixed_pitch = pitch;
-                }
-            }
-        } else if (arg == "--fake-latency") {
-            if (const auto value = next_value()) {
-                std::from_chars(value->data(), value->data() + value->size(),
-                                args.net_sim.latency_ms);
-            }
-        } else if (arg == "--fake-jitter") {
-            if (const auto value = next_value()) {
-                std::from_chars(value->data(), value->data() + value->size(),
-                                args.net_sim.jitter_ms);
-            }
-        } else if (arg == "--fake-loss") {
-            if (const auto value = next_value()) {
-                std::from_chars(value->data(), value->data() + value->size(),
-                                args.net_sim.loss_percent);
-            }
-        } else {
-            eng::log::warn("Unknown argument '{}'", arg);
-        }
-    }
-#if defined(__EMSCRIPTEN__)
-    // After the argv loop so a hand-built command line still wins where one
-    // exists; in a browser there is none, so these are the only source.
-    if (const auto count = query_param("bots"))
-        bot_count(*count);
-    if (const auto connect = query_param("connect")) {
-        args.connect_host = *connect;
-    }
-    if (const auto name = query_param("name")) {
-        args.name = *name;
-    }
-#endif
-    return args;
-}
 
 struct RenderPrimitive {
     eng::GpuMesh gpu;
@@ -1527,7 +1280,7 @@ struct DamageNumber {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const ClientArgs args = parse_args(argc, argv);
+    const auto args = game::parse_client_args(argc, argv);
     // Nothing else in the tree logs at Trace, so --audio-trace is in practice
     // an audio-only dump: one line per spatialized sound, giving the emitter,
     // the listener and the emitter's coordinates in the listener's own frame.
@@ -2139,6 +1892,7 @@ int main(int argc, char** argv) {
     struct Reconnect {
         std::string host;  // the address to go back to; outlives the waiting
         std::uint16_t port = 0;
+        game::ClientHello hello;
         int attempts = 0;
         float seconds_until = 0.0f;
         bool waiting() const { return attempts > 0; }
@@ -2157,19 +1911,20 @@ int main(int argc, char** argv) {
     char menu_name[game::kMaxNameLength + 1]{};
     char menu_ip[game::kAddressCapacity]{};
     std::snprintf(menu_name, sizeof(menu_name), "%s", settings.name.c_str());
-    std::snprintf(menu_ip, sizeof(menu_ip), "%s", settings.last_ip.c_str());
-#if defined(__EMSCRIPTEN__)
-    // Browsers connect over WebSockets; default to a ws:// URL. A deployed
-    // build bakes in its server via -DFPS_WEB_SERVER_URL=wss://host (see
-    // docs/deploy.md); otherwise default to a local dev server. Keep a saved URL when present.
-    if (std::string_view(menu_ip).find("://") == std::string_view::npos) {
-#if defined(FPS_WEB_SERVER_URL)
-        std::snprintf(menu_ip, sizeof(menu_ip), "%s", FPS_WEB_SERVER_URL);
-#else
-        std::snprintf(menu_ip, sizeof(menu_ip), "ws://localhost:7778");
-#endif
-    }
-#endif
+    std::snprintf(menu_ip, sizeof(menu_ip), "%s", game::lobby_address(settings.last_ip).c_str());
+    const auto connect = [&] {
+        if (!game::valid_server_address(reconnect.host, reconnect.port)) {
+            menu_error = "Check the server address and try again.";
+            return false;
+        }
+        net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
+        if (!net) {
+            menu_error = "Could not connect. Check the server address or play locally.";
+            return false;
+        }
+        prediction.emplace(world, spawn);
+        return true;
+    };
 
     const auto start_bots = [&](const std::string& path, game::MatchMode match, int bots,
                                 game::BotSkill skill) {
@@ -2181,23 +1936,22 @@ int main(int argc, char** argv) {
             local.start(map_path, *arena, arena_markers, arsenal, match, bots, skill, menu_error);
         if (!transport)
             return false;
-        net = game::NetClient::attach(std::move(transport), settings.name);
+        net = game::NetClient::attach(std::move(transport), {settings.name});
         prediction.emplace(world, spawn);
         return true;
     };
-    if (args.bots) {
+    if (!args.error.empty()) {
+        menu_error = args.error;
+        eng::log::warn("{}", menu_error);
+    } else if (args.bots) {
         if (start_bots(map_path, game::MatchMode::Tdm, args.bots, game::BotSkill::Normal))
             mode = Mode::Online;
-    } else if (args.connect_host) {
-        net = game::NetClient::connect(*args.connect_host, args.port, settings.name);
-        if (!net) {
-            menu_error = "Could not connect. Check the server address or play locally.";
-        } else {
-            reconnect.host = *args.connect_host;
+    } else if (args.connect_host || args.room || args.create_private) {
+        reconnect.host =
+            args.connect_host ? *args.connect_host : game::server_host(menu_ip, reconnect.port);
+        reconnect.hello = {settings.name, args.room.value_or(""), args.create_private};
+        if (connect()) {
             std::snprintf(menu_ip, sizeof(menu_ip), "%s", reconnect.host.c_str());
-            // The client predicts on its OWN physics world with the shared
-            // movement code; the server remains authoritative.
-            prediction.emplace(world, spawn);
             mode = Mode::Online;
             if (args.net_sim.enabled()) {
                 eng::log::warn("Network simulation active: {} ms +{} ms jitter, {:.1f}% loss",
@@ -2337,6 +2091,7 @@ int main(int argc, char** argv) {
         pending_buy = game::BuyItem::None;
         chat_log.clear();
         menu.reset();
+        menu.leave_room();
         net.reset();
         local.stop();
         prediction.reset();
@@ -2580,6 +2335,25 @@ int main(int argc, char** argv) {
             const bool was_connecting = connecting();
             net->advance_flash(static_cast<float>(dt));
             net->poll();
+            if (const auto info = net->take_room_info())
+                menu.update_room(*info, game::invite_link(info->code, menu_ip));
+            if (net->take_room_reset()) {
+                // A new simulation can start on the same map. Keep command
+                // numbers monotonic, but never replay the old match's inputs.
+                rebuild_after_map_load();
+                weapon_history.clear();
+                pending_buy = game::BuyItem::None;
+                highlight = {};
+                hit_feedback = {};
+                damage_numbers.clear();
+                tracers.clear();
+                decals.clear();
+                ragdolls.clear();
+                remote_weapon_slots = {};
+                remote_animations.clear();
+                remote_footsteps.clear();
+                remote_hand_transforms.clear();
+            }
             // Drop cached poses before processing fire events. Hidden
             // movement should never sound like a stride on reappearance.
             for (const auto& [id, remote] : net->players()) {
@@ -2590,6 +2364,7 @@ int main(int argc, char** argv) {
                 }
             }
             if (was_connecting && !connecting()) {
+                session_menu = reconnect.hello.create_private && !local.active();
                 sync_cursor();
             }
             if (net->self_alive()) {
@@ -2675,7 +2450,7 @@ int main(int argc, char** argv) {
             // for half its uptime. Players already in the match followed the
             // rotation fine; anyone arriving during the second map was told
             // to "relaunch with --map", which a browser cannot do -- it has
-            // no argv, and its query string takes only `connect` and `name`.
+            // no argv, and its query string does not take a map.
             const bool map_differs = net->state() == game::NetClient::State::InGame &&
                                      !net->server_map().empty() && net->server_map() != map_path;
             std::optional<std::string> map_error;
@@ -2713,10 +2488,8 @@ int main(int argc, char** argv) {
                     eng::log::error("{}", *map_error);
                     menu_error = *map_error;
                 } else if (net->state() == game::NetClient::State::Rejected && !version_mismatch) {
-                    // Full, or a bad name. Neither gets better by waiting.
                     reconnect.stop_waiting();
-                    menu_error = std::string("server rejected the connection: ") +
-                                 game::reject_reason_name(net->reject_reason());
+                    menu_error = net->rejection_message();
                 } else if (version_mismatch || reconnect.waiting()) {
                     // A fresh mismatch, or a connection that dropped while we
                     // were already waiting one out -- a server mid-restart
@@ -4251,9 +4024,10 @@ int main(int argc, char** argv) {
                                     : "Contacting server")
                              : std::string_view(menu_error);
             const Settings previous = settings;
-            const auto action = menu.draw(
-                {context, message, reconnect.attempts, reconnect.seconds_until, touch_enabled},
-                settings, menu_name, menu_ip, input);
+            const auto action =
+                menu.draw({context, message, reconnect.attempts, reconnect.seconds_until,
+                           touch_enabled, net ? net->match_phase() : game::MatchPhase::Playing},
+                          settings, menu_name, menu_ip, input);
             // The web loop never exits. Commit changes as they happen so a reload
             // from any menu page keeps the current preferences.
             settings.name = menu_name[0] ? menu_name : "player";
@@ -4315,33 +4089,26 @@ int main(int argc, char** argv) {
             } else if (action == MenuAction::Bots) {
                 reconnect.stop_waiting();
                 const auto& setup = menu.bots();
-                if (start_bots(setup.map, setup.mode, setup.bots, setup.skill))
+                if (start_bots(setup.map, setup.mode, setup.bots,
+                               static_cast<game::BotSkill>(setup.skill)))
                     start_session(Mode::Online);
             } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
                 start_session(Mode::Offline);
             } else if (action == MenuAction::CancelRetry) {
                 reconnect.stop_waiting();
-            } else if (action == MenuAction::Join) {
+            } else if (action == MenuAction::ApplySettings) {
+                net->apply_room_settings(menu.room_settings());
+            } else if (action == MenuAction::Join || action == MenuAction::JoinRoom ||
+                       action == MenuAction::CreateRoom) {
                 reconnect.stop_waiting();
                 reconnect.port = args.port;
-                reconnect.host = server_host(menu_ip, reconnect.port);
-                if (reconnect.host.empty()) {
-                    menu_error = "Enter a server address to join a match.";
-#if defined(__EMSCRIPTEN__)
-                } else if (!fps_valid_address(reconnect.host.c_str(), reconnect.port)) {
-                    menu_error =
-                        "Check the server address. Try ws://localhost:7778 for a local game.";
-#endif
-                } else {
-                    net = game::NetClient::connect(reconnect.host, reconnect.port, menu_name);
-                    if (net) {
-                        prediction.emplace(world, spawn);
-                        start_session(Mode::Online);
-                    } else {
-                        menu_error = "Could not connect. Check the server address and try again.";
-                    }
-                }
+                reconnect.host = game::server_host(menu_ip, reconnect.port);
+                reconnect.hello = {settings.name,
+                                   action == MenuAction::JoinRoom ? menu.room_code() : "",
+                                   action == MenuAction::CreateRoom};
+                if (connect())
+                    start_session(Mode::Online);
             }
 #if defined(__EMSCRIPTEN__)
             if (action == MenuAction::Reload) {
@@ -4351,9 +4118,7 @@ int main(int argc, char** argv) {
             if (mode == Mode::Menu && reconnect.waiting()) {
                 reconnect.seconds_until -= static_cast<float>(dt);
                 if (reconnect.seconds_until <= 0.0f) {
-                    net = game::NetClient::connect(reconnect.host, reconnect.port, menu_name);
-                    if (net) {
-                        prediction.emplace(world, spawn);
+                    if (connect()) {
                         start_session(Mode::Online);
                     } else {
                         ++reconnect.attempts;

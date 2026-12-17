@@ -36,20 +36,19 @@ std::unique_ptr<eng::IClientTransport> open_transport(const std::string& host, s
 }  // namespace
 
 std::optional<NetClient> NetClient::connect(const std::string& host, std::uint16_t port,
-                                            std::string player_name) {
+                                            ClientHello hello) {
     auto transport = open_transport(host, port);
     if (!transport) {
         return std::nullopt;
     }
-    return attach(std::move(transport), std::move(player_name));
+    return attach(std::move(transport), std::move(hello));
 }
 
-NetClient NetClient::attach(std::unique_ptr<eng::IClientTransport> transport,
-                            std::string player_name) {
+NetClient NetClient::attach(std::unique_ptr<eng::IClientTransport> transport, ClientHello hello) {
     NetClient client{std::move(transport)};
-    client.player_name_ = std::move(player_name);
-    if (client.player_name_.empty() || client.player_name_.size() > kMaxNameLength) {
-        client.player_name_ = "player";
+    client.hello_ = std::move(hello);
+    if (client.hello_.name.empty() || client.hello_.name.size() > kMaxNameLength) {
+        client.hello_.name = "player";
     }
     return client;
 }
@@ -70,6 +69,24 @@ const char* NetClient::state_name() const {
     return "?";
 }
 
+std::string NetClient::rejection_message() const {
+    if (!hello_.room.empty()) {
+        if (reject_reason_ == RejectReason::RoomNotFound)
+            return "Room " + hello_.room + " was not found. Check the code and server.";
+        if (reject_reason_ == RejectReason::ServerFull)
+            return "Room " + hello_.room + " is full.";
+    }
+    return std::string("Server rejected the connection: ") + reject_reason_name(reject_reason_);
+}
+
+void NetClient::apply_room_settings(const RoomSettingsMsg& settings) {
+    if (state_ != State::InGame || !hello_.create_private || match_phase_ == MatchPhase::Playing)
+        return;
+    eng::ByteWriter writer;
+    write(writer, settings);
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
 void NetClient::poll() {
     for (auto& [id, player] : players_) {
         player.new_track = false;
@@ -79,9 +96,9 @@ void NetClient::poll() {
     for (const eng::NetEvent& event : events) {
         switch (event.type) {
             case eng::NetEvent::Type::Connected: {
-                eng::log::info("Connected; sending hello as '{}'", player_name_);
+                eng::log::info("Connected; sending hello as '{}'", hello_.name);
                 eng::ByteWriter writer;
-                write(writer, ClientHello{player_name_});
+                write(writer, hello_);
                 transport_->send(writer.data(), eng::NetChannel::Reliable, true);
                 state_ = State::AwaitingWelcome;
                 break;
@@ -114,15 +131,28 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         return;
     }
     switch (*type) {
+        case MessageType::RoomInfo: {
+            if (auto info = read_room_info(reader)) {
+                eng::log::info("Private room {} ({})", info->code, info->owner ? "host" : "guest");
+                pending_room_info_ = std::move(info);
+            }
+            break;
+        }
         case MessageType::ServerWelcome: {
             if (const auto welcome = read_server_welcome(reader)) {
+                if (state_ == State::InGame) {
+                    // Private settings rebuild the match. IDs may be reused,
+                    // so discard the entire roster and every queued event.
+                    *this = attach(std::move(transport_), std::move(hello_));
+                    room_reset_ = true;
+                }
                 my_id_ = welcome->player_id;
                 loadout_reset_pending_ = true;
                 latest_server_tick_ = welcome->server_tick;
                 server_map_ = welcome->map;
                 my_team_ = welcome->team;
                 state_ = State::InGame;
-                players_[my_id_].name = player_name_;
+                players_[my_id_].name = hello_.name;
                 players_[my_id_].team = my_team_;
                 eng::log::info("Welcome: player {} on '{}' (tick {}, {} Hz / {} Hz snapshots)",
                                welcome->player_id, welcome->map, welcome->server_tick,
@@ -321,8 +351,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         self_armor_ = sp.armor;
                     }
                     // The welcome is not the last word on which side you are
-                    // on: rebalance_teams can move you between matches, and no
-                    // second welcome is ever sent. Tracking it here is what
+                    // on: rebalance_teams can move you between matches
+                    // without a new welcome. Tracking it here is what
                     // stops your own HUD, your team's score and every "is that
                     // a teammate" test from being one match out of date.
                     if (player.team != my_team_) {
@@ -476,6 +506,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::RoomSettings:
         case MessageType::VoteCast:
         case MessageType::ClientHello:
         case MessageType::Input:

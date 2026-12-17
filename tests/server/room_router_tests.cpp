@@ -1,0 +1,315 @@
+#include "game/server/room_router.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "engine/net/byte_buffer.h"
+#include "engine/net/transport.h"
+#include "game/server/server_game.h"
+#include "game/server/stats_store.h"
+#include "game/shared/bot.h"
+#include "game/shared/input_command.h"
+#include "game/shared/protocol.h"
+#include "game/shared/replay.h"
+#include "tests/game/boxes.h"
+#include "tests/server/fake_transport.h"
+#include "tests/server/temp_dir.h"
+
+namespace {
+
+using Type = game::MessageType;
+using Reason = game::RejectReason;
+using Mode = game::MatchMode;
+
+std::vector<game::MapGeometry> maps() {
+    game::MapGeometry map;
+    map.name = "maps/main.glb";
+    map.meshes = test::floor(12.0f);
+    map.markers.spawns = {{0.0f, 1.0f, 4.0f}, {0.0f, 1.0f, -4.0f}};
+    map.markers.sites_present.set();
+    auto second = map;
+    second.name = "maps/second.glb";
+    return {map, second};
+}
+
+struct Rooms {
+    test::FakeTransport net;
+    game::StatsStore stats;
+    game::RoomRouter router;
+
+    explicit Rooms(std::size_t cap = 4, int bots = 0,
+                   std::optional<std::filesystem::path> record = std::nullopt)
+        : router(maps(), {}, cap, bots, {}, &stats, std::move(record)) {}
+
+    void pump() {
+        std::vector<eng::NetEvent> events;
+        net.poll(events);
+        for (const auto& event : events)
+            router.handle_event(event, net);
+    }
+
+    void tick(int count) {
+        for (int i = 0; i < count; ++i)
+            router.tick(net);
+    }
+
+    void send(std::uint32_t peer, const auto& message) {
+        eng::ByteWriter writer;
+        game::write(writer, message);
+        net.queue_message(peer, {writer.data().begin(), writer.data().end()});
+        pump();
+    }
+
+    auto last(std::uint32_t peer, Type type, auto read) const {
+        const auto messages = test::decode_to(net.sent, peer, type, read);
+        REQUIRE_FALSE(messages.empty());
+        return messages.back();
+    }
+
+    void join(std::uint32_t peer, std::string name, std::string code = {}, bool create = false) {
+        net.queue_connect(peer);
+        send(peer, game::ClientHello{std::move(name), std::move(code), create});
+    }
+
+    std::string create_private(std::uint32_t peer) {
+        join(peer, "creator", {}, true);
+        const auto info = last(peer, Type::RoomInfo, game::read_room_info);
+        REQUIRE(info.owner);
+        REQUIRE(game::valid_room_code(info.code));
+        return info.code;
+    }
+
+    void leave(std::uint32_t peer) {
+        net.queue_disconnect(peer);
+        pump();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Quick Play opens a public room on overflow and prefers the fullest with space",
+          "[server][rooms]") {
+    Rooms h{2, 2};
+    for (std::uint32_t peer = 1; peer <= 6; ++peer)
+        h.join(peer, "first");
+    CHECK(h.router.first().player_count() == game::kMaxPlayers);
+    CHECK(h.router.player_count() == game::kMaxPlayers);
+    for (std::uint32_t peer = 7; peer <= 9; ++peer)
+        h.join(peer, "other");
+    CHECK(h.router.player_count() == 13);
+    CHECK(h.net.count_to(7, Type::ServerWelcome) == 1);
+
+    // Leave two humans in the older room and three in the newer one.
+    for (std::uint32_t peer = 1; peer <= 4; ++peer)
+        h.leave(peer);
+    h.net.clear();
+    h.join(10, "last");
+    CHECK(h.net.count_to(7, Type::PlayerJoined) == 1);
+    CHECK_FALSE(h.net.anything_sent_to(5));
+    CHECK(h.net.count(Type::RoomInfo) == 0);
+    const auto status = h.router.status_json();
+    CHECK(status.contains(R"("rooms":[{)"));
+    CHECK(status.contains(R"("name":"first")"));
+    CHECK(status.contains(R"("name":"last")"));
+}
+
+TEST_CASE("Public and private matches share one room cap", "[server][rooms]") {
+    Rooms h{2, 7};
+    const auto code = h.create_private(1);
+    h.join(2, "public");
+    CHECK(h.net.count_to(2, Type::ServerWelcome) == 1);
+    h.join(3, "overflow");
+    h.join(4, "extra", {}, true);
+    for (const auto peer : {3u, 4u})
+        CHECK(h.last(peer, Type::ServerReject, game::read_server_reject).reason ==
+              Reason::ServerFull);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{3, 4});
+    h.join(5, "friend", code);
+    CHECK(h.net.count_to(5, Type::ServerWelcome) == 1);
+    CHECK(h.router.player_count() == 10);
+}
+
+TEST_CASE("Invalid, unknown and full private rooms never fall back to Quick Play",
+          "[server][rooms]") {
+    Rooms h;
+    h.join(1, "missing", "ABCD");
+    h.join(2, "malformed", "FAIL");
+    for (const auto peer : {1u, 2u})
+        CHECK(h.last(peer, Type::ServerReject, game::read_server_reject).reason ==
+              Reason::RoomNotFound);
+    // A second packet already queued before the disconnect cannot spend
+    // another slot, even with a valid hello this time.
+    h.send(1, game::ClientHello{"retry", {}, true});
+    CHECK(h.router.player_count() == 0);
+
+    const auto code = h.create_private(3);
+    CHECK(h.create_private(4) != code);
+    h.send(3, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm, 7, 1});
+    h.join(5, "late", code);
+    CHECK(h.last(5, Type::ServerReject, game::read_server_reject).reason == Reason::ServerFull);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2, 5});
+    CHECK(h.router.first().player_count() == 0);
+}
+
+TEST_CASE("An empty room expires after 60 continuous seconds without humans", "[server][rooms]") {
+    Rooms h{2};
+    const auto code = h.create_private(1);
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm, 1, 1});
+    h.leave(1);
+    h.tick(3599);
+    h.join(2, "returning", code);
+    CHECK(h.net.count_to(2, Type::ServerWelcome) == 1);
+    h.leave(2);
+    h.tick(3599);
+    CHECK(h.router.player_count() == 1);  // the bot cannot keep the room open
+    h.tick(1);
+    h.join(3, "late", code);
+    CHECK(h.last(3, Type::ServerReject, game::read_server_reject).reason == Reason::RoomNotFound);
+    CHECK(h.router.first().current_tick() == 7199);
+    CHECK(h.router.player_count() == 0);
+    h.create_private(4);  // capacity reclaimed
+}
+
+TEST_CASE("Only a private room's connected creator can change valid settings", "[server][rooms]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.join(3, "public");
+    const auto guest = h.last(2, Type::RoomInfo, game::read_room_info);
+    CHECK_FALSE(guest.owner);
+    CHECK(guest.code == code);
+    CHECK(guest.settings.bots == 0);
+
+    h.net.clear();
+    const game::RoomSettingsMsg valid{"maps/second.glb", Mode::Ffa, 2, 3};
+    h.send(2, valid);
+    h.send(3, valid);
+    h.send(1, game::RoomSettingsMsg{"maps/missing.glb", Mode::Tdm});
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Ctf});        // missing flags
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Search});     // missing knife
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm, 7, 1});  // no guest slot
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.bots == 0);
+    CHECK(h.router.player_count() == 3);
+    h.leave(1);
+    h.join(1, "replacement", code);
+    CHECK_FALSE(h.last(1, Type::RoomInfo, game::read_room_info).owner);
+    h.net.clear();
+    h.send(1, valid);
+    CHECK(h.net.sent.empty());
+}
+
+TEST_CASE("A settings change re-welcomes the room and preserves input and snapshot clocks",
+          "[server][rooms]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.join(3, "public");
+    for (std::uint32_t sequence = 1; sequence <= 90; ++sequence) {
+        h.net.queue_message(2, test::input_bytes(sequence, {}));
+        h.pump();
+        h.tick(1);
+    }
+    h.net.clear();
+    h.send(1, game::RoomSettingsMsg{"maps/second.glb", Mode::Ffa, 2, 3});
+    for (const auto peer : {1u, 2u}) {
+        const auto welcome = h.last(peer, Type::ServerWelcome, game::read_server_welcome);
+        CHECK(welcome.server_tick == 90);
+        CHECK(welcome.map == "maps/second.glb");
+        CHECK(h.last(peer, Type::MatchState, game::read_match_state).mode == Mode::Ffa);
+        const auto info = h.last(peer, Type::RoomInfo, game::read_room_info);
+        CHECK(info.owner == (peer == 1));
+        CHECK(info.code == code);
+        CHECK(info.settings.bots == 2);
+        CHECK(info.settings.skill == 3);
+    }
+    CHECK_FALSE(h.net.anything_sent_to(3));
+    CHECK(h.router.player_count() == 5);
+    h.net.clear();
+    h.net.queue_message(2, test::input_bytes(91, {}));
+    h.pump();
+    h.tick(3);
+    const auto snapshot = h.last(2, Type::Snapshot, game::read_snapshot);
+    CHECK(snapshot.server_tick == 93);
+    CHECK(snapshot.last_processed_input == 91);
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm});  // rate limited
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+}
+
+TEST_CASE("Settings freeze for a live match and reopen at the results screen", "[server][rooms]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.tick(600);
+    REQUIRE(h.last(1, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Playing);
+    const game::RoomSettingsMsg settings{"maps/second.glb", Mode::Ffa};
+    h.net.clear();
+    h.send(1, settings);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.mode == Mode::Tdm);
+    h.tick(18100);
+    REQUIRE(h.last(1, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Ended);
+    CHECK(h.stats.size() == 0);
+    h.send(1, settings);
+    CHECK(h.last(2, Type::ServerWelcome, game::read_server_welcome).map == settings.map);
+    CHECK(h.last(2, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Warmup);
+}
+
+TEST_CASE("Private deaths, snapshots, voice and chat stay out of public play and stats",
+          "[server][rooms]") {
+    Rooms h;
+    h.join(1, "public");
+    const auto code = h.create_private(2);
+    h.join(3, "guest", code);
+    h.tick(660);
+    const auto snapshot = h.last(2, Type::Snapshot, game::read_snapshot);
+    REQUIRE(snapshot.players.size() == 2);
+    CHECK(h.last(1, Type::Snapshot, game::read_snapshot).players.size() == 1);
+    h.net.clear();
+    h.send(2, game::ClientHello{"duplicate"});  // cannot switch into the public room
+    h.send(2, game::ChatSendMsg{"hello"});
+    h.send(2, game::VoiceFrameMsg{game::kNoPlayer, 1, {42}});
+    CHECK(h.net.count_to(3, Type::ChatMessage) == 1);
+    CHECK(h.net.count_to(3, Type::VoiceFrame) == 1);
+    CHECK_FALSE(h.net.anything_sent_to(1));
+
+    game::InputCommand fire;
+    fire.yaw = game::yaw_towards(snapshot.players[0].position, snapshot.players[1].position);
+    fire.pitch = -0.075f;  // chest height at eight metres
+    game::set_button(fire, game::Button::Fire, true);
+    h.net.queue_message(2, test::input_bytes(1, fire));
+    h.pump();
+    h.tick(60);
+    CHECK(h.net.count_to(3, Type::PlayerDied) == 1);
+    CHECK(h.net.count_to(1, Type::PlayerDied) == 0);
+    CHECK(h.net.count_to(1, Type::Snapshot) == 20);
+    CHECK_FALSE(h.net.used_broadcast());
+    CHECK(h.stats.size() == 0);
+    const auto status = h.router.status_json();
+    CHECK_FALSE(status.contains("creator"));
+    CHECK_FALSE(status.contains("guest"));
+    CHECK_FALSE(status.contains(code));
+}
+
+TEST_CASE("Recording belongs to the permanent public room, including its initial bots",
+          "[server][rooms]") {
+    test::TempDir dir;
+    const auto path = dir.file("public.replay");
+    Rooms h{3, 7, path};
+    h.join(1, "first");
+    h.join(2, "overflow");
+    h.create_private(3);
+    REQUIRE(h.router.first().write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    REQUIRE(replay->players.size() == game::kMaxPlayers);
+    CHECK(replay->players.front().name == "bot1");
+    CHECK(replay->players.back().name == "first");
+}

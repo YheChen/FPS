@@ -1,0 +1,63 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "engine/net/transport.h"
+
+namespace game {
+
+struct ClientArgs {
+    std::optional<double> run_seconds;
+    int bots = 0;
+    std::optional<std::string> connect_host;  // online mode when set
+    std::uint16_t port = 7777;
+    std::string name = "player";
+    std::optional<std::string> room;
+    bool create_private = false;
+    std::string error;
+    bool vsync = true;          // --no-vsync: automated multi-window runs must not
+                                // block on swap (macOS throttles occluded windows)
+    eng::NetSimConfig net_sim;  // --fake-latency/--fake-jitter/--fake-loss
+    // Automated-verification hooks (harmless in normal play):
+    bool auto_fire = false;  // pull the trigger every other tick
+    // --aim: hold the sights up. Exists for the same reason --auto-fire
+    // does: aim down sights changes the FOV, the cone and the reticle,
+    // and none of that could be captured in a screenshot without a way
+    // to hold the right mouse button from a command line.
+    bool aim = false;
+    bool auto_walk = false;  // hold W: bob needs distance actually travelled
+    // --grenade SECONDS: pull the pin one second in, hold for SECONDS, throw.
+    // Exists for the same reason --aim and --auto-fire do: a grenade needs a
+    // held button AND a release, and neither can be produced from a command
+    // line without this. ONLINE ONLY, and that is not an oversight -- grenades
+    // are server-owned and offline practice has no server to own them.
+    std::optional<double> grenade_cook;
+    bool tactical = false;                  // --tactical throws one second after joining
+    std::optional<std::uint8_t> weapon;     // start on this slot (1-based, as the keys are)
+    std::optional<float> fixed_yaw;         // lock the view yaw (radians)
+    std::optional<float> fixed_pitch;       // lock the view pitch (radians, + is up)
+    std::optional<std::string> screenshot;  // PNG written on the final frame
+    // --screenshot-at S: write the PNG at S seconds instead of on the final
+    // frame. Without it, anything that only exists DURING a transition -- the
+    // sights rising, a map rotating, a reload arcing, a weapon coming up --
+    // could not be captured at all, because --screenshot only ever caught the
+    // frame the run ended on, by which time every transition has finished.
+    std::optional<double> screenshot_at;
+    std::optional<std::string> replay_path;  // --replay: watch a recording
+    bool audio_trace = false;                // dump every spatialized sound
+    // Geometry is loaded before the menu for offline practice and the fallback backdrop.
+    // So the map has to be chosen before the server can be asked which one it
+    // is running; a mismatch is caught at the welcome instead.
+    std::string map = "maps/arena01.glb";  // --map
+};
+
+ClientArgs parse_client_args(int argc, char** argv);
+std::string server_host(std::string_view address, std::uint16_t& port);
+bool valid_server_address(const std::string& host, std::uint16_t port);
+std::string lobby_address(const std::string& saved);
+std::string invite_link(const std::string& code, const std::string& address);
+
+}  // namespace game

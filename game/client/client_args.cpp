@@ -1,0 +1,293 @@
+#include "game/client/client_args.h"
+
+#include <charconv>
+#include <system_error>
+
+#include "engine/core/log.h"
+#include "game/shared/protocol.h"
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
+
+namespace game {
+
+#if defined(__EMSCRIPTEN__)
+namespace {
+#if defined(FPS_WEB_SERVER_URL)
+constexpr auto kWebServer = FPS_WEB_SERVER_URL;
+#else
+constexpr auto kWebServer = "ws://localhost:7778";
+#endif
+// A browser has no argv, so connection details come from the query string:
+//   fps_client.html?connect=rtc://host:port&name=bob
+// That doubles as a shareable join link for a deployed build, and it is the
+// only way to drive the client without clicking through the menu -- which is
+// what makes an automated browser test of the connection path possible.
+// clang-format off
+EM_JS(int, fps_read_query_param, (const char* key, char* out, int max), {
+    var params = new URLSearchParams(window.location.search);
+    var value = params.get(UTF8ToString(key));
+    if (value === null) return 0;
+    // Do not truncate a malformed invite to a valid four-letter prefix.
+    if (value.includes(String.fromCharCode(0)) || lengthBytesUTF8(value) >= max) value = "";
+    stringToUTF8(value, out, max);
+    return 1;
+});
+// WebSocket construction throws synchronously for a malformed URL.
+// Reject it in the menu so the player can edit the address and retry.
+EM_JS(int, fps_valid_address, (const char* address, int port), {
+    const host = UTF8ToString(address);
+    if (host.includes(' ') || host.includes('#')) return 0;
+    try {
+        const url = new URL(host.includes('://') ? host.replace(/^rtc/, 'ws') : 'ws://' + host + ':' + port);
+        return (url.protocol === 'ws:' || url.protocol === 'wss:') && !url.username && !url.password;
+    } catch (e) {
+        return 0;
+    }
+});
+// An invitation shares the current web client, never the inviter's name,
+// offline bot count or other URL parameters.
+EM_JS(void, fps_invite_link, (const char* code, const char* server, char* out, int capacity), {
+    const url = new URL(window.location.href);
+    url.search = "";
+    url.hash = "";
+    url.searchParams.set('room', UTF8ToString(code));
+    if (server) url.searchParams.set('connect', UTF8ToString(server));
+    if (lengthBytesUTF8(url.href) < capacity) stringToUTF8(url.href, out, capacity);
+});
+// clang-format on
+
+std::optional<std::string> query_param(const char* key) {
+    constexpr int kMax = 256;
+    std::string buffer(kMax, '\0');
+    if (fps_read_query_param(key, buffer.data(), kMax) == 0) {
+        return std::nullopt;
+    }
+    return std::string(buffer.c_str());
+}
+}  // namespace
+#endif
+
+std::string invite_link(const std::string& code, const std::string& address) {
+#if defined(__EMSCRIPTEN__)
+    char link[2048]{};
+    fps_invite_link(code.c_str(), address == kWebServer ? nullptr : address.c_str(), link,
+                    static_cast<int>(sizeof(link)));
+    return link;
+#else
+    // Native clients speak UDP, so a web address cannot be inferred from the
+    // server's address. Self-hosted builds can provide their web client URL.
+    (void)address;
+#if defined(FPS_CLIENT_URL)
+    return std::string(FPS_CLIENT_URL) + "?room=" + code;
+#else
+    return "https://fps.yanzhenchen.ca/?room=" + code;
+#endif
+#endif
+}
+
+std::string lobby_address(const std::string& saved) {
+#if defined(__EMSCRIPTEN__)
+    if (!saved.contains("://"))
+        return kWebServer;
+#endif
+    return saved;
+}
+
+bool valid_server_address(const std::string& host, std::uint16_t port) {
+#if defined(__EMSCRIPTEN__)
+    return !host.empty() && fps_valid_address(host.c_str(), port);
+#else
+    (void)port;
+    return !host.empty();
+#endif
+}
+
+// CLI and lobby both accept host:port. A WebSocket or RTC URL carries
+// its own port, so it must reach the browser transport intact.
+std::string server_host(std::string_view address, std::uint16_t& port) {
+    const auto colon = address.find(':');
+    if (colon != std::string_view::npos && colon == address.rfind(':') &&
+        !address.contains("://")) {
+        const auto tail = address.substr(colon + 1);
+        std::uint16_t parsed = 0;
+        const auto* end = tail.data() + tail.size();
+        const auto result = std::from_chars(tail.data(), end, parsed);
+        if (result.ec == std::errc{} && result.ptr == end && parsed != 0) {
+            port = parsed;
+            address = address.substr(0, colon);
+        }
+    }
+    return std::string(address);
+}
+
+ClientArgs parse_client_args(int argc, char** argv) {
+    ClientArgs args;
+    const auto bot_count = [&](std::string_view value) {
+        int count = 0;
+        const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
+        if (result.ec == std::errc{} && result.ptr == value.data() + value.size() && count > 0 &&
+            count < game::kMaxPlayers)
+            args.bots = count;
+        else
+            eng::log::warn("Choose a bot count between 1 and {}", game::kMaxPlayers - 1);
+    };
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        const auto next_value = [&]() -> std::optional<std::string_view> {
+            if (i + 1 < argc) {
+                return std::string_view{argv[++i]};
+            }
+            return std::nullopt;
+        };
+        if (arg == "--run-seconds") {
+            if (const auto value = next_value()) {
+                double seconds = 0.0;
+                if (std::from_chars(value->data(), value->data() + value->size(), seconds).ec ==
+                    std::errc{}) {
+                    args.run_seconds = seconds;
+                }
+            }
+        } else if (arg == "--bots") {
+            if (const auto value = next_value())
+                bot_count(*value);
+        } else if (arg == "--room") {
+            args.room = next_value().value_or("");
+        } else if (arg == "--create-private") {
+            args.create_private = true;
+        } else if (arg == "--connect") {
+            if (const auto value = next_value()) {
+                args.connect_host = server_host(*value, args.port);
+            }
+        } else if (arg == "--port") {
+            if (const auto value = next_value()) {
+                std::uint16_t port = 0;
+                if (std::from_chars(value->data(), value->data() + value->size(), port).ec ==
+                    std::errc{}) {
+                    args.port = port;
+                }
+            }
+        } else if (arg == "--name") {
+            if (const auto value = next_value()) {
+                args.name = std::string(*value);
+            }
+        } else if (arg == "--map") {
+            if (const auto value = next_value()) {
+                args.map = std::string(*value);
+            }
+        } else if (arg == "--no-vsync") {
+            args.vsync = false;
+        } else if (arg == "--screenshot-at") {
+            if (const auto value = next_value()) {
+                double seconds = 0.0;
+                if (std::from_chars(value->data(), value->data() + value->size(), seconds).ec ==
+                        std::errc{} &&
+                    seconds >= 0.0) {
+                    args.screenshot_at = seconds;
+                } else {
+                    eng::log::warn("--screenshot-at '{}' is not a non-negative number", *value);
+                }
+            }
+        } else if (arg == "--screenshot") {
+            if (const auto value = next_value()) {
+                args.screenshot = std::string(*value);
+            }
+        } else if (arg == "--replay") {
+            if (const auto value = next_value()) {
+                args.replay_path = std::string(*value);
+            }
+        } else if (arg == "--tactical") {
+            args.tactical = true;
+        } else if (arg == "--grenade") {
+            if (const auto value = next_value()) {
+                double seconds = 0.0;
+                if (std::from_chars(value->data(), value->data() + value->size(), seconds).ec ==
+                        std::errc{} &&
+                    seconds >= 0.0) {
+                    args.grenade_cook = seconds;
+                }
+            }
+        } else if (arg == "--auto-fire") {
+            args.auto_fire = true;
+        } else if (arg == "--aim") {
+            args.aim = true;
+        } else if (arg == "--auto-walk") {
+            args.auto_walk = true;
+        } else if (arg == "--weapon") {
+            if (const auto value = next_value()) {
+                std::uint8_t slot = 0;
+                if (std::from_chars(value->data(), value->data() + value->size(), slot).ec ==
+                        std::errc{} &&
+                    slot >= 1) {
+                    args.weapon = static_cast<std::uint8_t>(slot - 1);
+                }
+            }
+        } else if (arg == "--audio-trace") {
+            args.audio_trace = true;
+        } else if (arg == "--fixed-yaw") {
+            if (const auto value = next_value()) {
+                float yaw = 0.0f;
+                if (std::from_chars(value->data(), value->data() + value->size(), yaw).ec ==
+                    std::errc{}) {
+                    args.fixed_yaw = yaw;
+                }
+            }
+        } else if (arg == "--fixed-pitch") {
+            if (const auto value = next_value()) {
+                float pitch = 0.0f;
+                if (std::from_chars(value->data(), value->data() + value->size(), pitch).ec ==
+                    std::errc{}) {
+                    args.fixed_pitch = pitch;
+                }
+            }
+        } else if (arg == "--fake-latency") {
+            if (const auto value = next_value()) {
+                std::from_chars(value->data(), value->data() + value->size(),
+                                args.net_sim.latency_ms);
+            }
+        } else if (arg == "--fake-jitter") {
+            if (const auto value = next_value()) {
+                std::from_chars(value->data(), value->data() + value->size(),
+                                args.net_sim.jitter_ms);
+            }
+        } else if (arg == "--fake-loss") {
+            if (const auto value = next_value()) {
+                std::from_chars(value->data(), value->data() + value->size(),
+                                args.net_sim.loss_percent);
+            }
+        } else {
+            eng::log::warn("Unknown argument '{}'", arg);
+        }
+    }
+#if defined(__EMSCRIPTEN__)
+    // A plain invite targets this build's server even if the recipient has
+    // previously played on a different server.
+    if (const auto count = query_param("bots"))
+        bot_count(*count);
+    if (const auto code = query_param("room")) {
+        args.room = *code;
+        args.connect_host = kWebServer;
+    }
+    if (const auto connect = query_param("connect")) {
+        args.connect_host = server_host(*connect, args.port);
+    }
+    if (const auto name = query_param("name")) {
+        args.name = *name;
+    }
+#endif
+    if (args.room) {
+        for (auto& ch : *args.room)
+            if (ch >= 'a' && ch <= 'z')
+                ch = static_cast<char>(ch - 'a' + 'A');
+        if (!valid_room_code(*args.room))
+            args.error = "Enter four letters for the room code, excluding I and O.";
+    }
+    if (args.room && args.create_private)
+        args.error = "Choose either --room or --create-private.";
+    if ((args.room || args.create_private) && (args.bots || args.replay_path))
+        args.error = "Private rooms cannot start an offline match or replay.";
+    return args;
+}
+
+}  // namespace game

@@ -50,7 +50,8 @@ TEST_CASE("arena01.glb loads with expected structure", "[gltf]") {
 TEST_CASE("every shipped map satisfies what the server relies on", "[gltf]") {
     static eng::AssetCache cache{*eng::find_assets_root()};
 
-    for (const char* name : {"maps/arena01.glb", "maps/arena02.glb"}) {
+    for (const char* name :
+         {"maps/arena01.glb", "maps/arena02.glb", "maps/arena03.glb", "maps/arena04.glb"}) {
         CAPTURE(name);
         const eng::GltfModel* model = cache.model(name);
         REQUIRE(model != nullptr);

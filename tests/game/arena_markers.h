@@ -1,11 +1,49 @@
 #pragma once
 
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "engine/assets/gltf_loader.h"
+#include "engine/assets/paths.h"
 #include "game/shared/map_markers.h"
+#include "tests/game/boxes.h"
+
+namespace test {
+
+// The shipped arenas, loaded the way game/server/main.cpp loads them. A new
+// map whose ramps do not connect, or whose spawns sit somewhere the grid
+// cannot reach, fails here before a bot ever stands on it.
+inline std::optional<std::pair<BoxMeshes, game::MapMarkers>> load_arena(const std::string& name) {
+    const auto root = eng::find_assets_root();
+    if (!root) {
+        return std::nullopt;
+    }
+    const auto model = eng::load_gltf(*root / "maps" / name, /*decode_images=*/false);
+    if (!model) {
+        return std::nullopt;
+    }
+    BoxMeshes meshes;
+    std::string error;
+    auto markers = game::parse_map_markers(model->nodes, error);
+    if (!markers) {
+        return std::nullopt;
+    }
+    for (const eng::GltfNode& node : model->nodes) {
+        if (node.mesh < 0) {
+            continue;
+        }
+        for (const eng::GltfPrimitive& primitive :
+             model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
+            meshes.emplace_back(primitive.mesh, node.transform);
+        }
+    }
+    return std::pair{std::move(meshes), std::move(*markers)};
+}
 
 // The pre-M65 layouts. Keep the expected coordinates independent of both
 // the asset generator and parser. Box tests can reuse them without file I/O.
-namespace test {
-
 inline game::MapMarkers arena01_markers() {
     using enum game::PickupKind;
     game::MapMarkers m;

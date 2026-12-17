@@ -30,6 +30,9 @@ server, the build and the deployment pipeline are the project.
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
   and the event feed track objectives.
+- **Objective arenas** — arena03 has twin flag rooms, two flanking routes
+  and a raised Domination point B. Arena04 has two bomb sites 80 m apart
+  and a shared connector for defenders.
 - **Map markers** — each arena defines its own spawns, flag bases, control
   points, bomb sites and up to 16 pickups. The server checks every map and
   mode in the rotation at startup and names any missing markers.
@@ -43,7 +46,7 @@ server, the build and the deployment pipeline are the project.
 - **Weapon feedback** — learn each gun's recoil pattern, steady it with
   crouch and aim, and shoot through thin cover at reduced damage. The server
   confirms body hits, headshots and kills with distinct markers and sounds.
-- **Armor and supplies** — both arenas have health kits, armor and ammo
+- **Armor and supplies** — arena01 through arena03 have health kits, armor and ammo
   boxes. Walk over a spinning item to take it. A timer shows when it returns.
   Armor absorbs half of incoming damage and a quarter of headshot damage.
 - **Killstreaks** — earn a UAV at three kills, an airstrike at five and a
@@ -365,7 +368,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            445 Catch2 test cases + a shell test suite
+tests/            448 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -407,6 +410,9 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 Select a ruleset with `--mode tdm|ffa|ctf|domination|search`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
+For an objective rotation use
+`--maps maps/arena03.glb:ctf,maps/arena04.glb:search,maps/arena03.glb:domination`.
+
 Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
 Search & Destroy requires `site_a` and `site_b`.
@@ -458,7 +464,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**445 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**448 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -550,7 +556,8 @@ the code most:
 ## Scope
 
 This personal project supports eight players and five match modes. It ships
-two arenas, each with eight pickups. New arenas can define their objectives
+four arenas. Three have eight pickups each, and the Search yard uses the buy phase.
+New arenas can define their objectives
 and up to 16 pickups without a C++ change. Accounts, matchmaking and
 production anti-cheat are outside the scope of the game. See
 [docs/milestones.md](docs/milestones.md) for what shipped and

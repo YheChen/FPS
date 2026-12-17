@@ -17,6 +17,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "engine/assets/paths.h"
 #include "engine/core/log.h"
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
@@ -169,7 +170,8 @@ struct Harness {
     test::FakeTransport net;
     game::ServerGame game;
 
-    explicit Harness(const game::MapGeometry& map) : game(map, test_arsenal()) {}
+    explicit Harness(const game::MapGeometry& map, game::Arsenal arsenal = test_arsenal())
+        : game(map, std::move(arsenal)) {}
 
     explicit Harness(float floor_half_extent = 60.0f,
                      std::vector<glm::vec3> spawns = default_spawns())
@@ -2250,6 +2252,70 @@ TEST_CASE("a lone bot can run flags in a full server tick loop", "[server][objec
     CHECK(std::any_of(events.begin(), events.end(), [](const auto& event) {
         return event.kind == game::ObjectiveKind::Captured && event.player == 0;
     }));
+}
+
+namespace {
+
+void play_objective_arena(const std::string& name, game::MatchMode mode) {
+    auto arena = test::load_arena(name);
+    REQUIRE(arena);
+    auto& [meshes, markers] = *arena;
+    REQUIRE_FALSE(game::marker_error(markers, mode));
+    if (mode == game::MatchMode::Search) {
+        REQUIRE(markers.flags_present.all());  // pick_spawn uses the bases at the side swap
+        CHECK(glm::distance(markers.sites[0], markers.sites[1]) >= 30.0f);
+    }
+
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    game::Arsenal arsenal;
+    for (const std::string weapon : {"rifle", "smg", "shotgun", "sniper", "knife"}) {
+        const auto text = eng::read_text_file(*root / "weapons" / (weapon + ".cfg"));
+        REQUIRE(text);
+        const auto config = game::parse_weapon_config(*text);
+        REQUIRE(config);
+        arsenal.weapons.push_back(*config);
+    }
+    Harness h(game::MapGeometry{"maps/" + name, std::move(meshes), std::move(markers), mode},
+              std::move(arsenal));
+    constexpr int bots = 6;
+    for (int i = 0; i < bots; ++i)
+        REQUIRE(h.game.add_bot("bot" + std::to_string(i + 1)));
+
+    // Bots have no peers. Connect a passive client to receive their events.
+    // In Search wait out the buy phase so it observes the opening round.
+    if (mode == game::MatchMode::Search)
+        h.tick(601);
+    REQUIRE(h.join(1, "watcher") == bots);
+    h.tick_until(3 * 60 * 60);
+    if (mode == game::MatchMode::Search) {
+        const auto frames = decode_all(h.net.sent, MsgType::Snapshot, game::read_snapshot);
+        CHECK(std::any_of(frames.begin(), frames.end(), [](const auto& frame) {
+            return frame.round.phase == game::RoundPhase::Planted;
+        }));
+        return;
+    }
+
+    const auto events = decode_all(h.net.sent, MsgType::ObjectiveEvent, game::read_objective_event);
+    const auto capture = mode == game::MatchMode::Ctf ? game::ObjectiveKind::Captured
+                                                      : game::ObjectiveKind::PointCaptured;
+    CHECK(std::any_of(events.begin(), events.end(), [capture](const auto& event) {
+        return event.kind == capture && event.player < bots;
+    }));
+}
+
+}  // namespace
+
+TEST_CASE("six bots capture a flag on arena03 in three minutes", "[server][arena][bot][ctf]") {
+    play_objective_arena("arena03.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("six bots take a point on arena03 in three minutes", "[server][arena][bot][dom]") {
+    play_objective_arena("arena03.glb", game::MatchMode::Domination);
+}
+
+TEST_CASE("six bots plant the bomb on arena04 in three minutes", "[server][arena][bot][search]") {
+    play_objective_arena("arena04.glb", game::MatchMode::Search);
 }
 
 TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]") {

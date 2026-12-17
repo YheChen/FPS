@@ -55,14 +55,18 @@ CI builds this and runs it in a browser on every PR; see
 
 ## Maps
 
-Two ship: `maps/arena01.glb`, a symmetric 40×40 box built around a raised
+Four ship. The original pair are `maps/arena01.glb`, a symmetric 40×40 box built around a raised
 centre platform, and `maps/arena02.glb`, a 48×32 hall with the high ground at
 opposite **ends** instead of the middle — which inverts the fight, since
 holding height there means giving up the centre rather than owning it.
 
-Both are generated, not modelled. `tools/gen_arena.py` is a dependency-free
+For CTF and Domination, `maps/arena03.glb` connects two flag rooms with
+three lanes. For Search & Destroy, `maps/arena04.glb` puts defenders on
+the connector between two sites.
+
+All four are generated. `tools/gen_arena.py` is a dependency-free
 GLB writer, and a layout is a list of boxes and spawn points, so adding a
-third map is a data change:
+new map is a data change:
 
 ```sh
 python3 tools/gen_arena.py               # regenerate every map

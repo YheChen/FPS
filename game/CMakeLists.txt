@@ -110,7 +110,9 @@ if(EMSCRIPTEN)
     # Emit fps_client.html (+ .js, .wasm, .data).
     set_target_properties(fps_client PROPERTIES SUFFIX ".html")
     # Changes to the shell and preloaded UI assets also require a relink.
+    file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
+        ${arena_files}
         "${CMAKE_SOURCE_DIR}/web/shell.html"
         "${CMAKE_SOURCE_DIR}/assets/ui/lobby.jpg"
         "${CMAKE_SOURCE_DIR}/assets/ui/Barlow-SemiBold.ttf"

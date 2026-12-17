@@ -1392,3 +1392,34 @@ tests passed, including startup with a zero-height canvas.
 - New arenas and layout changes belong to M66.
 - The protocol carries timer state only. Both peers still install the map
   assets with the game.
+
+## M66 — Two maps built for the objective modes ✅
+
+**Visible result.** The [switchyard](screenshots/arena03.png) is a 60 × 36 m
+mirror layout. A screen divides each flag room's two entrances. Mantle over
+the middle lane's boxes or take the side corridors past A and C. Twin
+arena01 ramps climb to B. The [freight yard](screenshots/arena04.png) has
+two entrances per site, a flanking alley and a defender connector. Its flag
+markers anchor the two spawn groups through the Search side swap.
+
+**Timing.** At 6 × 1.55 = 9.3 m/s, attack paths from all four spawns through
+(28, 24), (35, 10), (43, −15), (33, −34), (42, −44) to (40, −54) in x/z
+are 130.85–134.53 m, or 14.07–14.47 s. Mirror x for A. The 80 m between
+sites becomes 83.2 m via (±26, −54) and (±19, −59) around the connector
+cover, or 8.95 s. These estimates assume sustained sprint without combat.
+
+**What went wrong.** The web link preloads the entire assets tree but an
+incremental build could keep an old bundle after a map edit. CMake now
+tracks the map files for relinking. Both new names appear in the packaged
+filesystem and the browser smoke test passed.
+
+**Measured results.** All 448 tests passed. Every spawn has a walkable
+route to every other spawn and each present objective. In three separate
+180-second simulations six bots captured a flag, took a point and planted
+the bomb. A live six-bot rotation ran at 59.2–60.0 ticks/s. The packaged
+web data contains byte-for-byte copies of all four regenerated maps.
+
+**Not done, deliberately**
+
+- Arena03 has no bomb sites. Arena04 has no Domination points or pickups.
+- No protocol change. Both use M65 markers.

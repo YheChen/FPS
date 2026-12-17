@@ -155,9 +155,95 @@ ARENA02_MARKERS = [
     ("pickup_ammo_7", (7, 0, 4)),
 ]
 
+# arena03 - the switchyard. Both teams have the same routes out of their flag room.
+
+ARENA03_BOXES = [
+    ("floor", "mat_floor", (0, -0.5, 0), (60, 1, 36), None),
+    ("platform_b", "mat_platform", (0, 0.75, 0), (6, 1.5, 6), None),
+]
+for side, x in (("west", -1), ("east", 1)):
+    ARENA03_BOXES.extend([
+        (f"wall_{side}", "mat_wall", (30.5*x, 3, 0), (1, 6, 38), None),
+        (f"ramp_{side}", "mat_platform", (4.8*x, 0.65, 0), (4.2, 0.3, 3), -16*x),
+        # Two doorways flank a screen. A runner can break sight with the
+        # middle lane before committing to the last stretch back to base.
+        (f"screen_{side}", "mat_pillar", (20*x, 2, 0), (1, 4, 4), None),
+    ])
+    for end, z in (("north", -1), ("south", 1)):
+        suffix = f"{side}_{end}"
+        ARENA03_BOXES.extend([
+            (f"base_{suffix}", "mat_wall", (25*x, 2, 6*z), (10, 4, 1), None),
+            (f"lane_{suffix}", "mat_wall", (7*x, 2, 10*z), (14, 4, 1), None),
+            (f"cover_{suffix}", "mat_pillar", (10*x, 0.6, 4*z), (2, 1.2, 3), None),
+            (f"crate_{suffix}", "mat_pillar", (17*x, 0.6, 8*z), (3, 1.2, 2), None),
+            (f"alcove_{suffix}", "mat_platform", (7*x, 1.5, 16*z), (3, 3, 4), None),
+        ])
+for end, z in (("north", -1), ("south", 1)):
+    ARENA03_BOXES.append((f"wall_{end}", "mat_wall", (0, 3, 18.5*z), (60, 6, 1), None))
+
+ARENA03_SPAWNS = [(28*x, 0.1, z) for x in (-1, 1) for z in (-4, -1, 1, 4)]
+ARENA03_MARKERS = [
+    ("flag_a", (-24, 0, 0)),
+    ("flag_b", (24, 0, 0)),
+    ("point_0", (-16, 0, -12)),
+    ("point_1", (0, 1.5, 0)),
+    ("point_2", (16, 0, 12)),
+    ("pickup_armor_0", (-12, 0, 0)),
+    ("pickup_armor_1", (12, 0, 0)),
+    ("pickup_small_health_2", (-19, 0, 13)),
+    ("pickup_small_health_3", (19, 0, 13)),
+    ("pickup_large_health_4", (0, 0, -14)),
+    ("pickup_large_health_5", (0, 0, 14)),
+    ("pickup_ammo_6", (-19, 0, -13)),
+    ("pickup_ammo_7", (19, 0, -13)),
+]
+
+# arena04 - a freight yard. Attackers split around two warehouses, or
+# gamble on the narrower alley between them to flank via the connector.
+# Each site has a gate from its yard and a door onto the connector.
+ARENA04_BOXES = [
+    ("floor", "mat_floor", (0, -0.5, 0), (96, 1, 128), None),
+    ("wall_north", "mat_wall", (0, 3, -64.5), (98, 6, 1), None),
+    ("wall_south", "mat_wall", (0, 3, 64.5), (98, 6, 1), None),
+    ("wall_east", "mat_wall", (48.5, 3, 0), (1, 6, 128), None),
+    ("wall_west", "mat_wall", (-48.5, 3, 0), (1, 6, 128), None),
+    ("divider", "mat_platform", (0, 1.5, 39), (8, 3, 3), None),
+    ("alley_south", "mat_pillar", (-2, 1.5, 10), (6, 3, 3), None),
+    ("alley_north", "mat_pillar", (2, 1.5, -19), (6, 3, 3), None),
+]
+for side, sign in (("a", -1), ("b", 1)):
+    # The two offset rows of freight break the sightline from the site
+    # all the way down its approach. Leave sprinting room between rows.
+    ARENA04_BOXES.extend([
+        (f"warehouse_{side}", "mat_wall", (15*sign, 4, -12), (20, 8, 64), None),
+        (f"loading_{side}", "mat_platform", (12*sign, 0.6, 25), (8, 1.2, 3), None),
+        (f"stack_{side}", "mat_pillar", (43.5*sign, 1.5, 10), (9, 3, 4), None),
+        (f"freight_{side}", "mat_platform", (32.5*sign, 1.5, -15), (15, 3, 4), None),
+        (f"truck_{side}", "mat_pillar", (42*sign, 1.5, -34), (12, 3, 4), None),
+        (f"gate_inner_{side}", "mat_wall", (32*sign, 2, -43.5), (14, 4, 1), None),
+        (f"gate_outer_{side}", "mat_wall", (46.5*sign, 2, -43.5), (3, 4, 1), None),
+        (f"door_north_{side}", "mat_wall", (30*sign, 2, -60.5), (1, 4, 7), None),
+        (f"door_south_{side}", "mat_wall", (30*sign, 2, -47.5), (1, 4, 7), None),
+        (f"backstop_{side}", "mat_platform", (35*sign, 1.5, -59), (3, 3, 4), None),
+        (f"crate_{side}", "mat_pillar", (45*sign, 0.6, -51), (3, 1.2, 3), None),
+        (f"connector_{side}", "mat_pillar", (14*sign, 2, -54), (4, 4, 4), None),
+    ])
+
+# Search switches the attacking team at halftime. Flag markers identify
+# the spawn groups for each role, even though no flags appear in Search.
+ARENA04_SPAWNS = [(x, 0.1, z) for z in (60, -54) for x in (-1, 1, -3, 3)]
+ARENA04_MARKERS = [
+    ("flag_a", (0, 0, 62)),
+    ("flag_b", (0, 0, -56)),
+    ("site_a", (-40, 0, -54)),
+    ("site_b", (40, 0, -54)),
+]
+
 LAYOUTS = {
     "arena01": (ARENA01_BOXES, ARENA01_SPAWNS, ARENA01_MARKERS),
     "arena02": (ARENA02_BOXES, ARENA02_SPAWNS, ARENA02_MARKERS),
+    "arena03": (ARENA03_BOXES, ARENA03_SPAWNS, ARENA03_MARKERS),
+    "arena04": (ARENA04_BOXES, ARENA04_SPAWNS, ARENA04_MARKERS),
 }
 
 

@@ -3,19 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
-#include "engine/assets/gltf_loader.h"
-#include "engine/assets/paths.h"
-#include "engine/rendering/mesh_data.h"
-#include "game/shared/map_markers.h"
+#include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
 // The navigation grid and the search over it, on maps built here out of a
@@ -371,67 +366,42 @@ TEST_CASE("triangle_intersects_box", "[nav]") {
                                               {0.0f, 0.0f, 3.2f}, center, half));
 }
 
-// The shipped arenas, loaded the way game/server/main.cpp loads them. A new
-// map whose ramps do not connect, or whose spawns sit somewhere the grid
-// cannot reach, fails here before a bot ever stands on it.
-std::optional<std::pair<Meshes, game::MapMarkers>> load_arena(const std::string& name) {
-    const auto root = eng::find_assets_root();
-    if (!root) {
-        return std::nullopt;
-    }
-    const auto model = eng::load_gltf(*root / "maps" / name, /*decode_images=*/false);
-    if (!model) {
-        return std::nullopt;
-    }
-    Meshes meshes;
-    std::string error;
-    auto markers = game::parse_map_markers(model->nodes, error);
-    if (!markers) {
-        return std::nullopt;
-    }
-    for (const eng::GltfNode& node : model->nodes) {
-        if (node.mesh < 0) {
-            continue;
-        }
-        for (const eng::GltfPrimitive& primitive :
-             model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-            meshes.emplace_back(primitive.mesh, node.transform);
-        }
-    }
-    return std::pair{std::move(meshes), std::move(*markers)};
-}
+constexpr const char* kArenas[] = {"arena01.glb", "arena02.glb", "arena03.glb", "arena04.glb"};
 
-TEST_CASE("both shipped arenas have walkable routes to all flags and points",
-          "[nav][assets][ctf][dom]") {
-    for (const std::string name : {"arena01.glb", "arena02.glb"}) {
+TEST_CASE("every spawn can reach every objective on the shipped arenas",
+          "[nav][assets][arena][ctf][dom][search]") {
+    for (const std::string name : kArenas) {
         INFO(name);
-        const auto arena = load_arena(name);
+        const auto arena = test::load_arena(name);
         REQUIRE(arena);
         const auto& [meshes, markers] = *arena;
-        const auto& spawns = markers.spawns;
-        REQUIRE_FALSE(spawns.empty());
+        REQUIRE_FALSE(markers.spawns.empty());
         const game::NavGrid grid = game::build_nav_grid(meshes);
-        const auto& layout = markers.objectives;
-        const auto check_goal = [&](const glm::vec3& goal) {
-            INFO("goal " << goal.x << ", " << goal.y << ", " << goal.z);
-            const auto route = game::find_path(grid, spawns.front(), goal);
-            REQUIRE_FALSE(route.empty());
-            require_legs_walkable(grid, spawns.front(), route);
-            CHECK(glm::distance(route.back(), goal) <= grid.cell_size());
+        const auto check_goals = [&](const auto& goals, const auto& present) {
+            for (std::size_t i = 0; i < goals.size(); ++i) {
+                if (!present[i])
+                    continue;
+                const auto& goal = goals[i];
+                INFO("goal " << goal.x << ", " << goal.y << ", " << goal.z);
+                for (const auto& spawn : markers.spawns) {
+                    INFO("spawn " << spawn.x << ", " << spawn.y << ", " << spawn.z);
+                    const auto route = game::find_path(grid, spawn, goal);
+                    REQUIRE_FALSE(route.empty());
+                    require_legs_walkable(grid, spawn, route);
+                    CHECK(glm::distance(route.back(), goal) <= grid.cell_size());
+                }
+            }
         };
-        for (const auto& base : layout.bases) {
-            check_goal(base);
-        }
-        for (const auto& point : layout.points) {
-            check_goal(point);
-        }
+        check_goals(markers.objectives.bases, markers.flags_present);
+        check_goals(markers.objectives.points, markers.points_present);
+        check_goals(markers.sites, markers.sites_present);
     }
 }
 
-TEST_CASE("every spawn of every shipped arena can reach every other", "[nav][assets]") {
-    for (const std::string name : {"arena01.glb", "arena02.glb"}) {
+TEST_CASE("every spawn of every shipped arena can reach every other", "[nav][assets][arena]") {
+    for (const std::string name : kArenas) {
         INFO(name);
-        const auto arena = load_arena(name);
+        const auto arena = test::load_arena(name);
         REQUIRE(arena);
         const auto& [meshes, markers] = *arena;
         const auto& spawns = markers.spawns;

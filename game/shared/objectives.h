@@ -14,6 +14,7 @@
 
 namespace game {
 
+std::string_view match_mode_name(MatchMode mode);
 std::optional<MatchMode> match_mode_from_name(std::string_view name);
 
 inline constexpr std::array kGunLadder{kPistolSlot, kSmgSlot,    kRifleSlot,  kShotgunSlot,

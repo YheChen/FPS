@@ -2699,6 +2699,10 @@ void play_objective_arena(const std::string& name, game::MatchMode mode) {
             REQUIRE_FALSE(scores.empty());
             CHECK(scores.back().score_a != scores.back().score_b);
         }
+        // Exercise the vote log and restart path for every mode name.
+        h.tick(static_cast<int>(game::kMatchRestartSeconds * 60) + 1);
+        CHECK(h.game.phase() == game::MatchPhase::Playing);
+        CHECK(h.game.mode() == mode);
         return;
     }
 

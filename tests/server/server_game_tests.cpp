@@ -28,6 +28,7 @@
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
+#include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
@@ -57,7 +58,7 @@ using MsgType = game::MessageType;
 
 constexpr std::string_view kMapName = "maps/test_arena.glb";
 
-// Slot 1 of test_arsenal(): a shotgun. Named here because the tests that use
+// The test secondary is a shotgun. Named here because the tests that use
 // it assert on the numbers.
 constexpr int kShotgunPellets = 8;
 constexpr float kShotgunPelletDamage = 20.0f;
@@ -96,7 +97,7 @@ game::Arsenal test_arsenal() {
     rifle.automatic = true;
     rifle.switch_seconds = 0.4f;
 
-    // Slot 1. A single-pellet weapon cannot exercise the two rules that only
+    // A single-pellet weapon cannot exercise the two rules that only
     // exist because of shotguns -- that the pellets of one shot are combined
     // into ONE damage event per victim, and that the per-pellet spread is a
     // deterministic function of (input sequence, shooter, pellet) rather
@@ -121,8 +122,10 @@ game::Arsenal test_arsenal() {
     shotgun.switch_seconds = 0.4f;
 
     game::Arsenal arsenal;
-    arsenal.weapons.push_back(rifle);
-    arsenal.weapons.push_back(shotgun);
+    // Use the default class and substitute the test shotgun for its pistol.
+    arsenal.weapons.resize(game::kMaxWeapons, rifle);
+    arsenal.weapons[game::kPistolSlot] = shotgun;
+    arsenal.weapons[game::kKnifeSlot].melee = true;
     return arsenal;
 }
 
@@ -218,10 +221,11 @@ struct Harness {
     // Connect + hello. Returns the id in the ServerWelcome, or nullopt when
     // the server refused (which is itself worth asserting on).
     std::optional<std::uint8_t> join(std::uint32_t peer, std::string_view name,
-                                     std::string_view secret = {}) {
+                                     std::string_view secret = {}, game::PlayerClass choice = {}) {
         net.queue_connect(peer);
         eng::ByteWriter writer;
-        game::write(writer, game::ClientHello{std::string(name), {}, false, std::string(secret)});
+        game::write(writer,
+                    game::ClientHello{std::string(name), {}, false, std::string(secret), choice});
         net.queue_message(peer, {writer.data().begin(), writer.data().end()});
         pump();
         const auto welcomes =
@@ -299,9 +303,9 @@ struct Duel {
 // second. The aim is computed from the positions the server last reported,
 // after gravity has finished with both of them, so it stays correct for as
 // long as neither is given a movement input.
-Duel set_up_duel(Harness& h, bool profiles = false) {
+Duel set_up_duel(Harness& h, bool profiles = false, game::PlayerClass choice = {}) {
     Duel duel;
-    const auto shooter = h.join(duel.shooter_peer, "shooter", profiles ? code_a : "");
+    const auto shooter = h.join(duel.shooter_peer, "shooter", profiles ? code_a : "", choice);
     const auto victim = h.join(duel.victim_peer, "victim", profiles ? code_b : "");
     REQUIRE(shooter);
     REQUIRE(victim);
@@ -766,10 +770,10 @@ TEST_CASE("a shotgun's pellets land as one hit and one death", "[server]") {
     const Duel duel = set_up_duel(h);
     h.net.clear();
 
-    // Slot 1 is the eight-pellet shotgun. The slot is state, not an edge, so
+    // The secondary is the eight-pellet shotgun. The slot is state, so
     // it just rides along on every command.
     game::InputCommand blast = duel.fire;
-    blast.weapon_slot = 1;
+    blast.weapon_slot = game::kPistolSlot;
     const int ticks = h.drive_until(duel.shooter_peer, blast, MsgType::PlayerDied, 120);
     REQUIRE(ticks > 0);
 
@@ -779,7 +783,7 @@ TEST_CASE("a shotgun's pellets land as one hit and one death", "[server]") {
         decode_to(h.net.sent, duel.shooter_peer, MsgType::FireEvent, game::read_fire_event);
     REQUIRE(shots.size() == 1);
     CHECK(shots[0].shooter == duel.shooter_id);
-    CHECK(shots[0].slot == 1);
+    CHECK(shots[0].slot == game::kPistolSlot);
     REQUIRE(shots[0].rays.size() == static_cast<std::size_t>(kShotgunPellets));
     for (const game::FireRay& ray : shots[0].rays) {
         CHECK(ray.hit_player == duel.victim_id);
@@ -2409,6 +2413,9 @@ void require_replays_to(const game::WeaponStatusMsg& from, const game::WeaponSta
     INFO("from seq " << from.input_sequence << " to seq " << to.input_sequence << " replaying "
                      << history.size());
     REQUIRE(replayed.slot == to.slot);
+    REQUIRE(replayed.quickdraw == to.quickdraw);
+    REQUIRE(replayed.owned == to.owned);
+    REQUIRE(replayed.ads_fraction == to.ads_fraction);
     REQUIRE(replayed.switch_remaining_seconds == to.switch_remaining_seconds);
     for (std::size_t w = 0; w < game::kMaxWeapons; ++w) {
         INFO("weapon " << w);
@@ -2447,7 +2454,7 @@ TEST_CASE("a shot names the input it was fired on, and so does its status",
     CHECK(statuses[0].weapons[0].ammo == 29);
     CHECK(statuses[0].weapons[0].cooldown_seconds == test_arsenal().at(0).shot_interval_seconds());
     CHECK(statuses[0].weapons[0].trigger_was_held);
-    CHECK(statuses[0].weapons[1].ammo == 8);  // the shotgun, untouched
+    CHECK(statuses[0].weapons[game::kPistolSlot].ammo == 8);  // the shotgun, untouched
 }
 
 TEST_CASE("the server's pellets go where the shooter's client predicted them",
@@ -2458,7 +2465,7 @@ TEST_CASE("the server's pellets go where the shooter's client predicted them",
     h.tick(60);
 
     game::InputCommand raised;
-    raised.weapon_slot = 1;
+    raised.weapon_slot = game::kPistolSlot;
     raised.yaw = 0.3f;
     raised.pitch = 0.05f;
     h.drive(1, raised, 40);  // past the shotgun's 0.4 s raise
@@ -2475,7 +2482,8 @@ TEST_CASE("the server's pellets go where the shooter's client predicted them",
     // Exactly what the client computes for its predicted tracers, from
     // nothing but its own command and its own id.
     const glm::vec3 aim = game::view_direction(fire.yaw, fire.pitch);
-    const float spread = glm::radians(game::effective_spread_degrees(test_arsenal().at(1), 0.0f));
+    const float spread =
+        glm::radians(game::effective_spread_degrees(test_arsenal().at(game::kPistolSlot), 0.0f));
     for (int pellet = 0; pellet < kShotgunPellets; ++pellet) {
         INFO("pellet " << pellet);
         const glm::vec3 predicted = game::spread_direction(
@@ -2508,7 +2516,7 @@ TEST_CASE("every WeaponStatus replays forward to the next one", "[server][shot_p
     std::map<std::uint32_t, game::WeaponInput> sent;
     for (int t = 0; t < 360; ++t) {
         game::InputCommand command;
-        command.weapon_slot = (t >= 150 && t < 260) ? 1 : 0;
+        command.weapon_slot = (t >= 150 && t < 260) ? game::kPistolSlot : game::kRifleSlot;
         game::set_button(command, game::Button::Fire, (t % 40) < 25);
         game::set_button(command, game::Button::Reload, t == 100);
         game::set_button(command, game::Button::Aim, t >= 20 && t < 90);
@@ -3512,7 +3520,7 @@ TEST_CASE("An authoritative rocket has flight time and explodes on a player", "[
     launcher.rocket = true;
     launcher.magazine_size = 1;
     Harness h(test::floor(30), default_spawns(), std::move(arsenal));
-    auto duel = set_up_duel(h);
+    auto duel = set_up_duel(h, false, {game::kRifleSlot, game::kRocketSlot});
     duel.hold_still.weapon_slot = game::kRocketSlot;
     duel.fire.weapon_slot = game::kRocketSlot;
     h.drive(1, duel.hold_still, 60);
@@ -3547,7 +3555,7 @@ TEST_CASE("A rocket jump records the impulse and reproduces every authoritative 
     TempDir dir;
     const auto path = dir.file("jump.fpsr");
     h.game.start_recording(path);
-    REQUIRE(h.join(1, "jumper") == 0);
+    REQUIRE(h.join(1, "jumper", {}, {game::kRifleSlot, game::kRocketSlot}) == 0);
     game::InputCommand command;
     command.pitch = -1.55f;
     command.weapon_slot = game::kRocketSlot;
@@ -3610,4 +3618,119 @@ TEST_CASE("Search purchases equip the pistol and LMG but reject a launcher switc
     const auto status = decode_to(d.h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
     REQUIRE_FALSE(status.empty());
     CHECK(status.back().slot == game::kLmgSlot);
+}
+
+TEST_CASE("Initial class controls ownership, equipment and switches on the authoritative server",
+          "[server][class]") {
+    Harness h;
+    const auto choice = game::kDefaultClasses[1];
+    REQUIRE(h.join(1, "light", {}, choice) == 0);
+    const auto status = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(status.size() == 1);
+    CHECK(status.front().owned == game::class_weapons(choice));
+    CHECK(status.front().grenades == 1);
+    CHECK(status.front().slot == game::kSmgSlot);
+    CHECK(status.front().tactical == game::GrenadeKind::Flash);
+    CHECK_FALSE(status.front().quickdraw);
+    game::InputCommand forged;
+    forged.weapon_slot = game::kLmgSlot;
+    game::set_button(forged, game::Button::Fire, true);
+    h.drive(1, forged, 25);
+    const auto shots = decode_to(h.net.sent, 1, MsgType::FireEvent, game::read_fire_event);
+    REQUIRE_FALSE(shots.empty());
+    for (const auto& shot : shots)
+        CHECK(shot.slot == choice.primary);
+    const auto snaps = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snaps.empty());
+    CHECK(snaps.back().owned == status.front().owned);
+    CHECK(snaps.back().perk == game::Perk::LightStep);
+    REQUIRE(snaps.back().players.size() == 1);
+    CHECK(snaps.back().players.front().light_step);
+}
+
+TEST_CASE("Class changes take effect on the next spawn and reject malformed or rapid replacements",
+          "[server][class]") {
+    Harness h;
+    const auto duel = set_up_duel(h);
+    auto pick = [&](game::PlayerClass choice) {
+        eng::ByteWriter writer;
+        game::write(writer, game::ClassChoiceMsg{choice});
+        h.net.queue_message(2, {writer.data().begin(), writer.data().end()});
+        h.pump();
+    };
+    const auto requested = game::kDefaultClasses[2];
+    pick(requested);
+    pick(game::kDefaultClasses[1]);
+    h.tick(15);
+    auto invalid = requested;
+    invalid.primary = game::kRocketSlot;
+    pick(invalid);
+    auto snaps = decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snaps.empty());
+    CHECK(snaps.back().perk == game::Perk::Quickdraw);
+    CHECK(snaps.back().owned == game::class_weapons({}));
+    REQUIRE(h.drive_until(1, duel.fire, MsgType::PlayerDied, 120) > 0);
+    h.drive(1, duel.hold_still, 205);
+    snaps = decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snaps.empty());
+    CHECK(snaps.back().perk == game::Perk::FlakJacket);
+    CHECK(snaps.back().owned == game::class_weapons(requested));
+    const auto status = decode_to(h.net.sent, 2, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(status.size() >= 2);
+    CHECK_FALSE(status.back().quickdraw);
+    CHECK(status.back().slot == game::kLmgSlot);
+}
+
+TEST_CASE("Search takes a perk and no guns from the class", "[server][class]") {
+    Harness h(test::floor(25), default_spawns(), search_arsenal());
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Search;
+    h.game.set_map_rotation({map});
+    REQUIRE(h.join(1, "buyer", {}, game::kDefaultClasses[2]) == 0);
+    h.tick(3);
+    const auto snaps = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snaps.empty());
+    CHECK(snaps.back().perk == game::Perk::FlakJacket);
+    CHECK(snaps.back().owned == 16);
+    const auto status = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(status.empty());
+    CHECK(status.front().slot == game::kKnifeSlot);
+    CHECK(status.front().owned == 16);
+    CHECK(status.front().grenades == 0);
+    CHECK(status.front().tactical == game::GrenadeKind::Frag);
+}
+
+TEST_CASE("Hardline earns the first UAV on the second kill", "[server][class]") {
+    Harness h(test::floor(25), default_spawns(), lethal_arsenal());
+    auto choice = game::PlayerClass{};
+    choice.perk = game::Perk::Hardline;
+    const auto duel = set_up_duel(h, false, choice);
+    for (int kill = 1; kill <= 2; ++kill) {
+        h.drive_tick(1, duel.fire);
+        h.drive_tick(1, duel.hold_still);
+        h.tick(205);
+        const auto snaps = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(snaps.empty());
+        CHECK(snaps.back().streak == kill);
+        CHECK(snaps.back().rewards == (kill == 2 ? 1 : 0));
+    }
+}
+
+TEST_CASE("Flak jacket halves rocket self damage and keeps the launch", "[server][class]") {
+    auto arsenal = search_arsenal();
+    arsenal.weapons[game::kRocketSlot].rocket = true;
+    Harness h(flat_floor(40), default_spawns(), std::move(arsenal));
+    REQUIRE(h.join(1, "jumper", {}, game::kDefaultClasses[2]) == 0);
+    game::InputCommand command;
+    command.pitch = -1.55f;
+    command.weapon_slot = game::kRocketSlot;
+    h.drive(1, command, 90);
+    game::set_button(command, game::Button::Fire, true);
+    h.drive_tick(1, command);
+    game::set_button(command, game::Button::Fire, false);
+    h.drive(1, command, 8);
+    const auto player = h.observed(1, 0);
+    REQUIRE(player);
+    CHECK(player->health == 75);
+    CHECK(player->velocity.y > game::kMove.jump_speed);
 }

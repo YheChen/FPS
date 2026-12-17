@@ -7,6 +7,7 @@
 #include <numbers>
 
 #include "game/shared/grenade.h"
+#include "game/shared/player_class.h"
 #include "game/shared/rng.h"
 #include "game/shared/weapon.h"
 
@@ -41,6 +42,23 @@ std::uint8_t preferred_weapon(float distance) {
     if (distance < 30.0f)
         return kLmgSlot;
     return kSniperSlot;
+}
+
+// Most of the range bands name weapons this class cannot carry. Fall back
+// to the primary, including when an enemy closes on a raised launcher.
+std::uint8_t available_weapon(const BotSenses& senses, std::uint8_t requested) {
+    const auto available = [&](std::uint8_t slot) {
+        return slot < senses.weapon_count && owns_weapon(senses.owned, slot);
+    };
+    if (available(requested))
+        return requested;
+    for (const auto slot : kPrimarySlots) {
+        if (available(slot))
+            return slot;
+    }
+    if (available(kPistolSlot))
+        return kPistolSlot;
+    return available(kKnifeSlot) ? kKnifeSlot : senses.held_slot;
 }
 
 // Presses the movement buttons that carry the bot toward `direction` (a
@@ -213,7 +231,8 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     state.aim_time += dt;
 
     InputCommand command;
-    command.weapon_slot = senses.equipped.value_or(config.weapon_slot.value_or(senses.held_slot));
+    command.weapon_slot = available_weapon(
+        senses, senses.equipped.value_or(config.weapon_slot.value_or(senses.held_slot)));
     if (senses.blind_ticks > 0) {
         // Drop lock immediately. Once sight returns the usual reaction
         // delay applies even if the old target never moved.
@@ -278,8 +297,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         // band. Strafing across a threshold must not restart the raise timer.
         if (preferred_weapon(distance - 1.0f) != senses.held_slot &&
             preferred_weapon(distance + 1.0f) != senses.held_slot) {
-            const auto slot = preferred_weapon(distance);
-            command.weapon_slot = slot < senses.weapon_count ? slot : kRifleSlot;
+            command.weapon_slot = available_weapon(senses, preferred_weapon(distance));
         }
     }
     const bool launcher = command.weapon_slot == kRocketSlot;

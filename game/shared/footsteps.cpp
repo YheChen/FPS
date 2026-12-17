@@ -50,14 +50,14 @@ float gait_gain(float speed, bool crouching, const FootstepConfig& config) {
 
 }  // namespace
 
-float footstep_hearing_range(float speed, bool crouching) {
+float footstep_hearing_range(float speed, bool crouching, bool light_step) {
     if (speed < 0.01f)
         return 0.0f;
     // Invert AudioEngine's positional falloff: gain * 5 / (5 + 0.5 * (d - 5)).
     // Calibrate the audible floor against a crouched step at 10 m and stop
     // at the mixer distance cap. Render-only random jitter never enters it.
     const float relative_gain = gait_gain(speed, crouching, kFootsteps) / kFootsteps.crouch_gain;
-    return std::min(60.0f, 15.0f * relative_gain - 5.0f);
+    return std::min(light_step ? kLightStepRange : 60.0f, 15.0f * relative_gain - 5.0f);
 }
 
 FootstepEvent update_footsteps(FootstepState& state, const glm::vec3& position,

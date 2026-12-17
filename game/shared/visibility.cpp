@@ -24,7 +24,7 @@ bool should_replicate(const VisibilityQuery& q, const eng::PhysicsWorld& world,
     const bool crouching = (target.flags & kFlagCrouching) != 0;
     if ((target.flags & kFlagOnGround) && (target.flags & kFlagAlive)) {
         const float speed = glm::length(glm::vec2{target.velocity.x, target.velocity.z});
-        const float range = footstep_hearing_range(speed, crouching);
+        const float range = footstep_hearing_range(speed, crouching, target.light_step);
         if (range > 0.0f && glm::distance(viewer.position, target.position) <= range)
             return true;
     }

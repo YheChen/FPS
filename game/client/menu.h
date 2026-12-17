@@ -63,7 +63,7 @@ public:
     const RoomSettingsMsg& room_settings() const { return draft_; }
 
 private:
-    enum class Page { Play, Settings, Controls, Confirm, Bots, JoinRoom };
+    enum class Page { Play, Settings, Controls, Classes, Confirm, Bots, JoinRoom };
     enum class Feedback { Ready, Pending, Applied, Rejected };
     Page page_ = Page::Play;
     RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};

@@ -110,6 +110,20 @@ TEST_CASE("only moving boots in hearing range reveal an occluded player", "[visi
     CHECK(game::footstep_hearing_range(9.3f, false) > game::footstep_hearing_range(6.0f, false));
 }
 
+TEST_CASE("Light step conceals an occluded runner beyond four metres", "[visibility][class]") {
+    eng::PhysicsWorld world;
+    world.add_static_box({0, 2, -2}, {10, 2, 0.1f});
+    auto q = opponents();
+    q.target.velocity.x = 9.3f;
+    q.target.position.z = -4.01f;
+    std::uint32_t rays = 0;
+    REQUIRE(game::should_replicate(q, world, {}, rays));
+    q.target.light_step = true;
+    CHECK_FALSE(game::should_replicate(q, world, {}, rays));
+    q.target.position.z = -4.0f;
+    CHECK(game::should_replicate(q, world, {}, rays));
+}
+
 TEST_CASE("recent visibility lasts half a second from the last direct sighting", "[visibility]") {
     eng::PhysicsWorld world;
     world.add_static_box({0, 2, -5}, {10, 2, 0.1f});

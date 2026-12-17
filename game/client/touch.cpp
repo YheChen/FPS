@@ -68,7 +68,8 @@ bool TouchInput::held(TouchButton button) const {
     return fingers_[index(button)].has_value();
 }
 
-void TouchInput::update(const eng::InputState& input, glm::vec2 display, float sensitivity) {
+void TouchInput::update(const eng::InputState& input, glm::vec2 display, float sensitivity,
+                        bool class_picker) {
     if (display != display_) {
         *this = {};
         display_ = display;
@@ -78,7 +79,7 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
         return;
 
     look = {};
-    cycle = menu = scoreboard = false;
+    cycle = menu = scoreboard = next_class = false;
     for (const auto& event : input.fingers()) {
         using eng::FingerPhase;
         if (event.phase == FingerPhase::CancelAll) {
@@ -100,6 +101,12 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
             slot = hit_test(point);
             if (fingers_[slot])
                 continue;
+            // Streaks are inactive during warmup and while dead. Consume the
+            // tap here so holding it across a spawn cannot fire a reward.
+            if (slot == index(TouchButton::Streak) && class_picker) {
+                next_class = true;
+                continue;
+            }
             fingers_[slot] = Finger{event.id, point};
             if (slot == kMove)
                 stick_origin = point;

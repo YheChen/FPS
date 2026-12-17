@@ -2,10 +2,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <utility>
 
+#include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 
 namespace {
@@ -40,6 +42,8 @@ game::PredictedShot shot(std::uint32_t sequence, std::uint32_t tick = 0) {
 // enough" would hide a replay that skipped or doubled a tick.
 void require_same(const game::Loadout& a, const game::Loadout& b) {
     REQUIRE(a.slot == b.slot);
+    REQUIRE(a.owned == b.owned);
+    REQUIRE(a.quickdraw == b.quickdraw);
     REQUIRE(a.switch_remaining_seconds == b.switch_remaining_seconds);
     REQUIRE(a.ads_fraction == b.ads_fraction);
     REQUIRE(a.recoil.yaw == b.recoil.yaw);
@@ -375,6 +379,47 @@ TEST_CASE("the sights and crouch replay into the next shot after a recoil correc
     REQUIRE(game::reconcile_loadout(client, arsenal, status, history) == 7);
     require_same(client, server);
     CHECK(game::shot_direction(client, 0.5f, -0.3f) == game::shot_direction(server, 0.5f, -0.3f));
+}
+
+TEST_CASE("a new life restores Quickdraw and ownership before replaying pending inputs",
+          "[class][shot_prediction]") {
+    auto arsenal = two_guns();
+    arsenal.weapons.resize(game::kMaxWeapons);
+    game::Loadout server;
+    game::reset_loadout(server, arsenal);
+    server.owned = game::class_weapons(game::PlayerClass{});
+    server.quickdraw = true;
+    const auto spawn = game::describe_loadout(server, arsenal, 20);
+    game::Loadout client;
+    game::reset_loadout(client, arsenal);
+    client.owned = game::class_weapons(game::kDefaultClasses[1]);
+    client.slot = game::kSmgSlot;
+    game::WeaponInputHistory inputs;
+    // The SMG request was sent before the spawn reached the client. The
+    // server ignores the switch but still runs the sights on that tick.
+    inputs.record({21, game::kSmgSlot, false, false, true});
+    game::update_loadout(server, arsenal, game::kRifleSlot, false, false, game::kTickSeconds, true);
+    REQUIRE(game::reconcile_loadout(client, arsenal, spawn, inputs) == 1);
+    require_same(client, server);
+
+    // Switch away then aim the rifle. Quickdraw gets it up in time for a
+    // shot that a normal switch (24 ticks) would still block.
+    inputs.record({22, game::kPistolSlot});
+    game::update_loadout(server, arsenal, game::kPistolSlot, false, false, game::kTickSeconds);
+    for (std::uint32_t seq = 23; seq <= 43; ++seq) {
+        const bool fire = seq == 43;
+        const bool aim = seq >= 40;
+        inputs.record({seq, game::kRifleSlot, fire, false, aim});
+        game::update_loadout(server, arsenal, game::kRifleSlot, fire, false, game::kTickSeconds,
+                             aim);
+    }
+    REQUIRE(server.weapons[game::kRifleSlot].ammo == 29);
+    REQUIRE(game::reconcile_loadout(client, arsenal, spawn, inputs) == 23);
+    require_same(client, server);
+
+    server.quickdraw = false;
+    game::reconcile_loadout(client, arsenal, game::describe_loadout(server, arsenal, 43), inputs);
+    require_same(client, server);
 }
 
 TEST_CASE("a status only replays what came after it", "[shot_prediction]") {

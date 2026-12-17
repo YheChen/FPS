@@ -1,0 +1,76 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+
+#include "game/shared/rng.h"
+#include "game/shared/weapon.h"
+
+namespace game {
+
+enum class GrenadeKind : std::uint8_t { Frag, Smoke, Flash };
+enum class Perk : std::uint8_t { Quickdraw, LightStep, FlakJacket, Hardline };
+
+// The knife and a frag are common to every class. Only the choices travel
+// from the player to the server, which derives the ownership bits itself.
+struct PlayerClass {
+    std::uint8_t primary = kRifleSlot;
+    std::uint8_t secondary = kPistolSlot;
+    GrenadeKind tactical = GrenadeKind::Smoke;
+    Perk perk = Perk::Quickdraw;
+
+    bool operator==(const PlayerClass&) const = default;
+};
+
+inline constexpr std::array kPrimarySlots{kRifleSlot, kSmgSlot, kShotgunSlot, kSniperSlot,
+                                          kLmgSlot};
+inline constexpr std::array kSecondarySlots{kPistolSlot, kRocketSlot};
+inline constexpr std::array kDefaultClasses{
+    PlayerClass{},
+    PlayerClass{kSmgSlot, kPistolSlot, GrenadeKind::Flash, Perk::LightStep},
+    PlayerClass{kLmgSlot, kRocketSlot, GrenadeKind::Smoke, Perk::FlakJacket},
+};
+
+constexpr bool valid_perk(Perk perk) {
+    return perk <= Perk::Hardline;
+}
+
+constexpr bool valid_class(PlayerClass choice) {
+    return std::find(kPrimarySlots.begin(), kPrimarySlots.end(), choice.primary) !=
+               kPrimarySlots.end() &&
+           std::find(kSecondarySlots.begin(), kSecondarySlots.end(), choice.secondary) !=
+               kSecondarySlots.end() &&
+           (choice.tactical == GrenadeKind::Smoke || choice.tactical == GrenadeKind::Flash) &&
+           valid_perk(choice.perk);
+}
+
+constexpr std::uint8_t class_weapons(PlayerClass choice) {
+    if (!valid_class(choice))
+        return 0;
+    return static_cast<std::uint8_t>((1u << choice.primary) | (1u << choice.secondary) |
+                                     (1u << kKnifeSlot));
+}
+
+constexpr bool valid_class_mask(std::uint8_t owned) {
+    for (const auto primary : kPrimarySlots) {
+        for (const auto secondary : kSecondarySlots) {
+            if (owned == class_weapons({primary, secondary}))
+                return true;
+        }
+    }
+    return false;
+}
+
+constexpr PlayerClass bot_class(std::uint8_t id) {
+    constexpr std::array presets{
+        kDefaultClasses[0], kDefaultClasses[1], kDefaultClasses[2],
+        PlayerClass{kShotgunSlot, kPistolSlot, GrenadeKind::Flash, Perk::Hardline}};
+    return presets[hash_u32(id) % presets.size()];
+}
+
+constexpr float blast_damage(float amount, Perk perk) {
+    return perk == Perk::FlakJacket ? 0.5f * amount : amount;
+}
+
+}  // namespace game

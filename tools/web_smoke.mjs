@@ -412,6 +412,8 @@ async function checkUi(cdp, sessionId, waitFor, read) {
     await expect('settings');
     await click(517, 40);
     await expect('controls');
+    await click(645, 40);
+    await expect('classes');
     await click(258, 40);
     await expect('play', 'lobby');
     await click(232, 471);

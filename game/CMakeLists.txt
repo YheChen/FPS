@@ -24,6 +24,7 @@ add_library(game_shared STATIC
     shared/objectives.h
     shared/penetration.cpp
     shared/penetration.h
+    shared/player_class.h
     shared/player_color.h
     shared/player_movement.cpp
     shared/player_movement.h
@@ -135,6 +136,8 @@ add_executable(fps_client
     client/match_panels.cpp
     client/match_panels.h
     client/practice_range.h
+    client/class_ui.cpp
+    client/class_ui.h
     client/profile_ui.cpp
     client/profile_ui.h
     client/menu.cpp

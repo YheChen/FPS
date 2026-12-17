@@ -1909,3 +1909,25 @@ like a pause followed by a sudden jump. Chrome smoke passed at 18.3 fps.
 - No local prediction of rocket knockback. The server owns each impact.
 - No rocket purchases in Search or automatic conversion of older replays.
 - Practice launches the player without taking health. Highlights show launch feedback and omit projectile flight.
+
+## M83 — save three classes and choose a perk for your next life ✅
+
+Players save three presets and send a validated starting class at join.
+A reliable choice message queues a change for the next spawn. The server
+derives equipment, rejects invalid combinations and limits changes to
+one per 15 ticks. The same ownership and Quickdraw state drive weapon
+prediction and server corrections. Bots choose preset classes by ID.
+
+**What went wrong.** A settings test used slot 6 as an invalid primary even
+though it now holds the LMG. Separate assertions cover a valid replacement
+and a rejected launcher in the primary slot.
+
+**Measured results.** All 653 headless and 656 client-enabled tests passed.
+A live server accepted an LMG with a launcher and rejected a launcher
+as a primary. With six bots it ran at 59.9–60.0 ticks/s. The native
+screenshot, WebSocket handshake and browser UI checks passed.
+
+**Not done, deliberately**
+
+- No attachments or level requirements for equipment.
+- Practice keeps every weapon, and Search buys remain independent of the class.

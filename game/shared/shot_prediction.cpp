@@ -57,6 +57,8 @@ WeaponStatusMsg describe_loadout(const Loadout& loadout, const Arsenal& arsenal,
     status.switch_remaining_seconds = loadout.switch_remaining_seconds;
     status.recoil = loadout.recoil;
     status.ads_fraction = loadout.ads_fraction;
+    status.owned = loadout.owned;
+    status.quickdraw = loadout.quickdraw;
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
         const WeaponState& w = loadout.weapons[i];
         status.weapons[i] = {static_cast<std::uint8_t>(w.ammo), w.cooldown_seconds,
@@ -71,6 +73,8 @@ std::size_t reconcile_loadout(Loadout& loadout, const Arsenal& arsenal,
     loadout.switch_remaining_seconds = status.switch_remaining_seconds;
     loadout.recoil = status.recoil;
     loadout.ads_fraction = status.ads_fraction;
+    loadout.owned = status.owned;
+    loadout.quickdraw = status.quickdraw;
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
         const WeaponSlotStatus& s = status.weapons[i];
         loadout.weapons[i] =

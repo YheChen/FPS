@@ -14,6 +14,7 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
+#include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/weapon.h"
 
@@ -23,7 +24,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 28;
+inline constexpr std::uint16_t kProtocolVersion = 29;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -101,6 +102,7 @@ enum class MessageType : std::uint8_t {
     RoomInfo = 35,         // server -> private room members, reliable
     ProfileProgress = 36,  // server -> room, reliable on join and at match end
     RocketExploded = 37,   // server -> everyone, reliable on impact
+    ClassChoice = 38,      // client -> server, reliable for the next spawn
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -115,7 +117,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::RocketExploded;
+inline constexpr MessageType kLastMessageType = MessageType::ClassChoice;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -263,6 +265,7 @@ enum class RejectReason : std::uint8_t {
     Banned = 5,
     BadProfile = 6,
     ProfileInUse = 7,
+    BadClass = 8,
 };
 
 // For logs, and for the one refusal a player is actually shown. "reason 1" in
@@ -283,6 +286,8 @@ constexpr const char* reject_reason_name(RejectReason reason) {
             return "invalid profile code";
         case RejectReason::ProfileInUse:
             return "profile already connected";
+        case RejectReason::BadClass:
+            return "invalid class";
     }
     return "unknown";
 }
@@ -299,7 +304,14 @@ struct ClientHello {
     std::string name;       // 1..16 bytes
     std::string room = {};  // Empty for Quick Play or creation.
     bool create_private = false;
-    std::string secret{};  // 32 lowercase hex digits, empty for guests. Never log this.
+    std::string secret{};        // 32 lowercase hex digits, empty for guests. Never log this.
+    PlayerClass player_class{};  // Apply at the first spawn, even when joining a live match.
+};
+
+inline constexpr std::uint32_t kClassChoiceCooldownTicks = 15;
+
+struct ClassChoiceMsg {
+    PlayerClass choice{};
 };
 
 // The server checks ownership, match phase, map availability and capacity.
@@ -431,6 +443,7 @@ struct SnapshotPlayer {
     MovementTech tech{};
     std::uint8_t health = 100;
     std::uint8_t armor = 0;
+    bool light_step = false;
 };
 
 struct StrikeView {
@@ -498,11 +511,12 @@ struct Snapshot {
     std::vector<StrikeView> strikes;
     std::vector<SentryView> sentries;
     std::vector<RocketView> rockets;
-    // Search & Destroy only. The round is public, the account and weapon
-    // ownership mask belong to the recipient.
+    // Search & Destroy only. The round is public, the account is private.
     RoundView round{};
     std::uint16_t money = 0;
-    std::uint8_t owned = 0;
+    // The recipient's current life in every mode, independent of any pending choice.
+    std::uint8_t owned = class_weapons(PlayerClass{});
+    Perk perk = PlayerClass{}.perk;
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or
@@ -636,8 +650,6 @@ struct WeaponSlotStatus {
     bool trigger_was_held = false;
 };
 
-enum class GrenadeKind : std::uint8_t { Frag, Smoke, Flash };
-
 // Sent only to the owning player when their ammo/reload state changes.
 struct WeaponStatusMsg {
     std::uint8_t ammo = 0;
@@ -664,6 +676,9 @@ struct WeaponStatusMsg {
     RecoilState recoil{};
     float ads_fraction = 0.0f;
     GrenadeKind tactical = GrenadeKind::Frag;  // Frag denotes an empty tactical slot.
+    // Resume weapon prediction even if the new life's snapshot has not arrived.
+    bool quickdraw = false;
+    std::uint8_t owned = class_weapons(PlayerClass{});
 };
 
 // Where the live grenades are. Sent at the snapshot rate, unreliably: a
@@ -696,6 +711,7 @@ struct FlashedMsg {
 
 // --- encode ---------------------------------------------------------------
 void write(eng::ByteWriter& w, const ClientHello& m);
+void write(eng::ByteWriter& w, const ClassChoiceMsg& m);
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m);
 void write(eng::ByteWriter& w, const RoomInfoMsg& m);
 void write(eng::ByteWriter& w, const ServerWelcome& m);
@@ -736,6 +752,7 @@ void write(eng::ByteWriter& w, const MapChangeMsg& m);
 // --- decode (after the type byte has been consumed) -------------------------
 // Set error on failure so an invalid code doesn't trigger a version-mismatch retry.
 std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* error = nullptr);
+std::optional<ClassChoiceMsg> read_class_choice(eng::ByteReader& r);
 std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r);
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r);
 std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r);

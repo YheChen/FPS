@@ -25,6 +25,7 @@
 namespace game {
 
 inline constexpr std::uint32_t kFootstepVariants = 4;
+inline constexpr float kLightStepRange = 4.0f;
 
 struct FootstepConfig {
     // Horizontal metres between footfalls.
@@ -86,7 +87,7 @@ inline constexpr FootstepConfig kFootsteps{};
 
 // Metres at which nominal step gain falls to that of a crouched player
 // ten metres away. The caller checks that the player is on the ground.
-float footstep_hearing_range(float speed, bool crouching);
+float footstep_hearing_range(float speed, bool crouching, bool light_step = false);
 
 // Per-figure accumulator. One of these per player the client can hear,
 // including the local one.

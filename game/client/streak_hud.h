@@ -127,7 +127,7 @@ inline void rewards(const NetClient& net, ImDrawList* draw, float s) {
     draw->AddRectFilled({right - 216 * s, top}, {right, top + 26 * s}, kPanel);
     text(draw, {right - 181 * s, top + 13 * s}, 12 * s, IM_COL32_WHITE,
          std::format("STREAK {}", net.streak()));
-    constexpr std::array<std::string_view, 3> names{"3 UAV", "5 STRIKE", "7 SENTRY"};
+    constexpr std::array<std::string_view, 3> names{"UAV", "STRIKE", "SENTRY"};
     constexpr std::array<std::string_view, 3> actions{
         "[K]  Scan for enemies", "[K]  Mark airstrike at aim", "[K]  Place sentry"};
     constexpr std::array<Reward, 3> order{Reward::Uav, Reward::Airstrike, Reward::Sentry};
@@ -135,7 +135,9 @@ inline void rewards(const NetClient& net, ImDrawList* draw, float s) {
     for (std::size_t i = 0; i < names.size(); ++i) {
         const bool ready = (net.rewards() & (1u << i)) != 0;
         const float x = right - (128.0f - 50.0f * static_cast<float>(i)) * s;
-        text(draw, {x, top + 13 * s}, 11 * s, ready ? kGold : kGhost, names[i]);
+        const auto kills = reward_threshold(order[i], net.perk() == Perk::Hardline);
+        text(draw, {x, top + 13 * s}, 11 * s, ready ? kGold : kGhost,
+             std::format("{} {}", kills, names[i]));
         if (order[i] == next) {
             draw->AddRectFilled({right - 216 * s, top - 25 * s}, {right, top - 2 * s}, kGold);
             text(draw, {right - 108 * s, top - 13 * s}, 15 * s, IM_COL32_BLACK, actions[i]);

@@ -21,9 +21,41 @@ constexpr float kMaxPitch = 1.5533f;  // ~89 degrees
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::uint8_t kKnownPlayerFlags =
     kFlagOnGround | kFlagAlive | kFlagCrouching | kFlagTeamB | kFlagSprinting;
+// The same pose flags also appear in highlights. Only snapshots carry Light Step.
+constexpr std::uint8_t kSnapshotLightStep = 1u << 5;
 
 enum class RoomAction : std::uint8_t { QuickPlay = 0, Join = 1, Create = 2 };
 constexpr std::string_view kHexDigits = "0123456789abcdef";
+
+void write_class(eng::ByteWriter& w, const PlayerClass& choice) {
+    w.u8(choice.primary);
+    w.u8(choice.secondary);
+    w.u8(static_cast<std::uint8_t>(choice.tactical));
+    w.u8(static_cast<std::uint8_t>(choice.perk));
+}
+
+std::optional<PlayerClass> read_class(eng::ByteReader& r) {
+    const auto primary = r.u8();
+    const auto secondary = r.u8();
+    const auto tactical = r.u8();
+    const auto perk = r.u8();
+    if (!primary || !secondary || !tactical || !perk) {
+        return std::nullopt;
+    }
+    const PlayerClass choice{*primary, *secondary, static_cast<GrenadeKind>(*tactical),
+                             static_cast<Perk>(*perk)};
+    if (!valid_class(choice)) {
+        return std::nullopt;
+    }
+    return choice;
+}
+
+// Search warmup uses a class. During rounds the wallet always has a knife and
+// cannot buy a launcher. Neither packet carries the match phase.
+bool valid_ownership(std::uint8_t mask, bool allow_wallet) {
+    return valid_class_mask(mask) ||
+           (allow_wallet && owns_weapon(mask, kKnifeSlot) && !owns_weapon(mask, kRocketSlot));
+}
 
 void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.str(m.map);
@@ -223,7 +255,6 @@ void write_round(eng::ByteWriter& w, const Snapshot& m) {
     w.u8(round.actor);
     w.u16(round.progress);
     w.u16(m.money);
-    w.u8(m.owned);
 }
 
 bool read_round(eng::ByteReader& r, Snapshot& m) {
@@ -246,10 +277,9 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
     const auto actor = r.u8();
     const auto progress = r.u16();
     const auto money = r.u16();
-    const auto owned = r.u8();
     if (!carrier || !valid_player_or_none(*carrier) || !bomb || !site ||
         (*site > 1 && *site != kNoPlayer) || !actor || !valid_player_or_none(*actor) || !progress ||
-        *progress > 420 || !money || *money > 16000 || !owned) {
+        *progress > 420 || !money || *money > 16000) {
         return false;
     }
     m.round = {static_cast<RoundPhase>(*phase),
@@ -264,7 +294,6 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
                *actor,
                *progress};
     m.money = *money;
-    m.owned = *owned;
     return true;
 }
 
@@ -340,6 +369,12 @@ void write(eng::ByteWriter& w, const ClientHello& m) {
             w.u8(static_cast<std::uint8_t>((high << 4) | low));
         }
     }
+    write_class(w, m.player_class);
+}
+
+void write(eng::ByteWriter& w, const ClassChoiceMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ClassChoice));
+    write_class(w, m.choice);
 }
 
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m) {
@@ -408,7 +443,7 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
         w.f32(p.velocity.z);
         w.f32(p.yaw);
         w.f32(p.pitch);
-        w.u8(p.flags);
+        w.u8(static_cast<std::uint8_t>(p.flags | (p.light_step ? kSnapshotLightStep : 0u)));
         w.u8(p.tech.slide_ticks);
         w.u8(p.tech.slide_cooldown);
         w.u8(p.tech.mantle_ticks);
@@ -428,6 +463,8 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
     w.u8(m.streak);
     w.u8(m.rewards);
     w.u16(m.uav_ticks);
+    w.u8(m.owned);
+    w.u8(static_cast<std::uint8_t>(m.perk));
     write_deployments(w, m.strikes);
     write_deployments(w, m.sentries);
     const auto rocket_count = std::min(m.rockets.size(), kMaxRockets);
@@ -653,6 +690,8 @@ void write(eng::ByteWriter& w, const WeaponStatusMsg& m) {
     w.f32(m.recoil.idle);
     w.f32(m.ads_fraction);
     w.u8(static_cast<std::uint8_t>(m.tactical));
+    w.u8(m.quickdraw ? 1u : 0u);
+    w.u8(m.owned);
 }
 
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m) {
@@ -798,10 +837,20 @@ std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* e
         hello.secret.push_back(kHexDigits[*byte >> 4]);
         hello.secret.push_back(kHexDigits[*byte & 0xf]);
     }
-    if (!r.finished()) {
-        return reject(RejectReason::BadProfile);
+    const auto choice = read_class(r);
+    if (!choice || !r.finished()) {
+        return reject(RejectReason::BadClass);
     }
+    hello.player_class = *choice;
     return hello;
+}
+
+std::optional<ClassChoiceMsg> read_class_choice(eng::ByteReader& r) {
+    const auto choice = read_class(r);
+    if (!choice || !r.finished()) {
+        return std::nullopt;
+    }
+    return ClassChoiceMsg{*choice};
 }
 
 std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r) {
@@ -857,7 +906,7 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r) {
     const auto reason = r.u8();
     if (!reason || *reason < static_cast<std::uint8_t>(RejectReason::VersionMismatch) ||
-        *reason > static_cast<std::uint8_t>(RejectReason::ProfileInUse) || !r.finished()) {
+        *reason > static_cast<std::uint8_t>(RejectReason::BadClass) || !r.finished()) {
         return std::nullopt;
     }
     return ServerReject{static_cast<RejectReason>(*reason)};
@@ -937,7 +986,7 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
         const auto pitch = r.f32();
         const auto flags = r.u8();
         if (!id || *id >= kMaxPlayers || !px || !py || !pz || !vx || !vy || !vz || !yaw || !pitch ||
-            !flags || (*flags & ~kKnownPlayerFlags) != 0) {
+            !flags || (*flags & ~(kKnownPlayerFlags | kSnapshotLightStep)) != 0) {
             return std::nullopt;
         }
         p.player_id = *id;
@@ -945,7 +994,8 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
         p.velocity = {*vx, *vy, *vz};
         p.yaw = *yaw;
         p.pitch = *pitch;
-        p.flags = *flags;
+        p.flags = *flags & kKnownPlayerFlags;
+        p.light_step = (*flags & kSnapshotLightStep) != 0;
         const auto slide = r.u8();
         const auto cooldown = r.u8();
         const auto mantle = r.u8();
@@ -989,14 +1039,19 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
     const auto streak = r.u8();
     const auto rewards = r.u8();
     const auto uav = r.u16();
-    if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 ||
-        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries) ||
-        !read_rockets(r, m.rockets)) {
+    const auto owned = r.u8();
+    const auto perk = r.u8();
+    if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned ||
+        !valid_ownership(*owned, m.objectives.mode == MatchMode::Search) || !perk ||
+        !valid_perk(static_cast<Perk>(*perk)) || !read_deployments(r, m.strikes) ||
+        !read_deployments(r, m.sentries) || !read_rockets(r, m.rockets)) {
         return std::nullopt;
     }
     m.streak = *streak;
     m.rewards = *rewards;
     m.uav_ticks = *uav;
+    m.owned = *owned;
+    m.perk = static_cast<Perk>(*perk);
     if ((m.objectives.mode == MatchMode::Search && !read_round(r, m)) || !r.finished()) {
         return std::nullopt;
     }
@@ -1400,13 +1455,19 @@ std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
     const auto idle = r.f32();
     const auto ads = r.f32();
     const auto tactical = read_grenade_kind(r);
+    const auto quickdraw = r.u8();
+    const auto owned = r.u8();
     if (!tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
-        *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !r.finished()) {
+        *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !quickdraw ||
+        *quickdraw > 1 || !owned || !valid_ownership(*owned, true) || !owns_weapon(*owned, *slot) ||
+        !r.finished()) {
         return std::nullopt;
     }
     m.recoil = {*yaw, *pitch, *shots, *idle};
     m.ads_fraction = *ads;
     m.tactical = *tactical;
+    m.quickdraw = *quickdraw == 1;
+    m.owned = *owned;
     return m;
 }
 

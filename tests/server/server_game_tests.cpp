@@ -1054,6 +1054,84 @@ TEST_CASE("warmup kills respawn immediately and never affect careers", "[server]
     CHECK(started.back().score_a == 0);
 }
 
+TEST_CASE("only the finished match reveals its saved play before the summary",
+          "[server][highlight]") {
+    Harness h;
+    const Duel duel = set_up_duel(h);
+    const auto shooter = h.observed(duel.shooter_peer, duel.shooter_id);
+    const auto victim = h.observed(duel.victim_peer, duel.victim_id);
+    REQUIRE(shooter);
+    REQUIRE(victim);
+    const auto headshot = aim_at(shooter->position, victim->position, true, 1.70f);
+    REQUIRE(h.drive_until(duel.shooter_peer, headshot, MsgType::PlayerDied, 120) > 0);
+    CHECK(h.net.count(MsgType::Highlight) == 0);
+
+    // The hero leaves, the rolling window expires and a new player takes
+    // the slot. The saved clip retains the original players and final shot.
+    h.net.queue_disconnect(duel.shooter_peer);
+    h.net.queue_disconnect(duel.victim_peer);
+    h.pump();
+    h.tick_until(17900);
+    REQUIRE(h.join(3, "replacement") == duel.shooter_id);
+    REQUIRE(h.join(4, "watcher"));
+    CHECK(h.net.count(MsgType::Highlight) == 0);
+    h.net.clear();
+    h.tick(120);
+    for (const auto peer : {3u, 4u}) {
+        const auto clips = decode_to(h.net.sent, peer, MsgType::Highlight, game::read_highlight);
+        REQUIRE(clips.size() == 1);
+        const auto& clip = clips.front();
+        CHECK(clip.hero == duel.shooter_id);
+        CHECK(clip.score == 125);
+        REQUIRE(clip.tracks.size() == 2);
+        CHECK(clip.tracks[0].name == "shooter");
+        CHECK(clip.tracks[1].name == "victim");
+        REQUIRE_FALSE(clip.tracks[1].samples.empty());
+        const auto& last = clip.tracks[1].samples.back();
+        CHECK(last.tick == clip.duration_ticks);
+        CHECK((last.flags & game::kFlagAlive) == 0);
+        REQUIRE(clip.events.size() == 3);  // two trigger pulls and one kill
+        CHECK(clip.events.front().victim == game::kNoPlayer);
+        CHECK(clip.events.back().actor == duel.shooter_id);
+        CHECK(clip.events.back().victim == duel.victim_id);
+        CHECK(clip.events.back().tick == clip.duration_ticks);
+
+        bool ended = false;
+        bool played = false;
+        for (const auto& packet : h.net.sent) {
+            if (packet.peer != peer)
+                continue;
+            if (packet.type() == MsgType::MatchState) {
+                eng::ByteReader reader{packet.data};
+                REQUIRE(game::read_message_type(reader));
+                const auto state = game::read_match_state(reader);
+                REQUIRE(state);
+                ended = state->phase == game::MatchPhase::Ended;
+            } else if (packet.type() == MsgType::Highlight) {
+                CHECK(ended);
+                CHECK_FALSE(played);
+                CHECK(packet.reliable);
+                CHECK(packet.channel == eng::NetChannel::Reliable);
+                played = true;
+            } else if (packet.type() == MsgType::MatchSummary) {
+                CHECK(played);
+            }
+        }
+        CHECK(h.net.count_to(peer, MsgType::MatchSummary) == 1);
+    }
+
+    // No kills in the next match. The previous highlight must not repeat.
+    h.net.queue_disconnect(3);
+    h.net.queue_disconnect(4);
+    h.pump();
+    h.net.clear();
+    h.tick_until(37100);
+    REQUIRE(h.join(5, "newcomer"));
+    h.tick(150);
+    CHECK(h.net.count(MsgType::MatchSummary) == 1);
+    CHECK(h.net.count(MsgType::Highlight) == 0);
+}
+
 TEST_CASE("the match ends on the clock, then restarts and wipes the scoreboard", "[server]") {
     Harness h;
 

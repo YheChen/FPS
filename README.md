@@ -32,6 +32,8 @@ server, the build and the deployment pipeline are the project.
   and bots. Face away from a flash to reduce the whiteout and muffled audio.
 - **Fog of war** — each client receives enemies in view, within hearing
   range, briefly after contact or revealed by a team UAV. Smoke blocks sight.
+- **Play of the Game** — watch the highest-scoring sequence from its
+  player's perspective before voting. Press Space to skip.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -71,10 +73,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 30 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 31 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 22.
+  Currently protocol 23.
 - **Three interchangeable transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -374,7 +376,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            477 Catch2 test cases + a shell test suite
+tests/            484 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -453,6 +455,8 @@ test, `--tactical` requests a throw on command 60.
 To check corner visibility, use `--fake-latency 150` on the native client.
 It adds 150 ms each way. The server logs enemy counts every five seconds.
 
+Press `Space` during Play of the Game to go straight to the summary.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -481,7 +485,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**477 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**484 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -572,6 +576,7 @@ the code most:
 
 ## Scope
 
+Highlights are transient and play only after the match ends.
 This personal project supports eight players and five match modes. It ships
 four arenas. Three have eight pickups each, and the Search yard uses the
 buy phase. New arenas can define their objectives and up to 16 pickups

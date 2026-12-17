@@ -1525,3 +1525,34 @@ All 477 tests passed.
 - Hearing, UAVs, recent sightings, fire events and killcams still reveal
   some information. These exceptions limit its use as an anti-cheat measure.
 - The wire layout remains unchanged at protocol 22.
+
+## M70 — Play of the Game ✅
+
+**Visible result.** A hero card, first-person weapon, animated players and
+tracers replay the highest-scoring kill sequence. Space opens the results
+early. Playback shares the 20-second vote interval and leaves at least
+ten seconds for the summary.
+
+**Design.** The server keeps ten seconds of poses at 20 Hz, scoring the
+preceding eight seconds whenever a kill occurs. Kills earn 100, a follow-up
+within three seconds adds 50, a headshot adds 25, and each flag capture,
+plant or defuse adds 150. The earlier clip keeps ties. The saved version
+owns its names and poses, so a slot change cannot rewrite it. It travels
+only when the match is over, before the summary. The replay file stays
+input-only.
+
+**What went wrong.** A kill can land between two samples. Replacing the
+latest pose in that three-tick bucket keeps the finishing frame without
+exceeding 160 samples. Automatic weapons can fill 64 events, so the clip
+retains the most recent ones. A shotgun contributes a single representative
+tracer, preferring a pellet that hit.
+
+**Measured results.** All 484 tests passed in both builds. In a live CTF
+fixture two WebSocket peers completed a kill and three captures. The
+native ENet observer played the 322-tick, 7,957-byte highlight before
+the vote. A maximum protocol 23 packet occupies 32,746 bytes.
+
+**Not done, deliberately**
+
+- No archives, extra clips or clips for kill-free matches.
+- Late joins during results get the summary and current vote directly.

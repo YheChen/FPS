@@ -23,7 +23,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 22;
+inline constexpr std::uint16_t kProtocolVersion = 23;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -96,6 +96,7 @@ enum class MessageType : std::uint8_t {
     VoteCast = 28,
     VoteTally = 29,
     Flashed = 30,
+    Highlight = 31,
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -110,11 +111,10 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::Flashed;
+inline constexpr MessageType kLastMessageType = MessageType::Highlight;
 
-// An SDP session description runs to a couple of kilobytes -- by far the
-// largest thing on this wire, and the reason long_str exists. A candidate
-// line is short.
+// An SDP session description runs to a couple of kilobytes, the reason
+// long_str exists. A candidate line is short.
 inline constexpr std::size_t kMaxSdpLength = 8192;
 inline constexpr std::size_t kMaxCandidateLength = 512;
 inline constexpr std::size_t kMaxMidLength = 64;
@@ -290,6 +290,45 @@ struct LeaderboardMsg {
 struct KillCamMsg {
     std::uint8_t killer = kNoPlayer;
     std::vector<ViewSample> samples;
+};
+
+// Play of the Game is presentation data. All ticks are relative to the
+// start of the clip, including when a player joins partway through.
+inline constexpr std::uint16_t kHighlightMaxTicks = 8 * 60;
+inline constexpr std::size_t kHighlightMaxSamples = 8 * 20;
+inline constexpr std::size_t kHighlightMaxEvents = 64;
+
+struct HighlightSample {
+    std::uint16_t tick = 0;
+    glm::vec3 position{0.0f};
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    std::uint8_t flags = 0;  // SnapshotPlayer flags
+    std::uint8_t slot = 0;
+};
+
+struct HighlightTrack {
+    std::uint8_t id = 0;
+    std::string name;
+    Team team = Team::A;
+    std::vector<HighlightSample> samples;
+};
+
+struct HighlightEvent {
+    std::uint16_t tick = 0;
+    std::uint8_t actor = 0;
+    std::uint8_t victim = kNoPlayer;  // kNoPlayer for a tracer, otherwise a kill
+    std::uint8_t slot = 0;
+    glm::vec3 from{0.0f};
+    glm::vec3 to{0.0f};
+};
+
+struct HighlightMsg {
+    std::uint8_t hero = 0;
+    std::uint32_t score = 0;
+    std::uint16_t duration_ticks = 0;
+    std::vector<HighlightTrack> tracks;
+    std::vector<HighlightEvent> events;
 };
 
 struct ServerReject {
@@ -594,6 +633,7 @@ void write(eng::ByteWriter& w, const VoteCastMsg& m);
 void write(eng::ByteWriter& w, const VoteTallyMsg& m);
 void write(eng::ByteWriter& w, const LeaderboardMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
+void write(eng::ByteWriter& w, const HighlightMsg& m);
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m);
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m);
 void write(eng::ByteWriter& w, const GrenadeExplodedMsg& m);
@@ -626,6 +666,7 @@ std::optional<VoteCastMsg> read_vote_cast(eng::ByteReader& r);
 std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r);
 std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
+std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);
 std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r);
 std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r);

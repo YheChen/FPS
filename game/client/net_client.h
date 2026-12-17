@@ -171,6 +171,7 @@ public:
     MatchPhase match_phase() const { return match_phase_; }
     std::uint16_t match_seconds() const { return match_seconds_; }
     const std::optional<MatchSummaryMsg>& summary() const { return summary_; }
+    std::optional<HighlightMsg> take_highlight() { return std::exchange(highlight_, std::nullopt); }
     const std::vector<VoteChoice>& vote_choices() const { return vote_choices_; }
     void cast_vote(std::uint8_t index);
     // Team scores come off the wire rather than being summed from scores():
@@ -268,6 +269,7 @@ private:
     std::vector<ObjectiveEventMsg> objective_events_;
     MatchPhase match_phase_ = MatchPhase::Playing;
     std::optional<MatchSummaryMsg> summary_;
+    std::optional<HighlightMsg> highlight_;
     std::vector<VoteChoice> vote_choices_;
     std::uint16_t match_seconds_ = 0;
     std::uint16_t team_score_a_ = 0;

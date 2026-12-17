@@ -53,6 +53,7 @@
 #include "engine/scene/scene.h"
 
 #include "game/client/fly_camera.h"
+#include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
@@ -2098,6 +2099,7 @@ int main(int argc, char** argv) {
     std::optional<game::NetClient> net;
     std::optional<game::Prediction> prediction;
     std::optional<ReplayPlayback> playback;
+    game::HighlightPlayback highlight;
     std::unordered_map<std::uint8_t, CharacterAnimation> replay_animations;
     Mode mode = Mode::Menu;
     std::string menu_error;
@@ -2304,6 +2306,7 @@ int main(int argc, char** argv) {
         net.reset();
         prediction.reset();
         playback.reset();
+        highlight = {};
         replay_animations.clear();
         kill_feed.clear();
         recent_commands.clear();
@@ -2412,7 +2415,7 @@ int main(int argc, char** argv) {
         }
         // Weapon selection is state, not an edge: we keep sending the chosen
         // slot every tick so a dropped packet cannot lose the switch.
-        if (!blocked && !chat_open) {
+        if (!blocked && !chat_open && !highlight.active()) {
             const std::array<eng::Key, 5> slot_keys = {
                 eng::Key::Num1, eng::Key::Num2, eng::Key::Num3, eng::Key::Num4, eng::Key::Num5};
             const bool buying = online && net->search_frozen() &&
@@ -2445,7 +2448,7 @@ int main(int argc, char** argv) {
         // Chat opens on T or Enter, and only online -- there is nobody to talk
         // to in offline practice, and a stray T there would silently eat the
         // player's next few keystrokes.
-        if (online && !chat_open && !blocked &&
+        if (online && !chat_open && !blocked && !highlight.active() &&
             (input.was_pressed(eng::Key::T) || input.was_pressed(eng::Key::Enter))) {
             chat_open = true;
             chat_focus_pending = true;
@@ -3287,13 +3290,30 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (online) {
+            const bool was_playing = highlight.active();
+            highlight.advance(*net, static_cast<float>(dt),
+                              !blocked && !chat_open && input.was_pressed(eng::Key::Space));
+            if (was_playing != highlight.active()) {
+                viewmodel = {};
+                tracers.clear();
+                particles.clear();
+                replay_animations.clear();
+                muzzle_flash_armed = false;
+                chat_open = false;
+                chat_focus_pending = false;
+            }
+        }
+        const bool showing_highlight = highlight.active();
+
         // Your own boots. On the render clock and outside the tick loop above
         // on purpose: this reads the simulation and never writes to it, so
         // prediction and the replay stay bit-exact whatever the frame rate.
         // Head-relative and quiet -- they are confirmation that you are
         // moving, not information about where anyone is, and at full weight
         // they would mask the steps that ARE information.
-        if (!fly_mode && (mode == Mode::Offline || (online && net->self_alive()))) {
+        if (!showing_highlight && !fly_mode &&
+            (mode == Mode::Offline || (online && net->self_alive()))) {
             const game::FootstepEvent footfall =
                 game::update_footsteps(self_footsteps, player.position, player.velocity,
                                        player.on_ground, player.crouching);
@@ -3309,14 +3329,17 @@ int main(int argc, char** argv) {
         // Drives both the camera below and whether the local player's body is
         // drawn: the two have to agree, because the body is only safe to draw
         // when the view is somewhere other than inside its head.
-        const bool kill_cam_active = online && net->match_mode() != game::MatchMode::Search &&
+        const bool kill_cam_active = online && !showing_highlight &&
+                                     net->match_mode() != game::MatchMode::Search &&
                                      !net->self_alive() && !net->kill_cam().empty();
 
         if (const auto cue = hit_feedback.update(static_cast<float>(dt))) {
             sound(cue->file, 0.8f, cue->pitch);
         }
         eng::Camera camera;
-        if (mode == Mode::Menu) {
+        if (showing_highlight) {
+            camera = highlight.camera();
+        } else if (mode == Mode::Menu) {
             // Slow orbit around the arena behind the menu.
             const float angle = static_cast<float>(clock.elapsed()) * 0.15f;
             camera.position = {std::sin(angle) * 24.0f, 12.0f, std::cos(angle) * 24.0f};
@@ -3386,7 +3409,8 @@ int main(int argc, char** argv) {
                            eng::Camera::kMaxPitchRadians);
         }
         const std::uint8_t watching =
-            online ? game::spectate_teammate(*net, remote_render_tick, camera) : game::kNoPlayer;
+            online && !showing_highlight ? game::spectate_teammate(*net, remote_render_tick, camera)
+                                         : game::kNoPlayer;
         camera.aspect = window->aspect();
         // Sights narrow the FOV. Driven by the SAME ads_fraction the server
         // uses for the cone, so the zoom and the accuracy it implies arrive
@@ -3395,9 +3419,12 @@ int main(int argc, char** argv) {
         // in your hands on this very tick -- the HUD, the viewmodel and the
         // sights all read the same copy. (Before M57 the online slot had to
         // come from the server, because the local one was never advanced.)
+        const float view_ads = showing_highlight ? 0.0f : loadout.ads_fraction;
+        const std::uint8_t viewmodel_slot =
+            showing_highlight ? arsenal.clamp_slot(highlight.hero().slot) : loadout.slot;
+        const game::WeaponConfig& viewmodel_config = arsenal.at(viewmodel_slot);
         camera.fov_y_degrees =
-            settings.fov_degrees *
-            game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
+            settings.fov_degrees * game::ads_lerp(viewmodel_config.ads_fov_scale, view_ads);
 
         // The ears ride the camera rather than the player, so what you hear
         // always agrees with what you see -- in the killcam and the replay
@@ -3415,29 +3442,40 @@ int main(int argc, char** argv) {
         // the fly camera, the replay chase cam and the killcam are all looking
         // through someone else's head (or nobody's), and a gun pinned to the
         // corner of those frames would belong to no one.
-        // The raised weapon, and the same answer the HUD gives: the loadout,
-        // which online is the predicted one (M57).
-        const std::uint8_t viewmodel_slot = loadout.slot;
-        const game::WeaponConfig& viewmodel_config = arsenal.at(viewmodel_slot);
+        for (const auto& event : highlight.events()) {
+            if (event.victim != game::kNoPlayer)
+                continue;
+            tracers.push_back({event.from + glm::vec3{0.0f, -0.06f, 0.0f}, event.to, 0.08f});
+            if (event.actor == highlight.hero_id()) {
+                fire_viewmodel(viewmodel, arsenal.at(event.slot));
+                muzzle_flash_armed = true;
+                muzzle_flash_seed = game::hash_combine(event.actor, event.tick);
+                sound(fire_sound_for(event.slot), 0.9f);
+            } else {
+                sound_at(fire_sound_for(event.slot), event.from, 0.9f);
+            }
+        }
         // Looking through a scope means not looking at the weapon. The cut is
         // hidden by the zoom happening at the same time, and it only applies
         // to true scopes -- iron sights keep the model, because at a 0.75 FOV
         // scale it is still most of what tells you what you are holding.
         const bool scoped_away =
-            viewmodel_config.ads_fov_scale <= 0.5f && loadout.ads_fraction > kScopeHidesModelAbove;
+            viewmodel_config.ads_fov_scale <= 0.5f && view_ads > kScopeHidesModelAbove;
         const bool viewmodel_visible =
-            !fly_mode && !scoped_away && (mode == Mode::Offline || (online && net->self_alive()));
+            showing_highlight ||
+            (!fly_mode && !scoped_away && (mode == Mode::Offline || (online && net->self_alive())));
         const WeaponModel* held = weapon_model_for(arsenal.clamp_slot(viewmodel_slot));
         glm::mat4 viewmodel_model{1.0f};
         if (viewmodel_visible) {
-            const bool reloading = loadout.weapons[loadout.slot].reloading();
+            const auto& view_actor = showing_highlight ? highlight.hero().state : player;
+            const bool reloading = !showing_highlight && loadout.weapons[loadout.slot].reloading();
             update_viewmodel(viewmodel, viewmodel_config, viewmodel_slot, reloading,
-                             player.position, player.velocity, player.on_ground,
+                             view_actor.position, view_actor.velocity, view_actor.on_ground,
                              game::kMove.max_speed, camera.yaw, camera.pitch,
                              static_cast<float>(dt));
             viewmodel_model = viewmodel_transform(
                 viewmodel, camera, held != nullptr ? held->reach : 0.0f, viewmodel_config.melee,
-                loadout.ads_fraction, held != nullptr ? held->sight : std::optional<glm::vec3>{});
+                view_ads, held != nullptr ? held->sight : std::optional<glm::vec3>{});
         } else {
             // Hidden means dead, in the menu, or watching someone else. Forget
             // everything, so coming back raises the weapon rather than
@@ -3456,6 +3494,8 @@ int main(int argc, char** argv) {
         // list would fire the effect for one that merely left the frame.
         if (online) {
             for (const game::GrenadeExplodedMsg& blast : net->take_grenade_blasts()) {
+                if (showing_highlight)
+                    continue;
                 if (blast.kind == game::GrenadeKind::Frag) {
                     emit_grenade_blast(particles, blast.position, blast.id);
                     sound_at("explosion.wav", blast.position, 1.0f);
@@ -3523,32 +3563,44 @@ int main(int argc, char** argv) {
                                   glm::vec3{1.0f}, -1, 0});
         }
 
-        // Replayed players: re-simulated, so drawn straight from their
-        // current state with no interpolation needed.
-        if (mode == Mode::Replay) {
-            for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
-                const ReplayActor& actor = playback->actors[id];
-                if (!actor.active) {
-                    continue;
-                }
-                glm::mat4 model = glm::translate(glm::mat4{1.0f}, actor.state.position);
-                model = glm::rotate(model, -actor.yaw, glm::vec3{0.0f, 1.0f, 0.0f});
-
+        // Re-simulated replays and sampled highlights share the same rig.
+        if (mode == Mode::Replay || showing_highlight) {
+            auto draw_recorded = [&](std::uint8_t id, const game::PlayerState& pose, float yaw,
+                                     bool alive, std::uint8_t slot, const glm::vec3& color) {
                 CharacterAnimation& animation = replay_animations[id];
                 update_character_animation(
                     animation,
-                    CharacterMotion{actor.state.position, actor.state.velocity, actor.yaw,
-                                    actor.state.on_ground, actor.state.crouching, true,
-                                    actor.state.tech.slide_ticks > 0,
-                                    actor.state.tech.mantle_ticks > 0},
+                    CharacterMotion{pose.position, pose.velocity, yaw, pose.on_ground,
+                                    pose.crouching, alive, pose.tech.slide_ticks > 0,
+                                    pose.tech.mantle_ticks > 0},
                     game::kMove.max_speed, static_cast<float>(dt));
+                glm::mat4 model = glm::translate(
+                    glm::mat4{1.0f}, animation.dead ? animation.death_position : pose.position);
+                model = glm::rotate(model, -(animation.dead ? animation.death_yaw : yaw),
+                                    glm::vec3{0.0f, 1.0f, 0.0f});
                 glm::mat4 hand{1.0f};
                 const int offset = append_character_pose(animation, joint_pool, hand);
-                draw_items.push_back({model, DrawKind::Character, -1, game::player_color(id),
-                                      offset, static_cast<int>(character_skeleton->joint_count())});
+                draw_items.push_back({model, DrawKind::Character, -1, color, offset,
+                                      static_cast<int>(character_skeleton->joint_count())});
                 draw_items.push_back({model * hand * grip_offset, DrawKind::Weapon,
-                                      static_cast<int>(arsenal.clamp_slot(actor.weapon_slot)),
-                                      glm::vec3{1.0f}, -1, 0});
+                                      static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
+                                      -1, 0});
+            };
+            for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+                if (showing_highlight) {
+                    const auto& actor = highlight.actor(id);
+                    // Players can share a spawn. Never draw the inside of
+                    // another head over the recorded first-person camera.
+                    if (actor.present && id != highlight.hero_id() &&
+                        glm::distance(actor.state.position, highlight.hero().state.position) > 0.4f)
+                        draw_recorded(id, actor.state, actor.yaw, actor.alive, actor.slot,
+                                      actor.color);
+                } else {
+                    const auto& actor = playback->actors[id];
+                    if (actor.active)
+                        draw_recorded(id, actor.state, actor.yaw, true, actor.weapon_slot,
+                                      game::player_color(id));
+                }
             }
         }
 
@@ -3556,7 +3608,7 @@ int main(int argc, char** argv) {
         // death latches the position and facing it had at the moment the flag
         // cleared, but only drawn during the killcam -- every other view sits
         // inside this figure's head.
-        if (online) {
+        if (online && !showing_highlight) {
             update_character_animation(
                 self_animation,
                 CharacterMotion{player.position, player.velocity, view_yaw, player.on_ground,
@@ -3580,7 +3632,7 @@ int main(int argc, char** argv) {
         }
 
         // Remote players (online): interpolated ~100 ms in the past.
-        if (online) {
+        if (online && !showing_highlight) {
             for (const auto& [id, remote] : net->players()) {
                 if (id == net->my_id() || id == watching || !remote.seen_in_snapshot) {
                     continue;
@@ -3665,7 +3717,7 @@ int main(int argc, char** argv) {
         // Grenades in the air (M55). A small dark cube: the arena is boxes and
         // so is everything in it, and at 12 cm it is the SILHOUETTE against a
         // pale floor that has to read, not the shape.
-        if (online) {
+        if (online && !showing_highlight) {
             game::submit_sentries(*net, [&](const glm::mat4& model, const glm::vec3& tint) {
                 draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
             });
@@ -3891,7 +3943,7 @@ int main(int argc, char** argv) {
         sky->draw(view_projection, camera.position, glm::normalize(kSunDirection), sky_params);
         ++draw_calls;
 
-        if (online) {
+        if (online && !showing_highlight) {
             draw_calls += smoke.draw(net->smoke_clouds(), net->server_tick(), view_projection,
                                      camera.position, static_cast<float>(clock.elapsed()));
         }
@@ -4261,7 +4313,9 @@ int main(int argc, char** argv) {
 
         const bool scores_open = online && (input.is_down(eng::Key::Tab) ||
                                             net->match_phase() == game::MatchPhase::Ended);
-        if (online && !in_menu) {
+        if (showing_highlight && !in_menu) {
+            highlight.draw_card();
+        } else if (online && !in_menu) {
             if (!scores_open) {
                 if (net->match_phase() == game::MatchPhase::Warmup) {
                     game::draw_match_hud(*net, camera, remote_render_tick,
@@ -4395,7 +4449,7 @@ int main(int argc, char** argv) {
         // ImGui and the menu artwork already use display-encoded colors.
         glDisable(GL_FRAMEBUFFER_SRGB);
 #endif
-        if (online && !in_menu) {
+        if (online && !in_menu && !showing_highlight) {
             game::draw_flash(net->flash_strength());
         }
         imgui->end_frame();

@@ -1124,6 +1124,131 @@ TEST_CASE("warmup uses its own match phase", "[protocol][match]") {
     CHECK_FALSE(decode(encode(state), game::MessageType::MatchState, game::read_match_state));
 }
 
+TEST_CASE("the highlight preserves tracks, tracers and kills on the same tick",
+          "[protocol][highlight]") {
+    game::HighlightMsg clip;
+    clip.hero = 3;
+    clip.score = 250;
+    clip.duration_ticks = 120;
+    clip.tracks = {{3,
+                    "Ace",
+                    game::Team::A,
+                    {{0, {1, 2, 3}, 0.5f, -0.25f, game::kFlagAlive, 2},
+                     {120, {4, 5, 6}, 1.0f, 0.2f, game::kFlagCrouching, 0}}},
+                   {1, "Two", game::Team::B, {{45, {2, 3, 4}, 0.0f, 0.0f, game::kFlagTeamB, 1}}}};
+    clip.events = {{120, 3, game::kNoPlayer, 2, {4, 5, 6}, {2, 3, 4}}, {120, 3, 1, 0, {}, {}}};
+    constexpr auto type = game::MessageType::Highlight;
+    const auto bytes = encode(clip);
+    check_framing(clip, type, game::read_highlight);
+    const auto result = decode(bytes, type, game::read_highlight);
+    REQUIRE(result);
+    CHECK(result->hero == 3);
+    CHECK(result->score == 250);
+    CHECK(result->duration_ticks == 120);
+    REQUIRE(result->tracks.size() == 2);
+    CHECK(result->tracks[1].name == "Two");
+    CHECK(result->tracks[1].id == 1);
+    CHECK(result->tracks[1].team == game::Team::B);
+    const auto& samples = result->tracks[0].samples;
+    REQUIRE(samples.size() == 2);
+    CHECK(samples[0].position == clip.tracks[0].samples[0].position);
+    CHECK(samples[0].yaw == 0.5f);
+    CHECK(samples[0].pitch == -0.25f);
+    CHECK(samples[0].slot == 2);
+    CHECK(samples[1].tick == 120);
+    CHECK(samples[1].flags == game::kFlagCrouching);
+    REQUIRE(result->events.size() == 2);
+    CHECK(result->events[0].actor == 3);
+    CHECK(result->events[0].victim == game::kNoPlayer);
+    CHECK(result->events[0].slot == 2);
+    CHECK(result->events[0].from == clip.events[0].from);
+    CHECK(result->events[0].to == clip.events[0].to);
+    CHECK(result->events[1].victim == 1);
+    CHECK(result->events[1].tick == 120);
+}
+
+TEST_CASE("a maximum highlight stays under 60 KB", "[protocol][highlight]") {
+    game::HighlightMsg clip;
+    clip.score = 100;
+    clip.duration_ticks = game::kHighlightMaxTicks;
+    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+        auto& track = clip.tracks.emplace_back();
+        track.id = id;
+        track.name.assign(game::kMaxNameLength, 'n');
+        for (std::uint16_t i = 0; i < game::kHighlightMaxSamples; ++i) {
+            auto& sample = track.samples.emplace_back();
+            sample.tick = static_cast<std::uint16_t>(3 * i);
+        }
+    }
+    clip.events.resize(game::kHighlightMaxEvents);
+    const auto bytes = encode(clip);
+    REQUIRE(bytes.size() == 32746);
+    CHECK(bytes.size() < 60000);
+    const auto result = decode(bytes, game::MessageType::Highlight, game::read_highlight);
+    REQUIRE(result);
+    REQUIRE(result->tracks.size() == 8);
+    CHECK(result->tracks.back().samples.size() == 160);
+    CHECK(result->events.size() == 64);
+
+    // An oversized count is rejected even if the bytes after it look valid.
+    auto bad = bytes;
+    bad[8] = 9;
+    CHECK_FALSE(decode(bad, game::MessageType::Highlight, game::read_highlight));
+    bad = bytes;
+    bad[9 + 1 + 1 + game::kMaxNameLength + 1] = 161;
+    CHECK_FALSE(decode(bad, game::MessageType::Highlight, game::read_highlight));
+    bad = bytes;
+    bad[bytes.size() - 64 * 29 - 1] = 65;
+    CHECK_FALSE(decode(bad, game::MessageType::Highlight, game::read_highlight));
+}
+
+TEST_CASE("highlight readers reject invalid cameras, references and timing",
+          "[protocol][highlight]") {
+    game::HighlightMsg clip;
+    clip.score = 100;
+    clip.duration_ticks = 12;
+    clip.tracks = {{0, "A", game::Team::A, {{}, {3}}}, {1, "B", game::Team::B, {{}}}};
+    clip.events = {{3, 0}, {6, 0, 1}};
+    const auto valid = [&](const auto& message) {
+        return decode(encode(message), game::MessageType::Highlight, game::read_highlight)
+            .has_value();
+    };
+    REQUIRE(valid(clip));
+    const auto rejects = [&](auto change) {
+        auto bad = clip;
+        change(bad);
+        CHECK_FALSE(valid(bad));
+    };
+    rejects([](auto& m) { m.score = 0; });
+    rejects([](auto& m) { m.hero = 2; });
+    rejects([](auto& m) { m.duration_ticks = 0; });
+    rejects([](auto& m) { m.duration_ticks = 481; });
+    rejects([](auto& m) { m.tracks.clear(); });
+    rejects([](auto& m) { m.tracks[1].id = 0; });
+    rejects([](auto& m) { m.tracks[1].id = game::kMaxPlayers; });
+    rejects([](auto& m) { m.tracks[0].name.clear(); });
+    rejects([](auto& m) { m.tracks[0].name.assign(17, 'a'); });
+    rejects([](auto& m) { m.tracks[0].team = static_cast<game::Team>(2); });
+    rejects([](auto& m) { m.tracks[0].samples.clear(); });
+    rejects([](auto& m) { m.tracks[0].samples[1].tick = 0; });
+    rejects([](auto& m) { m.tracks[0].samples[1].tick = 13; });
+    rejects([](auto& m) {
+        m.tracks[0].samples[0].position.x = std::numeric_limits<float>::infinity();
+    });
+    rejects([](auto& m) { m.tracks[0].samples[0].pitch = 2.0f; });
+    rejects([](auto& m) { m.tracks[0].samples[0].yaw = std::numeric_limits<float>::quiet_NaN(); });
+    rejects([](auto& m) { m.tracks[0].samples[0].slot = 5; });
+    rejects([](auto& m) { m.tracks[0].samples[0].flags = 0x80; });
+    rejects([](auto& m) { m.events[1].tick = 2; });
+    rejects([](auto& m) { m.events[1].tick = 13; });
+    rejects([](auto& m) { m.events[0].actor = 2; });
+    rejects([](auto& m) { m.events[0].actor = game::kNoPlayer; });
+    rejects([](auto& m) { m.events[1].victim = 2; });
+    rejects([](auto& m) { m.events[1].victim = 0; });
+    rejects([](auto& m) { m.events[1].slot = 5; });
+    rejects([](auto& m) { m.events[0].to.z = std::numeric_limits<float>::quiet_NaN(); });
+}
+
 TEST_CASE("a summary carries final rows and eligible accolades", "[protocol][match]") {
     game::MatchSummaryMsg summary;
     summary.winner = 6;

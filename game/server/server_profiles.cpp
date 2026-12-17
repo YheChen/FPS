@@ -66,6 +66,7 @@ void ServerGame::expire_reservations() {
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         auto& entry = held_[id];
         if (entry.saved && tick_ - entry.since >= static_cast<std::uint32_t>(60 * kTickRate)) {
+            balance_depart(id);
             forfeit(id);
             entry = {};
         }

@@ -615,9 +615,12 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
         save_stats();
     }
     if (auto dropped = objectives_.drop(player_id, players_[player_id]->state.position)) {
+        balance_objective(*dropped);
         broadcast_reliable(encode(*dropped), net);
     }
     if (round_.carrier == player_id) {
+        if (round_.phase == RoundPhase::Live)
+            balance_objective("bomb_dropped", player_id, players_[player_id]->team, round_.number);
         round_.carrier = kNoPlayer;
         round_.bomb = players_[player_id]->state.position;
     }
@@ -643,6 +646,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
         departing.controller.reset();
         held_[player_id] = {std::make_unique<Player>(std::move(departing)), tick_, round_.number};
     } else {
+        balance_depart(player_id);
         forfeit(player_id);
     }
     players_[player_id].reset();
@@ -677,6 +681,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
     expire_reservations();
     if (!std::exchange(replay_first_tick_, false))
         update_match(net);
+    balance_tick();
     std::erase_if(smoke_,
                   [this](const SmokeCloud& cloud) { return tick_ - cloud.tick >= kSmokeTicks; });
     if (party_mode(mode()) && phase_ == MatchPhase::Playing && !party_started_)
@@ -1870,6 +1875,9 @@ void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, fl
     const float absorbed = absorbed_damage(victim.health, amount, zone);
     const float before = victim.health.current;
     const bool died = apply_damage(victim.health, amount, zone);
+    if (before > victim.health.current)
+        balance_combat(victim_id, attacker, source, weapon, zone == HitZone::Head,
+                       before - victim.health.current, absorbed);
     if (phase_ == MatchPhase::Playing && attacker < kMaxPlayers && attacker != victim_id &&
         players_[attacker]) {
         // No overkill or absorbed damage. Keep fractional pellet damage
@@ -1924,6 +1932,7 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
         broadcast_reliable(encode(PlayerDiedMsg{victim_id, killer_id, source}), net);
         return;
     }
+    balance_combat(victim_id, killer_id, source, weapon, headshot);
     ++victim.stats.deaths;
     victim.human_streak = 0;
     victim.recent_kills = {};
@@ -2000,6 +2009,8 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     Player& player = *players_[player_id];
     // Carrying the previous life's trail into this one would show a future
     // victim footage from before the killer was even alive.
+    if (balance_)
+        balance_->first[player_id] = {};
     player.assists = {};
     player.recent_kills = {};
     player.human_streak = 0;
@@ -2072,6 +2083,7 @@ void ServerGame::party_join(Player& player) {
 void ServerGame::infect(std::uint8_t id, eng::IServerTransport& net) {
     auto& player = *players_[id];
     player.team = Team::B;
+    balance_objective("infected", id, player.team);
     // Change the inventory even while dead, before the next owner snapshot.
     set_spawn_loadout(player, id);
     player.health.current = 0;
@@ -2095,6 +2107,7 @@ void ServerGame::start_party(eng::IServerTransport& net) {
     // The roster is fixed after the warmup replay boundary. Replay and
     // server both run this code before consuming the first live command.
     const auto first = first_infected(tick_, roster);
+    balance_objective("first_infected", first, Team::B);
     for (const auto id : roster) {
         auto& player = *players_[id];
         player.team = id == first ? Team::B : Team::A;
@@ -2246,7 +2259,18 @@ std::array<Interaction, kMaxPlayers> ServerGame::hold_inputs() const {
 void ServerGame::step_search(eng::IServerTransport& net) {
     const auto inputs = hold_inputs();
     const auto before = round_.phase;
+    // The buy phase assigns a provisional carrier. Possession begins
+    // when the round goes live.
+    const auto carrier = before == RoundPhase::Live ? round_.carrier : kNoPlayer;
     advance_round(round_, markers_.sites, contestants(), inputs);
+    if (round_.carrier != carrier && round_.phase == RoundPhase::Live) {
+        // A teammate can recover a dropped bomb on the same tick.
+        if (carrier < kMaxPlayers && players_[carrier])
+            balance_objective("bomb_dropped", carrier, players_[carrier]->team, round_.number);
+        if (round_.carrier < kMaxPlayers && players_[round_.carrier])
+            balance_objective("bomb_taken", round_.carrier, players_[round_.carrier]->team,
+                              round_.number);
+    }
     if (before == RoundPhase::Result) {
         if (round_.ticks != 0)
             return;
@@ -2257,6 +2281,8 @@ void ServerGame::step_search(eng::IServerTransport& net) {
         const auto next = round_.number == 254 ? 13 : round_.number + 1;
         restore_cover();
         start_round(round_, static_cast<std::uint8_t>(next));
+        if (balance_)
+            balance_->first = {};  // Includes reserved seats that missed the round.
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (players_[id])
                 respawn_player(id, net);
@@ -2269,6 +2295,8 @@ void ServerGame::step_search(eng::IServerTransport& net) {
     if (round_.actor < kMaxPlayers && players_[round_.actor] &&
         (round_.phase == RoundPhase::Planted || round_.reason == RoundReason::Defused)) {
         ++players_[round_.actor]->stats.objectives;
+        balance_objective(round_.phase == RoundPhase::Planted ? "bomb_planted" : "bomb_defused",
+                          round_.actor, players_[round_.actor]->team, round_.number);
         challenge_event(
             round_.actor, net,
             {{round_.phase == RoundPhase::Planted ? Metric::BombPlant : Metric::BombDefuse}});
@@ -2277,7 +2305,9 @@ void ServerGame::step_search(eng::IServerTransport& net) {
         pay(players_[round_.actor]->wallet, 300);
     }
     if (round_.phase == RoundPhase::Result) {
+        balance_objective("round_won", kNoPlayer, round_.winner, round_.number);
         if (round_.reason == RoundReason::Detonated) {
+            balance_objective("bomb_detonated", kNoPlayer, round_.winner, round_.number);
             explode_cover(round_.bomb, kGrenadeBlastRadius, kGrenadeDamage);
             broadcast_reliable(
                 encode(GrenadeExplodedMsg{next_grenade_id_++, kNoPlayer, round_.bomb}), net);
@@ -2419,6 +2449,7 @@ void ServerGame::end_match(eng::IServerTransport& net) {
     else if (!free_for_all(mode()) && state.score_a != state.score_b)
         summary_.winner =
             static_cast<std::uint8_t>(state.score_a > state.score_b ? Team::A : Team::B);
+    flush_balance();
     award_accolades(summary_);
     for (const auto& entry : entrants_)
         if (entry && entry->id != kNoPlayer)

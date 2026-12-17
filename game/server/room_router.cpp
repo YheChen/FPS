@@ -127,6 +127,18 @@ void RoomRouter::enable_reviews(ReplayArchive& archive) {
         room.game->set_review_sink(review_sink_);
 }
 
+void RoomRouter::enable_balance(ServerGame::BalanceSink sink) {
+    balance_sink_ = std::move(sink);
+    for (auto& room : rooms_)
+        if (room.code.empty())
+            room.game->set_balance_sink(balance_sink_);
+}
+
+void RoomRouter::flush_balance() {
+    for (auto& room : rooms_)
+        room.game->flush_balance();
+}
+
 void RoomRouter::flush_reviews() {
     for (auto& room : rooms_)
         room.game->flush_review();
@@ -139,6 +151,7 @@ RoomRouter::Room& RoomRouter::open_public(const std::optional<std::filesystem::p
     if (rotation_.size() > 1)
         room.game->set_map_rotation(rotation_);
     room.game->set_stats(stats_);
+    room.game->set_balance_sink(balance_sink_);
     room.game->set_bot_config(config_);
     if (replay_sink_)
         room.game->set_replay_sink(replay_sink_);
@@ -515,6 +528,7 @@ void RoomRouter::tick(eng::IServerTransport& net) {
             eng::log::info("Room {} closed after 60 seconds without human players", it->number);
             it->game->forfeit_absentees();
             it->game->flush_review();
+            it->game->flush_balance();
             it->close_spectators(RejectReason::RoomNotFound, net);
             it = rooms_.erase(it);
             continue;

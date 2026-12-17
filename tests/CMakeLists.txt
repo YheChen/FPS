@@ -87,6 +87,10 @@ add_executable(engine_tests
 # server tests still use native filesystem and signalling fixtures.
 target_link_libraries(engine_tests PRIVATE fps::game_server)
 if(NOT EMSCRIPTEN)
+    # game_shared already links the JSON reader. Expose its headers to the
+    # JSONL tests without putting the static archive on the link line twice.
+    target_include_directories(engine_tests SYSTEM PRIVATE
+        "$<TARGET_PROPERTY:fps_json,INTERFACE_INCLUDE_DIRECTORIES>")
     target_sources(engine_tests PRIVATE
         server/loopback_match_tests.cpp
         server/room_router_tests.cpp
@@ -94,7 +98,8 @@ if(NOT EMSCRIPTEN)
         server/moderation_tests.cpp
         server/vote_kick_tests.cpp
         server/server_game_tests.cpp
-    server/replay_archive_tests.cpp
+        server/balance_archive_tests.cpp
+        server/replay_archive_tests.cpp
         server/signalling_router_tests.cpp
         server/stats_store_tests.cpp
     )

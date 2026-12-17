@@ -594,3 +594,6 @@ jobs:
       # on macOS and fails on MSVC. Catch it here rather than three jobs in.
       - name: Standard header check
         run: python3 tools/check_includes.py
+
+      - name: Balance report and PNG tests
+        run: python3 tools/test_balance_report.py

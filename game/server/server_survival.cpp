@@ -44,6 +44,7 @@ SurvivalView ServerGame::survival_view(const std::bitset<kMaxPlayers>& visible) 
 
 void ServerGame::start_wave(eng::IServerTransport& net) {
     ++survival_.wave;
+    balance_objective("wave_started", kNoPlayer, Team::A, survival_.wave);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
         if (players_[id] && players_[id]->team == Team::A)
             challenge_event(id, net, {{Metric::SurvivalWave, survival_.wave}});
@@ -132,6 +133,7 @@ void ServerGame::revive(std::uint8_t id, eng::IServerTransport& net) {
 }
 
 void ServerGame::between_waves(eng::IServerTransport& net) {
+    balance_objective("wave_cleared", kNoPlayer, Team::A, survival_.wave);
     if (survival_.wave == kMaxSurvivalWave) {
         end_match(net);
         return;
@@ -224,6 +226,7 @@ void ServerGame::step_survival(eng::IServerTransport& net) {
         if (result == ReviveResult::Revived) {
             if (helper < kMaxPlayers && players_[helper])
                 ++players_[helper]->stats.objectives;
+            balance_objective("revive", helper, Team::A, survival_.wave);
             revive(id, net);
         }
     }

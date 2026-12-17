@@ -9,6 +9,8 @@ fps_settings.cfg.*
 /fps_map_*.json
 /fps_map_*.json.tmp
 /replays/
+balance-*.jsonl
+balance-*.jsonl.tmp
 fps_bans.txt
 fps_bans.txt.tmp
 # The context handover, and the hand-made backups that accumulate beside it.

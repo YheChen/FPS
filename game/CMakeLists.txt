@@ -85,6 +85,7 @@ add_library(game_server STATIC
     server/server_competition.cpp
     server/room_competition.cpp
     server/server_aim.cpp
+    server/server_balance.cpp
     server/server_game.cpp
     server/spectator_stream.cpp
     server/spectator_stream.h
@@ -115,6 +116,7 @@ add_library(game_server STATIC
 )
 if(NOT EMSCRIPTEN)
     target_sources(game_server PRIVATE
+        server/balance_archive.cpp server/balance_archive.h
         server/room_router.cpp server/room_router.h
         server/moderation.cpp server/moderation.h
         server/vote_kick.cpp server/vote_kick.h
@@ -374,4 +376,10 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(fps_server PRIVATE fps::game_server)
     fps_set_warnings(fps_server)
     fps_enable_sanitizers(fps_server)
+
+    # Offline data collection, with the same simulation and assets as fps_server.
+    add_executable(fps_balance_sim EXCLUDE_FROM_ALL server/balance_sim.cpp)
+    target_link_libraries(fps_balance_sim PRIVATE fps::game_server)
+    fps_set_warnings(fps_balance_sim)
+    fps_enable_sanitizers(fps_balance_sim)
 endif()

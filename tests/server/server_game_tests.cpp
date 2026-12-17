@@ -1,6 +1,7 @@
 #include "game/server/match_replay.h"
 #include "game/server/server_game.h"
 
+#include <yyjson.h>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -1558,6 +1560,168 @@ TEST_CASE("a bot finds its way round a wall to an enemy it cannot see", "[server
     }
     CHECK(rounded_the_end);
     CHECK_FALSE(ever_inside_the_wall);
+}
+
+namespace {
+// Parse each record with the production JSON reader. Reject trailing
+// garbage, broken line framing, and non-object values.
+struct BalanceLines {
+    using Doc = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+    std::vector<Doc> docs;
+    explicit BalanceLines(std::string_view log) {
+        while (!log.empty()) {
+            const auto end = log.find('\n');
+            REQUIRE(end != std::string_view::npos);
+            docs.emplace_back(yyjson_read(log.data(), end, 0), yyjson_doc_free);
+            REQUIRE(docs.back());
+            REQUIRE(yyjson_is_obj(yyjson_doc_get_root(docs.back().get())));
+            log.remove_prefix(end + 1);
+        }
+    }
+    yyjson_val* field(std::size_t row, const char* name) const {
+        auto* value = yyjson_obj_get(yyjson_doc_get_root(docs.at(row).get()), name);
+        REQUIRE(value);
+        return value;
+    }
+    std::string_view text(std::size_t row, const char* name) const {
+        auto* value = field(row, name);
+        REQUIRE(yyjson_is_str(value));
+        return {yyjson_get_str(value), yyjson_get_len(value)};
+    }
+    std::uint64_t number(std::size_t row, const char* name) const {
+        auto* value = field(row, name);
+        REQUIRE(yyjson_is_uint(value));
+        return yyjson_get_uint(value);
+    }
+    bool flag(std::size_t row, const char* name) const {
+        auto* value = field(row, name);
+        REQUIRE(yyjson_is_bool(value));
+        return yyjson_get_bool(value);
+    }
+};
+}  // namespace
+
+TEST_CASE("A complete balance log contains real hit timing, positions and an immutable result",
+          "[server][balance]") {
+    std::vector<std::string> output;
+    Harness h;
+    h.game.set_balance_sink([&](std::string_view data) { output.emplace_back(data); });
+    h.tick(17700);
+    h.net.addresses[1] = "192.0.2.55";
+    const auto d = set_up_duel(h, true);
+    h.net.clear();
+    REQUIRE(h.drive_until(d.shooter_peer, d.fire, MsgType::PlayerDied, 60) > 0);
+    h.drive_tick(1, d.hold_still);
+    CHECK(output.empty());
+    h.tick_until(18010);
+    h.game.flush_balance();
+    REQUIRE(output.size() == 1);
+    const auto& log = output.front();
+    for (std::string_view secret :
+         {code_a, code_b, std::string_view{"192.0.2.55"}, std::string_view{"shooter"},
+          std::string_view{"\"victim\":\"victim\""}})
+        CHECK_FALSE(log.contains(secret));
+    const BalanceLines lines(log);
+    REQUIRE(lines.docs.size() == 7);
+    CHECK(lines.text(0, "type") == "header");
+    CHECK(lines.number(0, "version") == 1);
+    CHECK(lines.text(0, "map") == kMapName);
+    CHECK(lines.text(0, "mode") == "tdm");
+    CHECK(lines.number(0, "humans") == 2);
+    CHECK(lines.number(0, "bots") == 0);
+    CHECK(lines.number(0, "tick_rate") == 60);
+    CHECK_FALSE(lines.flag(0, "truncated"));
+    for (std::size_t i = 1; i <= 4; ++i) {
+        CHECK(lines.text(i, "type") == "damage");
+        CHECK(lines.text(i, "attacker") == eng::sha1_hex(code_a));
+        CHECK(lines.text(i, "victim") == eng::sha1_hex(code_b));
+        CHECK(yyjson_get_num(lines.field(i, "amount")) == 25.0);
+        CHECK_FALSE(lines.flag(i, "attacker_bot"));
+    }
+    CHECK(lines.text(5, "type") == "kill");
+    CHECK(lines.text(5, "weapon") == "rifle");
+    CHECK_FALSE(lines.flag(5, "headshot"));
+    CHECK_FALSE(lines.flag(5, "killer_bot"));
+    CHECK_FALSE(lines.flag(5, "victim_bot"));
+    CHECK(lines.text(5, "killer") == eng::sha1_hex(code_a));
+    CHECK(lines.text(5, "victim") == eng::sha1_hex(code_b));
+    CHECK(yyjson_arr_size(lines.field(5, "killer_pos")) == 3);
+    CHECK(yyjson_arr_size(lines.field(5, "victim_pos")) == 3);
+    CHECK(yyjson_get_num(lines.field(5, "distance")) == 8.0);
+    CHECK(lines.number(5, "tick") == lines.number(4, "tick"));
+    CHECK(lines.number(5, "ttk_ticks") > 0);
+    CHECK(lines.number(5, "ttk_ticks") == lines.number(4, "tick") - lines.number(1, "tick"));
+    CHECK(lines.text(6, "type") == "end");
+    CHECK(lines.number(6, "tick") >= 18000);
+    CHECK(lines.number(6, "tick") <= 18010);
+    CHECK(lines.number(6, "winner") == 0);
+    CHECK(lines.number(6, "margin") == 1);
+}
+
+TEST_CASE("Balance timing follows the same life through a reserved connection",
+          "[server][balance]") {
+    std::string output;
+    Harness h;
+    h.game.set_balance_sink([&](std::string_view data) { output = data; });
+    const auto d = set_up_duel(h, true);
+    h.net.clear();
+    h.drive_tick(1, d.fire);
+    REQUIRE(h.net.count_to(1, MsgType::PlayerDamaged) == 1);
+    h.drive_tick(1, d.hold_still);
+    std::uint32_t shooter = 1;
+    SECTION("returning attacker") {
+        h.net.queue_disconnect(1);
+        h.pump();
+        h.tick(60);
+        REQUIRE(h.join(3, "other", code_a) == 0);
+        shooter = 3;
+    }
+    SECTION("returning target") {
+        h.net.queue_disconnect(2);
+        h.pump();
+        h.tick(60);
+        REQUIRE(h.join(3, "other", code_b) == 1);
+    }
+    h.net.clear();
+    REQUIRE(h.drive_until(shooter, d.fire, MsgType::PlayerDied, 60) > 0);
+    h.game.flush_balance();
+    const BalanceLines lines(output);
+    REQUIRE(lines.docs.size() == 6);
+    CHECK(lines.number(5, "ttk_ticks") > 60);
+    CHECK(lines.number(5, "ttk_ticks") == lines.number(5, "tick") - lines.number(1, "tick"));
+}
+
+TEST_CASE("Telemetry keeps a guest anonymous and does not fabricate a winner on shutdown",
+          "[server][balance]") {
+    std::string output;
+    auto weapons = test_arsenal();
+    weapons.weapons[0].damage = 200.0f;
+    Harness h{test::floor(25), default_spawns(), weapons};
+    h.game.set_balance_sink([&](std::string_view data) { output = data; });
+    REQUIRE(h.join(1, "anonymous-name"));
+    REQUIRE(h.game.add_bot("test-bot"));
+    h.tick(3);
+    const auto shooter = h.observed(1, 0);
+    const auto target = h.observed(1, 1);
+    REQUIRE(shooter);
+    REQUIRE(target);
+    h.drive_tick(1, aim_at(shooter->position, target->position, true));
+    h.game.flush_balance();
+    CHECK_FALSE(output.contains("anonymous-name"));
+    CHECK_FALSE(output.contains("test-bot"));
+    const BalanceLines lines(output);
+    REQUIRE(lines.docs.size() == 3);
+    CHECK(lines.number(0, "humans") == 1);
+    CHECK(lines.number(0, "bots") == 1);
+    CHECK(yyjson_get_num(lines.field(1, "amount")) == 100.0);
+    CHECK(lines.text(2, "type") == "kill");
+    CHECK(lines.text(2, "killer") == lines.text(1, "attacker"));
+    CHECK(lines.text(2, "killer").size() == 40);
+    CHECK(lines.text(2, "victim").size() == 40);
+    CHECK(lines.text(2, "killer") != lines.text(2, "victim"));
+    CHECK_FALSE(lines.flag(2, "killer_bot"));
+    CHECK(lines.flag(2, "victim_bot"));
+    CHECK(lines.number(2, "ttk_ticks") == 0);
 }
 
 TEST_CASE("Public kills pay First Blood once and only the owner receives the goal history",
@@ -3227,6 +3391,31 @@ TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]")
     CHECK(hits.front().victim == 2);
 }
 
+TEST_CASE("Balance objective events retain the departing flag carrier's identity",
+          "[server][balance]") {
+    std::string output;
+    Harness h(25, {{18, 0.1f, 0}, {9, 0.1f, 0}});
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Ctf;
+    h.game.set_map_rotation({map});
+    h.game.set_balance_sink([&](std::string_view data) { output = data; });
+    REQUIRE(h.join(1, "carrier", code_a));
+    REQUIRE(h.join(2, "viewer"));
+    h.tick(6);
+    h.net.queue_disconnect(1);
+    h.pump();
+    h.game.flush_balance();
+    const BalanceLines lines(output);
+    REQUIRE(lines.docs.size() == 3);
+    CHECK(lines.text(0, "mode") == "ctf");
+    CHECK(lines.text(1, "type") == "objective");
+    CHECK(lines.text(1, "kind") == "flag_taken");
+    CHECK(lines.text(2, "kind") == "flag_dropped");
+    CHECK(lines.text(1, "player") == eng::sha1_hex(code_a));
+    CHECK(lines.text(2, "player") == lines.text(1, "player"));
+    CHECK_FALSE(lines.flag(2, "bot"));
+}
+
 TEST_CASE("a disconnected carrier cannot hand the flag to a reused slot", "[server][objectives]") {
     Harness h(25, {{18, 0.1f, 0}, {9, 0.1f, 0}});
     auto map = rotation_entry(kMapName, 25);
@@ -3952,7 +4141,8 @@ TEST_CASE("Search rejects purchases after freeze and awards an unplanted timeout
 }
 
 TEST_CASE("Search bots buy, plant and defuse while a late joiner observes",
-          "[server][search][bot]") {
+          "[server][search][bot][balance]") {
+    std::string output;
     auto arsenal = search_arsenal();
     // Let both bots complete their routes even on a map without cover.
     arsenal.weapons[0].damage = 0.0f;
@@ -3960,6 +4150,7 @@ TEST_CASE("Search bots buy, plant and defuse while a late joiner observes",
     auto map = rotation_entry(kMapName, 25);
     map.mode = game::MatchMode::Search;
     h.game.set_map_rotation({map});
+    h.game.set_balance_sink([&](std::string_view data) { output = data; });
     REQUIRE(h.game.add_bot("attacker"));
     REQUIRE(h.game.add_bot("defender"));
     h.tick(603);
@@ -3981,6 +4172,14 @@ TEST_CASE("Search bots buy, plant and defuse while a late joiner observes",
     }
     CHECK(planted);
     CHECK(defused);
+    h.game.flush_balance();
+    const BalanceLines lines(output);
+    REQUIRE(lines.docs.size() >= 5);
+    CHECK(lines.text(1, "kind") == "bomb_taken");
+    CHECK(lines.text(2, "kind") == "bomb_planted");
+    CHECK(lines.text(3, "kind") == "bomb_defused");
+    CHECK(lines.text(4, "kind") == "round_won");
+    CHECK(lines.flag(1, "bot"));
     CHECK(snapshots.back().round.number >= 2);
     CHECK(snapshots.back().money == 3000);
     CHECK((snapshots.back().players[2].flags & game::kFlagAlive) != 0);

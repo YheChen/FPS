@@ -25,6 +25,7 @@
 #if defined(FPS_HAS_WEBRTC)
 #include "engine/net/webrtc_host.h"
 #endif
+#include "game/server/balance_archive.h"
 #include "game/server/match_replay.h"
 #include "game/server/moderation.h"
 #include "game/server/replay_archive.h"
@@ -54,6 +55,7 @@ struct ServerArgs {
     std::optional<std::string> record_path;  // --record: write a replay
     std::optional<std::string> replay_path;  // --replay: re-simulate one and exit
     std::optional<std::filesystem::path> replay_dir;
+    std::optional<std::filesystem::path> balance_dir;
     std::size_t max_rooms = 4;
     int bots = 0;                          // --bots N: fill N slots with AI
     std::string map = "maps/arena01.glb";  // --map: which arena to host
@@ -171,6 +173,9 @@ ServerArgs parse_args(int argc, char** argv) {
                                                              : rest.substr(comma + 1);
                 }
             }
+        } else if (arg == "--balance-dir") {
+            if (const auto value = next_value(); value && !value->empty())
+                args.balance_dir = std::filesystem::path(*value);
         } else if (arg == "--stats") {
             if (i + 1 < argc) {
                 args.stats_path = argv[++i];
@@ -392,6 +397,9 @@ int main(int argc, char** argv) try {
                                           : std::filesystem::path{};
     game::ReplayArchive archive(args.replay_dir.value_or(data_dir / "replays"),
                                 game::ReplayArchive::Access::ReadWrite);
+    std::optional<game::BalanceArchive> balance;
+    if (args.balance_dir)
+        balance.emplace(*args.balance_dir);
     game::RoomRouter server(
         std::move(rotation), std::move(arsenal), args.max_rooms, args.bots, bot_config, &stats,
         args.record_path, [&archive](const game::Replay& match) {
@@ -399,6 +407,11 @@ int main(int argc, char** argv) try {
                 eng::log::warn("Failed to archive public match on '{}'", match.map_path);
         });
     server.enable_reviews(archive);
+    if (balance)
+        server.enable_balance([&balance](std::string_view match) {
+            if (!balance->save(match))
+                eng::log::warn("Failed to save public match balance data");
+        });
     server.enable_moderation(data_dir / "fps_bans.txt", *assets_root / "moderation.txt");
     game::AdminConsole console;
     // One spare handshake gets a reasoned rejection even when games are full.
@@ -484,6 +497,7 @@ int main(int argc, char** argv) try {
     eng::FixedTimestep step{1.0 / game::kTickRate};
     std::vector<eng::NetEvent> events;
     double last_stats_log = 0.0;
+    double next_balance_prune = 60.0;
     std::uint32_t ticks_at_last_log = 0;
 
     bool running = true;
@@ -518,6 +532,10 @@ int main(int argc, char** argv) try {
         }
 
         const double elapsed = clock.elapsed();
+        if (balance && elapsed >= next_balance_prune) {
+            balance->prune();
+            next_balance_prune = elapsed + 60.0;
+        }
         if (elapsed - last_stats_log >= 5.0) {
             const double tick_rate =
                 (server.first().current_tick() - ticks_at_last_log) / (elapsed - last_stats_log);
@@ -543,6 +561,7 @@ int main(int argc, char** argv) try {
         stats.save();
 
     server.flush_reviews();
+    server.flush_balance();
     // --record also captures a match interrupted by a clean shutdown.
     if (!server.first().write_replay()) {
         eng::log::error("Failed to write the replay");

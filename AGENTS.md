@@ -99,15 +99,15 @@ Each of these has broken main before:
   should.
 - **Wire protocol:** `game/shared/protocol.h`, `protocol.cpp` and
   `docs/packet-format.md`.
-  - Any change to any message bumps `kProtocolVersion` (19 today). Keep the
-    README's protocol number in step.
-  - A new message type takes the next number (27 is next) and updates
-    `kLastMessageType`. It gets a round-trip test and malformed-input tests
+  - Any change to any message bumps `kProtocolVersion`. Keep the README's
+    protocol number in step.
+  - A new message type takes the number after `kLastMessageType` and
+    updates it. It gets a round-trip test and malformed-input tests
     in `tests/net/protocol_tests.cpp`.
   - Deserializers check every field (ranges, enums, string caps, finite
     floats) and return `nullopt` on anything wrong.
-  - `Button` in `game/shared/input_command.h` has three free bits left
-    (13–15). Spend them only on actions held per tick. Anything else gets a
+  - `Button` in `game/shared/input_command.h` is 16 bits and nearly full.
+    Spend a free bit only on an action held per tick. Anything else gets a
     message.
 - **Generated assets.** Edit `tools/gen_arena.py` and the other
   `tools/gen_*.py` scripts, then regenerate. Never hand-edit a `.glb`, `.wav`

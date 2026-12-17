@@ -17,7 +17,8 @@ inline constexpr std::size_t kAddressCapacity = 256;
 
 enum class CrosshairStyle { Cross, Dot, Circle };
 enum class CrosshairColour { White, Green, Cyan, Yellow, Red };
-enum class ShadowQuality { Off, Low, High };
+enum class Quality { Off, Low, High };
+std::optional<Quality> parse_quality(std::string_view name);
 
 enum class Action : std::uint8_t {
     Forward,
@@ -103,7 +104,9 @@ struct Settings {
     CrosshairColour crosshair_colour = CrosshairColour::White;
     float crosshair_size = 1.0f;
     bool colourblind = false;
-    ShadowQuality shadows = ShadowQuality::High;
+    Quality ao = Quality::High;
+    Quality shadows = Quality::High;
+    Quality fog = Quality::High;
     bool bloom = true;
     bool fxaa = true;
     float render_scale = 1.0f;

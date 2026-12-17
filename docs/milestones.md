@@ -2057,3 +2057,40 @@ The native scoreboard and Chrome smoke and UI checks passed.
 
 - No change to movement, weapon prediction, rewind or send frequency.
 - No transport or voice traffic is included in the bandwidth figures.
+
+## M88 — adjust ambient occlusion, soft shadows and arena fog ✅
+
+The camera writes depth into a 24-bit texture. Half-resolution ambient
+occlusion samples six or twelve neighbours and blurs only across similar
+depths. It borrows bloom buffers before the colour pass and affects only
+ambient light. A tighter fit to the map and texel-scaled shadow bias keep
+filtered sun shadows clear on the long arenas. Distance and height fog
+use the sky horizon colour. The viewmodel has its own depth range and
+skips both fog and ambient occlusion.
+
+**What went wrong.** Older touch saves lacked two of the new quality values.
+Loading those as desktop settings would make an upgrade expensive for
+phones. Missing values now follow the touch flag regardless of field order,
+and existing shadow choices survive.
+
+**Measured results.** All 727 headless and 730 client-enabled tests passed.
+Chrome's SwiftShader took 20.46 ms/frame Off, 31.05 ms Low and 36.14 ms
+High in separate eight-second web smoke runs. These are software renderer
+measurements. Both normal startup and a zero-height canvas passed.
+An offscreen depth step gave 0.594 ambient visibility at contact and
+0.999 on the foreground side. A projected floor test on arena04 used
+87% of the shadow map, up from 48%.
+
+Fixed native cameras used pitch −0.10 and the following yaw in radians.
+Images are reduced from 2560×1440.
+
+| Map | Yaw | M87 | M88 High |
+| --- | ---: | --- | --- |
+| arena01 | -0.785398 | [Before](screenshots/m88/arena01-before.webp) | [After](screenshots/m88/arena01-after.webp) |
+| arena02 | -1.90747 | [Before](screenshots/m88/arena02-before.webp) | [After](screenshots/m88/arena02-after.webp) |
+| arena03 | 1.43 | [Before](screenshots/m88/arena03-before.webp) | [After](screenshots/m88/arena03-after.webp) |
+| arena04 | 0.01666 | [Before](screenshots/m88/arena04-before.webp) | [After](screenshots/m88/arena04-after.webp) |
+
+**Not done, deliberately**
+
+- No cascades, simulation changes or physical phone benchmarks.

@@ -160,8 +160,8 @@ std::optional<Number> number(std::string_view text) {
     return n;
 }
 
-template <typename Choice>
-void read_choice(Choice& target, std::string_view text, Choice last) {
+template <typename Target, typename Choice>
+void read_choice(Target& target, std::string_view text, Choice last) {
     if (const auto index = number<int>(text);
         index && *index >= 0 && *index <= static_cast<int>(last))
         target = static_cast<Choice>(*index);
@@ -193,7 +193,15 @@ void read_class(PlayerClass& target, std::string_view value) {
         target = choice;
 }
 
-void read_field(Settings& s, std::string_view key, std::string_view value) {
+// Older phone saves have a shadow preference but no AO or fog. Wait for
+// touch_configured before filling in missing values, regardless of line order.
+struct SavedEffects {
+    std::optional<Quality> ao;
+    std::optional<Quality> shadows;
+    std::optional<Quality> fog;
+};
+
+void read_field(Settings& s, SavedEffects& effects, std::string_view key, std::string_view value) {
     for (const auto& slider : kSliders) {
         if (key == slider.key) {
             if (const auto n = number<float>(value))
@@ -224,8 +232,12 @@ void read_field(Settings& s, std::string_view key, std::string_view value) {
         read_choice(s.crosshair_style, value, CrosshairStyle::Circle);
     else if (key == "crosshair_colour")
         read_choice(s.crosshair_colour, value, CrosshairColour::Red);
+    else if (key == "ao")
+        read_choice(effects.ao, value, Quality::High);
     else if (key == "shadows")
-        read_choice(s.shadows, value, ShadowQuality::High);
+        read_choice(effects.shadows, value, Quality::High);
+    else if (key == "fog")
+        read_choice(effects.fog, value, Quality::High);
     else if (key.starts_with("pad.")) {
         for (std::size_t i = 0; i < kPadActionCount; ++i) {
             if (key.substr(4) != kPadActions[i].key)
@@ -264,9 +276,21 @@ std::optional<ActionType> find_conflict(ActionType action, const Buttons& button
 
 }  // namespace
 
+std::optional<Quality> parse_quality(std::string_view name) {
+    if (name == "off")
+        return Quality::Off;
+    if (name == "low")
+        return Quality::Low;
+    if (name == "high")
+        return Quality::High;
+    return std::nullopt;
+}
+
 void apply_touch_defaults(Settings& settings) {
     settings.touch_configured = true;
-    settings.shadows = ShadowQuality::Off;
+    settings.ao = Quality::Low;
+    settings.shadows = Quality::Low;
+    settings.fog = Quality::Low;
     settings.render_scale = 0.7f;
     settings.bloom = false;
     settings.fxaa = false;
@@ -392,6 +416,7 @@ std::optional<PadAction> Settings::conflict(PadAction action) const {
 
 Settings parse_settings(std::string_view text) {
     Settings settings;
+    SavedEffects effects;
     bool legacy = true;
     while (!text.empty()) {
         const auto nl = text.find('\n');
@@ -402,8 +427,12 @@ Settings parse_settings(std::string_view text) {
         if (line.starts_with("bind.weapon6="))
             legacy = false;
         if (const auto eq = line.find('='); eq != std::string_view::npos)
-            read_field(settings, line.substr(0, eq), line.substr(eq + 1));
+            read_field(settings, effects, line.substr(0, eq), line.substr(eq + 1));
     }
+    const auto fallback = settings.touch_configured ? Quality::Low : Quality::High;
+    settings.ao = effects.ao.value_or(fallback);
+    settings.shadows = effects.shadows.value_or(fallback);
+    settings.fog = effects.fog.value_or(fallback);
     // Older saves wrote all bindings, including the two tactical defaults
     // now used for the pistol and LMG. Keep any custom tactical bindings.
     if (legacy) {
@@ -423,10 +452,11 @@ std::string serialize_settings(const Settings& settings) {
         text += std::format("{}={}\n", slider.key, settings.*slider.member);
     for (const auto& toggle : kToggles)
         text += std::format("{}={}\n", toggle.key, static_cast<int>(settings.*toggle.member));
-    text += std::format("crosshair_style={}\ncrosshair_colour={}\nshadows={}\n",
+    text += std::format("crosshair_style={}\ncrosshair_colour={}\n",
                         static_cast<int>(settings.crosshair_style),
-                        static_cast<int>(settings.crosshair_colour),
-                        static_cast<int>(settings.shadows));
+                        static_cast<int>(settings.crosshair_colour));
+    text += std::format("ao={}\nshadows={}\nfog={}\n", static_cast<int>(settings.ao),
+                        static_cast<int>(settings.shadows), static_cast<int>(settings.fog));
     if (valid_text(settings.name, kMaxNameLength))
         text += std::format("name={}\n", settings.name);
     if (valid_text(settings.last_ip, kAddressCapacity - 1))

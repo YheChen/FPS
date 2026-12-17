@@ -26,6 +26,100 @@ void main() {
 }
 )";
 
+// Draw one AO texel for each 2x2 block of scene pixels. Reconstructing a
+// position at the exact depth texel centre matters on sloping surfaces,
+// where a sub-pixel error would make the surface occlude itself.
+constexpr std::string_view kAoFragment = R"(
+uniform sampler2D u_depth;
+uniform vec4 u_projection;  // perspective matrix entries xx, yy, zz, wz
+uniform int u_taps;
+out vec4 o_color;
+
+vec3 view_position(ivec2 pixel, ivec2 size) {
+    pixel = clamp(pixel, ivec2(0), size - 1);
+    float depth = texelFetch(u_depth, pixel, 0).r;
+    float distance_z = u_projection.w / (depth * 2.0 - 1.0 + u_projection.z);
+    vec2 ndc = (vec2(pixel) + 0.5) * (2.0 / vec2(size)) - 1.0;
+    return vec3(ndc / u_projection.xy, -1.0) * distance_z;
+}
+
+void main() {
+    ivec2 size = textureSize(u_depth, 0);
+    ivec2 pixel = min(ivec2(gl_FragCoord.xy) * 2 + 1, size - 1);
+    if (texelFetch(u_depth, pixel, 0).r >= 1.0) {
+        o_color = vec4(1.0);  // sky
+        return;
+    }
+    vec3 p = view_position(pixel, size);
+
+    // Prefer the neighbour on the same surface on each axis. Derivatives
+    // across silhouettes would otherwise darken the edge of every pillar.
+    vec3 left  = p - view_position(pixel - ivec2(1, 0), size);
+    vec3 right = view_position(pixel + ivec2(1, 0), size) - p;
+    vec3 down  = p - view_position(pixel - ivec2(0, 1), size);
+    vec3 up    = view_position(pixel + ivec2(0, 1), size) - p;
+    vec3 n = cross(abs(left.z) < abs(right.z) ? left : right,
+                   abs(down.z) < abs(up.z) ? down : up);
+    n *= inversesqrt(max(dot(n, n), 1e-24));  // a 1x1 canvas has no neighbours
+
+    // A golden-angle spiral rotated by screen-space interleaved gradient
+    // noise. Fixed across frames, so a stationary camera never shimmers.
+    float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy,
+                                                          vec2(0.06711056, 0.00583715))));
+    vec2 direction = vec2(cos(angle), sin(angle));
+    const mat2 turn = mat2(-0.737369, 0.675490, -0.675490, -0.737369);
+    const float radius = 1.0;  // metres in view space
+    vec2 radius_px = 0.5 * vec2(size) * u_projection.xy * (radius / -p.z);
+    radius_px = min(radius_px, vec2(0.2 * float(size.y)));
+    float occlusion = 0.0;
+    for (int i = 0; i < u_taps; ++i) {
+        float t = (float(i) + 0.5) / float(u_taps);
+        ivec2 offset = ivec2(round(direction * radius_px * t));
+        vec3 delta = view_position(pixel + offset, size) - p;
+        float d2 = dot(delta, delta);
+        // Reject points below the tangent plane and taper to zero at the
+        // radius. A small angular bias rejects depth quantization noise.
+        float cosine = dot(n, delta) * inversesqrt(max(d2, 1e-8));
+        occlusion += max(cosine - 0.06, 0.0) * max(1.0 - d2 / (radius * radius), 0.0);
+        direction = turn * direction;
+    }
+    float visibility = max(0.35, 1.0 - 2.6 * occlusion / float(u_taps));
+    // Store whole and fractional metres separately for the bilateral pass,
+    // including on the WebGL RGBA8 fallback. No second depth fetch per tap.
+    float metres = min(-p.z, 255.0);
+    o_color = vec4(visibility, floor(metres) / 255.0, fract(metres), 1.0);
+}
+)";
+
+constexpr std::string_view kAoBlurFragment = R"(
+uniform sampler2D u_source;
+out vec4 o_color;
+
+float metres(vec3 tap) { return round(tap.g * 255.0) + tap.b; }
+
+void main() {
+    ivec2 size = textureSize(u_source, 0);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    float depth = metres(texelFetch(u_source, pixel, 0).rgb);
+    // A pixel covers more world space in the distance. Let the depth gate
+    // widen there so the blur can still follow a sloping floor.
+    float tolerance = 0.12 + 0.02 * depth;
+    float sum = 0.0;
+    float weights = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 q = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+            vec3 tap = texelFetch(u_source, q, 0).rgb;
+            float spatial = float((2 - abs(x)) * (2 - abs(y)));
+            float weight = spatial * (1.0 - smoothstep(0.0, tolerance, abs(metres(tap) - depth)));
+            sum += tap.r * weight;
+            weights += weight;
+        }
+    }
+    o_color = vec4(vec3(sum / weights), 1.0);
+}
+)";
+
 // Bright pass. Keeps only what should bloom, weighted by a soft knee so
 // pixels do not pop in and out as they cross the threshold.
 // Mirrors eng::bloom_weight / eng::luminance in postfx_math.cpp.
@@ -135,11 +229,13 @@ void main() {
 std::optional<PostFx> PostFx::create(int width, int height, float render_scale) {
     PostFx fx;
 
+    fx.ao_ = Shader::create("postfx_ao", kFullscreenVertex, kAoFragment);
+    fx.ao_blur_ = Shader::create("postfx_ao_blur", kFullscreenVertex, kAoBlurFragment);
     fx.bright_ = Shader::create("postfx_bright", kFullscreenVertex, kBrightFragment);
     fx.blur_ = Shader::create("postfx_blur", kFullscreenVertex, kBlurFragment);
     fx.composite_ = Shader::create("postfx_composite", kFullscreenVertex, kCompositeFragment);
     fx.fxaa_ = Shader::create("postfx_fxaa", kFullscreenVertex, kFxaaFragment);
-    if (!fx.bright_ || !fx.blur_ || !fx.composite_ || !fx.fxaa_) {
+    if (!fx.ao_ || !fx.ao_blur_ || !fx.bright_ || !fx.blur_ || !fx.composite_ || !fx.fxaa_) {
         return std::nullopt;
     }
 
@@ -201,6 +297,8 @@ PostFx::PostFx(PostFx&& other) noexcept
       bloom_a_(std::move(other.bloom_a_)),
       bloom_b_(std::move(other.bloom_b_)),
       ldr_(std::move(other.ldr_)),
+      ao_(std::move(other.ao_)),
+      ao_blur_(std::move(other.ao_blur_)),
       bright_(std::move(other.bright_)),
       blur_(std::move(other.blur_)),
       composite_(std::move(other.composite_)),
@@ -220,6 +318,8 @@ PostFx& PostFx::operator=(PostFx&& other) noexcept {
         bloom_a_ = std::move(other.bloom_a_);
         bloom_b_ = std::move(other.bloom_b_);
         ldr_ = std::move(other.ldr_);
+        ao_ = std::move(other.ao_);
+        ao_blur_ = std::move(other.ao_blur_);
         bright_ = std::move(other.bright_);
         blur_ = std::move(other.blur_);
         composite_ = std::move(other.composite_);
@@ -237,7 +337,8 @@ bool PostFx::hdr() const {
     return scene_ && scene_->hdr();
 }
 
-void PostFx::begin_scene(const glm::vec4& clear_color) const {
+void PostFx::begin_scene(const glm::vec4& clear_color) {
+    last_pass_count_ = 0;
     scene_->bind();
     // resolve() leaves these off for its fullscreen passes; the 3D scene
     // needs them back. Forgetting this renders the world with no depth test
@@ -253,9 +354,41 @@ void PostFx::draw_fullscreen() const {
     glBindVertexArray(0);
 }
 
-void PostFx::resolve(const Settings& settings) {
-    last_pass_count_ = 0;
+void PostFx::compute_ao(const glm::mat4& projection, bool high_quality) {
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
 
+    // Both half-resolution targets are idle until resolve(). Switch FBOs
+    // before sampling the depth attachment, then replace the depth binding
+    // before switching back to the scene.
+    bloom_a_->bind();
+    ao_->bind();
+    ao_->set_int("u_depth", 0);
+    ao_->set_vec4("u_projection",
+                  {projection[0][0], projection[1][1], projection[2][2], projection[3][2]});
+    ao_->set_int("u_taps", high_quality ? 12 : 6);
+    scene_->bind_depth(0);
+    draw_fullscreen();
+    ++last_pass_count_;
+
+    bloom_b_->bind();
+    ao_blur_->bind();
+    ao_blur_->set_int("u_source", 0);
+    bloom_a_->bind_color(0);
+    draw_fullscreen();
+    ++last_pass_count_;
+
+    scene_->bind();
+    glEnable(GL_DEPTH_TEST);
+    glClear(GL_DEPTH_BUFFER_BIT);
+}
+
+void PostFx::bind_ao(std::uint32_t unit) const {
+    bloom_b_->bind_color(unit);
+}
+
+void PostFx::resolve(const Settings& settings) {
     // Fullscreen passes never need depth or blending; leaving either on is a
     // classic way to lose the whole post chain to a depth test.
     glDisable(GL_DEPTH_TEST);

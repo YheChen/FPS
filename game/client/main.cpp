@@ -52,6 +52,7 @@
 #include "engine/rendering/texture.h"
 #include "engine/scene/scene.h"
 
+#include "game/client/atmosphere.h"
 #include "game/client/class_ui.h"
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
@@ -76,6 +77,7 @@
 #include "game/client/scoreboard.h"
 #include "game/client/search_hud.h"
 #include "game/client/settings_store.h"
+#include "game/client/shadow_filter.h"
 #include "game/client/streak_hud.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/touch.h"
@@ -227,51 +229,15 @@ in vec4 v_tangent;
 uniform sampler2D u_base_color;
 uniform sampler2D u_normal_map;
 uniform float u_normal_strength;   // 0 disables the map without a rebind
-uniform sampler2DShadow u_shadow_map;
-uniform mat4 u_light_view_projection;
-uniform float u_shadow_texel;   // 1.0 / shadow map resolution, zero disables shadows
-uniform bool u_soft_shadows;
+uniform sampler2D u_ao;
+uniform vec2 u_inv_target;
+uniform bool u_use_ao;
 uniform vec3 u_tint;
 uniform vec3 u_light_direction;
 uniform vec3 u_light_color;
 uniform vec3 u_ambient;
 uniform vec3 u_camera_pos;
 out vec4 o_color;
-
-// Returns 1.0 in full light, 0.0 in full shadow. 3x3 PCF on top of the
-// hardware's own 2x2 comparison filtering.
-float sun_visibility(vec3 normal, vec3 to_light) {
-    if (u_shadow_texel == 0.0) {
-        return 1.0;
-    }
-    vec4 light_clip = u_light_view_projection * vec4(v_world_pos, 1.0);
-    vec3 proj = light_clip.xyz / light_clip.w * 0.5 + 0.5;
-
-    // Outside the light's frustum (or past its far plane) means unshadowed:
-    // the map simply has no information there.
-    if (proj.z > 1.0 || any(lessThan(proj.xy, vec2(0.0))) ||
-        any(greaterThan(proj.xy, vec2(1.0)))) {
-        return 1.0;
-    }
-
-    // Slope-scaled bias: surfaces edge-on to the light span more depth per
-    // texel, so they need more slack before a texel shadows itself.
-    float slope = clamp(1.0 - dot(normal, to_light), 0.0, 1.0);
-    float bias = 0.0012 + 0.0045 * slope;
-    if (!u_soft_shadows) {
-        // Low uses one hardware-filtered lookup with twice the texel width.
-        return texture(u_shadow_map, vec3(proj.xy, proj.z - 2.0 * bias));
-    }
-
-    float sum = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            vec2 offset = vec2(float(x), float(y)) * u_shadow_texel;
-            sum += texture(u_shadow_map, vec3(proj.xy + offset, proj.z - bias));
-        }
-    }
-    return sum / 9.0;
-}
 
 // The shading normal: the normal map rotated into world space, or just the
 // interpolated vertex normal where there is no tangent frame to rotate it
@@ -315,19 +281,17 @@ void main() {
     vec3 half_dir = normalize(l + view_dir);
     float spec = pow(max(dot(n, half_dir), 0.0), 32.0) * 0.25;
 
-    // Ambient stays unshadowed; only the sun's direct contribution is
-    // occluded, which is what keeps shadowed areas readable rather than
-    // black.
-    //
+    // The sun and ambient light have independent occlusion terms.
     // The shadow bias is computed from the GEOMETRIC normal, not the mapped
     // one: it is slack for how much depth the surface's own footprint spans
     // in a shadow texel, which is a property of the triangle. Feeding it the
     // bumpy normal would modulate the bias per texel and speckle flat walls
     // with acne.
-    float visibility = sun_visibility(geometric, l);
+    float visibility = sun_visibility(v_world_pos, geometric, l);
     vec3 direct = u_light_color * n_dot_l * visibility;
-    vec3 color = albedo * (u_ambient + direct) + u_light_color * spec * n_dot_l * visibility;
-    o_color = vec4(color, 1.0);
+    float ao = u_use_ao ? texture(u_ao, gl_FragCoord.xy * u_inv_target).r : 1.0;
+    vec3 color = albedo * (u_ambient * ao + direct) + u_light_color * spec * n_dot_l * visibility;
+    o_color = vec4(apply_fog(color, u_camera_pos, v_world_pos), 1.0);
 }
 )";
 
@@ -622,10 +586,10 @@ constexpr std::array<MannequinPhase, 9> kMannequinPhases{{
 
 // WebGL validates the comparison sampler even if the shader skips the lookup.
 // Keep a one-texel depth texture bound while shadows are disabled.
-constexpr int shadow_resolution(game::ShadowQuality quality) {
-    if (quality == game::ShadowQuality::Off)
+constexpr int shadow_resolution(game::Quality quality) {
+    if (quality == game::Quality::Off)
         return 1;
-    return quality == game::ShadowQuality::Low ? 1024 : 2048;
+    return quality == game::Quality::Low ? 1024 : 2048;
 }
 
 // Enough for a shotgun blast (8 impacts) plus several older bursts still
@@ -1312,10 +1276,12 @@ int main(int argc, char** argv) {
     // passes cannot disagree about where a skinned vertex ends up.
     const std::string lit_vertex = std::string(kSkinningGlsl) + std::string(kLitVertexSource);
     const std::string depth_vertex = std::string(kSkinningGlsl) + std::string(kDepthVertexSource);
-    auto lit_shader = eng::Shader::create("lit", lit_vertex, kLitFragmentSource);
+    const std::string lit_fragment = std::string(game::kShadowFilterGlsl) +
+                                     std::string(game::kFogGlsl) + std::string(kLitFragmentSource);
+    auto lit_shader = eng::Shader::create("lit", lit_vertex, lit_fragment);
     auto depth_shader = eng::Shader::create("shadow_depth", depth_vertex, kDepthFragmentSource);
     auto debug_draw = eng::DebugDraw::create();
-    auto shadow_quality = settings.shadows;
+    auto shadow_quality = args.quality.value_or(settings.shadows);
     auto shadow_map = eng::ShadowMap::create(shadow_resolution(shadow_quality));
     auto particle_renderer = eng::ParticleRenderer::create(kMaxParticles);
     auto postfx =
@@ -1330,6 +1296,7 @@ int main(int argc, char** argv) {
     eng::ParticlePool particles{kMaxParticles};
     eng::PostFx::Settings postfx_settings;
     eng::Sky::Params sky_params;
+    game::Atmosphere atmosphere;
 
     // --- assets & scene ---------------------------------------------------
     const auto assets_root = eng::find_assets_root();
@@ -1619,6 +1586,9 @@ int main(int argc, char** argv) {
         arena_markers = std::move(*parsed);
         arena = loaded;
         map_path = path;
+        atmosphere = game::atmosphere_for(map_path);
+        sky_params.horizon_color = atmosphere.horizon;
+        sky_params.zenith_color = atmosphere.zenith;
         eng::log::info("Map: {}", map_path);
 
         std::vector<bool> is_normal_map(arena->images.size(), false);
@@ -3817,10 +3787,11 @@ int main(int argc, char** argv) {
         if (window->width_px() > 0 && window->height_px() > 0) {
             postfx->resize(window->width_px(), window->height_px(), settings.render_scale);
         }
-        if (settings.shadows != shadow_quality) {
-            if (auto target = eng::ShadowMap::create(shadow_resolution(settings.shadows))) {
+        const auto requested_shadows = args.quality.value_or(settings.shadows);
+        if (requested_shadows != shadow_quality) {
+            if (auto target = eng::ShadowMap::create(shadow_resolution(requested_shadows))) {
                 shadow_map = std::move(target);
-                shadow_quality = settings.shadows;
+                shadow_quality = requested_shadows;
             } else {
                 settings.shadows = shadow_quality;
             }
@@ -3841,31 +3812,24 @@ int main(int argc, char** argv) {
             }
         };
 
-        // Pass 1: depth from the sun. Front faces are culled so the depth
-        // recorded is the caster's back face, which pushes self-shadowing
-        // acne to surfaces that are facing away from the light anyway.
-        const bool shadows = shadow_quality != game::ShadowQuality::Off;
-        if (shadows) {
-            glEnable(GL_DEPTH_TEST);
-            depth_shader->bind();
-            depth_shader->set_mat4("u_light_view_projection", light_view_projection);
-            shadow_map->begin_depth_pass();
-            glEnable(GL_CULL_FACE);
-            glCullFace(GL_FRONT);
+        const auto draw_depth = [&] {
             for (const DrawItem& item : draw_items) {
                 depth_shader->set_mat4("u_model", item.model);
                 bind_joints(*depth_shader, item);
                 switch (item.kind) {
                     case DrawKind::Character:
                         character_mesh.draw();
+                        ++draw_calls;
                         break;
                     case DrawKind::Cube:
                         cube.draw();
+                        ++draw_calls;
                         break;
                     case DrawKind::ArenaMesh:
                         for (const RenderPrimitive& primitive :
                              render_meshes[static_cast<std::size_t>(item.mesh)]) {
                             primitive.gpu.draw();
+                            ++draw_calls;
                         }
                         break;
                     case DrawKind::Weapon:
@@ -3878,11 +3842,26 @@ int main(int argc, char** argv) {
                                 depth_shader->set_mat4("u_model", item.model * box.local);
                                 weapon->primitives[static_cast<std::size_t>(box.primitive)]
                                     .gpu.draw();
+                                ++draw_calls;
                             }
                         }
                         break;
                 }
             }
+        };
+
+        // Pass 1: depth from the sun. Front faces are culled so the depth
+        // recorded is the caster's back face, which pushes self-shadowing
+        // acne to surfaces that are facing away from the light anyway.
+        const bool shadows = shadow_quality != game::Quality::Off;
+        if (shadows) {
+            glEnable(GL_DEPTH_TEST);
+            depth_shader->bind();
+            depth_shader->set_mat4("u_light_view_projection", light_view_projection);
+            shadow_map->begin_depth_pass();
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_FRONT);
+            draw_depth();
             glCullFace(GL_BACK);
             glDisable(GL_CULL_FACE);
             shadow_map->end_depth_pass(window->width_px(), window->height_px());
@@ -3897,7 +3876,28 @@ int main(int argc, char** argv) {
 
         const glm::mat4 view_projection = camera.view_projection();
 
+        const auto ao = args.quality.value_or(settings.ao);
+        if (ao != game::Quality::Off) {
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            depth_shader->bind();
+            depth_shader->set_mat4("u_light_view_projection", view_projection);
+            draw_depth();
+            postfx->compute_ao(camera.projection(), ao == game::Quality::High);
+        }
+
         lit_shader->bind();
+        postfx->bind_ao(4);
+        lit_shader->set_int("u_ao", 4);
+        lit_shader->set_int("u_use_ao", ao != game::Quality::Off ? 1 : 0);
+        lit_shader->set_vec2("u_inv_target", {1.0f / static_cast<float>(postfx->width()),
+                                              1.0f / static_cast<float>(postfx->height())});
+        lit_shader->set_float("u_shadow_depth_scale",
+                              eng::shadow_depth_scale(light_view_projection));
+        const auto fog = args.quality.value_or(settings.fog);
+        lit_shader->set_int("u_fog_quality", static_cast<int>(fog));
+        lit_shader->set_vec3("u_fog_color", sky_params.horizon_color);
+        lit_shader->set_vec3("u_fog_params",
+                             {atmosphere.density, atmosphere.start, atmosphere.falloff});
         lit_shader->set_mat4("u_view_projection", view_projection);
         lit_shader->set_vec3("u_light_direction", glm::normalize(kSunDirection));
         lit_shader->set_vec3("u_light_color", {1.0f, 0.97f, 0.9f});
@@ -3909,7 +3909,7 @@ int main(int argc, char** argv) {
         lit_shader->set_mat4("u_light_view_projection", light_view_projection);
         lit_shader->set_float("u_shadow_texel",
                               shadows ? 1.0f / static_cast<float>(shadow_map->resolution()) : 0.0f);
-        lit_shader->set_int("u_soft_shadows", shadow_quality == game::ShadowQuality::High ? 1 : 0);
+        lit_shader->set_int("u_soft_shadows", shadow_quality == game::Quality::High ? 1 : 0);
         shadow_map->bind_depth(1);
 
         // Texture binds are the only per-draw GL state here, so track the
@@ -4072,6 +4072,9 @@ int main(int argc, char** argv) {
             const glm::mat4 viewmodel_projection = glm::perspective(
                 glm::radians(camera.fov_y_degrees), camera.aspect, kViewmodelNear, kViewmodelFar);
             lit_shader->bind();
+            // The viewmodel has its own depth range and never participates in world fog.
+            lit_shader->set_int("u_use_ao", 0);
+            lit_shader->set_int("u_fog_quality", 0);
             lit_shader->set_mat4("u_view_projection", viewmodel_projection * camera.view());
             // The rest of the lit uniforms are program state and survive from
             // pass 2. These do not, because pass 2 leaves them wherever its

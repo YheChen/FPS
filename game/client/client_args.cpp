@@ -132,6 +132,12 @@ std::string server_host(std::string_view address, std::uint16_t& port) {
 
 ClientArgs parse_client_args(int argc, char** argv) {
     ClientArgs args;
+    const auto quality = [&](std::string_view value) {
+        if (const auto preset = parse_quality(value))
+            args.quality = *preset;
+        else
+            eng::log::warn("Choose off, low or high for graphics quality");
+    };
     const auto bot_mode = [&](std::string_view value) {
         if (const auto mode = match_mode_from_name(value))
             args.bot_mode = *mode;
@@ -194,6 +200,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
             }
         } else if (arg == "--no-vsync") {
             args.vsync = false;
+        } else if (arg == "--quality") {
+            quality(next_value().value_or(""));
         } else if (arg == "--screenshot-at") {
             if (const auto value = next_value()) {
                 double seconds = 0.0;
@@ -281,6 +289,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
         }
     }
 #if defined(__EMSCRIPTEN__)
+    if (const auto preset = query_param("quality"))
+        quality(*preset);
     // A plain invite targets this build's server even if the recipient has
     // previously played on a different server.
     if (const auto count = query_param("bots"))

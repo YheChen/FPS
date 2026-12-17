@@ -5,7 +5,7 @@
 
 namespace eng {
 
-// Off-screen colour target with an optional depth attachment. Move-only.
+// Off-screen colour target with an optional sampleable depth texture. Move-only.
 //
 // Colour format is chosen by `hdr`: RGBA16F when true, RGBA8 otherwise.
 // HDR is *requested*, not guaranteed -- see create().
@@ -32,6 +32,9 @@ public:
     void bind() const;
 
     void bind_color(std::uint32_t unit) const;
+    // Raw, nearest-filtered depth for sampler2D. Bind a different framebuffer
+    // before drawing with this texture.
+    void bind_depth(std::uint32_t unit) const;
 
     int width() const { return width_; }
     int height() const { return height_; }
@@ -42,7 +45,7 @@ private:
 
     std::uint32_t framebuffer_ = 0;
     std::uint32_t color_texture_ = 0;
-    std::uint32_t depth_renderbuffer_ = 0;
+    std::uint32_t depth_texture_ = 0;
     int width_ = 0;
     int height_ = 0;
     bool hdr_ = false;

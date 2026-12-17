@@ -31,6 +31,7 @@
 //   --zero-canvas  hold the canvas at zero height for the first few seconds,
 //                  recreating the startup race deliberately (CI runs both).
 //   --ui           exercise the menus and offline practice at 1280x720.
+//   --quality Q    override AO, shadows and fog together (off, low, high).
 //   --bots N       start a local TDM match and check that the player joins.
 //   --full-match   wait for the authoritative scoreboard with --bots.
 //   --screenshots  save a PNG at each UI step in the given directory.
@@ -524,7 +525,14 @@ async function main() {
         }
 
         const bots = Number(flag('--bots', 0));
-        const url = `http://127.0.0.1:${port}/${PAGE}` + (bots ? `?bots=${bots}` : '');
+        const page = new URL(`http://127.0.0.1:${port}/${PAGE}`);
+        if (bots) page.searchParams.set('bots', String(bots));
+        if (has('--quality')) {
+            const quality = flag('--quality', '');
+            if (!['off', 'low', 'high'].includes(quality)) throw new Error('Invalid --quality');
+            page.searchParams.set('quality', quality);
+        }
+        const url = page.href;
         log(`loading ${url}`);
         await cdp.send('Page.navigate', { url }, sessionId);
 
@@ -619,6 +627,7 @@ async function main() {
             const dSeconds = after.seconds - before.seconds;
             const fps = dSeconds > 0 ? dFrames / dSeconds : 0;
             log(`fps:     ${fps.toFixed(1)} (${dFrames} frames in ${dSeconds.toFixed(1)}s)`);
+            if (fps > 0) log(`mean frame time: ${(1000 / fps).toFixed(2)} ms`);
             if (fps < MIN_FPS) {
                 failures.push(
                     `${fps.toFixed(2)} fps (need >= ${MIN_FPS}) -- this threshold is set low ` +

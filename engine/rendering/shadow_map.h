@@ -8,9 +8,8 @@ namespace eng {
 // Depth-only render target for a single directional-light shadow map.
 // Move-only, RAII.
 //
-// One map, no cascades: the arena is ~40 m across, so a single tightly
-// fitted 2048² map gives ~2 cm per texel. Cascades only earn their
-// complexity on maps large enough that one projection cannot cover them.
+// One map, no cascades. directional_light_view_projection in light.h fits
+// the projection to the current arena independently of texture resolution.
 //
 // The depth texture is created with comparison sampling enabled, so shaders
 // sample it as a `sampler2DShadow` and get filtered in/out results directly

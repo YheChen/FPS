@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "engine/net/transport.h"
+#include "game/client/settings.h"
 #include "game/shared/protocol.h"
 
 namespace game {
@@ -43,6 +44,7 @@ struct ClientArgs {
     std::optional<std::uint8_t> weapon;     // start on this slot (1-based, as the keys are)
     std::optional<float> fixed_yaw;         // lock the view yaw (radians)
     std::optional<float> fixed_pitch;       // lock the view pitch (radians, + is up)
+    std::optional<Quality> quality;         // override AO, shadows and fog for this run
     std::optional<std::string> screenshot;  // PNG written on the final frame
     // --screenshot-at S: write the PNG at S seconds instead of on the final
     // frame. Without it, anything that only exists DURING a transition -- the

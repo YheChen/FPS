@@ -363,16 +363,20 @@ struct Column {
                 }
                 toggle(523, "Colourblind team colours", prefs.colourblind);
                 break;
-            case 2:
-                segments(265, "Shadows", prefs.shadows, std::array{"OFF", "LOW", "HIGH"});
-                toggle(326, "Bloom", prefs.bloom);
-                toggle(386, "Anti-aliasing (FXAA)", prefs.fxaa);
-                draw->AddLine(at(0, 424), at(kWidth, 424), line);
-                slider(467, "Render scale", prefs.render_scale, 0.5f, 1.0f,
+            case 2: {
+                constexpr std::array quality{"OFF", "LOW", "HIGH"};
+                segments(256, "Ambient occlusion", prefs.ao, quality);
+                segments(302, "Shadows", prefs.shadows, quality);
+                segments(348, "Fog", prefs.fog, quality);
+                toggle(394, "Bloom", prefs.bloom);
+                toggle(438, "Anti-aliasing (FXAA)", prefs.fxaa);
+                draw->AddLine(at(0, 466), at(kWidth, 466), line);
+                slider(490, "Render scale", prefs.render_scale, 0.5f, 1.0f,
                        std::format("{:.0f}%", prefs.render_scale * 100));
-                text(draw, at(0, 531), 17 * s, muted,
+                text(draw, at(0, 552), 17 * s, muted,
                      "Lower the render scale for a higher frame rate.", kMiddle);
                 break;
+            }
             case 3:
                 slider(259, "Look speed", prefs.pad_sensitivity, 45.0f, 540.0f,
                        std::format("{:.0f}°/s", prefs.pad_sensitivity));

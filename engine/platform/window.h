@@ -6,6 +6,7 @@
 #include "engine/platform/input.h"
 
 struct SDL_Window;
+struct SDL_Gamepad;
 
 namespace eng {
 
@@ -58,6 +59,8 @@ private:
     Window() = default;
 
     SDL_Window* window_ = nullptr;
+    SDL_Gamepad* gamepad_ = nullptr;
+    bool gamepad_initialized_ = false;
     void* gl_context_ = nullptr;  // SDL_GLContext
     int width_px_ = 0;
     int height_px_ = 0;

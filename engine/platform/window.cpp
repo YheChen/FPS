@@ -3,6 +3,8 @@
 #include <SDL3/SDL.h>
 #include "engine/rendering/gl.h"
 
+#include <array>
+#include <cstddef>
 #include <utility>
 
 #include "engine/core/log.h"
@@ -83,6 +85,48 @@ std::optional<MouseButton> translate_mouse_button(Uint8 button) {
     }
 }
 
+constexpr std::array kPadButtons{
+    std::pair{SDL_GAMEPAD_BUTTON_SOUTH, PadButton::A},
+    std::pair{SDL_GAMEPAD_BUTTON_EAST, PadButton::B},
+    std::pair{SDL_GAMEPAD_BUTTON_WEST, PadButton::X},
+    std::pair{SDL_GAMEPAD_BUTTON_NORTH, PadButton::Y},
+    std::pair{SDL_GAMEPAD_BUTTON_LEFT_STICK, PadButton::LeftStick},
+    std::pair{SDL_GAMEPAD_BUTTON_RIGHT_STICK, PadButton::RightStick},
+    std::pair{SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, PadButton::LB},
+    std::pair{SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PadButton::RB},
+    std::pair{SDL_GAMEPAD_BUTTON_DPAD_UP, PadButton::Up},
+    std::pair{SDL_GAMEPAD_BUTTON_DPAD_DOWN, PadButton::Down},
+    std::pair{SDL_GAMEPAD_BUTTON_DPAD_LEFT, PadButton::Left},
+    std::pair{SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PadButton::Right},
+    std::pair{SDL_GAMEPAD_BUTTON_START, PadButton::Start},
+    std::pair{SDL_GAMEPAD_BUTTON_BACK, PadButton::Back},
+};
+
+constexpr std::array kPadAxes{
+    std::pair{SDL_GAMEPAD_AXIS_LEFTX, PadAxis::LeftX},
+    std::pair{SDL_GAMEPAD_AXIS_LEFTY, PadAxis::LeftY},
+    std::pair{SDL_GAMEPAD_AXIS_RIGHTX, PadAxis::RightX},
+    std::pair{SDL_GAMEPAD_AXIS_RIGHTY, PadAxis::RightY},
+    std::pair{SDL_GAMEPAD_AXIS_LEFT_TRIGGER, PadAxis::LT},
+    std::pair{SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, PadAxis::RT},
+};
+
+float normalized_axis(Sint16 value) {
+    return static_cast<float>(value) / (value < 0 ? 32768.0f : 32767.0f);
+}
+
+// SDL sends ADDED for already connected pads at subsystem startup. Keep the
+// first controller until it disconnects, then pick another if available.
+SDL_Gamepad* open_gamepad() {
+    int count = 0;
+    auto* ids = SDL_GetGamepads(&count);
+    SDL_Gamepad* gamepad = nullptr;
+    for (int i = 0; i < count && !gamepad; ++i)
+        gamepad = SDL_OpenGamepad(ids[i]);
+    SDL_free(ids);
+    return gamepad;
+}
+
 }  // namespace
 
 std::optional<Window> Window::create(const WindowConfig& config) {
@@ -139,6 +183,11 @@ std::optional<Window> Window::create(const WindowConfig& config) {
 
     SDL_GetWindowSizeInPixels(window.window_, &window.width_px_, &window.height_px_);
 
+    // The Gamepad API may be unavailable in a browser or embedded frame.
+    window.gamepad_initialized_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!window.gamepad_initialized_)
+        log::warn("Gamepad input unavailable: {}", SDL_GetError());
+
     log::info("Window created: {}x{} px, OpenGL {} ({})", window.width_px_, window.height_px_,
               reinterpret_cast<const char*>(glGetString(GL_VERSION)),
               reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
@@ -146,6 +195,10 @@ std::optional<Window> Window::create(const WindowConfig& config) {
 }
 
 Window::~Window() {
+    if (gamepad_ != nullptr)
+        SDL_CloseGamepad(gamepad_);
+    if (gamepad_initialized_)
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     if (gl_context_ != nullptr) {
         SDL_GL_DestroyContext(static_cast<SDL_GLContext>(gl_context_));
     }
@@ -157,17 +210,21 @@ Window::~Window() {
 
 Window::Window(Window&& other) noexcept
     : window_(std::exchange(other.window_, nullptr)),
+      gamepad_(std::exchange(other.gamepad_, nullptr)),
+      gamepad_initialized_(std::exchange(other.gamepad_initialized_, false)),
       gl_context_(std::exchange(other.gl_context_, nullptr)),
       width_px_(other.width_px_),
       height_px_(other.height_px_) {}
 
 Window& Window::operator=(Window&& other) noexcept {
     if (this != &other) {
-        this->~Window();
-        window_ = std::exchange(other.window_, nullptr);
-        gl_context_ = std::exchange(other.gl_context_, nullptr);
-        width_px_ = other.width_px_;
-        height_px_ = other.height_px_;
+        Window incoming(std::move(other));
+        std::swap(window_, incoming.window_);
+        std::swap(gamepad_, incoming.gamepad_);
+        std::swap(gamepad_initialized_, incoming.gamepad_initialized_);
+        std::swap(gl_context_, incoming.gl_context_);
+        std::swap(width_px_, incoming.width_px_);
+        std::swap(height_px_, incoming.height_px_);
     }
     return *this;
 }
@@ -182,6 +239,35 @@ bool Window::poll(InputState& input, ImGuiLayer* imgui) {
         switch (event.type) {
             case SDL_EVENT_QUIT:
                 return false;
+            case SDL_EVENT_GAMEPAD_ADDED:
+            case SDL_EVENT_GAMEPAD_REMOVED:
+                if (gamepad_ && !SDL_GamepadConnected(gamepad_)) {
+                    SDL_CloseGamepad(gamepad_);
+                    gamepad_ = nullptr;
+                    input.apply_gamepad(false);
+                }
+                if (!gamepad_ && gamepad_initialized_) {
+                    gamepad_ = open_gamepad();
+                    input.apply_gamepad(gamepad_ != nullptr);
+                }
+                break;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            case SDL_EVENT_GAMEPAD_BUTTON_UP:
+                if (gamepad_ && event.gbutton.which == SDL_GetGamepadID(gamepad_)) {
+                    for (const auto& [sdl, button] : kPadButtons) {
+                        if (event.gbutton.button == sdl)
+                            input.apply_button(button, event.gbutton.down);
+                    }
+                }
+                break;
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+                if (gamepad_ && event.gaxis.which == SDL_GetGamepadID(gamepad_)) {
+                    for (const auto& [sdl, axis] : kPadAxes) {
+                        if (event.gaxis.axis == sdl)
+                            input.apply_axis(axis, normalized_axis(event.gaxis.value));
+                    }
+                }
+                break;
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
                 if (!event.key.repeat) {
@@ -205,6 +291,14 @@ bool Window::poll(InputState& input, ImGuiLayer* imgui) {
             default:
                 break;
         }
+    }
+    // Events retain short taps between draws. Polling also recovers buttons
+    // held when a pad was opened or remapped.
+    if (gamepad_) {
+        for (const auto& [sdl, button] : kPadButtons)
+            input.apply_button(button, SDL_GetGamepadButton(gamepad_, sdl));
+        for (const auto& [sdl, axis] : kPadAxes)
+            input.apply_axis(axis, normalized_axis(SDL_GetGamepadAxis(gamepad_, sdl)));
     }
     return true;
 }

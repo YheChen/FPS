@@ -8,6 +8,7 @@
 namespace {
 
 using game::Action;
+using game::PadAction;
 using game::Settings;
 
 TEST_CASE("settings preserve every preference and binding across a save", "[settings]") {
@@ -28,9 +29,53 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.bloom = false;
     s.fxaa = false;
     s.render_scale = 0.75f;
+    s.pad_sensitivity = 267.0f;
+    s.pad_curve = 2.1f;
+    s.pad_inner = 0.23f;
+    s.pad_outer = 0.09f;
+    s.pad_swap_sticks = true;
+    s.pad_bindings[static_cast<std::size_t>(PadAction::Menu)] = eng::PadButton::Down;
     s.bindings[static_cast<std::size_t>(Action::Fire)] = eng::Key::V;
     s.bindings[static_cast<std::size_t>(Action::Sprint)] = eng::MouseButton::X1;
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+}
+
+TEST_CASE("gamepad tuning always leaves usable stick travel", "[gamepad][settings]") {
+    const auto settings = game::parse_settings(
+        "pad_sensitivity=888\npad_curve=-1\npad_inner=1\npad_outer=1\npad.jump=unknown");
+    CHECK(settings.pad_sensitivity == 540.0f);
+    CHECK(settings.pad_curve == 1.0f);
+    CHECK(settings.pad_inner + settings.pad_outer < 1.0f);
+    CHECK(settings.pad_bindings == Settings{}.pad_bindings);
+    CHECK(game::parse_settings("pad_inner=nan\npad.menu=Escape\npad_swap_sticks=3") == Settings{});
+}
+
+TEST_CASE("controller bindings persist independently from keys with matching labels",
+          "[gamepad][settings]") {
+    Settings prefs;
+    for (std::size_t i = 0; i < game::kPadActionCount; ++i) {
+        const auto action = static_cast<PadAction>(i);
+        CHECK_FALSE(game::action_name(action).empty());
+        CHECK_FALSE(game::binding_name(prefs.pad_bindings[i]).empty());
+        CHECK_FALSE(prefs.conflict(action));
+    }
+    eng::InputState input;
+    input.apply_gamepad(true);
+    input.apply_key(eng::Key::A, true);
+    CHECK_FALSE(game::pressed_pad_button(input));
+    input.apply_button(eng::PadButton::A, true);
+    const auto button = game::pressed_pad_button(input);
+    REQUIRE(button);
+    prefs.pad_bindings[static_cast<std::size_t>(PadAction::Menu)] = *button;
+    prefs = game::parse_settings(game::serialize_settings(prefs));
+    CHECK(prefs.conflict(PadAction::Menu) == PadAction::Jump);
+    CHECK_FALSE(prefs.conflict(Action::Left));
+    CHECK(prefs.pressed(input, PadAction::Menu));
+    input.begin_frame();
+    CHECK_FALSE(prefs.pressed(input, PadAction::Menu));
+    CHECK(prefs.held(input, PadAction::Menu));
+    input.apply_gamepad(false);
+    CHECK_FALSE(prefs.held(input, PadAction::Menu));
 }
 
 TEST_CASE("settings clamp sliders and ignore unknown fields", "[settings]") {

@@ -48,9 +48,30 @@ enum class Action : std::uint8_t {
 inline constexpr std::size_t kActionCount = static_cast<std::size_t>(Action::Count);
 using Binding = std::variant<eng::Key, eng::MouseButton>;
 
+// The controller has a single tap/hold action for reload and use, and a
+// cycle action instead of five weapon slots. Keep its bindings independent.
+enum class PadAction : std::uint8_t {
+    Sprint,
+    Fire,
+    Aim,
+    Jump,
+    Crouch,
+    Interact,
+    Cycle,
+    Grenade,
+    Tactical,
+    Streak,
+    Menu,
+    Count
+};
+inline constexpr std::size_t kPadActionCount = static_cast<std::size_t>(PadAction::Count);
+
 std::string_view action_name(Action action);
 std::string_view binding_name(Binding binding);
 std::optional<Binding> pressed_binding(const eng::InputState& input);
+std::string_view action_name(PadAction action);
+std::string_view binding_name(eng::PadButton button);
+std::optional<eng::PadButton> pressed_pad_button(const eng::InputState& input);
 
 struct Settings {
     float sensitivity = 0.002f;  // radians per pixel
@@ -70,11 +91,21 @@ struct Settings {
     bool fxaa = true;
     float render_scale = 1.0f;
     std::array<Binding, kActionCount> bindings = default_bindings();
+    float pad_sensitivity = 180.0f;  // degrees per second at full deflection
+    float pad_curve = 1.8f;
+    float pad_inner = 0.15f;
+    float pad_outer = 0.05f;
+    bool pad_swap_sticks = false;
+    std::array<eng::PadButton, kPadActionCount> pad_bindings = default_pad_bindings();
 
     static std::array<Binding, kActionCount> default_bindings();
     bool held(const eng::InputState& input, Action action) const;
     bool pressed(const eng::InputState& input, Action action) const;
     std::optional<Action> conflict(Action action) const;
+    static std::array<eng::PadButton, kPadActionCount> default_pad_bindings();
+    bool held(const eng::InputState& input, PadAction action) const;
+    bool pressed(const eng::InputState& input, PadAction action) const;
+    std::optional<PadAction> conflict(PadAction action) const;
     bool operator==(const Settings&) const = default;
 };
 

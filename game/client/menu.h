@@ -30,7 +30,9 @@ public:
     void reset() {
         page_ = Page::Play;
         capture_.reset();
+        pad_capture_.reset();
     }
+    bool capturing() const { return capture_.has_value() || pad_capture_.has_value(); }
     bool back();  // true if a subpage consumed Escape
     const char* page_name(bool paused) const;
 
@@ -40,6 +42,7 @@ private:
     int preferences_ = 0;
     int controls_ = 0;
     std::optional<Action> capture_;
+    std::optional<PadAction> pad_capture_;
     std::optional<eng::Texture2D> art_;
 };
 

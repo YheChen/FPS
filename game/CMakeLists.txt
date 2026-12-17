@@ -48,6 +48,8 @@ fps_enable_sanitizers(game_shared)
 # Client rules tested headlessly. Keep platform backends out of this target.
 if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
     add_library(game_client_core STATIC
+        client/gamepad.cpp
+        client/gamepad.h
         client/settings.cpp
         client/settings.h
     )
@@ -62,6 +64,7 @@ endif()
 if(FPS_BUILD_CLIENT)
 add_executable(fps_client
     client/main.cpp
+    client/controller_view.h
     client/settings_store.cpp
     client/settings_store.h
     client/highlight_playback.cpp

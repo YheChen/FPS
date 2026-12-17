@@ -1,5 +1,7 @@
 #include "engine/platform/input.h"
 
+#include <limits>
+
 #include <catch2/catch_test_macros.hpp>
 
 namespace {
@@ -7,6 +9,8 @@ namespace {
 using eng::InputState;
 using eng::Key;
 using eng::MouseButton;
+using eng::PadAxis;
+using eng::PadButton;
 
 TEST_CASE("key press produces a one-frame edge and a persistent down state", "[input]") {
     InputState input;
@@ -58,6 +62,56 @@ TEST_CASE("mouse buttons track down state and pressed edge", "[input]") {
     input.begin_frame();
     CHECK(input.is_down(MouseButton::Left));
     CHECK_FALSE(input.was_pressed(MouseButton::Left));
+}
+
+TEST_CASE("gamepad edges capture short taps and unplugging releases all controls",
+          "[input][gamepad]") {
+    InputState input;
+    CHECK_FALSE(input.gamepad_connected());
+    input.apply_gamepad(true);
+    REQUIRE(input.gamepad_connected());
+    input.apply_button(PadButton::A, true);
+    input.apply_button(PadButton::A, false);
+    CHECK(input.was_pressed(PadButton::A));
+    CHECK(input.was_released(PadButton::A));
+    CHECK_FALSE(input.is_down(PadButton::A));
+
+    input.apply_button(PadButton::LB, true);
+    input.apply_axis(PadAxis::LeftX, -0.5f);
+    input.begin_frame();
+    input.apply_button(PadButton::LB, true);
+    CHECK_FALSE(input.was_pressed(PadButton::A));
+    CHECK_FALSE(input.was_released(PadButton::A));
+    CHECK_FALSE(input.was_pressed(PadButton::LB));
+    CHECK(input.is_down(PadButton::LB));
+    CHECK(input.axis(PadAxis::LeftX) == -0.5f);
+    input.apply_gamepad(false);
+    CHECK_FALSE(input.gamepad_connected());
+    CHECK(input.was_released(PadButton::LB));
+    CHECK_FALSE(input.is_down(PadButton::LB));
+    CHECK(input.axis(PadAxis::LeftX) == 0.0f);
+}
+
+TEST_CASE("trigger travel supports bindings without retriggering on noise", "[input][gamepad]") {
+    InputState input;
+    input.apply_gamepad(true);
+    input.apply_axis(PadAxis::RT, 0.25f);
+    CHECK_FALSE(input.is_down(PadButton::RT));
+    input.apply_axis(PadAxis::RT, 0.31f);
+    CHECK(input.was_pressed(PadButton::RT));
+    CHECK_FALSE(input.is_down(PadButton::LT));
+    input.begin_frame();
+    input.apply_axis(PadAxis::RT, 0.25f);
+    CHECK(input.is_down(PadButton::RT));
+    CHECK_FALSE(input.was_pressed(PadButton::RT));
+    input.apply_axis(PadAxis::RT, 0.19f);
+    CHECK(input.was_released(PadButton::RT));
+    input.apply_axis(PadAxis::LT, -0.3f);
+    CHECK(input.axis(PadAxis::LT) == 0.0f);
+    input.apply_axis(PadAxis::RightY, -2.0f);
+    CHECK(input.axis(PadAxis::RightY) == -1.0f);
+    input.apply_axis(PadAxis::RightY, std::numeric_limits<float>::quiet_NaN());
+    CHECK(input.axis(PadAxis::RightY) == 0.0f);
 }
 
 }  // namespace

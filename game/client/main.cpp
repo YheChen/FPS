@@ -53,7 +53,9 @@
 #include "engine/rendering/texture.h"
 #include "engine/scene/scene.h"
 
+#include "game/client/controller_view.h"
 #include "game/client/fly_camera.h"
+#include "game/client/gamepad.h"
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
 #include "game/client/impact_decals.h"
@@ -2260,6 +2262,8 @@ int main(int argc, char** argv) {
         return online && net->state() != game::NetClient::State::InGame;
     };
     eng::InputState input;
+    game::GamepadInput pad;
+    bool pad_view = false;
     const auto sync_cursor = [&] {
         const bool captured = mode != Mode::Menu && !connecting() && !session_menu && !show_debug &&
                               (mode != Mode::Replay ||
@@ -2351,7 +2355,10 @@ int main(int argc, char** argv) {
         if (mode == Mode::Replay) {
             sync_cursor();
         }
-        bool escape = input.was_pressed(eng::Key::Escape);
+        const bool pad_menu = !menu.capturing() && settings.pressed(input, game::PadAction::Menu);
+        const bool pad_back = !menu.capturing() && (mode == Mode::Menu || session_menu) &&
+                              input.was_pressed(eng::PadButton::B);
+        bool escape = input.was_pressed(eng::Key::Escape) || pad_menu || pad_back;
 #if defined(__EMSCRIPTEN__)
         // Browsers can consume Escape themselves when releasing pointer lock.
         // SDL still reports relative mode until we explicitly turn it off.
@@ -2437,20 +2444,57 @@ int main(int argc, char** argv) {
             chat_input[0] = '\0';
         }
 
-        // Aim is frozen while typing. Otherwise moving the mouse to reach for
-        // a key drags the view across the arena.
-        if (mouse_ready && !fly_mode && !chat_open && !blocked) {
-            // Scale look speed with the zoom, so a given mouse movement
-            // sweeps the same distance ON SCREEN whether or not the sights
-            // are up. Without this, scoping the sniper to a third of the FOV
-            // would make it three times twitchier exactly when precision is
-            // the entire point of having scoped.
-            const float aim_sensitivity =
-                settings.sensitivity *
-                game::ads_lerp(settings.ads_multiplier, loadout.ads_fraction) *
+        // Mouse deltas never enter the aim-assist path. Only a fresh stick
+        // motion or trigger press hands the camera back to a controller.
+        const bool mouse_input = input.mouse_dx() != 0 || input.mouse_dy() != 0 ||
+                                 input.is_down(eng::MouseButton::Left) ||
+                                 input.is_down(eng::MouseButton::Right);
+        if (blocked || chat_open || fly_mode || mode == Mode::Replay || highlight.active() ||
+            pad_menu || pad_back) {
+            pad = {};
+            pad_view = false;
+        } else {
+            const float seconds = static_cast<float>(std::min(dt, 0.1));
+            pad.update(input, settings, seconds);
+            if (mouse_input || !input.gamepad_connected()) {
+                pad_view = false;
+            } else if (pad.look != glm::vec2{} || settings.pressed(input, game::PadAction::Aim) ||
+                       settings.pressed(input, game::PadAction::Fire)) {
+                pad_view = true;
+            }
+            if (pad.cycle && (!online || !net->search_frozen()))
+                desired_slot = game::cycle_weapon(desired_slot, arsenal, online ? &*net : nullptr);
+
+            const float zoom =
                 game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
-            view_yaw += input.mouse_dx() * aim_sensitivity;
-            view_pitch += (settings.invert_y ? 1.0f : -1.0f) * input.mouse_dy() * aim_sensitivity;
+            if (mouse_ready) {
+                const float sensitivity =
+                    settings.sensitivity * zoom *
+                    game::ads_lerp(settings.ads_multiplier, loadout.ads_fraction);
+                view_yaw += input.mouse_dx() * sensitivity;
+                view_pitch += (settings.invert_y ? 1.0f : -1.0f) * input.mouse_dy() * sensitivity;
+            }
+            if (pad_view && pad.active && (!online || net->self_alive())) {
+                game::AssistTargets candidates;
+                std::span<const game::SmokeCloud> clouds;
+                if (online) {
+                    candidates.gather(*net, remote_render_tick);
+                    clouds = net->smoke_clouds();
+                } else {
+                    for (const Target& target : targets)
+                        if (target.alive())
+                            candidates.add(target.position, kTargetHeight);
+                }
+                const glm::vec3 eye =
+                    player.position + glm::vec3{0, game::eye_height_for(player), 0};
+                const auto delta = game::assist_look(
+                    pad_view, pad.aim && !player.sprinting,
+                    {view_yaw + loadout.recoil.yaw, view_pitch + loadout.recoil.pitch},
+                    pad.look * zoom, seconds, eye, candidates.view(), world, clouds,
+                    online ? net->server_tick() : 0u);
+                view_yaw += delta.x;
+                view_pitch += delta.y;
+            }
             view_pitch = std::clamp(view_pitch, -eng::Camera::kMaxPitchRadians,
                                     eng::Camera::kMaxPitchRadians);
         }
@@ -2712,6 +2756,7 @@ int main(int argc, char** argv) {
                 if (!mouse_ready) {
                     game::set_button(command, game::Button::Aim, false);
                 }
+                pad.apply(command);
                 if (args.auto_fire) {
                     game::set_button(command, game::Button::Fire, auto_fire_now);
                 }
@@ -2902,6 +2947,12 @@ int main(int argc, char** argv) {
 
             game::InputCommand command =
                 make_command(input, settings, view_yaw, view_pitch, input_sequence++, desired_slot);
+            if (!mouse_ready) {
+                game::set_button(command, game::Button::Fire, false);
+                game::set_button(command, game::Button::Aim, false);
+            }
+            game::set_button(command, game::Button::Reload, reload_requested && !reload_consumed);
+            pad.apply(command);
             if (chat_open || blocked) {
                 command.buttons = 0;
             }
@@ -2929,17 +2980,10 @@ int main(int argc, char** argv) {
             }
 
             // --- weapon -------------------------------------------------
-            // Mouse capture gates firing so menu clicks do not shoot;
-            // --auto-fire is an explicit request and bypasses that.
-            const bool fire_held =
-                game::has_button(command, game::Button::Fire) && (mouse_ready || args.auto_fire);
-            // Same gate as firing: the right mouse button is a menu click
-            // until the mouse is captured.
-            const bool aim_held =
-                game::wants_ads(command, player.sprinting) && (mouse_ready || args.aim);
             const game::WeaponTickResult shot = game::update_loadout(
-                loadout, arsenal, desired_slot, fire_held, reload_requested && !reload_consumed,
-                game::kTickSeconds, aim_held, player.crouching);
+                loadout, arsenal, desired_slot, game::has_button(command, game::Button::Fire),
+                game::has_button(command, game::Button::Reload), game::kTickSeconds,
+                game::wants_ads(command, player.sprinting), player.crouching);
             const game::WeaponConfig& weapon_config = arsenal.at(loadout.slot);
             reload_consumed = true;
             if (shot.reload_started) {
@@ -3284,7 +3328,9 @@ int main(int argc, char** argv) {
         if (online) {
             const bool was_playing = highlight.active();
             highlight.advance(*net, static_cast<float>(dt),
-                              !blocked && !chat_open && input.was_pressed(eng::Key::Space));
+                              !blocked && !chat_open &&
+                                  (input.was_pressed(eng::Key::Space) ||
+                                   settings.pressed(input, game::PadAction::Jump)));
             if (was_playing != highlight.active()) {
                 viewmodel = {};
                 tracers.clear();

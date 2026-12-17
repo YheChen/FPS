@@ -1630,3 +1630,29 @@ restores depth testing.
 
 - No cloud profile or cross-device sync.
 - Escape, Enter and the debug keys retain their fixed functions.
+
+## M74 — Gamepad with aim assist ✅
+
+**Visible result.** A controller can move, look, fire, aim, use objectives,
+cycle owned weapons and navigate menus. Buttons are rebindable and stick
+assignments can be swapped.
+
+**Design.** SDL3 reads the first available gamepad, including the browser's
+standard mapping. Radial deadzones feed an adjustable response curve.
+Movement uses the existing eight directions. Within five degrees of a
+visible enemy chest, controller look slows to 0.4×. ADS pulls at most 12°
+per second. A fresh wall ray and smoke check exclude occluded players even
+when their positions reached the client. Mouse movement bypasses assist.
+
+**What went wrong.** A button tap can fall between simulation ticks.
+Presses are retained until a command consumes them. X waits for release
+before reloading and switches to use after 250 ms. Only mouse input depends
+on browser pointer lock. A 1 cm box half-extent triggered a Jolt debug
+assertion in the cover test. The fixture now clears the 5 cm convex radius.
+
+**Measured results.** 509 tests passed in each native configuration. A virtual SDL gamepad moved the client from (15, 15) to (19.58, 0.13), turned 0.63 radians, cycled to the SMG and fired 28 rounds. A simulated browser Gamepad API device moved, turned, cycled, fired and paused with Start, then resumed with B. Chrome smoke passed. Physical controllers remain untested.
+
+**Not done, deliberately**
+
+- No server aim correction or new movement fields.
+- One active controller, with no split screen.

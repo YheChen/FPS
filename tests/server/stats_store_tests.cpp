@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "engine/core/sha1.h"
+#include "game/shared/protocol.h"
 #include "tests/server/temp_dir.h"
 
 namespace {
@@ -111,6 +112,77 @@ TEST_CASE("version one stats remain independent when profiles reuse a name", "[s
     CHECK(other->kills == 0);
     CHECK(other->deaths == 1);
     CHECK(other->xp == 100);
+}
+
+TEST_CASE("version two career profiles gain a best wave without losing XP or legacy rows",
+          "[stats][profile][survival]") {
+    TempDir dir;
+    const auto path = dir.file("stats.bin");
+    const auto profile = eng::sha1_hex("old profile");
+    // A v2 file with one legacy row, one profile, and no wave field.
+    std::vector<std::uint8_t> bytes{'F', 'P', 'S', 'S', 'T', 'A', 'T', 0, 2, 0,   1,   0,   0,
+                                    0,   3,   'b', 'o', 'b', 8,   0,   0, 0, 7,   0,   0,   0,
+                                    6,   0,   0,   0,   1,   0,   0,   0, 3, 'b', 'o', 'b', 5,
+                                    0,   0,   0,   4,   0,   0,   0,   3, 0, 0,   0,   40};
+    bytes.insert(bytes.end(), profile.begin(), profile.end());
+    bytes.insert(bytes.end(), {0xf4, 1, 0, 0});  // 500 XP
+    write_bytes(path, bytes);
+    auto store = game::StatsStore::open(path);
+    REQUIRE(store.healthy());
+    REQUIRE(store.find_profile(profile));
+    CHECK(store.find_profile(profile)->best_wave == 0);
+    CHECK(store.top_waves(10).empty());
+    store.record_match("bob", profile, 80, 12);
+    REQUIRE(store.save());
+    const auto loaded = game::StatsStore::open(path);
+    REQUIRE(loaded.healthy());
+    REQUIRE(loaded.find("bob"));
+    CHECK(loaded.find("bob")->kills == 8);
+    const auto* player = loaded.find_profile(profile);
+    REQUIRE(player);
+    CHECK(player->kills == 5);
+    CHECK(player->deaths == 4);
+    CHECK(player->matches == 4);
+    CHECK(player->xp == 580);
+    CHECK(player->best_wave == 12);
+
+    auto invalid = loaded.serialize();
+    invalid.back() = 0xff;
+    CHECK_FALSE(game::StatsStore::deserialize(invalid));
+    bytes.pop_back();
+    CHECK_FALSE(game::StatsStore::deserialize(bytes));
+}
+
+TEST_CASE("Survival ranks each profile's best completed run and keeps career order separate",
+          "[stats][profile][survival][status]") {
+    game::StatsStore store;
+    const std::string a(40, 'a');
+    const std::string b(40, 'b');
+    store.record_kill("legacy");
+    store.record_match("no run", eng::sha1_hex("none"), 50);
+    store.record_match("renamed", b, 10, 6);
+    store.record_match("tie", b, 10, 3);
+    store.record_match("tie", a, 10, 6);
+    store.record_match("tie", a, 10);
+    store.record_match("champ", eng::sha1_hex("champ"), 10, game::kMaxSurvivalWave);
+    const auto board = store.top_waves(10);
+    REQUIRE(board.size() == 3);
+    CHECK(board[0].name == "champ");
+    CHECK(board[0].best_wave == game::kMaxSurvivalWave);
+    CHECK(board[1].profile == a);
+    CHECK(board[1].best_wave == 6);
+    CHECK(board[2].profile == b);
+    CHECK(board[2].best_wave == 6);
+    CHECK(store.top_waves(0).empty());
+    CHECK(store.top_waves(1).front().name == "champ");
+    CHECK(store.top(1).front().name == "legacy");
+    const auto json = game::leaderboard_json(store, game::MatchMode::Survival);
+    CHECK(json.starts_with(
+        R"([{"name":"champ","kills":0,"deaths":0,"matches":1,"best_wave":32000})"));
+    CHECK_FALSE(json.contains("legacy"));
+    CHECK_FALSE(json.contains("no run"));
+    CHECK_FALSE(json.contains(a));
+    CHECK_FALSE(game::leaderboard_json(store).contains("best_wave"));
 }
 
 TEST_CASE("stats persist only profile digests and keep them off HTTP", "[stats][profile]") {

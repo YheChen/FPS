@@ -93,21 +93,26 @@ std::string ServerGame::status_json() const {
     return result;
 }
 
-std::string leaderboard_json(const StatsStore& stats) {
+std::string leaderboard_json(const StatsStore& stats, MatchMode mode) {
     std::string result{"["};
-    for (const auto& record : stats.top(kLeaderboardSize)) {
+    const auto rows = mode == MatchMode::Survival ? stats.top_waves(kLeaderboardSize)
+                                                  : stats.top(kLeaderboardSize);
+    for (const auto& record : rows) {
         if (result.back() != '[')
             result += ',';
         result +=
-            std::format(R"({{"name":{},"kills":{},"deaths":{},"matches":{}}})",
+            std::format(R"({{"name":{},"kills":{},"deaths":{},"matches":{})",
                         json_string(record.name), record.kills, record.deaths, record.matches);
+        if (mode == MatchMode::Survival)
+            result += std::format(R"(,"best_wave":{})", record.best_wave);
+        result += '}';
     }
     result += ']';
     return result;
 }
 
 std::string ServerGame::leaderboard_json() const {
-    return stats_ ? game::leaderboard_json(*stats_) : "[]";
+    return stats_ ? game::leaderboard_json(*stats_, mode()) : "[]";
 }
 
 }  // namespace game

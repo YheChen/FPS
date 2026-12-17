@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 33, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 34, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -38,7 +38,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
 | 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 116 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw and weapon mask |
-| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 29·rows B, ≤ 10 rows | career kills/deaths/matches |
+| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 31·rows B, ≤ 10 rows | career kills, deaths, matches and best Survival wave |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
 | 18 | RtcAnswer       | S→C | R | once per WebRTC join (M19b) | 8195 B | SDP |
@@ -59,7 +59,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | between matches | 69 B | private room creator requests map, mode and bots |
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 75 B | code, recipient's ownership and settings |
-| 36 | ProfileProgress | S→C | R | join and match end | 7 B | player id, career XP and level-up flag |
+| 36 | ProfileProgress | S→C | R | join and match end | 9 B | player id, career XP, level-up flag and best Survival wave |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
@@ -135,13 +135,14 @@ after the welcome so that the local scoreboard shows the assigned name.
 | map_name         | string ≤ 64 | map to load for the assigned room |
 | team             | u8   | 0 = A, 1 = B; anything else rejects the message |
 
-### ProfileProgress (M81, protocol 27, S→C, reliable)
+### ProfileProgress (M81, extended in M91, protocol 34, S→C, reliable)
 
 | Field | Type | Validation |
 |-------|------|------------|
 | player_id | u8 | 0–15, the slot in this room |
 | xp | u32 | total career XP, including any award just earned |
 | level_up | u8 | 1 when an award raised the player's level, otherwise 0 |
+| best_wave | u16 | 0–32000, highest wave reached in a completed Survival run, 0 if none |
 
 On join, the new client receives one message per profile in the room. If
 the newcomer has a profile, the server also sends its progress to existing
@@ -149,6 +150,14 @@ clients. The flag is clear on join. At match end, the server broadcasts the upda
 totals and flags any level increases. Clients derive the displayed level
 from XP. Recovery codes and profile keys stay out of both this message and
 the leaderboard, where profiles and older records can share a display name.
+
+### Leaderboard (M29, extended in M91, protocol 34, S→C, reliable)
+
+The row count (u8, 0–10) precedes the rows in rank order. Each row carries
+the display name (string, 1–16 bytes), career kills, deaths and matches
+(three u32 values), then `best_wave` (u16, 0–32000). In Survival the server
+sends each qualifying profile once, highest wave first, omitting profiles
+without a completed run. Other modes retain the career ranking by kills.
 
 ### Private rooms (M79, protocol 25)
 
@@ -159,8 +168,8 @@ that the map and mode are available and the bots fit alongside the human players
 | Field | Type | Validation |
 |-------|------|------------|
 | map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
-| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint |
-| bots  | u8 | 0–15 |
+| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival |
+| bots  | u8 | 0–15. The server requires 0 in Survival and reserves at least one slot for wave enemies. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 
 **RoomInfo** starts with a `string` code using the same alphabet and length
@@ -273,23 +282,25 @@ pose components and everything else unchanged takes 323 bytes.
 
 A set bit replaces the entire section, including its counts. Zero counts
 clear previous lists. An unset bit retains the baseline's section. The
-mode cannot change in a delta. Round state is legal only in Search.
+mode cannot change in a delta. Only Search & Destroy and Survival use bit 6.
 
 | Mask bit | Section | Contents in wire order |
 |---|---|---|
-| 0 | mode and objectives | u8 mode followed by CTF 32 B, Domination 51 B, Gun Game 16 B, Kill Confirmed 33 + 15·tags B, Hardpoint 49 or 61 B, otherwise 0 B |
+| 0 | mode and objectives | u8 mode followed by CTF 32 B, Domination 51 B, Gun Game 16 B, Kill Confirmed 33 + 15·tags B, Hardpoint 49 or 61 B, Survival 32 B, otherwise 0 B |
 | 1 | pickups | u8 count 0–16, then one u16 timer per marker in index order, 0 available or 1–1800 ticks until respawn |
 | 2 | private state | streak (u8), rewards (u8, bits 0 UAV, 1 airstrike, 2 sentry, others zero), UAV ticks (u16, 0–600), owned weapon mask (u8), perk (u8, 4 in Gun Game, 0–3 otherwise) |
 | 3 | strikes | u8 count 0–16, then 19 bytes per strike |
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
-| 6 | round | 26 bytes in Search & Destroy |
+| 6 | round or wave, including private funds | 26 B in Search & Destroy, 12 + 4·downed B in Survival |
 
 The owner's class mask has exactly one primary, one secondary and the knife.
 Search snapshots also accept a shop mask with a knife and any subset of
 the purchasable guns.
 Both forms are legal there because Search warmup uses classes and the
-match phase travels in a separate message. Each visible player's Light
+match phase travels in a separate message. In Survival the player keeps
+the knife, at least one primary and at least one secondary. Purchases can
+add guns to a class that already has a launcher. Each visible player's Light
 Step bit lets listeners suppress footsteps beyond four metres. The
 remaining perk information stays private. Gun Game requires a single weapon
 bit for the current rung, perk 4 and no Light Step flags. Its reward bits,
@@ -348,14 +359,14 @@ The server resolves contact, splash damage and knockback. The usual player
 velocity and ground flag in the next snapshot carry the impulse through
 reconciliation, including the shooter's own rocket jump.
 
-### Match modes and objectives (M59, extended in M84, protocol 30)
+### Match modes and objectives (M59, extended in M84 and M91, protocol 34)
 
 `MatchState` ends with a mode byte after the two u16 scores. Full snapshots
 include their own mode and deltas inherit it. This lets the receiver parse
 snapshots even when packets on the two channels arrive in a different
 order. Modes are 0 FFA, 1 team
 deathmatch, 2 capture the flag, 3 Domination, 4 Search & Destroy, 5 Gun Game,
-6 Kill Confirmed and 7 Hardpoint. Room settings and votes use the same codes.
+6 Kill Confirmed, 7 Hardpoint and 8 Survival. Room settings and votes use the same codes.
 Other values are invalid.
 
 * **CTF** sends two flags in team order. Each carries status (u8, 0 home,
@@ -377,6 +388,8 @@ Other values are invalid.
   A contested hill must have owner 255. At 600 ticks or fewer, the next
   hill's position (3×f32, finite) follows. The block ends with sixteen u16
   scores in player ID order, counting seconds each player held a scoring hill.
+* **Survival** sends sixteen u16 revive counts in player ID order. The
+  wave, downed players and wallet travel separately in section 6.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
 0 or 1. A player is 0–15, with 255 for no individual actor. Reliable delivery
@@ -421,6 +434,30 @@ Only Search snapshots carry these fields after the rockets.
 | actor | u8 | 0–15 or 255 for none |
 | progress | u16 | 0–420 interaction ticks |
 | money | u16 | recipient's funds, 0–16000 |
+
+### Survival (M91, protocol 34)
+
+Team A's `MatchState` score is the wave reached (0–32000). During play the
+match timer reports seconds left in the break, zero during a wave. Revives
+use the existing Use button (bit 12). Purchases use the Search & Destroy
+codes above and the server accepts them only during a break.
+
+Section 6 follows the rockets. The server sends it on a full snapshot or
+whenever a field changes, including the recipient's money alone.
+
+| Field in wire order | Type | Validation |
+|---|---|---|
+| wave | u16 | 0 before the first wave, then 1–32000 |
+| remaining | u16 | living plus queued enemies, 0 before play, at most 4 + 2 × wave plus one boss every fifth wave (64005 maximum) |
+| break_ticks | u16 | 0–1200 ticks until the next wave, 0 outside a break |
+| down_mask | u16 | one bit per downed team A player in the current snapshot |
+| boss_mask | u16 | zero or one visible team B slot, only on a fifth wave with enemies remaining |
+| bleed_ticks, revive_ticks | two u16 per set down bit, in ascending slot order | 1–900 ticks to bleed out, 0–180 ticks of revive progress |
+| money | u16 | recipient's funds, 0–16000 |
+
+Both masks must fit the current presence mask and must be disjoint, even
+when inherited from the baseline. A replacement clears the timers of any
+slot absent from the new down mask.
 
 ## Versioning
 

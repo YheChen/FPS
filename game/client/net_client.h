@@ -38,12 +38,21 @@ struct DeathImpact {
     std::optional<glm::vec3> origin;
 };
 
+// A wave enemy leaves immediately after dying. Capture the feed labels
+// before a PlayerLeft or the next raider can reuse its slot in this poll.
+struct DeathEvent {
+    PlayerDiedMsg message;
+    std::string killer;
+    std::string victim;
+};
+
 struct NetPlayer {
     glm::vec3 last_hit_ray{0.0f};
     std::optional<DeathImpact> death_impact;
     std::string name;
     bool bot = false;
     std::optional<std::uint32_t> xp;
+    std::uint16_t best_wave = 0;
     std::uint8_t level() const { return xp ? profile_level(*xp) : 0; }
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
@@ -124,6 +133,10 @@ public:
 
     // All players by id, including the local one.
     const std::map<std::uint8_t, NetPlayer>& players() const { return players_; }
+    std::string player_name(std::uint8_t id) const {
+        const auto it = players_.find(id);
+        return it != players_.end() ? it->second.name : "world";
+    }
 
     // Consumes the newest authoritative self state (nullopt if none arrived
     // since the last call).
@@ -183,15 +196,35 @@ public:
     std::uint8_t kill_cam_killer() const { return kill_cam_killer_; }
     MatchMode match_mode() const { return match_mode_; }
     const RoundView& round() const { return round_; }
+    const SurvivalView& survival() const { return survival_; }
     std::uint16_t money() const { return money_; }
     std::uint8_t owned() const { return owned_; }
     bool owns_slot(std::uint8_t slot) const { return owns_weapon(owned_, slot); }
     Perk perk() const { return perk_; }
     bool quickdraw() const { return quickdraw_; }
-    bool search_frozen() const {
-        return match_phase_ == MatchPhase::Playing && match_mode_ == MatchMode::Search &&
-               (round_.phase == RoundPhase::Buy || round_.phase == RoundPhase::Result);
+    bool uses_team_camera() const {
+        return match_mode_ == MatchMode::Search || match_mode_ == MatchMode::Survival;
     }
+    bool downed(std::uint8_t id) const {
+        return match_mode_ == MatchMode::Survival && id < kMaxPlayers &&
+               (survival_.down_mask & (1u << id)) != 0;
+    }
+    bool boss(std::uint8_t id) const {
+        return match_mode_ == MatchMode::Survival && id < kMaxPlayers &&
+               (survival_.boss_mask & (1u << id)) != 0;
+    }
+    bool buy_phase() const {
+        // Survival sends the break countdown in MatchState and zero in
+        // combat. A late snapshot must not reopen the shop in a new wave.
+        return match_phase_ == MatchPhase::Playing &&
+               ((match_mode_ == MatchMode::Search && round_.phase == RoundPhase::Buy) ||
+                (match_mode_ == MatchMode::Survival && match_seconds_ != 0));
+    }
+    bool round_result() const {
+        return match_phase_ == MatchPhase::Playing && match_mode_ == MatchMode::Search &&
+               round_.phase == RoundPhase::Result;
+    }
+    bool combat_frozen() const { return buy_phase() || round_result(); }
     const ObjectiveState& objectives() const { return objectives_; }
     std::vector<ObjectiveEventMsg> take_objective_events() {
         return std::exchange(objective_events_, {});
@@ -261,7 +294,7 @@ public:
     std::vector<FireEventMsg> take_fire_events();
     std::vector<HitConfirmMsg> take_hit_confirms() { return std::exchange(hit_confirms_, {}); }
     std::vector<PlayerDamagedMsg> take_damage_events();
-    std::vector<PlayerDiedMsg> take_death_events();
+    std::vector<DeathEvent> take_death_events();
     std::vector<PlayerRespawnedMsg> take_respawn_events();
 
 private:
@@ -312,6 +345,7 @@ private:
     bool life_known_ = false;
     MatchMode match_mode_ = MatchMode::Tdm;
     RoundView round_;
+    SurvivalView survival_;
     std::uint16_t money_ = 0;
     std::uint8_t owned_ = 0;
     Perk perk_ = Perk::Quickdraw;
@@ -346,7 +380,7 @@ private:
     std::vector<FireEventMsg> fire_events_;
     std::vector<HitConfirmMsg> hit_confirms_;
     std::vector<PlayerDamagedMsg> damage_events_;
-    std::vector<PlayerDiedMsg> death_events_;
+    std::vector<DeathEvent> death_events_;
     std::vector<PlayerRespawnedMsg> respawn_events_;
 };
 

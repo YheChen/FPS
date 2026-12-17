@@ -71,14 +71,24 @@ bool TouchInput::held(TouchButton button) const {
 }
 
 void TouchInput::update(const eng::InputState& input, glm::vec2 display, float sensitivity,
-                        bool class_picker, bool gun_game) {
+                        bool class_picker, bool gun_game, bool shopping) {
     const auto reset = [&] {
         *this = {};
         display_ = display;
         gun_game_ = gun_game;
-        layout = touch_layout(display, gun_game);
+        shopping_ = shopping;
+        if (shopping) {
+            // Keep the centre for the shop. No held fire or aim may leak
+            // from a purchase into the first tick of the next wave.
+            const float radius = 0.05f * std::min(display.x, display.y);
+            layout.buttons[index(TouchButton::Menu)] = {{radius * 1.2f, display.y * 0.5f}, radius};
+            layout.buttons[index(TouchButton::Scoreboard)] = {
+                {display.x - radius * 1.2f, display.y * 0.5f}, radius};
+        } else {
+            layout = touch_layout(display, gun_game);
+        }
     };
-    if (display != display_ || gun_game != gun_game_)
+    if (display != display_ || gun_game != gun_game_ || shopping != shopping_)
         reset();
     if (display.x <= 0.0f || display.y <= 0.0f)
         return;
@@ -102,6 +112,8 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
             if (slot != fingers_.size())
                 continue;
             slot = hit_test(point);
+            if (shopping && slot >= kTouchButtonCount)
+                continue;
             if (fingers_[slot])
                 continue;
             // Streaks are inactive during warmup and while dead. Consume the

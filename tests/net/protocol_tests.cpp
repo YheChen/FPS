@@ -289,25 +289,30 @@ TEST_CASE("a forged class is rejected both at join and between spawns", "[protoc
     CHECK(reason == game::RejectReason::BadClass);
 }
 
-TEST_CASE("profile progress carries the server's XP and level-up flag", "[protocol][profile]") {
+TEST_CASE("profile progress carries XP, level-up and the best wave", "[protocol][profile]") {
     constexpr auto type = game::MessageType::ProfileProgress;
     constexpr auto read = game::read_profile_progress;
     for (const auto& message :
          {game::ProfileProgressMsg{0, 0, false},
-          game::ProfileProgressMsg{7, std::numeric_limits<std::uint32_t>::max(), true}}) {
+          game::ProfileProgressMsg{7, std::numeric_limits<std::uint32_t>::max(), true,
+                                   game::kMaxSurvivalWave}}) {
         check_framing(message, type, read);
         const auto decoded = decode(encode(message), type, read);
         REQUIRE(decoded);
         CHECK(decoded->player_id == message.player_id);
         CHECK(decoded->xp == message.xp);
         CHECK(decoded->level_up == message.level_up);
+        CHECK(decoded->best_wave == message.best_wave);
     }
     auto bytes = encode(game::ProfileProgressMsg{1, 500, true});
-    REQUIRE(bytes.size() == 7);
+    REQUIRE(bytes.size() == 9);
     bytes[1] = game::kMaxPlayers;
     CHECK_FALSE(decode(bytes, type, read));
     bytes[1] = 1;
-    bytes.back() = 2;
+    bytes[6] = 2;
+    CHECK_FALSE(decode(bytes, type, read));
+    bytes[6] = 1;
+    bytes.back() = 0xff;
     CHECK_FALSE(decode(bytes, type, read));
 }
 
@@ -359,7 +364,7 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     rejects({"../outside.glb"});
     rejects({"/maps/arena01.glb"});
     rejects({std::string("foo\0bar", 7)});
-    rejects({valid.map, static_cast<game::MatchMode>(8)});
+    rejects({valid.map, static_cast<game::MatchMode>(9)});
     rejects({valid.map, valid.mode, game::kMaxPlayers, 0});
     rejects({valid.map, valid.mode, 0, 4});
 
@@ -490,8 +495,7 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
     }
 }
 
-TEST_CASE("search snapshots append public round state and private funds only in Search",
-          "[protocol][search]") {
+TEST_CASE("search snapshots append public round state and private funds", "[protocol][search]") {
     game::Snapshot snapshot;
     snapshot.round = {game::RoundPhase::Planted,
                       game::RoundReason::None,
@@ -850,6 +854,120 @@ auto receive_snapshot(std::span<const std::uint8_t> bytes, std::uint8_t recipien
     });
 }
 
+game::Snapshot survival_snapshot() {
+    game::Snapshot frame;
+    frame.server_tick = 60;
+    frame.objectives.mode = game::MatchMode::Survival;
+    frame.objectives.objective_counts[0] = 2;
+    frame.money = 16000;
+    frame.players.resize(4);
+    frame.players[1].player_id = 3;
+    frame.players[1].flags = game::kFlagTeamB;
+    frame.players[2].player_id = 7;
+    frame.players[3].player_id = 15;
+    frame.survival = {5, 15, 0, (1u << 7) | (1u << 15), 1u << 3};
+    frame.survival.bleed_ticks[7] = 900;
+    frame.survival.bleed_ticks[15] = 1;
+    frame.survival.revive_ticks[15] = 180;
+    return frame;
+}
+
+TEST_CASE("Survival snapshots replace wave, timer pairs and wallet together",
+          "[protocol][survival][snapshot]") {
+    const auto base = survival_snapshot();
+    check_framing(base, game::MessageType::Snapshot, game::read_snapshot);
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    CHECK(full->objectives == base.objectives);
+    CHECK(full->survival == base.survival);
+    CHECK(full->money == base.money);
+
+    auto next = base;
+    next.server_tick += 3;
+    const auto delta = [&] { return snapshot_bytes(next, 0, &base); };
+    CHECK(delta().size() == 19);
+    SECTION("funds change alone") {
+        next.money -= 200;
+        CHECK(delta().size() == 19 + 12 + 2 * 4);
+    }
+    SECTION("revival clears inherited timers") {
+        next.objectives.objective_counts[0]++;
+        next.survival.down_mask = 1u << 7;
+        next.survival.bleed_ticks[15] = 0;
+        next.survival.revive_ticks[15] = 0;
+    }
+    SECTION("a break carries no stale downed or boss slots") {
+        next.survival = {5, 0, 1200};
+        CHECK(delta().size() == 19 + 12);
+    }
+    SECTION("hidden boss") {
+        next.players.erase(next.players.begin() + 1);
+        CHECK_FALSE(receive_snapshot(delta(), 0, {&*full, 1}));  // stale inherited mask
+        next.survival.boss_mask = 0;
+    }
+    const auto got = receive_snapshot(delta(), 0, {&*full, 1});
+    REQUIRE(got);
+    CHECK(got->objectives == next.objectives);
+    CHECK(got->survival == next.survival);
+    CHECK(got->money == next.money);
+}
+
+TEST_CASE("Survival rejects impossible waves, timers and slot masks",
+          "[protocol][survival][snapshot]") {
+    auto frame = survival_snapshot();
+    auto& view = frame.survival;
+    const auto read = [&] { return receive_snapshot(snapshot_bytes(frame, 0), 0); };
+    REQUIRE(read());
+    SECTION("wave") {
+        view.wave = game::kMaxSurvivalWave;
+        view.remaining = 64005;
+        REQUIRE(read());
+        ++view.wave;
+        game::MatchStateMsg state;
+        state.mode = game::MatchMode::Survival;
+        state.score_a = view.wave;
+        CHECK_FALSE(decode(encode(state), game::MessageType::MatchState, game::read_match_state));
+    }
+    SECTION("too many enemies for this wave") {
+        ++view.remaining;
+    }
+    SECTION("break") {
+        view.break_ticks = 1201;
+    }
+    SECTION("bled out") {
+        view.bleed_ticks[7] = 0;
+    }
+    SECTION("bleed timer") {
+        view.bleed_ticks[7] = 901;
+    }
+    SECTION("revive progress") {
+        view.revive_ticks[15] = 181;
+    }
+    SECTION("funds") {
+        frame.money = 16001;
+    }
+    SECTION("absent casualty") {
+        frame.players.pop_back();
+    }
+    SECTION("downed enemy") {
+        frame.players[2].flags = game::kFlagTeamB;
+    }
+    SECTION("downed boss") {
+        view.boss_mask = 1u << 15;
+    }
+    SECTION("friendly boss") {
+        view.boss_mask = 1;
+    }
+    SECTION("two bosses") {
+        frame.players[0].flags = game::kFlagTeamB;
+        view.boss_mask |= 1;
+    }
+    SECTION("boss outside every fifth wave") {
+        view.wave = 6;
+    }
+    CHECK_FALSE(read());
+}
+
 TEST_CASE("snapshots keep the owner exact and round remote poses to the nearest step",
           "[protocol][snapshot]") {
     constexpr float pi = std::numbers::pi_v<float>;
@@ -1107,7 +1225,7 @@ TEST_CASE("malformed deltas cannot invent players, omit a new row or use invalid
     SECTION("unknown section") {
         bytes[18] = 0x80;
     }
-    SECTION("Search-only section in TDM") {
+    SECTION("round section in TDM") {
         bytes[18] = 0x40;
     }
     SECTION("invalid angle") {
@@ -1138,9 +1256,10 @@ TEST_CASE("snapshots carry private class state and each visible player's Light S
     snapshot.players[0].light_step = true;
     snapshot.players[1].player_id = 1;
     snapshot.owned = game::class_weapons({game::kSniperSlot, game::kRocketSlot});
-    for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
-                            game::MatchMode::Domination, game::MatchMode::Search,
-                            game::MatchMode::KillConfirmed, game::MatchMode::Hardpoint}) {
+    for (const auto mode :
+         {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
+          game::MatchMode::Domination, game::MatchMode::Search, game::MatchMode::KillConfirmed,
+          game::MatchMode::Hardpoint, game::MatchMode::Survival}) {
         snapshot.objectives.mode = mode;
         for (const auto perk : {game::Perk::Quickdraw, game::Perk::LightStep,
                                 game::Perk::FlakJacket, game::Perk::Hardline}) {
@@ -1177,6 +1296,12 @@ TEST_CASE("snapshots reject invalid perks and masks outside the mode's rules",
     CHECK_FALSE(read());
     snapshot.owned = 255;  // launcher plus purchased guns
     CHECK_FALSE(read());
+    snapshot.objectives.mode = game::MatchMode::Survival;
+    REQUIRE(read());
+    snapshot.owned = (1u << game::kRocketSlot) | (1u << game::kKnifeSlot);
+    CHECK_FALSE(read());  // missing the starting primary
+    snapshot.owned = (1u << game::kSmgSlot) | (1u << game::kKnifeSlot);
+    CHECK_FALSE(read());  // missing the starting secondary
 }
 
 TEST_CASE("snapshots carry health, armor and every pickup's remaining ticks",
@@ -1342,10 +1467,11 @@ TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[proto
 TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
           "[protocol][objectives]") {
     using Type = game::MessageType;
-    for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
-                            game::MatchMode::Domination, game::MatchMode::Search,
-                            game::MatchMode::GunGame, game::MatchMode::KillConfirmed,
-                            game::MatchMode::Hardpoint, static_cast<game::MatchMode>(8)}) {
+    for (const auto mode :
+         {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
+          game::MatchMode::Domination, game::MatchMode::Search, game::MatchMode::GunGame,
+          game::MatchMode::KillConfirmed, game::MatchMode::Hardpoint, game::MatchMode::Survival,
+          static_cast<game::MatchMode>(9)}) {
         CAPTURE(mode);
         game::MatchStateMsg match;
         match.mode = mode;
@@ -1361,7 +1487,7 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
         const auto snap = decode(encode(snapshot), Type::Snapshot, game::read_snapshot);
         const auto room = decode(encode(settings), Type::RoomSettings, game::read_room_settings);
         const auto vote = decode(encode(tally), Type::VoteTally, game::read_vote_tally);
-        if (mode == static_cast<game::MatchMode>(8)) {
+        if (mode == static_cast<game::MatchMode>(9)) {
             CHECK_FALSE(state);
             CHECK_FALSE(snap);
             CHECK_FALSE(room);
@@ -1894,7 +2020,9 @@ TEST_CASE("owner corrections reject forged Quickdraw and impossible weapon masks
     auto bytes = encode(status);
     bytes.at(bytes.size() - 2) = 2;
     CHECK_FALSE(read(bytes));
-    status.owned = 255;  // launcher and every other slot
+    status.owned = 255;  // Survival launcher class plus every purchase
+    REQUIRE(read(encode(status)));
+    status.owned = (1u << game::kSmgSlot) | (1u << game::kRocketSlot);  // missing knife
     CHECK_FALSE(read(encode(status)));
     status.owned = game::class_weapons(game::PlayerClass{});  // no SMG
     CHECK_FALSE(read(encode(status)));
@@ -2360,7 +2488,7 @@ TEST_CASE("vote tallies bound the ballot and total votes", "[protocol][vote]") {
     CHECK_FALSE(read());
     tally.choices.resize(1);
     CHECK(read());
-    tally.choices[0].mode = static_cast<game::MatchMode>(8);
+    tally.choices[0].mode = static_cast<game::MatchMode>(9);
     CHECK_FALSE(read());
     tally.choices[0].mode = game::MatchMode::Tdm;
     tally.choices[0].map = std::string(65, 'x');
@@ -2433,7 +2561,7 @@ TEST_CASE("hostile packets are rejected", "[protocol]") {
 
 TEST_CASE("the leaderboard round-trips and rejects hostile input", "[protocol]") {
     game::LeaderboardMsg sent;
-    sent.entries.push_back({"alice", 12, 3, 2});
+    sent.entries.push_back({"alice", 12, 3, 2, game::kMaxSurvivalWave});
     sent.entries.push_back({"bob", 4, 9, 1});
 
     const auto bytes = encode(sent);
@@ -2446,7 +2574,11 @@ TEST_CASE("the leaderboard round-trips and rejects hostile input", "[protocol]")
     CHECK(got->entries[0].kills == 12);
     CHECK(got->entries[0].deaths == 3);
     CHECK(got->entries[0].matches == 2);
+    CHECK(got->entries[0].best_wave == game::kMaxSurvivalWave);
     CHECK(got->entries[1].name == "bob");
+    CHECK(got->entries[1].best_wave == 0);
+    sent.entries.back().best_wave = game::kMaxSurvivalWave + 1;
+    CHECK_FALSE(decode(encode(sent), game::MessageType::Leaderboard, game::read_leaderboard));
 
     // The writer truncates rather than trusting its caller: the wire count is
     // a u8 and the reader enforces the same cap, so an over-long board must

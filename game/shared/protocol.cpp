@@ -14,6 +14,7 @@
 
 #include "engine/assets/paths.h"
 #include "game/shared/bot.h"
+#include "game/shared/survival.h"
 
 namespace game {
 
@@ -52,11 +53,17 @@ std::optional<PlayerClass> read_class(eng::ByteReader& r) {
     return choice;
 }
 
-// WeaponStatus has no mode, so it accepts any of the three valid inventories.
-// Snapshots can enforce the mode, but Search can be in warmup or a shop round.
+// WeaponStatus has no mode and must accept every valid inventory. Survival
+// starts with a class and may add purchases, even to a launcher loadout.
 bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
     if (mode == MatchMode::GunGame) {
         return std::has_single_bit(mask);
+    }
+    if ((!mode || mode == MatchMode::Survival) && owns_weapon(mask, kKnifeSlot) &&
+        (owns_weapon(mask, kRocketSlot) || owns_weapon(mask, kPistolSlot)) &&
+        std::any_of(kPrimarySlots.begin(), kPrimarySlots.end(),
+                    [mask](auto slot) { return owns_weapon(mask, slot); })) {
+        return true;
     }
     return valid_class_mask(mask) || (!mode && std::has_single_bit(mask)) ||
            ((!mode || mode == MatchMode::Search) && owns_weapon(mask, kKnifeSlot) &&
@@ -103,10 +110,15 @@ std::optional<Callout> read_callout(eng::ByteReader& r) {
 
 std::optional<MatchMode> read_mode(eng::ByteReader& r) {
     const auto mode = r.u8();
-    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Hardpoint)) {
+    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Survival)) {
         return std::nullopt;
     }
     return static_cast<MatchMode>(*mode);
+}
+
+bool has_objective_counts(MatchMode mode) {
+    return mode == MatchMode::KillConfirmed || mode == MatchMode::Hardpoint ||
+           mode == MatchMode::Survival;
 }
 
 void write_objectives(eng::ByteWriter& w, const ObjectiveState& state) {
@@ -149,7 +161,7 @@ void write_objectives(eng::ByteWriter& w, const ObjectiveState& state) {
             write_position(w, state.next_hill);
         }
     }
-    if (state.mode == MatchMode::KillConfirmed || state.mode == MatchMode::Hardpoint) {
+    if (has_objective_counts(state.mode)) {
         for (const auto score : state.objective_counts) {
             w.u16(score);
         }
@@ -241,7 +253,7 @@ bool read_objectives(eng::ByteReader& r, ObjectiveState& state) {
             state.next_hill = *next;
         }
     }
-    if (*mode == MatchMode::KillConfirmed || *mode == MatchMode::Hardpoint) {
+    if (has_objective_counts(*mode)) {
         for (auto& score : state.objective_counts) {
             const auto value = r.u16();
             if (!value) {
@@ -399,6 +411,64 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
 static_assert(kMaxPlayers <= 16);
 constexpr std::uint16_t bit(std::size_t index) {
     return static_cast<std::uint16_t>(1u << index);
+}
+
+void write_survival(eng::ByteWriter& w, const Snapshot& m) {
+    const auto& view = m.survival;
+    w.u16(view.wave);
+    w.u16(view.remaining);
+    w.u16(view.break_ticks);
+    w.u16(view.down_mask);
+    w.u16(view.boss_mask);
+    for (std::size_t id = 0; id < kMaxPlayers; ++id) {
+        if (view.down_mask & bit(id)) {
+            w.u16(view.bleed_ticks[id]);
+            w.u16(view.revive_ticks[id]);
+        }
+    }
+    w.u16(m.money);
+}
+
+bool read_survival(eng::ByteReader& r, Snapshot& m) {
+    const auto wave = r.u16();
+    const auto remaining = r.u16();
+    const auto pause = r.u16();
+    const auto down = r.u16();
+    const auto boss = r.u16();
+    if (!wave || *wave > kMaxSurvivalWave || !remaining || *remaining > survival_wave_size(*wave) ||
+        !pause || *pause > kSurvivalBreakTicks || !down || !boss || (*down & *boss) ||
+        (*boss && (!std::has_single_bit(*boss) || *wave % 5 != 0 || *remaining == 0))) {
+        return false;
+    }
+    // Replace the entire section so a revive clears both inherited timers.
+    auto& view = m.survival;
+    view = {*wave, *remaining, *pause, *down, *boss};
+    for (std::size_t id = 0; id < kMaxPlayers; ++id) {
+        if (view.down_mask & bit(id)) {
+            const auto bleed = r.u16();
+            const auto revive = r.u16();
+            if (!bleed || *bleed == 0 || *bleed > kBleedTicks || !revive || *revive > kReviveTicks)
+                return false;
+            view.bleed_ticks[id] = *bleed;
+            view.revive_ticks[id] = *revive;
+        }
+    }
+    const auto money = r.u16();
+    if (!money || *money > 16000)
+        return false;
+    m.money = *money;
+    return true;
+}
+
+// A delta can hide a player or change a team's slot without updating the
+// wave section. Validate inherited masks against today's visible roster too.
+bool valid_survival_masks(const Snapshot& m, std::uint16_t present) {
+    std::uint16_t enemies = 0;
+    for (const auto& player : m.players) {
+        if (player.flags & kFlagTeamB)
+            enemies |= bit(player.player_id);
+    }
+    return !(m.survival.down_mask & (~present | enemies)) && !(m.survival.boss_mask & ~enemies);
 }
 
 using PlayerIndex = std::array<const SnapshotPlayer*, kMaxPlayers>;
@@ -659,7 +729,10 @@ std::uint8_t changed_sections(const Snapshot& m, const Snapshot& old) {
     if (m.rockets != old.rockets) {
         mask |= kRockets;
     }
-    if (m.objectives.mode == MatchMode::Search && (m.round != old.round || m.money != old.money)) {
+    if ((m.objectives.mode == MatchMode::Search &&
+         (m.round != old.round || m.money != old.money)) ||
+        (m.objectives.mode == MatchMode::Survival &&
+         (m.survival != old.survival || m.money != old.money))) {
         mask |= kRound;
     }
     return mask;
@@ -881,6 +954,8 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
     }
     if ((sections & kRound) && m.objectives.mode == MatchMode::Search) {
         write_round(w, m);
+    } else if ((sections & kRound) && m.objectives.mode == MatchMode::Survival) {
+        write_survival(w, m);
     }
 }
 
@@ -957,6 +1032,7 @@ void write(eng::ByteWriter& w, const LeaderboardMsg& m) {
         w.u32(m.entries[i].kills);
         w.u32(m.entries[i].deaths);
         w.u32(m.entries[i].matches);
+        w.u16(m.entries[i].best_wave);
     }
 }
 
@@ -965,6 +1041,7 @@ void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u8(m.player_id);
     w.u32(m.xp);
     w.u8(m.level_up ? 1u : 0u);
+    w.u16(m.best_wave);
 }
 
 void write(eng::ByteWriter& w, const KillCamMsg& m) {
@@ -1410,7 +1487,8 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         const auto mask = r.u8();
         if (*base_tick >= *tick || base == history.end() || !index_players(*base, old) ||
             !players || (*players & ~*present) || !mask || (*mask & ~kAllSections) ||
-            ((*mask & kRound) && base->objectives.mode != MatchMode::Search)) {
+            ((*mask & kRound) && base->objectives.mode != MatchMode::Search &&
+             base->objectives.mode != MatchMode::Survival)) {
             return std::nullopt;
         }
         changed = *players;
@@ -1513,7 +1591,13 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
                      [](const SnapshotPlayer& p) { return p.light_step; }))) {
         return std::nullopt;
     }
-    if (((sections & kRound) && mode == MatchMode::Search && !read_round(r, m)) || !r.finished()) {
+    if (sections & kRound) {
+        if ((mode == MatchMode::Search && !read_round(r, m)) ||
+            (mode == MatchMode::Survival && !read_survival(r, m))) {
+            return std::nullopt;
+        }
+    }
+    if ((mode == MatchMode::Survival && !valid_survival_masks(m, *present)) || !r.finished()) {
         return std::nullopt;
     }
     return m;
@@ -1656,10 +1740,12 @@ std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r) {
         const auto kills = r.u32();
         const auto deaths = r.u32();
         const auto matches = r.u32();
-        if (!name || name->empty() || !kills || !deaths || !matches) {
+        const auto best_wave = r.u16();
+        if (!name || name->empty() || !kills || !deaths || !matches || !best_wave ||
+            *best_wave > kMaxSurvivalWave) {
             return std::nullopt;
         }
-        message.entries.push_back({*name, *kills, *deaths, *matches});
+        message.entries.push_back({*name, *kills, *deaths, *matches, *best_wave});
     }
     if (!r.finished()) {
         return std::nullopt;
@@ -1671,10 +1757,12 @@ std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r) {
     const auto id = r.u8();
     const auto xp = r.u32();
     const auto level_up = r.u8();
-    if (!id || *id >= kMaxPlayers || !xp || !level_up || *level_up > 1 || !r.finished()) {
+    const auto best_wave = r.u16();
+    if (!id || *id >= kMaxPlayers || !xp || !level_up || *level_up > 1 || !best_wave ||
+        *best_wave > kMaxSurvivalWave || !r.finished()) {
         return std::nullopt;
     }
-    return ProfileProgressMsg{*id, *xp, *level_up != 0};
+    return ProfileProgressMsg{*id, *xp, *level_up != 0, *best_wave};
 }
 
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r) {
@@ -1784,7 +1872,8 @@ std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r) {
     const auto score_b = r.u16();
     const auto mode = read_mode(r);
     if (!phase || *phase > static_cast<std::uint8_t>(MatchPhase::Ended) || !seconds || !score_a ||
-        !score_b || !mode || !r.finished()) {
+        !score_b || !mode || (*mode == MatchMode::Survival && *score_a > kMaxSurvivalWave) ||
+        !r.finished()) {
         return std::nullopt;
     }
     return MatchStateMsg{static_cast<MatchPhase>(*phase), *seconds, *score_a, *score_b, *mode};

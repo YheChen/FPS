@@ -486,6 +486,24 @@ void draw_hardpoint(const Block& b, const NetClient& net, const eng::Camera& cam
     }
 }
 
+bool draw_edge_arrow(const glm::vec4& clip, const glm::vec3& color) {
+    const auto screen = ImGui::GetIO().DisplaySize;
+    const float s = std::min(hud_scale(), screen.y / 360.0f);
+    const auto arrow = ping_arrow(clip, {screen.x, screen.y}, 10 * s);
+    if (!arrow || s <= 0.0f)
+        return false;
+    const auto dir = arrow->direction;
+    const glm::vec2 side{-dir.y, dir.x};
+    const auto at = [&](float back, float across) {
+        const auto p = arrow->tip + (side * across - dir * back) * s;
+        return ImVec2{p.x, p.y};
+    };
+    auto* draw = ImGui::GetBackgroundDrawList();
+    draw->AddTriangleFilled(at(-3, 0), at(18, 12), at(18, -12), ui::ink);
+    draw->AddTriangleFilled(at(1, 0), at(16, 8), at(16, -8), tint(color));
+    return true;
+}
+
 }  // namespace
 
 void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
@@ -494,11 +512,8 @@ void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::s
 }
 
 void draw_ping_markers(const eng::Camera& camera, const PingMarkers& pings) {
-    const auto screen = ImGui::GetIO().DisplaySize;
-    const float s = std::min(hud_scale(), screen.y / 360.0f);
-    if (pings.active().empty() || s <= 0.0f)
+    if (pings.active().empty())
         return;
-    auto* draw = ImGui::GetBackgroundDrawList();
     const auto projection = camera.view_projection();
     Markers labels;
     for (const auto& marker : pings.active()) {
@@ -508,16 +523,7 @@ void draw_ping_markers(const eng::Camera& camera, const PingMarkers& pings) {
         const glm::vec3 color = ping.kind == PingKind::Enemy ? glm::vec3{1.0f, 0.42f, 0.36f}
                                                              : glm::vec3{1.0f, 0.81f, 0.27f};
         const auto clip = projection * glm::vec4(ping.position, 1.0f);
-        if (const auto arrow = ping_arrow(clip, {screen.x, screen.y}, 10 * s)) {
-            const auto dir = arrow->direction;
-            const glm::vec2 side{-dir.y, dir.x};
-            const auto at = [&](float back, float across) {
-                const auto p = arrow->tip + (side * across - dir * back) * s;
-                return ImVec2{p.x, p.y};
-            };
-            draw->AddTriangleFilled(at(-3, 0), at(18, 12), at(18, -12), ui::ink);
-            draw->AddTriangleFilled(at(1, 0), at(16, 8), at(16, -8), tint(color));
-        } else {
+        if (!draw_edge_arrow(clip, color)) {
             const auto label = std::format("{}   {:.0f}m", ping_label(ping.callout, ping.kind),
                                            glm::distance(camera.position, ping.position));
             labels.add(camera, ping.position, label, color);
@@ -531,9 +537,24 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
     // enemy. Only put a label above a head the camera can actually see.
     Markers markers;
     for (const auto& [id, player] : net.players()) {
+        if (id == net.my_id() || id == watching || !player.seen_in_snapshot)
+            continue;
+        // A downed ally is a rescue objective. Mark their actual position
+        // even after the cosmetic ragdoll has moved or faded away.
+        if (net.downed(id) && net.same_team(id)) {
+            constexpr glm::vec3 aid{0.4f, 1.0f, 0.8f};
+            const auto anchor = player.position + glm::vec3{0, 1, 0};
+            if (!draw_edge_arrow(camera.view_projection() * glm::vec4(anchor, 1.0f), aid)) {
+                const auto seconds = (net.survival().bleed_ticks[id] + 59) / 60;
+                markers.add(camera, anchor,
+                            std::format("+   {}   /   {}s   /   {:.0f}m", player.name, seconds,
+                                        glm::distance(camera.position, anchor)),
+                            aid);
+            }
+            continue;
+        }
         const bool talking = net.talking(id);
-        if ((!player.xp && !talking) || id == net.my_id() || id == watching ||
-            !player.seen_in_snapshot)
+        if (!player.xp && !talking && !net.boss(id))
             continue;
         const auto pose = player.history.sample(render_tick);
         if (!pose || !(pose->flags & kFlagAlive))
@@ -545,6 +566,12 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
         if (distance < 0.01f || world.raycast(camera.position, offset / distance, distance) ||
             smoke_blocks(net.smoke_clouds(), camera.position, head, net.server_tick()))
             continue;
+        if (net.boss(id)) {
+            markers.add(camera, head + glm::vec3{0, 0.4f, 0},
+                        std::format("BOSS   /   {} HP   {} ARMOR", player.health, player.armor),
+                        {1.0f, 0.58f, 0.2f});
+            continue;
+        }
         const auto label =
             player.xp ? std::format("LV {}   {}", player.level(), player.name) : player.name;
         markers.add(camera, head + glm::vec3{0, 0.4f, 0}, talking ? "TALKING   " + label : label,

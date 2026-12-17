@@ -29,7 +29,7 @@ namespace game {
 // same tick as the rest of the scene. Return the body the renderer must hide.
 inline std::uint8_t spectate_teammate(const NetClient& net, double render_tick,
                                       eng::Camera& camera) {
-    if (net.match_mode() != MatchMode::Search || net.self_alive()) {
+    if (!net.uses_team_camera() || net.self_alive()) {
         return kNoPlayer;
     }
     for (const auto& [id, player] : net.players()) {
@@ -86,12 +86,20 @@ inline bool owns_item(const NetClient& net, BuyItem item) {
            (item == BuyItem::Flash && net.self_tactical() == GrenadeKind::Flash);
 }
 
-inline void draw_shop(const Panel& p, const NetClient& net, const Settings& settings) {
-    p.box(-182, 0, 364, 344, kPanel);
+inline void draw_shop(const NetClient& net, const Settings& settings, const ShopControls& controls,
+                      bool touch, bool gamepad) {
+    const auto screen = ImGui::GetIO().DisplaySize;
+    const float s = ShopControls::scale(screen.x, screen.y);
+    if (s <= 0 || net.match_mode() != net.objectives().mode)
+        return;
+    const Panel p{ImGui::GetBackgroundDrawList(),
+                  {screen.x * 0.5f, screen.y * 0.5f - ShopControls::kHalfHeight * s},
+                  s};
+    p.box(-182, 0, 364, 2 * ShopControls::kHalfHeight, kPanel);
     p.box(-182, 0, 364, 3, kGold);
     p.text(-160, 27, 21, IM_COL32_WHITE, "BUY PHASE", 0);
     p.text(160, 27, 21, kGold, std::format("${}", net.money()), 1);
-    float y = 56;
+    float y = ShopControls::kFirstRow;
     for (const auto& option : kShopOptions) {
         const int cost = price(option.item);
         const bool owned = owns_item(net, option.item);
@@ -99,7 +107,13 @@ inline void draw_shop(const Panel& p, const NetClient& net, const Settings& sett
                           net.self_tactical() != GrenadeKind::Frag;
         const bool available = !owned && !full && net.money() >= cost;
         const auto tint = available ? kGold : kDim;
-        const auto key = binding_name(settings.bindings[static_cast<std::size_t>(option.action)]);
+        const bool focused = gamepad && option.item == kShopOptions[controls.selected].item;
+        if (focused)
+            p.box(-169, y - 13, 338, 26, ui::line);
+        const auto key =
+            focused ? "A"
+            : touch ? "TAP"
+                    : binding_name(settings.bindings[static_cast<std::size_t>(option.action)]);
         p.box(-163, y - 11, 84, 22, tint);
         p.text(-121, y, 15, kPanel, key);
         p.text(-64, y, 17, available ? IM_COL32_WHITE : kDim, option.label, 0);
@@ -108,15 +122,19 @@ inline void draw_shop(const Panel& p, const NetClient& net, const Settings& sett
                : full ? "SLOT FULL"
                       : std::format("${}", cost),
                1);
-        y += 27;
+        y += ShopControls::kRowHeight;
     }
-    const bool opponent =
+    const bool ready =
+        net.match_mode() == MatchMode::Survival ||
         std::any_of(net.players().begin(), net.players().end(), [&](const auto& row) {
             // Opposing players can be hidden at their spawn during Buy.
             return row.second.team != net.my_team();
         });
     p.text(0, 322, 15, kDim,
-           opponent ? "Press a key to buy before the timer ends" : "Waiting for the other team");
+           !ready    ? "Waiting for the other team"
+           : gamepad ? "D-pad to select   /   A to buy"
+           : touch   ? "Tap an item to buy"
+                     : "Press a key to buy before the timer ends");
 }
 
 inline std::string_view reason(RoundReason why) {
@@ -186,15 +204,13 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
 }  // namespace search_ui
 
 inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std::uint8_t watching,
-                            const Sites& sites, const Settings& settings) {
+                            const Sites& sites) {
     using namespace search_ui;
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     if (net.objectives().mode != MatchMode::Search || screen.x <= 0 || screen.y <= 0) {
         return;
     }
-    const float s =
-        std::min({std::clamp(std::min(screen.x / 1280.0f, screen.y / 720.0f), 0.75f, 1.75f),
-                  screen.x / 438.0f, screen.y / 540.0f});
+    const float s = ShopControls::scale(screen.x, screen.y);
     const float cx = screen.x * 0.5f;
     auto* draw = ImGui::GetBackgroundDrawList();
     const Panel bar{draw, {cx, 12 * s}, s};
@@ -212,17 +228,13 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
                          round.attackers == net.my_team() ? "ATTACK" : "DEFEND", net.money(),
                          net.self_armor()));
     const float cy = screen.y * 0.5f;
-    if (round.phase == RoundPhase::Buy) {
-        if (net.self_alive()) {
-            draw_shop({draw, {cx, cy - 172 * s}, s}, net, settings);
-        }
-    } else if (round.phase == RoundPhase::Result) {
+    if (round.phase == RoundPhase::Result) {
         const Panel result{draw, {cx, cy - 42 * s}, s};
         result.box(-172, 0, 344, 84, kPanel);
         result.text(0, 26, 23, round.winner == net.my_team() ? kGold : kRed,
                     std::format("TEAM {} WINS", team_name(round.winner)));
         result.text(0, 58, 17, IM_COL32_WHITE, reason(round.reason));
-    } else {
+    } else if (round.phase != RoundPhase::Buy) {
         draw_objective(bar, net, camera, sites);
     }
     if (!net.self_alive()) {

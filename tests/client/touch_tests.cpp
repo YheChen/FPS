@@ -57,6 +57,24 @@ TEST_CASE("touch targets stay inside the display and never overlap", "[touch]") 
     }
 }
 
+TEST_CASE("the Survival shop keeps menu access and drops combat fingers", "[touch][survival]") {
+    Screen screen;
+    screen.finger(1, FingerPhase::Down, screen.center(TouchButton::Fire));
+    screen.frame();
+    CHECK(has_button(screen.tick(), Button::Fire));
+    screen.finger(2, FingerPhase::Down, screen.center(TouchButton::Aim));
+    screen.touch.update(screen.input, screen.display, 1.0f, false, false, true);
+    CHECK(screen.tick().buttons == 0);
+    screen.input.begin_frame();
+    screen.finger(3, FingerPhase::Down, screen.center(TouchButton::Menu));
+    screen.touch.update(screen.input, screen.display, 1.0f, false, false, true);
+    CHECK(screen.touch.menu);
+    screen.input.begin_frame();
+    screen.frame();
+    CHECK_FALSE(screen.touch.menu);
+    CHECK(screen.tick().buttons == 0);
+}
+
 TEST_CASE("touch stick rejects jitter and clamps diagonals radially", "[touch]") {
     CHECK(game::touch_stick({4, 6}, 100) == glm::vec2{});
     CHECK(game::touch_stick({10, 0}, 0) == glm::vec2{});

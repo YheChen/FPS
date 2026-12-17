@@ -95,11 +95,10 @@ inline void draw_touch_button(ImDrawList& draw, TouchButton button, ImVec2 cente
     }
 }
 
-inline void draw_touch_hud(const TouchInput& touch) {
+inline void draw_touch_stick(ImDrawList& draw, const TouchInput& touch) {
     const float radius = touch.layout.stick_radius;
     if (radius <= 0)
         return;
-    auto& draw = *ImGui::GetBackgroundDrawList();
     // The idle stick is a hint. The first touch can start it anywhere on the left.
     const auto display = ImGui::GetIO().DisplaySize;
     const ImVec2 origin = touch.moving ? ImVec2{touch.stick_origin.x, touch.stick_origin.y}
@@ -119,7 +118,11 @@ inline void draw_touch_hud(const TouchInput& touch) {
         draw.AddLine({origin.x - radius * 0.16f, y}, tip, edge, stroke);
         draw.AddLine(tip, {origin.x + radius * 0.16f, y}, edge, stroke);
     }
+}
 
+inline void draw_touch_hud(const TouchInput& touch) {
+    auto& draw = *ImGui::GetBackgroundDrawList();
+    draw_touch_stick(draw, touch);
     for (std::size_t i = 0; i < touch.layout.buttons.size(); ++i) {
         const auto button = static_cast<TouchButton>(i);
         const auto& hit = touch.layout.buttons[i];

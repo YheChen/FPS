@@ -30,7 +30,8 @@ struct PlayerRecord {
     std::uint32_t deaths = 0;
     std::uint32_t matches = 0;
     std::uint32_t xp = 0;
-    std::string profile{};  // Server-only digest. Empty for legacy rows.
+    std::string profile{};        // Server-only digest. Empty for legacy rows.
+    std::uint16_t best_wave = 0;  // Highest wave reached in a finished Survival run.
 };
 
 // Bounded per table. Fresh profiles can only evict other profiles, so a full
@@ -51,7 +52,8 @@ public:
     // A missing or malformed digest cannot fall back to a name lookup.
     void record_kill(std::string_view name, std::string_view profile);
     void record_death(std::string_view name, std::string_view profile);
-    void record_match(std::string_view name, std::string_view profile, std::uint32_t xp_award);
+    void record_match(std::string_view name, std::string_view profile, std::uint32_t xp_award,
+                      std::uint16_t wave = 0);
     const PlayerRecord* find_profile(std::string_view profile) const;
 
     // Legacy name-keyed records only.
@@ -66,6 +68,8 @@ public:
 
     // Both tables ranked by kills, then fewer deaths, name and profile.
     std::vector<PlayerRecord> top(std::size_t count) const;
+    // Profiles with completed Survival runs, ordered by wave, then name and profile.
+    std::vector<PlayerRecord> top_waves(std::size_t count) const;
 
     std::size_t size() const { return legacy_.size() + profiles_.size(); }
     bool healthy() const { return healthy_; }

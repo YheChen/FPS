@@ -48,7 +48,7 @@ std::string_view perk_description(Perk perk) {
 }
 
 bool can_choose_class(const NetClient& net) {
-    if (net.match_mode() == MatchMode::GunGame)
+    if (net.match_mode() == MatchMode::GunGame || net.downed(net.my_id()))
         return false;
     return net.match_phase() == MatchPhase::Warmup ||
            (net.match_phase() == MatchPhase::Playing && !net.self_alive());

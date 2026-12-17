@@ -50,8 +50,7 @@ void draw_icon(ImDrawList* draw, ImVec2 center, float s, ImU32 color, Callout ca
 bool can_ping(const NetClient& net) {
     return net.state() == NetClient::State::InGame && net.self_alive() &&
            net.match_phase() != MatchPhase::Ended && !free_for_all(net.match_mode()) &&
-           !(net.search_frozen() && net.round().phase == RoundPhase::Result) &&
-           net.flash_strength() <= 0.0f;
+           !net.round_result() && net.flash_strength() <= 0.0f;
 }
 
 void draw_ping_wheel(const PingWheel& wheel) {

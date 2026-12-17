@@ -33,7 +33,6 @@ struct ChatEntry {
     bool server = false;
 };
 
-std::string match_player_name(const NetClient& net, std::uint8_t id);
 glm::vec3 match_player_color(const NetClient& net, std::uint8_t id);
 
 void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& feed,

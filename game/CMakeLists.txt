@@ -8,6 +8,8 @@ add_library(game_shared STATIC
     shared/footsteps.h
     shared/traversal.cpp
     shared/traversal.h
+    shared/survival.cpp
+    shared/survival.h
     shared/surface.cpp
     shared/surface.h
     shared/health.h
@@ -63,6 +65,7 @@ fps_enable_sanitizers(game_shared)
 # game. Only the dedicated executable opens network listeners.
 add_library(game_server STATIC
     server/server_game.cpp
+    server/server_survival.cpp
     server/server_modes.cpp
     server/server_bots.cpp
     server/server_pings.cpp
@@ -151,6 +154,7 @@ add_executable(fps_client
     client/impact_decals.h
     client/match_hud.cpp
     client/match_hud.h
+    client/survival_hud.h
     client/match_panels.cpp
     client/match_panels.h
     client/practice_range.h

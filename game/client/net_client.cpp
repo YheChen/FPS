@@ -247,6 +247,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 }
                 objectives_ = {};
                 round_ = {};
+                survival_ = {};
                 grenades_.clear();
                 rockets_ = {};
                 rocket_blasts_.clear();
@@ -316,6 +317,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 const auto it = players_.find(progress->player_id);
                 if (it != players_.end() && !it->second.bot) {
                     it->second.xp = progress->xp;
+                    it->second.best_wave = progress->best_wave;
                     if (progress->player_id == my_id_)
                         level_up_ = progress->level_up;
                 }
@@ -388,12 +390,13 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             rockets_.snapshot(std::move(snapshot->rockets), latest_server_tick_);
             objectives_ = std::move(snapshot->objectives);
             round_ = snapshot->round;
+            survival_ = snapshot->survival;
             std::erase_if(smoke_clouds_, [&](const SmokeCloud& cloud) {
                 // A reliable burst may overtake a snapshot from before it.
                 return latest_server_tick_ >= cloud.tick &&
                        latest_server_tick_ - cloud.tick >= kSmokeTicks;
             });
-            if (objectives_.mode == MatchMode::Search && search_frozen()) {
+            if (objectives_.mode == match_mode_ && combat_frozen()) {
                 grenades_.clear();
                 smoke_clouds_.clear();
                 flash_left_ = 0;
@@ -426,7 +429,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (sp.player_id == my_id_) {
                     // A mid-round join may start in spectator mode without
                     // having received a corresponding death event.
-                    if (!life_known_ && objectives_.mode == MatchMode::Search && !player.alive) {
+                    if (!life_known_ && !player.alive &&
+                        (objectives_.mode == MatchMode::Search ||
+                         objectives_.mode == MatchMode::Survival)) {
                         self_alive_ = false;
                         self_health_ = 0.0f;
                         self_armor_ = 0;
@@ -519,7 +524,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         hit.origin = last_blast_;
                     }
                 }
-                death_events_.push_back(*m);
+                death_events_.push_back({*m, player_name(m->killer), player_name(m->victim)});
             }
             break;
         }
@@ -703,7 +708,7 @@ std::vector<PlayerDamagedMsg> NetClient::take_damage_events() {
     return std::exchange(damage_events_, {});
 }
 
-std::vector<PlayerDiedMsg> NetClient::take_death_events() {
+std::vector<DeathEvent> NetClient::take_death_events() {
     return std::exchange(death_events_, {});
 }
 

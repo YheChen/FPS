@@ -23,11 +23,6 @@
 
 namespace game {
 
-std::string match_player_name(const NetClient& net, std::uint8_t id) {
-    const auto it = net.players().find(id);
-    return it != net.players().end() ? it->second.name : "world";
-}
-
 glm::vec3 match_player_color(const NetClient& net, std::uint8_t id) {
     if (!free_for_all(net.match_mode())) {
         if (const auto it = net.players().find(id); it != net.players().end()) {
@@ -86,13 +81,16 @@ void draw_progress(ImDrawList* draw, ImVec2 center, float s, const NetClient& ne
     const auto level = it->second.level();
     const bool up = net.match_phase() == MatchPhase::Ended && net.level_up();
     const auto color = ui::name_card_color(level);
+    auto text =
+        std::format("{} {}   /   {} XP", up ? "LEVEL UP TO" : "LEVEL", level, *it->second.xp);
+    if (net.match_mode() == MatchMode::Survival && it->second.best_wave)
+        text += std::format("   /   BEST WAVE {}", it->second.best_wave);
     if (up) {
-        draw->AddRectFilled({center.x - 112 * s, center.y - 14 * s},
-                            {center.x + 112 * s, center.y + 14 * s}, color, 2 * s);
+        const float half = ui::measure(16 * s, text, true).x * 0.5f + 10 * s;
+        draw->AddRectFilled({center.x - half, center.y - 14 * s},
+                            {center.x + half, center.y + 14 * s}, color, 2 * s);
     }
-    ui::text(draw, center, 16 * s, up ? ui::ink : color,
-             std::format("{} {}   /   {} XP", up ? "LEVEL UP TO" : "LEVEL", level, *it->second.xp),
-             {0.5f, 0.5f}, true);
+    ui::text(draw, center, 16 * s, up ? ui::ink : color, text, {0.5f, 0.5f}, true);
 }
 
 // Objective scores survive a player leaving. Only FFA uses individual kills.
@@ -100,6 +98,8 @@ std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
     if (net.match_phase() != MatchPhase::Ended) {
         return "SCOREBOARD";
     }
+    if (net.match_mode() == MatchMode::Survival)
+        return std::format("RUN OVER   /   WAVE {}", net.team_score(Team::A));
     // Only the summary identifies the winning knife kill. Two players can
     // occupy the last rung with different kill counts.
     if (net.match_mode() == MatchMode::GunGame)
@@ -109,7 +109,7 @@ std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
             (rows.size() > 1 && rows[0].second.kills == rows[1].second.kills)) {
             return "DRAW";
         }
-        return std::format("{} wins", match_player_name(net, rows.front().first));
+        return std::format("{} wins", net.player_name(rows.front().first));
     }
     const auto a = net.team_score(Team::A);
     const auto b = net.team_score(Team::B);
@@ -140,6 +140,9 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
         const float mid = y + 19 * s;
         if (ffa) {
             ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, "PLAYERS", {0, 0.5f}, true);
+        } else if (net.match_mode() == MatchMode::Survival) {
+            ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white,
+                     team == Team::A ? "SURVIVORS" : "WAVE ENEMIES", {0, 0.5f}, true);
         } else {
             ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white,
                      std::format("TEAM {}", team_name(team)), {0, 0.5f}, true);
@@ -176,7 +179,8 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             const bool muted = net.muted(id);
             const bool talking = !muted && net.talking(id);
             const bool bot = it != net.players().end() && it->second.bot;
-            const auto badge = mine                                     ? std::string("YOU")
+            const auto badge = net.boss(id)                             ? std::string("BOSS")
+                               : mine                                   ? std::string("YOU")
                                : bot                                    ? std::string("BOT")
                                : net.match_phase() == MatchPhase::Ended ? std::string{}
                                                                         : MuteShortcut{id}.label();
@@ -190,7 +194,7 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             const float space = status - x - (muted || talking ? 122 : 58) * s;
             draw_name_card(draw, {x + 58 * s, cy}, space, s,
                            it == net.players().end() ? std::uint8_t{} : it->second.level(),
-                           match_player_name(net, id), mine);
+                           net.player_name(id), mine);
             if (!stat.empty()) {
                 const auto value = live_objective_score(net.match_mode(), net.objectives(), id);
                 ui::text(draw, {objective, cy}, 20 * s, ui::accent, std::to_string(value),
@@ -212,12 +216,17 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
 void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net) {
     const float x = origin.x;
     const float right = x + width;
+    const bool survival = net.match_mode() == MatchMode::Survival;
+    const float wave = right - 220 * s;
     const float kills = right - 153 * s;
     const float deaths = right - 84 * s;
     const float matches = right - 12 * s;
     const float mid = origin.y + 19 * s;
     draw->AddRectFilled(origin, {right, mid + 19 * s}, fade(ui::white, 0.09f));
-    ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, "ALL-TIME", {0, 0.5f}, true);
+    ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, survival ? "BEST RUNS" : "ALL-TIME",
+             {0, 0.5f}, true);
+    if (survival)
+        ui::text(draw, {wave, mid}, 14 * s, ui::accent, "WAVE", {1, 0.5f}, true);
     ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
     ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
     ui::text(draw, {matches, mid}, 14 * s, ui::muted, "MATCHES", {1, 0.5f}, true);
@@ -231,7 +240,11 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
         const float cy = y + 14.5f * s;
         ui::text(draw, {x + 20 * s, cy}, 14 * s, ui::muted, std::to_string(rank), {0.5f, 0.5f},
                  true);
-        cell(draw, {x + 40 * s, cy}, width - 261 * s, 16 * s, ui::white, entry.name);
+        cell(draw, {x + 40 * s, cy}, width - (survival ? 328 : 261) * s, 16 * s, ui::white,
+             entry.name);
+        if (survival)
+            cell(draw, {wave, cy}, 60 * s, 16 * s, ui::accent, std::to_string(entry.best_wave),
+                 true, true);
         cell(draw, {kills, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.kills), true);
         cell(draw, {deaths, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.deaths), true);
         cell(draw, {matches, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.matches), true);
@@ -275,7 +288,10 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     };
     const bool ffa = free_for_all(net.match_mode());
     std::string result = "DRAW";
-    if (summary.winner != kNoPlayer) {
+    const bool survival = net.match_mode() == MatchMode::Survival;
+    if (survival) {
+        result = "RUN OVER";
+    } else if (summary.winner != kNoPlayer) {
         if (!ffa && summary.winner <= static_cast<std::uint8_t>(Team::B)) {
             result = std::format("TEAM {} WINS", team_name(static_cast<Team>(summary.winner)));
         } else if (const auto* winner = find_row(summary.winner); ffa && winner) {
@@ -288,7 +304,10 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     label(22, 26, 380, 16, ui::accent, mode_display(net.match_mode()).heading);
     draw_progress(draw, at(560, 26), s, net);
     label(22, 60, 410, 42, ui::white, result);
-    if (!ffa) {
+    if (survival) {
+        label(446, 60, 290, 30, ui::accent,
+              std::format("WAVE {} REACHED", net.team_score(Team::A)));
+    } else if (!ffa) {
         label(446, 60, 290, 24, ui::muted,
               std::format("A   {}   /   {}   B", net.team_score(Team::A), net.team_score(Team::B)));
     }
@@ -327,7 +346,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     }
     float top = 212;
     for (const auto& row : summary.rows) {
-        const bool mine = row.id == net.my_id() && row.name == match_player_name(net, row.id);
+        const bool mine = row.id == net.my_id() && row.name == net.player_name(row.id);
         rect(22, top, 916, row_height - 2,
              fade(mine ? ui::accent : ui::white, mine ? 0.14f : 0.045f));
         const float cy = top + (row_height - 2) * 0.5f;
@@ -381,8 +400,9 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     const bool ended = net.match_phase() == MatchPhase::Ended;
     const bool careers = !net.leaderboard().empty();
     const float roster_width = mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f;
-    constexpr float kCareerWidth = 420;
-    const float both_width = roster_width + 60 + kCareerWidth;
+    const bool survival = net.match_mode() == MatchMode::Survival;
+    const float career_width = survival ? 487.0f : 420.0f;
+    const float both_width = roster_width + 60 + career_width;
     const bool stacked = careers && display.x < both_width * ui::scale() && display.x < display.y;
     std::vector<Row> rows(net.scores().begin(), net.scores().end());
     const auto score = [&](const Row& row) {
@@ -423,27 +443,30 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
         net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::GunGame;
     const bool round_clock =
         net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::Search;
+    const bool wave = net.match_phase() == MatchPhase::Playing && survival;
     const int seconds = round_clock ? (net.round().ticks + 59) / 60 : net.match_seconds();
     ui::text(draw, {right - 22 * s, y + 26 * s}, 15 * s, ui::muted,
              net.match_phase() == MatchPhase::Warmup ? "WARMUP"
              : ended                                 ? "NEXT MATCH"
              : ladder                                ? "YOUR RUNG"
+             : wave                                  ? "WAVE"
              : round_clock                           ? "ROUND TIME"
                                                      : "TIME LEFT",
              {1, 0.5f}, true);
-    ui::text(
-        draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
-        ladder ? std::format("{} / {}",
-                             live_objective_score(net.match_mode(), net.objectives(), net.my_id()),
-                             kGunLadder.size())
-               : std::format("{:02}:{:02}", seconds / 60, seconds % 60),
-        {1, 0.5f}, true);
+    ui::text(draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
+             wave     ? std::to_string(net.team_score(Team::A))
+             : ladder ? std::format(
+                            "{} / {}",
+                            live_objective_score(net.match_mode(), net.objectives(), net.my_id()),
+                            kGunLadder.size())
+                      : std::format("{:02}:{:02}", seconds / 60, seconds % 60),
+             {1, 0.5f}, true);
     const ImVec2 origin{x + 20 * s, y + 98 * s};
     draw_roster(draw, origin, (careers ? roster_width : w - 40) * s, s, net, rows, row_height * s);
     if (careers) {
         const ImVec2 pos = stacked ? ImVec2{origin.x, origin.y + (roster + 14) * s}
                                    : ImVec2{origin.x + (roster_width + 20) * s, origin.y};
-        draw_careers(draw, pos, (stacked ? w - 40 : kCareerWidth) * s, s, net);
+        draw_careers(draw, pos, (stacked ? w - 40 : career_width) * s, s, net);
     }
     if (!ended) {
         const float footer = y + (h - 22) * s;
@@ -517,7 +540,7 @@ void draw_death(ImDrawList* draw, const NetClient& net) {
     ui::text(draw, {x, y + 30 * s}, 32 * s, ui::white, "ELIMINATED", {0.5f, 0.5f}, true);
     if (replay) {
         const auto id = net.kill_cam_killer();
-        const auto name = match_player_name(net, id);
+        const auto name = net.player_name(id);
         const float width = std::min(212 * s, ui::measure(18 * s, name).x);
         const float start = x - (width + 102 * s) * 0.5f;
         const float mid = y + 68 * s;
@@ -542,7 +565,7 @@ void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& fe
         draw_scores(draw, net);
     } else {
         draw_feed(draw, net, feed);
-        if (!net.self_alive() && net.match_mode() != MatchMode::Search) {
+        if (!net.self_alive() && !net.uses_team_camera()) {
             draw_death(draw, net);
         }
     }

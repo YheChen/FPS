@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <string_view>
 
 #include "game/client/settings.h"
@@ -56,5 +58,43 @@ inline BuyItem requested_purchase(const Settings& settings, const eng::InputStat
     }
     return BuyItem::None;
 }
+
+// The buy panel is centred. Draw and hit-test its rows in the same units
+// so orientation and pixel density do not change the item under a finger.
+struct ShopControls {
+    static constexpr float kHalfHeight = 172;
+    static constexpr float kFirstRow = 56;
+    static constexpr float kRowHeight = 27;
+    static float scale(float width, float height) {
+        return std::min({std::clamp(std::min(width / 1280.0f, height / 720.0f), 0.75f, 1.75f),
+                         width / 438.0f, height / 540.0f});
+    }
+
+    std::size_t selected = 0;
+
+    BuyItem update(const Settings& settings, const eng::InputState& input, float width,
+                   float height) {
+        if (input.gamepad_connected()) {
+            constexpr auto count = std::size(kShopOptions);
+            if (input.was_pressed(eng::PadButton::Down))
+                selected = (selected + 1) % count;
+            if (input.was_pressed(eng::PadButton::Up))
+                selected = (selected + count - 1) % count;
+            if (input.was_pressed(eng::PadButton::A))
+                return kShopOptions[selected].item;
+        }
+        const float s = scale(width, height);
+        for (const auto& tap : input.fingers()) {
+            if (tap.phase != eng::FingerPhase::Down || s <= 0)
+                continue;
+            const float x = (tap.x - 0.5f) * width / s;
+            const float y = (tap.y - 0.5f) * height / s + kHalfHeight;
+            const float row = (y - kFirstRow) / kRowHeight + 0.5f;
+            if (x >= -163 && x <= 163 && row >= 0 && row < std::size(kShopOptions))
+                return kShopOptions[static_cast<std::size_t>(row)].item;
+        }
+        return requested_purchase(settings, input);
+    }
+};
 
 }  // namespace game

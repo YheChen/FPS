@@ -83,11 +83,15 @@ std::string_view match_mode_name(MatchMode mode) {
             return "killconfirmed";
         case MatchMode::Hardpoint:
             return "hardpoint";
+        case MatchMode::Survival:
+            return "survival";
     }
     return "unknown";
 }
 
 std::optional<MatchMode> match_mode_from_name(std::string_view name) {
+    if (name == "survival")
+        return MatchMode::Survival;
     if (name == "search" || name == "snd")
         return MatchMode::Search;
     if (name == "ffa")

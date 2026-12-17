@@ -39,7 +39,8 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     const Arsenal& arsenal, MatchMode mode, int bots, BotSkill skill, std::string& error) {
     stop();
     error.clear();
-    if (bots < 1 || bots >= kMaxPlayers) {
+    const bool survival = mode == MatchMode::Survival;
+    if (!survival && (bots < 1 || bots >= kMaxPlayers)) {
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
         return nullptr;
     }
@@ -47,7 +48,7 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
         error = path + ": " + *issue;
         return nullptr;
     }
-    if ((mode == MatchMode::Search || mode == MatchMode::GunGame) &&
+    if ((mode == MatchMode::Search || mode == MatchMode::GunGame || survival) &&
         (arsenal.size() != kMaxWeapons || !arsenal.at(kKnifeSlot).melee)) {
         error = "This mode requires the full arsenal, including the knife";
         return nullptr;
@@ -69,16 +70,21 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
 
     auto pair = eng::make_loopback();
     auto state = std::make_unique<State>(map, arsenal, std::move(pair.server));
-    state->server.set_bot_config(bot_config_for(skill));
-    for (int i = 1; i <= bots; ++i) {
-        if (!state->server.add_bot("bot" + std::to_string(i))) {
-            error = "Could not add bots to the local match";
-            return nullptr;
+    if (survival) {
+        // Wave enemies join after the local player, under server control.
+        eng::log::info("Local survival on '{}'", path);
+    } else {
+        state->server.set_bot_config(bot_config_for(skill));
+        for (int i = 1; i <= bots; ++i) {
+            if (!state->server.add_bot("bot" + std::to_string(i))) {
+                error = "Could not add bots to the local match";
+                return nullptr;
+            }
         }
+        state->bot_count = state->server.player_count();
+        eng::log::info("Local match on '{}': {} bots, skill {}", path, bots, bot_skill_name(skill));
     }
-    state->bot_count = state->server.player_count();
     state_ = std::move(state);
-    eng::log::info("Local match on '{}': {} bots, skill {}", path, bots, bot_skill_name(skill));
     return std::move(pair.client);
 }
 

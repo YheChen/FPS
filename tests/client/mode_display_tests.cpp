@@ -69,6 +69,18 @@ TEST_CASE("team mode scoreboards discard stale objectives across a map change", 
     CHECK(live_objective_score(state.mode, state, kNoPlayer) == 0);
 }
 
+TEST_CASE("Survival scores each player's revives separately from the wave", "[client][survival]") {
+    ObjectiveState state;
+    state.mode = MatchMode::Survival;
+    state.objective_counts[15] = 4;
+    CHECK(mode_display(state.mode).menu == "Survival");
+    CHECK(mode_display(state.mode).stat == "REVIVES");
+    CHECK(mode_display(state.mode).award == "MOST REVIVES");
+    CHECK(live_objective_score(state.mode, state, 15) == 4);
+    CHECK(live_objective_score(state.mode, state, 0) == 0);
+    CHECK(live_objective_score(MatchMode::Hardpoint, state, 15) == 0);
+}
+
 TEST_CASE("the feed distinguishes tag actions and announces the next hill", "[client][modes]") {
     CHECK(objective_event_text({ObjectiveKind::Confirmed, 0, 1, Team::B}, "Bo") ==
           "Bo confirmed a kill for team B");

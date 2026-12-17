@@ -24,7 +24,7 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 2;
+constexpr std::uint16_t kStatsVersion = 3;
 
 constexpr std::size_t kProfileLength = 40;
 bool valid_profile(std::string_view profile) {
@@ -44,8 +44,8 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
         writer.u8(static_cast<std::uint8_t>(c));
     }
     writer.u16(kStatsVersion);
-    // Version 2 keeps the complete v1 table, then appends a second counted
-    // table whose rows also carry the digest and career XP.
+    // Keep the v1 name table intact. V2 appended a separate profile table
+    // with digests and XP. V3 extends only those profile rows.
     const auto write_rows = [&](const Records& rows) {
         writer.u32(static_cast<std::uint32_t>(rows.size()));
         for (const auto& [key, record] : rows) {
@@ -56,6 +56,7 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
             if (!record.profile.empty()) {
                 writer.str(record.profile);
                 writer.u32(record.xp);
+                writer.u16(record.best_wave);
             }
         }
     };
@@ -74,7 +75,7 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
         }
     }
     const auto version = reader.u16();
-    if (!version || (*version != 1 && *version != kStatsVersion)) {
+    if (!version || *version < 1 || *version > kStatsVersion) {
         return std::nullopt;
     }
 
@@ -100,6 +101,13 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                 }
                 record.profile = *profile;
                 record.xp = *xp;
+                if (*version >= 3) {
+                    const auto wave = reader.u16();
+                    if (!wave || *wave > kMaxSurvivalWave) {
+                        return false;
+                    }
+                    record.best_wave = *wave;
+                }
             }
             const auto& key = profiled ? record.profile : record.name;
             if (!rows.emplace(key, record).second) {
@@ -110,8 +118,8 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
     };
 
     StatsStore store;
-    if (!read_rows(store.legacy_, false) ||
-        (*version == kStatsVersion && !read_rows(store.profiles_, true)) || !reader.finished()) {
+    if (!read_rows(store.legacy_, false) || (*version >= 2 && !read_rows(store.profiles_, true)) ||
+        !reader.finished()) {
         return std::nullopt;
     }
     return store;
@@ -230,10 +238,12 @@ void StatsStore::record_death(std::string_view name, std::string_view profile) {
 }
 
 void StatsStore::record_match(std::string_view name, std::string_view profile,
-                              std::uint32_t xp_award) {
+                              std::uint32_t xp_award, std::uint16_t wave) {
     if (auto* record = touch(name, profile)) {
         ++record->matches;
         record->xp += std::min(xp_award, std::numeric_limits<std::uint32_t>::max() - record->xp);
+        if (wave <= kMaxSurvivalWave)
+            record->best_wave = std::max(record->best_wave, wave);
     }
 }
 
@@ -286,6 +296,22 @@ std::vector<PlayerRecord> StatsStore::top(std::size_t count) const {
     if (ordered.size() > count) {
         ordered.resize(count);
     }
+    return ordered;
+}
+
+std::vector<PlayerRecord> StatsStore::top_waves(std::size_t count) const {
+    std::vector<PlayerRecord> ordered;
+    for (const auto& [key, record] : profiles_) {
+        if (record.best_wave > 0)
+            ordered.push_back(record);
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
+        if (a.best_wave != b.best_wave)
+            return a.best_wave > b.best_wave;
+        return a.name != b.name ? a.name < b.name : a.profile < b.profile;
+    });
+    if (ordered.size() > count)
+        ordered.resize(count);
     return ordered;
 }
 

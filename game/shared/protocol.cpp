@@ -610,6 +610,27 @@ void write(eng::ByteWriter& w, const ChatMessageMsg& m) {
     w.str(m.text);
 }
 
+void write(eng::ByteWriter& w, const VoiceFrameMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::VoiceFrame));
+    w.u8(m.player_id);
+    w.u16(m.sequence);
+    // A truncated Opus packet could still decode to different audio. Mark
+    // oversized frames invalid instead of shortening them or wrapping u8.
+    if (m.opus.size() > kMaxVoiceBytes) {
+        w.u8(0);
+        return;
+    }
+    w.u8(static_cast<std::uint8_t>(m.opus.size()));
+    for (const auto byte : m.opus)
+        w.u8(byte);
+}
+
+void write(eng::ByteWriter& w, const VoiceMuteMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::VoiceMute));
+    w.u8(m.player_id);
+    w.u8(m.muted ? 1u : 0u);
+}
+
 void write(eng::ByteWriter& w, const MapChangeMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::MapChange));
     w.str(m.map);
@@ -1338,6 +1359,34 @@ std::optional<ChatMessageMsg> read_chat_message(eng::ByteReader& r) {
         return std::nullopt;
     }
     return ChatMessageMsg{*sender, *text};
+}
+
+std::optional<VoiceFrameMsg> read_voice_frame(eng::ByteReader& r) {
+    const auto id = r.u8();
+    const auto sequence = r.u16();
+    const auto length = r.u8();
+    if (!id || (*id != kNoPlayer && *id >= kMaxPlayers) || !sequence || !length || *length == 0 ||
+        *length > kMaxVoiceBytes || r.remaining() != *length) {
+        return std::nullopt;
+    }
+    VoiceFrameMsg frame{*id, *sequence, {}};
+    frame.opus.reserve(*length);
+    for (std::size_t i = 0; i < *length; ++i) {
+        const auto byte = r.u8();
+        if (!byte)
+            return std::nullopt;
+        frame.opus.push_back(*byte);
+    }
+    return frame;
+}
+
+std::optional<VoiceMuteMsg> read_voice_mute(eng::ByteReader& r) {
+    const auto id = r.u8();
+    const auto muted = r.u8();
+    if (!id || *id >= kMaxPlayers || !muted || *muted > 1 || !r.finished()) {
+        return std::nullopt;
+    }
+    return VoiceMuteMsg{*id, *muted != 0};
 }
 
 std::optional<RtcCandidateMsg> read_rtc_candidate(eng::ByteReader& r) {

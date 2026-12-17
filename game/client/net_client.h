@@ -14,6 +14,7 @@
 #include <memory>
 
 #include "engine/net/client_transport.h"
+#include "game/client/voice_chat.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
@@ -184,6 +185,13 @@ public:
     std::optional<HighlightMsg> take_highlight() { return std::exchange(highlight_, std::nullopt); }
     const std::vector<VoteChoice>& vote_choices() const { return vote_choices_; }
     void cast_vote(std::uint8_t index);
+
+    VoiceChat& voice() { return *voice_; }
+    bool muted(std::uint8_t id) const { return voice_->muted(id); }
+    bool talking(std::uint8_t id) const { return voice_->talking(id); }
+    void send_voice(const VoiceFrameMsg& frame);
+    void toggle_mute(std::uint8_t id);
+
     // Team scores come off the wire rather than being summed from scores():
     // a team keeps the kills of players who have since disconnected, and the
     // client only knows about the ones still here.
@@ -240,6 +248,7 @@ private:
     void handle_message(const std::vector<std::uint8_t>& data);
 
     std::unique_ptr<eng::IClientTransport> transport_;
+    std::unique_ptr<VoiceChat> voice_ = std::make_unique<VoiceChat>();
     std::string player_name_;
     State state_ = State::Connecting;
     RejectReason reject_reason_ = RejectReason::VersionMismatch;

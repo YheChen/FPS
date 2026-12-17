@@ -109,6 +109,8 @@ add_library(engine_platform STATIC
     audio/audio_engine.cpp
     audio/audio_engine.h
     audio/audio_listener.h
+    audio/microphone.cpp
+    audio/microphone.h
     debug/imgui_layer.cpp
     debug/imgui_layer.h
     platform/window.cpp

@@ -54,6 +54,7 @@ constexpr ActionInfo<Binding> kActions[] = {
     {"weapon5", "Knife", Key::Num5},
     {"smoke", "Buy smoke", Key::Num6},
     {"flash", "Buy flash", Key::Num7},
+    {"push_to_talk", "Push to talk", Key::V},
 };
 static_assert(std::size(kActions) == kActionCount);
 
@@ -116,6 +117,7 @@ constexpr Slider kSliders[] = {
     {"ads_multiplier", &Settings::ads_multiplier, 0.1f, 2.0f},
     {"fov", &Settings::fov_degrees, 50.0f, 120.0f},
     {"volume", &Settings::volume, 0.0f, 1.0f},
+    {"voice_volume", &Settings::voice_volume, 0.0f, 1.0f},
     {"effects_volume", &Settings::effects_volume, 0.0f, 1.0f},
     {"crosshair_size", &Settings::crosshair_size, 0.5f, 3.0f},
     {"render_scale", &Settings::render_scale, 0.5f, 1.0f},

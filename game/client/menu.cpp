@@ -232,14 +232,16 @@ struct Column {
                     slider(259, "Mouse sensitivity", prefs.sensitivity, 0.0002f, 0.02f,
                            std::format("{:.4f}", prefs.sensitivity));
                 }
-                slider(326, "Aim sensitivity", prefs.ads_multiplier, 0.1f, 2.0f,
+                slider(315, "Aim sensitivity", prefs.ads_multiplier, 0.1f, 2.0f,
                        std::format("{:.2f}x", prefs.ads_multiplier));
-                toggle(401, "Invert Y axis", prefs.invert_y);
-                draw->AddLine(at(0, 434), at(kWidth, 434), line);
-                slider(464, "Master volume", prefs.volume, 0.0f, 1.0f,
+                toggle(372, "Invert Y axis", prefs.invert_y);
+                draw->AddLine(at(0, 398), at(kWidth, 398), line);
+                slider(421, "Master volume", prefs.volume, 0.0f, 1.0f,
                        std::format("{:.0f}%", prefs.volume * 100));
-                slider(531, "Effects volume", prefs.effects_volume, 0.0f, 1.0f,
+                slider(478, "Effects volume", prefs.effects_volume, 0.0f, 1.0f,
                        std::format("{:.0f}%", prefs.effects_volume * 100));
+                slider(536, "Voice volume", prefs.voice_volume, 0.0f, 1.0f,
+                       std::format("{:.0f}%", prefs.voice_volume * 100));
                 break;
             case 1:
                 slider(259, "Field of view", prefs.fov_degrees, 50.0f, 120.0f,
@@ -375,8 +377,9 @@ struct Column {
         constexpr Action player[]{Action::Forward, Action::Back,       Action::Left,
                                   Action::Right,   Action::Jump,       Action::Sprint,
                                   Action::Crouch,  Action::Scoreboard, Action::Chat};
-        constexpr Action combat[]{Action::Fire,     Action::Aim, Action::Reload, Action::Grenade,
-                                  Action::Tactical, Action::Use, Action::Streak};
+        constexpr Action combat[]{Action::Fire,    Action::Aim,       Action::Reload,
+                                  Action::Grenade, Action::Tactical,  Action::Use,
+                                  Action::Streak,  Action::PushToTalk};
         constexpr Action weapons[]{Action::Weapon1, Action::Weapon2, Action::Weapon3,
                                    Action::Weapon4, Action::Weapon5, Action::Smoke,
                                    Action::Flash};

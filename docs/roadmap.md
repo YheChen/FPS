@@ -40,7 +40,7 @@ more weapons and modes, and polish.
 | [x] | [M74 — Gamepad with aim assist](#m74--gamepad-with-aim-assist) | M | M73 |
 | [x] | [M75 — Live server status and a leaderboard](#m75--live-server-status-and-a-leaderboard-on-the-landing-page) | M | — |
 | [x] | [M76 — Touch controls for phones](#m76--touch-controls-for-phones) | L | M73 |
-| [ ] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
+| [x] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
 | [ ] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |
 | [ ] | [M79 — Rooms: quick play and private matches](#m79--rooms-quick-play-and-private-matches) | L | M75 helps |
 | [ ] | [M80 — Moderation](#m80--moderation-admin-console-vote-kick-mute-and-a-name-filter) | L | — |

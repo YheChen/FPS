@@ -106,6 +106,7 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
     const float x = origin.x;
     const float right = x + width;
     const float kills = right - 90 * s;
+    const float voice = kills - 64 * s;
     const float deaths = right - 14 * s;
     float y = origin.y;
     for (const Team team : {net.my_team(), other_team(net.my_team())}) {
@@ -123,6 +124,7 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             ui::text(draw, {x + 105 * s, mid}, 26 * s, ui::white,
                      std::to_string(net.team_score(team)), {0, 0.5f}, true);
         }
+        ui::text(draw, {voice, mid}, 14 * s, ui::muted, "VOICE", {1, 0.5f}, true);
         ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
         ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
         y += 38 * s;
@@ -139,15 +141,28 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             if (mine) {
                 draw->AddRectFilled({x, y}, {right, y + 34 * s}, fade(ui::accent, 0.15f));
                 draw->AddRectFilled({x, y}, {x + 3 * s, y + 34 * s}, ui::accent);
-                ui::text(draw, {kills - 64 * s, cy}, 14 * s, ui::accent, "YOU", {1, 0.5f}, true);
             } else if (rank % 2 == 1) {
                 draw->AddRectFilled({x, y}, {right, y + 34 * s}, fade(ui::white, 0.045f));
             }
             ui::text(draw, {x + 20 * s, cy}, 14 * s, ui::muted, std::to_string(rank), {0.5f, 0.5f},
                      true);
             chip(draw, {x + 42 * s, cy}, s, match_player_color(net, id));
-            cell(draw, {x + 58 * s, cy}, width - (mine ? 252 : 210) * s, 18 * s,
-                 mine ? ui::accent : ui::white, match_player_name(net, id));
+            // Tie shortcuts to player slots so getting a kill never changes
+            // which key mutes someone. The left column remains the rank.
+            const bool muted = net.muted(id);
+            const bool talking = !muted && net.talking(id);
+            const auto badge = mine ? std::string("YOU")
+                               : net.match_phase() == MatchPhase::Ended
+                                   ? std::string{}
+                                   : std::format("[{}]", id + 1);
+            ui::text(draw, {voice, cy}, 15 * s, mine ? ui::accent : ui::white, badge, {1, 0.5f},
+                     true);
+            if (muted || talking) {
+                cell(draw, {voice - 32 * s, cy}, 55 * s, 15 * s, muted ? ui::danger : ui::accent,
+                     muted ? "MUTED" : "TALKING", true, true);
+            }
+            cell(draw, {x + 58 * s, cy}, width - 310 * s, 18 * s, mine ? ui::accent : ui::white,
+                 match_player_name(net, id));
             ui::text(draw, {kills, cy}, 20 * s, ui::white, std::to_string(score.kills), {1, 0.5f},
                      true);
             ui::text(draw, {deaths, cy}, 20 * s, ui::white, std::to_string(score.deaths), {1, 0.5f},
@@ -327,7 +342,8 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     const float roster =
         (net.match_mode() == MatchMode::Ffa ? 38 : 88) + static_cast<float>(rows.size()) * 34;
     const float records = careers ? 76 + static_cast<float>(net.leaderboard().size()) * 29 : 0;
-    const float h = 120 + (stacked ? roster + 14 + records : std::max(roster, records));
+    const float h =
+        (ended ? 120.0f : 146.0f) + (stacked ? roster + 14 + records : std::max(roster, records));
     const float w = !careers ? 612.0f : (stacked ? 478.0f : 920.0f);
     const float s = std::min({ui::scale(), display.x / (w + 32), display.y / (h + 32)});
     if (s <= 0.0f) {
@@ -361,6 +377,10 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
         const ImVec2 pos = stacked ? ImVec2{origin.x, origin.y + (roster + 14) * s}
                                    : ImVec2{origin.x + 460 * s, origin.y};
         draw_careers(draw, pos, (stacked ? w - 40 : 420) * s, s, net);
+    }
+    if (!ended) {
+        cell(draw, {origin.x, y + (h - 22) * s}, (w - 40) * s, 16 * s, ui::muted,
+             "Hold scoreboard and press 1-8 under VOICE to mute or unmute.");
     }
 }
 

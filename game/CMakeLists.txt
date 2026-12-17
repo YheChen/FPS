@@ -55,6 +55,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/stick.h
         client/touch.cpp
         client/touch.h
+        client/voice_jitter.cpp
+        client/voice_jitter.h
     )
     add_library(fps::game_client_core ALIAS game_client_core)
     target_link_libraries(game_client_core PUBLIC fps::game_shared)
@@ -65,6 +67,11 @@ endif()
 # The graphical client. Skipped for a dedicated-server build, which does not
 # have engine_platform at all (see engine/CMakeLists.txt).
 if(FPS_BUILD_CLIENT)
+add_library(game_voice_codec STATIC client/voice_codec.cpp client/voice_codec.h)
+target_link_libraries(game_voice_codec PRIVATE fps::game_shared opus)
+fps_set_warnings(game_voice_codec)
+fps_enable_sanitizers(game_voice_codec)
+
 add_executable(fps_client
     client/main.cpp
     client/controller_view.h
@@ -85,6 +92,8 @@ add_executable(fps_client
     client/ui.h
     client/net_client.cpp
     client/net_client.h
+    client/voice_chat.cpp
+    client/voice_chat.h
     client/ragdolls.cpp
     client/ragdolls.h
     # Browser-only, and guarded by #if __EMSCRIPTEN__ so a native build
@@ -92,7 +101,7 @@ add_executable(fps_client
     client/rtc_transport.cpp
     client/rtc_transport.h
 )
-target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core stb)
+target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core stb game_voice_codec)
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
 

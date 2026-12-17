@@ -1714,3 +1714,54 @@ play never requests pointer lock.
 - Desktop and native clients keep their existing controls. The phone layout
   covers the core actions. Text chat and numeric buy and vote shortcuts
   still require a keyboard.
+
+## M77 — Proximity voice chat ✅
+
+**Visible result.** Hold V in an online match to speak to teammates anywhere
+on the map and to nearby opponents. The scoreboard shows who is talking or
+muted. Hold it open and use the indicated slot number to toggle a mute.
+A talking label above a player's head requires a current visible pose, a
+clear ray and no intervening smoke.
+
+**Design.** Protocol 24 adds unreliable VoiceFrame and reliable VoiceMute.
+The server derives identity and positions from the match, uses a 20 m radius
+for non-teammates and sends at most three active talkers to each listener.
+A 640-byte budget refills by 64 bytes per tick, with a minimum charge of 48
+bytes per packet. The server never links a codec. WebSockets still use TCP.
+
+SDL3 opens a recording device on a fresh push-to-talk press. The client
+encodes mono 48 kHz audio in 20 ms intervals with Opus 1.6.1 at 20 kbit/s.
+Each speaker gets a bounded sequence queue with 60 ms of initial buffering.
+Missing packets between received frames use Opus loss concealment. A
+miniaudio stream per voice pans from the latest snapshot position. If fog
+of war withholds a position, playback is centred. The wire carries no
+additional coordinates. Muting clears the local queue immediately and
+tells the server to stop forwarding that speaker.
+
+**What went wrong.** The SDL browser backend supplies silence while waiting
+for permission. Its asynchronous request can also finish after the key has
+been released. The client waits for a live track, discards late grants and
+stops tracks on release or focus loss. Existing bindings that conflict with
+V disable recording until the conflict is cleared.
+
+**Measured results.** All 538 headless and 541 client-enabled
+tests passed. The extra three use real Opus, including a 400 Hz tone and
+loss concealment. An SDL dummy device delivered bursts of 28 and 26 frames,
+stopping on both releases. A six-bot CTF server held 60 ticks/s for 900 ticks.
+
+Chrome's fake device timed out before granting access, so a browser test
+supplied a synthetic 412 Hz MediaStream to SDL. A denied request and a grant
+after release both sent zero frames. A third press sent 81 distinct 50-byte
+packets to a teammate through a live local server. A second connection
+played the stream back. The mixer peaked at 0.242 with effects disabled.
+The [talking label](screenshots/voice-talking.png) followed the speaker.
+[Muting slot 3](screenshots/voice-muted.png) blocked all 86 packets sent
+during the sampled interval. Unmuting restored playback. No physical
+microphone was used.
+
+**Not done, deliberately**
+
+- No voice recordings, transcription, replay track or server-side decoding.
+- Mutes belong to a connection. There are no persistent account identities.
+- Push to talk can use a keyboard or mouse. Individual mute shortcuts use
+  number keys. The touch layout does not add a microphone button.

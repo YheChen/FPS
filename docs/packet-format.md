@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 23, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 24, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -43,7 +43,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
 | 18 | RtcAnswer       | S→C | R | once per WebRTC join (M19b) | 8195 B | SDP |
 | 19 | RtcCandidate    | both | R | during ICE (M19b) | 580 B | candidate + media id |
-| 20 | ChatSend        | C→S | R | rate limited to 1 per 45 ticks (M50) | 122 B | the only message whose *contents* a player composes |
+| 20 | ChatSend        | C→S | R | rate limited to 1 per 45 ticks (M50) | 122 B | player-supplied text |
 | 21 | ChatMessage     | S→C | R | on relay (M50) | 123 B | sender is the server's answer, not the client's claim |
 | 22 | MapChange       | S→C | R | at match end, with rotation (M51) | 66 B | rebuild the world before the next snapshot describes it |
 | 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 15·grenades B, ≤ 16 | id, thrower, position, kind |
@@ -55,6 +55,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 29 | VoteTally       | S→C | R | voting opens and on change | 2 + 67·choices B, ≤ 3 choices | maps, modes and counts |
 | 30 | Flashed         | S→**affected player** | R | on flash | 5 B | intensity |
 | 31 | Highlight       | S→C | R | at most once at match end, before the summary | 32,746 B | one Play of the Game clip |
+| 32 | VoiceFrame      | C↔S | U | 50/s while talking | 105 B | one Opus packet, speaker ID set by the server |
+| 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -382,3 +384,27 @@ client can skip playback without changing the server's end timer.
 Every tick lies between zero and duration inclusive. Tracers and kills can
 share a tick. At maximum size, the clip uses 10 fixed bytes, 8 tracks of
 20 + 160 × 24 bytes and 64 events of 29 bytes. All floats must be finite.
+
+## Proximity voice (M77, protocol 24)
+
+| Field in wire order | Encoding | Limits |
+|---|---|---|
+| **VoiceFrame** speaker | u8 | 255 on upload, 0–7 on relay |
+| sequence | u16 | per speaker, wraps from 65535 to 0 |
+| length | u8 | 1–100 bytes, exactly the remaining payload |
+| audio | length bytes | one binary Opus packet, 20 ms at 48 kHz mono, target 20 kbit/s |
+| **VoiceMute** speaker | u8 | player slot 0–7 |
+| muted | u8 | 1 to mute, 0 to unmute |
+
+The server checks the frame envelope, requires 255 on upload and stamps
+the sender's slot from the connection. Clients decode the audio. Teammates
+can hear each other across the map. Everyone else, including opponents in
+free-for-all, must be within 20 m in three dimensions. Distance is inclusive.
+Muted speakers stay muted through map rotation. Disconnecting either player
+clears the mute for that pair.
+
+Each sender has a 640-byte budget that refills by 64 bytes per tick
+(3840 bytes/s). A frame costs its full wire size with a 48-byte minimum.
+Each listener receives up to three simultaneous speakers. A speaker holds a
+slot for 12 ticks (200 ms) after the latest relay. Muting or disconnecting
+releases the slot immediately.

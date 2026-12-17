@@ -1,0 +1,136 @@
+#include "game/server/server_game.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+#include <utility>
+
+#include "engine/net/byte_buffer.h"
+#include "game/shared/player_movement.h"
+#include "game/shared/profile.h"
+
+namespace game {
+
+bool ServerGame::has_profile(std::string_view profile) const {
+    return !profile.empty() &&
+           std::any_of(players_.begin(), players_.end(),
+                       [&](const auto& player) { return player && player->profile == profile; });
+}
+
+bool ServerGame::reserved(std::string_view profile) const {
+    return !profile.empty() &&
+           std::any_of(held_.begin(), held_.end(), [&](const Reservation& entry) {
+               return entry.saved && entry.saved->profile == profile;
+           });
+}
+
+std::size_t ServerGame::reservation_count() const {
+    return static_cast<std::size_t>(
+        std::count_if(held_.begin(), held_.end(),
+                      [](const Reservation& entry) { return entry.saved != nullptr; }));
+}
+
+std::uint8_t ServerGame::next_slot(std::string_view profile) const {
+    if (!profile.empty()) {
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+            if (held_[id].saved && held_[id].saved->profile == profile)
+                return id;
+    }
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+        if (!players_[id] && !held_[id].saved)
+            return id;
+    return kNoPlayer;
+}
+
+void ServerGame::prevent_rejoin(std::uint32_t peer) {
+    if (const auto id = find_player_by_peer(peer))
+        players_[*id]->allow_resume = false;
+}
+
+void ServerGame::expire_reservations() {
+    for (auto& entry : held_) {
+        if (entry.saved && tick_ - entry.since >= static_cast<std::uint32_t>(60 * kTickRate))
+            entry = {};
+    }
+}
+
+void ServerGame::restore_player(Player& player, Reservation& entry) {
+    // Restore gameplay state only. The connection starts with a fresh input
+    // sequence, voice budget, visibility history and prediction baseline.
+    const auto& saved = *entry.saved;
+    player.team = saved.team;
+    player.stats = saved.stats;
+    player.damage_dealt = saved.damage_dealt;
+    player.streak = saved.streak;
+    player.life_ticks = saved.life_ticks;
+    player.wallet = saved.wallet;
+    player.loadout = saved.loadout;
+    player.health = saved.health;
+    player.alive = saved.alive;
+    player.observing = saved.observing;
+    player.respawn_remaining = saved.respawn_remaining;
+    player.grenades = saved.grenades;
+    player.cooking = saved.cooking;
+    player.cook_remaining = saved.cook_remaining;
+    player.blind_ticks = saved.blind_ticks;
+    player.state = saved.state;
+    player.view_yaw = saved.view_yaw;
+    player.view_pitch = saved.view_pitch;
+    if (mode() == MatchMode::Search && round_.number != entry.round) {
+        // A missed round cannot be used to enter a live round behind the
+        // enemy. Keep the wallet and weapons for the next buy phase.
+        player.state = {};
+        player.state.position = pick_spawn(player.team);
+        player.cooking = false;
+        player.health = {};
+        player.alive = round_.phase == RoundPhase::Buy;
+        player.observing = !player.alive;
+        if (!player.alive)
+            player.health.current = 0;
+    }
+    entry = {};
+}
+
+void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const {
+    if (!stats_)
+        return;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        const auto& player = players_[id];
+        if (!player || player->profile.empty())
+            continue;
+        const auto* record = stats_->find_profile(player->profile);
+        eng::ByteWriter writer;
+        write(writer, ProfileProgressMsg{id, record ? record->xp : 0u, false});
+        for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
+            if ((id == newcomer || recipient == newcomer) && players_[recipient] &&
+                !players_[recipient]->is_bot)
+                net.send(players_[recipient]->peer, writer.data(), eng::NetChannel::Reliable, true);
+        }
+    }
+}
+
+void ServerGame::credit_profiles(eng::IServerTransport& net) {
+    if (!stats_)
+        return;
+    for (const auto& row : summary_.rows) {
+        const auto& player = *players_[row.id];
+        if (player.profile.empty())
+            continue;
+        const bool won =
+            summary_.winner ==
+            (mode() == MatchMode::Ffa ? row.id : static_cast<std::uint8_t>(player.team));
+        const auto* previous = stats_->find_profile(player.profile);
+        const auto level = profile_level(previous ? previous->xp : 0u);
+        const auto award = profile_xp(row.kills, row.assists, row.objectives, won, true);
+        stats_->record_match(player.name, player.profile, award);
+        if (const auto* updated = stats_->find_profile(player.profile)) {
+            eng::ByteWriter writer;
+            write(writer,
+                  ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level});
+            broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
+        }
+    }
+}
+
+}  // namespace game

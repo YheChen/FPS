@@ -32,6 +32,11 @@ namespace {
 
 constexpr std::size_t kMaxLine = 512;
 
+bool valid_hash(std::string_view hash) {
+    return hash.size() == 40 &&
+           hash.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
 std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(" \t");
     if (first == std::string_view::npos)
@@ -244,8 +249,19 @@ BanStore::BanStore(std::filesystem::path path) : path_(std::move(path)) {
             line.pop_back();
         auto rest = trim(line);
         const auto address = eng::normalize_address(take_word(rest));
-        std::int64_t expiry = 0;
-        if (address.empty() || !number(rest, expiry) || !expiries_.emplace(address, expiry).second)
+        Ban entry;
+        if (address.empty() || !number(take_word(rest), entry.expiry)) {
+            valid = false;
+            continue;
+        }
+        while (!rest.empty()) {
+            const auto hash = take_word(rest);
+            if (valid_hash(hash))
+                entry.profiles.emplace(hash);
+            else
+                valid = false;
+        }
+        if (!entries_.emplace(address, std::move(entry)).second)
             valid = false;
     }
     if (!valid || file.bad()) {
@@ -261,8 +277,12 @@ void BanStore::save() const {
     auto temporary = path_;
     temporary += ".tmp";
     std::ofstream file(temporary);
-    for (const auto& [address, expiry] : expiries_)
-        file << address << ' ' << expiry << '\n';
+    for (const auto& [address, entry] : entries_) {
+        file << address << ' ' << entry.expiry;
+        for (const auto& hash : entry.profiles)
+            file << ' ' << hash;
+        file << '\n';
+    }
     file.close();
     if (!file) {
         eng::log::error("Cannot write bans to '{}'", temporary.string());
@@ -274,33 +294,43 @@ void BanStore::save() const {
         eng::log::error("Cannot replace '{}': {}", path_.string(), ec.message());
 }
 
-bool BanStore::ban(std::string_view address, std::int64_t seconds, std::int64_t now) {
+bool BanStore::ban(std::string_view address, std::int64_t seconds, std::int64_t now,
+                   std::string_view profile) {
     const auto key = eng::normalize_address(address);
-    if (key.empty() || seconds < 0 || now < 0 ||
+    if (key.empty() || (!profile.empty() && !valid_hash(profile)) || seconds < 0 || now < 0 ||
         seconds > std::numeric_limits<std::int64_t>::max() - now)
         return false;
-    std::erase_if(expiries_,
-                  [now](const auto& entry) { return entry.second != 0 && entry.second <= now; });
+    std::erase_if(entries_, [now](const auto& entry) {
+        return entry.second.expiry != 0 && entry.second.expiry <= now;
+    });
     // A ten-minute vote kick must not shorten an administrator's ban.
     const auto expiry = seconds == 0 ? 0 : now + seconds;
-    const auto it = expiries_.find(key);
-    if (it != expiries_.end() && (it->second == 0 || (expiry != 0 && it->second >= expiry)))
-        return true;
-    expiries_[key] = expiry;
+    auto [it, inserted] = entries_.try_emplace(key);
+    auto& ban = it->second;
+    if (inserted || expiry == 0 || (ban.expiry != 0 && expiry > ban.expiry))
+        ban.expiry = expiry;
+    if (!profile.empty())
+        ban.profiles.emplace(profile);
     save();
     return true;
 }
 
 bool BanStore::unban(std::string_view address) {
-    if (!expiries_.erase(eng::normalize_address(address)))
+    if (!entries_.erase(eng::normalize_address(address)))
         return false;
     save();
     return true;
 }
 
-bool BanStore::banned(std::string_view address, std::int64_t now) const {
-    const auto it = expiries_.find(eng::normalize_address(address));
-    return it != expiries_.end() && (it->second == 0 || now < it->second);
+bool BanStore::banned(std::string_view address, std::int64_t now, std::string_view profile) const {
+    const auto key = eng::normalize_address(address);
+    const std::string hash(profile);
+    for (const auto& [ip, ban] : entries_) {
+        if ((ip == key || (!hash.empty() && ban.profiles.contains(hash))) &&
+            (ban.expiry == 0 || now < ban.expiry))
+            return true;
+    }
+    return false;
 }
 
 WordFilter::WordFilter(const std::filesystem::path& path) {

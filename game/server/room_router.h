@@ -45,6 +45,8 @@ private:
         std::unique_ptr<ServerGame> game;
         std::set<std::uint32_t> peers;  // humans only
         std::map<std::uint32_t, std::string> names;
+        std::map<std::uint32_t, std::string> profiles;
+        std::string owner_profile;
         std::map<std::uint32_t, std::uint32_t> last_command;
         std::set<std::uint32_t> muted;
         VoteKick vote;

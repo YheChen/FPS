@@ -46,6 +46,13 @@ EM_JS(int, fps_valid_address, (const char* address, int port), {
         return 0;
     }
 });
+// Links can point at arbitrary servers. Show the browser's parsed destination,
+// not an inviter-controlled string, before sharing a bearer token.
+EM_JS(int, fps_confirm_profile_server, (const char* address, int port), {
+    const host = UTF8ToString(address);
+    const url = new URL(host.includes('://') ? host.replace(/^rtc/, 'ws') : 'ws://' + host + ':' + port);
+    return window.confirm('Join ' + url.origin + '?\n\nThis is a custom server. It will receive your private recovery code and can use your profile. Only continue if you trust it.') ? 1 : 0;
+});
 // An invitation shares the current web client, never the inviter's name,
 // offline bot count or other URL parameters.
 EM_JS(void, fps_invite_link, (const char* code, const char* server, char* out, int capacity), {
@@ -287,6 +294,12 @@ ClientArgs parse_client_args(int argc, char** argv) {
         args.error = "Choose either --room or --create-private.";
     if ((args.room || args.create_private) && (args.bots || args.replay_path))
         args.error = "Private rooms cannot start an offline match or replay.";
+#if defined(__EMSCRIPTEN__)
+    if (args.error.empty() && !args.bots && args.connect_host && *args.connect_host != kWebServer &&
+        valid_server_address(*args.connect_host, args.port) &&
+        !fps_confirm_profile_server(args.connect_host->c_str(), args.port))
+        args.error = "Connection cancelled. Your profile code was not shared.";
+#endif
     return args;
 }
 

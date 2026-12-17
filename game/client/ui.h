@@ -2,6 +2,7 @@
 
 #include <imgui.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <string_view>
 
@@ -31,6 +32,7 @@ inline constexpr ImU32 danger = IM_COL32(255, 104, 92, 255);
 
 // Once per context, before the first frame.
 void configure(const std::filesystem::path& assets);
+ImU32 name_card_color(std::uint8_t level);
 float scale();
 ImVec2 measure(float size, std::string_view value, bool bold = false);
 // Align (0,0) anchors the upper left, (1,1) the lower right.

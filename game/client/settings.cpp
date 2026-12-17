@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <format>
 #include <iterator>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <variant>
 
 #include "game/shared/protocol.h"
+#include "game/shared/secure_random.h"
 
 namespace game {
 namespace {
@@ -184,6 +186,8 @@ void read_field(Settings& s, std::string_view key, std::string_view value) {
         s.name = value;
     else if (key == "last_ip" && valid_text(value, kAddressCapacity - 1))
         s.last_ip = value;
+    else if (key == "profile_secret" && valid_profile_secret(value))
+        s.profile_secret = value;
     else if (key == "crosshair_style")
         read_choice(s.crosshair_style, value, CrosshairStyle::Circle);
     else if (key == "crosshair_colour")
@@ -234,6 +238,34 @@ void apply_touch_defaults(Settings& settings) {
     settings.render_scale = 0.7f;
     settings.bloom = false;
     settings.fxaa = false;
+}
+
+void reset_preferences(Settings& settings, bool touch) {
+    Settings defaults;
+    defaults.touch_configured = settings.touch_configured;
+    if (touch)
+        apply_touch_defaults(defaults);
+    defaults.name = settings.name;
+    defaults.last_ip = settings.last_ip;
+    defaults.profile_secret = settings.profile_secret;
+    defaults.bindings = settings.bindings;
+    defaults.pad_bindings = settings.pad_bindings;
+    settings = defaults;
+}
+
+bool ensure_profile(Settings& settings) {
+    if (valid_profile_secret(settings.profile_secret))
+        return false;
+    std::array<std::uint8_t, kProfileSecretBytes> bytes{};
+    settings.profile_secret.clear();
+    if (!secure_random(bytes))
+        return false;
+    constexpr char hex[] = "0123456789abcdef";
+    for (const auto byte : bytes) {
+        settings.profile_secret += hex[byte >> 4];
+        settings.profile_secret += hex[byte & 15];
+    }
+    return true;
 }
 
 std::array<Binding, kActionCount> Settings::default_bindings() {
@@ -341,6 +373,8 @@ std::string serialize_settings(const Settings& settings) {
         text += std::format("name={}\n", settings.name);
     if (valid_text(settings.last_ip, kAddressCapacity - 1))
         text += std::format("last_ip={}\n", settings.last_ip);
+    if (valid_profile_secret(settings.profile_secret))
+        text += std::format("profile_secret={}\n", settings.profile_secret);
     for (std::size_t i = 0; i < kActionCount; ++i)
         text += std::format("bind.{}={}\n", kActions[i].key, binding_name(settings.bindings[i]));
     for (std::size_t i = 0; i < kPadActionCount; ++i)

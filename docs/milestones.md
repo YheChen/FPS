@@ -1853,3 +1853,29 @@ Docker Compose validated the new service configuration without starting containe
 
 - No remote administration, player reports, chat archive or cheat detection.
 - Address bans can affect several people behind a router.
+
+## M81 — carry a profile between sessions and reclaim a dropped match ✅
+
+The client saves a random 128-bit recovery code. Online servers key
+public stats by its SHA-1 digest and preserve old name-only rows in a
+separate table. A 60-second reservation removes the disconnected player
+from the world while retaining their slot and match state. Bans follow
+the same profile across addresses. Levels and automatic name-card colours
+come from server-awarded XP.
+
+**What went wrong.** The first live disconnect happened in warmup, before
+reservations start. A repeat after the countdown restored the right slot.
+Emscripten also rejected positional JavaScript arguments under strict warnings,
+so the browser entropy call now has named parameters.
+
+**Measured results.** All 602 headless and 605 client-enabled tests passed.
+With six bots and one public room, a duplicate login was rejected.
+A different profile took slot 7 and the original returned to slot 6.
+The server held 60 ticks/s. After a stalled graphics run, native capture completed with
+`--no-vsync` and Chrome passed the UI smoke test at 21.6 fps.
+
+**Not done, deliberately**
+
+- No password recovery, external login, seasons, ranks or gameplay bonuses.
+- The recovery code is a bearer token. ENet and plain WebSocket send it
+  in clear text. Only connect to servers you trust.

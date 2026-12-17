@@ -14,8 +14,6 @@
 
 namespace eng {
 class AudioEngine;
-struct Camera;
-class PhysicsWorld;
 }  // namespace eng
 
 namespace game {
@@ -34,8 +32,7 @@ public:
     // The mixer, if available, outlives the connection.
     void update(NetClient& net, eng::AudioEngine* mixer, glm::vec3 listener, bool pressed,
                 bool held, float volume);
-    void draw(const NetClient& net, const eng::Camera& camera, const eng::PhysicsWorld& world,
-              double render_tick, std::uint8_t watching) const;
+    void draw_mic() const;
 
 private:
     struct Speaker {

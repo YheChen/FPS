@@ -3,12 +3,18 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "engine/core/sha1.h"
 #include "tests/server/temp_dir.h"
 
 namespace {
@@ -57,6 +63,117 @@ TEST_CASE("a missing file is a first run, not a failure", "[stats]") {
     const game::StatsStore store = game::StatsStore::open(dir.file("does_not_exist.bin"));
     CHECK(store.healthy());
     CHECK(store.size() == 0);
+}
+
+TEST_CASE("version one stats remain independent when profiles reuse a name", "[stats][profile]") {
+    TempDir dir;
+    const auto path = dir.file("stats.bin");
+    // The exact bytes an old server would have written for alice, 3/2/1.
+    write_bytes(path, {'F', 'P', 'S', 'S', 'T', 'A', 'T', 0, 1, 0, 1, 0, 0, 0, 5, 'a',
+                       'l', 'i', 'c', 'e', 3,   0,   0,   0, 2, 0, 0, 0, 1, 0, 0, 0});
+    auto store = game::StatsStore::open(path);
+    REQUIRE(store.healthy());
+    const auto first = eng::sha1_hex("one");
+    const auto second = eng::sha1_hex("two");
+    store.record_kill("alice", first);
+    store.record_match("alice", first, 200);
+    store.record_death("alice", second);
+    store.record_match("alice", second, 100);
+    REQUIRE(store.save());
+
+    auto loaded = game::StatsStore::open(path);
+    REQUIRE(loaded.healthy());
+    REQUIRE(loaded.size() == 3);
+    const auto board = loaded.top(10);
+    REQUIRE(board.size() == 3);
+    CHECK(board[0].profile.empty());
+    CHECK(board[1].profile == first);
+    CHECK(board[2].profile == second);
+    const auto* legacy = loaded.find("alice");
+    REQUIRE(legacy);
+    CHECK(legacy->kills == 3);
+    CHECK(legacy->deaths == 2);
+    CHECK(legacy->matches == 1);
+    CHECK(legacy->xp == 0);
+
+    loaded.record_match("renamed", first, 300);
+    REQUIRE(loaded.size() == 3);
+    const auto* renamed = loaded.find_profile(first);
+    REQUIRE(renamed);
+    CHECK(renamed->name == "renamed");
+    CHECK(renamed->kills == 1);
+    CHECK(renamed->deaths == 0);
+    CHECK(renamed->matches == 2);
+    CHECK(renamed->xp == 500);
+    const auto* other = loaded.find_profile(second);
+    REQUIRE(other);
+    CHECK(other->name == "alice");
+    CHECK(other->kills == 0);
+    CHECK(other->deaths == 1);
+    CHECK(other->xp == 100);
+}
+
+TEST_CASE("stats persist only profile digests and keep them off HTTP", "[stats][profile]") {
+    game::StatsStore store;
+    constexpr std::string_view token = "0123456789abcdef0123456789abcdef";
+    const auto digest = eng::sha1_hex(token);
+    store.record_kill("alice", digest);
+    const auto bytes = store.serialize();
+    const std::string contents(bytes.begin(), bytes.end());
+    CHECK(contents.contains(digest));
+    CHECK_FALSE(contents.contains(token));
+    CHECK_FALSE(game::leaderboard_json(store).contains(digest));
+    CHECK(store.find("alice") == nullptr);
+
+    // An invalid profile must never route an update to a legacy row.
+    store.record_kill("alice", token);
+    store.record_death("alice", std::string(40, 'A'));
+    store.record_match("alice", "", 250);
+    CHECK(store.serialize() == bytes);
+
+    auto bad = bytes;
+    const auto offset = contents.find(digest);
+    REQUIRE(offset != std::string::npos);
+    bad[offset] = 'x';
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+    bad = bytes;
+    bad.pop_back();
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+}
+
+TEST_CASE("tied profiles have a stable order and duplicate digests are corrupt",
+          "[stats][profile]") {
+    game::StatsStore store;
+    const std::string a(40, 'a');
+    const std::string b(40, 'b');
+    store.record_death("tie", b);
+    store.record_death("tie", a);
+    const auto board = store.top(2);
+    REQUIRE(board.size() == 2);
+    CHECK(board[0].profile == a);
+    CHECK(board[1].profile == b);
+    auto bytes = store.serialize();
+    const auto pos = std::search(bytes.begin(), bytes.end(), b.begin(), b.end());
+    REQUIRE(pos != bytes.end());
+    std::copy(a.begin(), a.end(), pos);
+    CHECK_FALSE(game::StatsStore::deserialize(bytes));
+}
+
+TEST_CASE("new profiles cannot evict old names or roll career XP over", "[stats][profile]") {
+    game::StatsStore store;
+    store.record_kill("legacy");
+    const auto veteran = eng::sha1_hex("veteran");
+    constexpr auto max = std::numeric_limits<std::uint32_t>::max();
+    store.record_match("veteran", veteran, max - 1);
+    store.record_match("veteran", veteran, 100);
+    for (std::size_t i = 0; i < game::kMaxStatsRecords + 10; ++i) {
+        store.record_death("guest", eng::sha1_hex(std::to_string(i)));
+    }
+    CHECK(store.size() == game::kMaxStatsRecords + 1);
+    REQUIRE(store.find_profile(veteran));
+    CHECK(store.find_profile(veteran)->xp == max);
+    REQUIRE(store.find("legacy"));
+    CHECK(store.find("legacy")->kills == 1);
 }
 
 // The property that matters most, because getting it wrong turns one bad read

@@ -3,10 +3,6 @@
 #include <imgui.h>
 #include <stb_image.h>
 
-#if defined(__EMSCRIPTEN__)
-#include <emscripten/emscripten.h>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -41,28 +37,6 @@ constexpr std::array kModes{"Free for All", "Team Deathmatch", "Capture the Flag
 
 bool same_settings(const RoomSettingsMsg& a, const RoomSettingsMsg& b) {
     return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill;
-}
-
-#if defined(__EMSCRIPTEN__)
-// clang-format off
-EM_JS(void, fps_copy_invite, (const char* invite), {
-    // Browsers may deny clipboard writes. Keep the entire URL selectable
-    // even on HTTP or with clipboard access disabled.
-    const link = UTF8ToString(invite);
-    const select = () => window.prompt('Copy this invitation', link);
-    if (navigator.clipboard && navigator.clipboard.writeText)
-        navigator.clipboard.writeText(link).catch(select);
-    else select();
-});
-// clang-format on
-#endif
-
-void copy_invite(const std::string& link) {
-#if defined(__EMSCRIPTEN__)
-    fps_copy_invite(link.c_str());
-#else
-    ImGui::SetClipboardText(link.c_str());
-#endif
 }
 
 // Positions inside the menu column are in 720p units. The column stays vertically
@@ -302,9 +276,16 @@ struct Column {
         segments(412, "Skill", setup.skill, std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
     }
 
-    void settings(Settings& prefs, int& section, bool touch) const {
+    void settings(Settings& prefs, int& section, bool touch, ProfileEditor& profile,
+                  bool lobby) const {
         title("SETTINGS", 143, 67);
-        segments(205, nullptr, section, std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD"});
+        segments(205, nullptr, section,
+                 std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "PROFILE"});
+        if (section == 4) {
+            profile.draw(draw, at(0, 0), kWidth, s, prefs, lobby);
+            return;
+        }
+        profile = {};
         ImGui::PushID(section);
         switch (section) {
             case 0:
@@ -369,17 +350,8 @@ struct Column {
                 break;
         }
         ImGui::PopID();
-        if (button(608, "RESTORE DEFAULTS", Icon::Back)) {
-            Settings defaults;
-            defaults.touch_configured = prefs.touch_configured;
-            if (touch)
-                apply_touch_defaults(defaults);
-            defaults.name = prefs.name;
-            defaults.last_ip = prefs.last_ip;
-            defaults.bindings = prefs.bindings;
-            defaults.pad_bindings = prefs.pad_bindings;
-            prefs = defaults;
-        }
+        if (button(608, "RESTORE DEFAULTS", Icon::Back))
+            reset_preferences(prefs, touch);
     }
 
     template <typename T>
@@ -570,6 +542,11 @@ void Menu::update_room(const RoomInfoMsg& info, std::string invite) {
         feedback_ = same_settings(draft_, info.settings) ? Feedback::Applied : Feedback::Rejected;
     }
     room_ = info;
+    // Keep the code in Join with code after a drop, including for the host.
+    if (valid_room_code(info.code)) {
+        code_.fill(0);
+        std::copy(info.code.begin(), info.code.end(), code_.begin());
+    }
     draft_ = info.settings;
     invite_ = std::move(invite);
 }
@@ -714,6 +691,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
 #endif
     }
+    if (page_ != Page::Settings)
+        profile_ = {};
     ImGui::PushID(static_cast<int>(page_));
     if (joining) {
         body.title("CONNECTING", 304, 70);
@@ -738,7 +717,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     } else if (page_ == Page::Controls) {
         body.controls(settings, controls_, capture_, pad_capture_, input.gamepad_connected());
     } else if (page_ == Page::Settings) {
-        body.settings(settings, preferences_, status.touch);
+        body.settings(settings, preferences_, status.touch, profile_, lobby);
     } else if (page_ == Page::Bots && lobby) {
         body.title("PLAY VS BOTS", 143, 67);
         text(draw, body.at(0, 191), 18 * s, muted, "Offline match   /   No leaderboard stats",
@@ -796,7 +775,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         body.title("ROOM  " + room_.code, 147, 51);
         ImGui::SetCursorScreenPos(body.at(271, 126));
         if (ImGui::InvisibleButton("copy", {133 * s, 42 * s}, ImGuiButtonFlags_EnableNav)) {
-            copy_invite(invite_);
+            copy_text(invite_, "Copy this invitation");
             copied_until_ = ImGui::GetTime() + 2.0;
         }
         const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();

@@ -2,17 +2,11 @@
 
 #include <imgui.h>
 
-#include <format>
 #include <utility>
 
 #include "engine/audio/audio_engine.h"
-#include "engine/physics/physics_world.h"
-#include "engine/rendering/camera.h"
-#include "game/client/match_hud.h"
-#include "game/client/match_panels.h"
 #include "game/client/net_client.h"
 #include "game/client/ui.h"
-#include "game/shared/grenade.h"
 
 namespace game {
 
@@ -107,9 +101,7 @@ void VoiceChat::update(NetClient& net, eng::AudioEngine* mixer, glm::vec3 listen
     }
 }
 
-void VoiceChat::draw(const NetClient& net, const eng::Camera& camera,
-                     const eng::PhysicsWorld& world, double render_tick,
-                     std::uint8_t watching) const {
+void VoiceChat::draw_mic() const {
     if (transmitting_) {
         const auto s = ui::scale();
         auto* draw = ImGui::GetBackgroundDrawList();
@@ -118,22 +110,6 @@ void VoiceChat::draw(const NetClient& net, const eng::Camera& camera,
         draw->AddRectFilled({x - 82 * s, y - 14 * s}, {x + 82 * s, y + 14 * s}, ui::panel);
         ui::text(draw, {x, y}, 16 * s, ui::accent, mic_.ready() ? "MIC ON" : "MIC NOT READY",
                  {0.5f, 0.5f}, true);
-    }
-    for (const auto& [id, player] : net.players()) {
-        if (!talking(id) || id == net.my_id() || id == watching || !player.seen_in_snapshot)
-            continue;
-        const auto pose = player.history.sample(render_tick);
-        if (!pose || !(pose->flags & kFlagAlive))
-            continue;
-        const auto head =
-            pose->position + glm::vec3{0, (pose->flags & kFlagCrouching) ? 1.05f : 1.65f, 0};
-        const auto offset = head - camera.position;
-        const auto distance = glm::length(offset);
-        if (distance < 0.01f || world.raycast(camera.position, offset / distance, distance) ||
-            smoke_blocks(net.smoke_clouds(), camera.position, head, net.server_tick()))
-            continue;
-        draw_world_label(camera, head + glm::vec3{0, 0.4f, 0},
-                         std::format("TALKING   {}", player.name), match_player_color(net, id));
     }
 }
 }  // namespace game

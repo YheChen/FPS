@@ -42,7 +42,15 @@ MSG_CLIENT_HELLO = 1
 MSG_SERVER_WELCOME = 2
 MSG_SERVER_REJECT = 3
 
-REJECT_REASONS = {1: "version mismatch", 2: "server full", 3: "bad name", 4: "room not found", 5: "banned"}
+REJECT_REASONS = {
+    1: "version mismatch",
+    2: "server full",
+    3: "bad name",
+    4: "room not found",
+    5: "banned",
+    6: "invalid profile code",
+    7: "profile already connected",
+}
 REJECT_VERSION_MISMATCH = 1
 
 EXIT_VERSION_MISMATCH = 3
@@ -158,6 +166,8 @@ def build_client_hello(name, version):
     out += encoded
     if version >= 25:
         out.append(0)  # Quick Play
+    if version >= 27:
+        out.append(0)  # Guest, so the probe never reserves a reconnect slot.
     return bytes(out)
 
 

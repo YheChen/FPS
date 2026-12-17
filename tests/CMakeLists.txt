@@ -34,6 +34,7 @@ add_executable(engine_tests
     game/match_flow_tests.cpp
     game/nav_tests.cpp
     game/objectives_tests.cpp
+    game/profile_tests.cpp
     game/player_color_tests.cpp
     game/player_movement_tests.cpp
     game/prediction_tests.cpp

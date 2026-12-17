@@ -10,7 +10,9 @@
 #include <cstdint>
 #include <format>
 
+#include "game/client/match_panels.h"
 #include "game/client/ui.h"
+#include "game/shared/grenade.h"
 #include "game/shared/player_color.h"
 
 namespace game {
@@ -250,16 +252,15 @@ struct Markers {
     struct Tag {
         float x, y, half;
     };
-    // Three points, or two flags and the local base.
-    std::array<Tag, 3> placed{};
+    std::array<Tag, kMaxPlayers> placed{};
     std::size_t count = 0;
 
     void add(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
-             const glm::vec3& color);
+             const glm::vec3& color, ImU32 text_color = 0);
 };
 
 void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
-                  const glm::vec3& color) {
+                  const glm::vec3& color, ImU32 text_color) {
     const glm::vec4 clip = camera.view_projection() * glm::vec4(anchor, 1.0f);
     if (clip.w <= 0.0f || std::abs(clip.x) > clip.w || std::abs(clip.y) > clip.w) {
         return;
@@ -305,7 +306,8 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
     draw->AddRectFilled({cx - half, cy - 12 * s}, {cx + half, cy + 12 * s}, ui::panel);
     draw->AddTriangleFilled({x - 5 * s, cy + 12 * s}, {x + 5 * s, cy + 12 * s}, {x, cy + 18 * s},
                             tint(color));
-    ui::text(draw, {cx, cy}, 15 * s, tint(color), label, {0.5f, 0.5f}, true);
+    ui::text(draw, {cx, cy}, 15 * s, text_color ? text_color : tint(color), label, {0.5f, 0.5f},
+             true);
 }
 
 void draw_flags(const Block& b, const NetClient& net, const eng::Camera& camera, double render_tick,
@@ -424,6 +426,33 @@ std::string objective_event_text(const ObjectiveEventMsg& event, std::string_vie
 void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
                       const glm::vec3& color) {
     Markers{}.add(camera, anchor, label, color);
+}
+
+void draw_nameplates(const NetClient& net, const eng::Camera& camera,
+                     const eng::PhysicsWorld& world, double render_tick, std::uint8_t watching) {
+    // A snapshot can include teammates, radar contacts or a recently visible
+    // enemy. Only put a label above a head the camera can actually see.
+    Markers markers;
+    for (const auto& [id, player] : net.players()) {
+        const bool talking = net.talking(id);
+        if ((!player.xp && !talking) || id == net.my_id() || id == watching ||
+            !player.seen_in_snapshot)
+            continue;
+        const auto pose = player.history.sample(render_tick);
+        if (!pose || !(pose->flags & kFlagAlive))
+            continue;
+        const auto head =
+            pose->position + glm::vec3{0, (pose->flags & kFlagCrouching) ? 1.05f : 1.65f, 0};
+        const auto offset = head - camera.position;
+        const auto distance = glm::length(offset);
+        if (distance < 0.01f || world.raycast(camera.position, offset / distance, distance) ||
+            smoke_blocks(net.smoke_clouds(), camera.position, head, net.server_tick()))
+            continue;
+        const auto label =
+            player.xp ? std::format("LV {}   {}", player.level(), player.name) : player.name;
+        markers.add(camera, head + glm::vec3{0, 0.4f, 0}, talking ? "TALKING   " + label : label,
+                    match_player_color(net, id), ui::name_card_color(player.level()));
+    }
 }
 
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,

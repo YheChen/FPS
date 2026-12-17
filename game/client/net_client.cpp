@@ -72,6 +72,10 @@ const char* NetClient::state_name() const {
 std::string NetClient::rejection_message() const {
     if (reject_reason_ == RejectReason::Banned)
         return "You are banned from this server.";
+    if (reject_reason_ == RejectReason::ProfileInUse)
+        return "This profile is already playing. Disconnect the other session first.";
+    if (reject_reason_ == RejectReason::BadProfile)
+        return "Invalid profile code. Restore it under Settings / Profile.";
     if (!hello_.room.empty()) {
         if (reject_reason_ == RejectReason::RoomNotFound)
             return "Room " + hello_.room + " was not found. Check the code and server.";
@@ -82,7 +86,7 @@ std::string NetClient::rejection_message() const {
 }
 
 void NetClient::apply_room_settings(const RoomSettingsMsg& settings) {
-    if (state_ != State::InGame || !hello_.create_private || match_phase_ == MatchPhase::Playing)
+    if (state_ != State::InGame || !room_owner_ || match_phase_ == MatchPhase::Playing)
         return;
     eng::ByteWriter writer;
     write(writer, settings);
@@ -136,6 +140,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::RoomInfo: {
             if (auto info = read_room_info(reader)) {
                 eng::log::info("Private room {} ({})", info->code, info->owner ? "host" : "guest");
+                room_owner_ = info->owner;
                 pending_room_info_ = std::move(info);
             }
             break;
@@ -258,6 +263,17 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::ChatSend:
             break;  // client-to-server only; a server sending this is broken
+        case MessageType::ProfileProgress: {
+            if (const auto progress = read_profile_progress(reader)) {
+                const auto it = players_.find(progress->player_id);
+                if (it != players_.end() && !it->second.bot) {
+                    it->second.xp = progress->xp;
+                    if (progress->player_id == my_id_)
+                        level_up_ = progress->level_up;
+                }
+            }
+            break;
+        }
         case MessageType::Leaderboard: {
             if (const auto board = read_leaderboard(reader)) {
                 leaderboard_ = board->entries;
@@ -483,6 +499,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 match_phase_ = m->phase;
                 if (match_phase_ != MatchPhase::Ended) {
                     summary_.reset();
+                    level_up_ = false;
                     highlight_.reset();
                     vote_choices_.clear();
                 }
@@ -502,6 +519,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (auto summary = read_match_summary(reader)) {
                 eng::log::info("Match summary received: {} players, {} to {}", summary->rows.size(),
                                team_score_a_, team_score_b_);
+                // On the reliable channel progress arrives first. Freeze it
+                // now so a reused slot cannot repaint the finished match.
+                summary_levels_ = {};
+                for (const auto& row : summary->rows) {
+                    const auto it = players_.find(row.id);
+                    if (it != players_.end() && row.name == it->second.name)
+                        summary_levels_[row.id] = it->second.level();
+                }
                 summary_ = std::move(summary);
             }
             break;

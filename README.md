@@ -33,6 +33,9 @@ server, the build and the deployment pipeline are the project.
 - **Moderation** — mute another player's chat and voice, start a kick vote
   or remove a guest from your own private room. Operators have a local
   console, persistent bans and a configurable word filter.
+- **Profiles** — take your recovery code to another device, earn XP in
+  public matches and unlock name-card colours up to level 50. Rejoin a
+  running match within 60 seconds to reclaim your slot, team and equipment.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -95,10 +98,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 35 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 36 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 26.
+  Currently protocol 27.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -396,7 +399,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            583 Catch2 test cases (580 with client off) + a shell test suite
+tests/            605 Catch2 test cases (602 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -465,6 +468,18 @@ ten minutes. Use the [server console](docs/deploy.md#server-console) for
 `status`, `kick`, `ban`, `unban`, `mute`, `say`, `map` and `bots`.
 Edit `assets/moderation.txt` and restart to change the filtered words.
 
+**Settings → Profile** lets you reveal or copy your private 32-digit hex
+recovery code. In the lobby, enter that code on another device to replace
+the current profile. Back up the current code first. If the settings file
+or browser storage is unavailable, the code may only last for the session.
+After a drop, choose Quick Play again or enter the same private room code.
+A second active sign-in is rejected.
+
+Public matches award 100 XP per kill, 50 per assist, 150 per objective
+action, 200 for winning and 100 for finishing. Each 1,000 XP adds a level
+up to 50. The highest unlocked colour in `assets/name_cards.txt` applies
+automatically. It has no effect on combat.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -514,7 +529,9 @@ buttons in **Controls → Gamepad**.
 The status response includes a `rooms` array of public matches and keeps
 the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
-an empty array when no stats are recorded. Names are unauthenticated.
+an empty array when no stats are recorded. Without a file, public profiles
+last until the server stops. Names are display labels. Old records remain
+on the leaderboard, and a new profile never inherits one.
 The browser polls every ten seconds while the lobby is visible.
 
 **Touch** turns on automatically with a coarse primary pointer. Append
@@ -564,8 +581,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**583 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 580, omitting just the three Opus codec tests. Coverage includes
+**605 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 602, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -655,6 +672,11 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Career records belong to a profile on one server. The recovery code is a
+**bearer token**. Anyone who reads it can use your profile. ENet sends it
+unencrypted, as does plain WebSocket. Use a trusted server over WSS when
+possible. The server stores a hash. Local games and bots earn nothing.
 
 The dedicated server uses addresses for bans. Players behind the same NAT
 can share a ban. Only loopback proxies can forward an address. Protect the

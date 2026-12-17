@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -19,6 +20,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/profile.h"
 #include "game/shared/protocol.h"
 
 // Client-side connection state machine (networking stage 2: remote players
@@ -39,6 +41,8 @@ struct NetPlayer {
     std::optional<DeathImpact> death_impact;
     std::string name;
     bool bot = false;
+    std::optional<std::uint32_t> xp;
+    std::uint8_t level() const { return xp ? profile_level(*xp) : 0; }
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
     float yaw = 0.0f;
@@ -140,11 +144,10 @@ public:
     };
     const std::map<std::uint8_t, Scores>& scores() const { return scores_; }
 
-    // Career records across restarts, best first. Empty on a server with no
-    // stats file. UNAUTHENTICATED: rows are keyed by the name a player typed,
-    // and nothing stops anyone typing someone else's -- which is why the UI
-    // that shows these says so.
+    // Includes legacy records. Names are display labels and may repeat.
     const std::vector<LeaderboardEntry>& leaderboard() const { return leaderboard_; }
+    bool level_up() const { return level_up_; }
+    std::uint8_t summary_level(std::uint8_t id) const { return summary_levels_[id]; }
     float self_health() const { return self_health_; }
     std::uint8_t self_armor() const { return self_armor_; }
     // A snapshot can arrive before the matching map change. Never pair a
@@ -261,6 +264,7 @@ private:
     std::unique_ptr<VoiceChat> voice_ = std::make_unique<VoiceChat>();
     std::deque<bool> resumed_mutes_;
     ClientHello hello_;
+    bool room_owner_ = false;
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;
     State state_ = State::Connecting;
@@ -301,6 +305,8 @@ private:
     std::vector<ObjectiveEventMsg> objective_events_;
     MatchPhase match_phase_ = MatchPhase::Playing;
     std::optional<MatchSummaryMsg> summary_;
+    std::array<std::uint8_t, kMaxPlayers> summary_levels_{};
+    bool level_up_ = false;
     std::optional<HighlightMsg> highlight_;
     std::vector<VoteChoice> vote_choices_;
     std::uint16_t match_seconds_ = 0;

@@ -24,7 +24,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 29;
+inline constexpr std::uint16_t kProtocolVersion = 30;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -201,11 +201,30 @@ struct MapChangeMsg {
 // different scoreboard, not a bigger enum.
 enum class Team : std::uint8_t { A = 0, B = 1 };
 
-enum class MatchMode : std::uint8_t { Ffa, Tdm, Ctf, Domination, Search };
+enum class MatchMode : std::uint8_t {
+    Ffa,
+    Tdm,
+    Ctf,
+    Domination,
+    Search,
+    GunGame,
+    KillConfirmed,
+    Hardpoint
+};
+
+constexpr bool free_for_all(MatchMode mode) {
+    return mode == MatchMode::Ffa || mode == MatchMode::GunGame;
+}
+
 enum class FlagStatus : std::uint8_t { Home, Carried, Dropped };
 
 inline constexpr std::uint16_t kFlagReturnTicks = 20 * 60;
 inline constexpr std::uint16_t kPointCaptureTicks = 3 * 60;
+inline constexpr std::size_t kMaxTags = 24;
+inline constexpr std::uint16_t kTagLifetimeTicks = 30 * 60;
+inline constexpr std::size_t kMaxHills = 16;
+inline constexpr std::uint16_t kHillTicks = 60 * 60;
+inline constexpr std::uint16_t kHillWarningTicks = 10 * 60;
 
 struct FlagState {
     FlagStatus status = FlagStatus::Home;
@@ -223,18 +242,42 @@ struct PointState {
     bool contested = false;
 };
 
-// The snapshot carries only the array used by its mode.
+struct KillTag {
+    Team team = Team::A;  // The victim's team can deny this tag.
+    glm::vec3 position{0.0f};
+    std::uint16_t ticks = kTagLifetimeTicks;
+};
+
+// The snapshot carries only the fields used by its mode.
 struct ObjectiveState {
     MatchMode mode = MatchMode::Tdm;
     std::array<FlagState, 2> flags{};
     std::array<PointState, 3> points{};
+    std::array<std::uint8_t, kMaxPlayers> rungs{};  // Zero-based, indexed by player id.
+    std::vector<KillTag> tags{};
+    PointState hill{};  // Position, owner and contested only.
+    std::uint8_t hill_index = 0;
+    std::uint16_t hill_ticks = kHillTicks;
+    glm::vec3 next_hill{0.0f};  // Only sent in the last ten seconds.
+    std::array<std::uint16_t, kMaxPlayers> objective_counts{};  // Kill Confirmed and Hardpoint.
 };
 
-enum class ObjectiveKind : std::uint8_t { Taken, Dropped, Returned, Captured, PointCaptured };
+enum class ObjectiveKind : std::uint8_t {
+    Taken,
+    Dropped,
+    Returned,
+    Captured,
+    PointCaptured,
+    Confirmed,
+    Denied,
+    HillChanged,
+    Promoted,
+    Demoted
+};
 
 struct ObjectiveEventMsg {
     ObjectiveKind kind = ObjectiveKind::Taken;
-    std::uint8_t index = 0;  // flag's team or point index
+    std::uint8_t index = 0;  // Flag/tag team, point/hill index or new rung.
     std::uint8_t player = kNoPlayer;
     Team team = Team::A;
 };

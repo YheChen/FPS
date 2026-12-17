@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 29, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 30, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -37,7 +37,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
-| 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase | 116 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw and weapon mask |
+| 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 116 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw and weapon mask |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 29·rows B, ≤ 10 rows | career kills/deaths/matches |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
@@ -48,7 +48,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 22 | MapChange       | S→C | R | at match end, with rotation (M51) | 66 B | rebuild the world before the next snapshot describes it |
 | 23 | GrenadeState    | S→C | U | 20/s (M55) | 2 + 15·grenades B, ≤ 16 | id, thrower, position, kind |
 | 24 | GrenadeExploded | S→C | R | on blast (M55) | 20 B | id, thrower, burst position, kind, tick |
-| 25 | ObjectiveEvent  | S→C | R | on transition (M59) | 5 B | event kind, flag or point index, player, team |
+| 25 | ObjectiveEvent  | S→C | R | on transition | 5 B | event kind, objective index, player, team |
 | 26 | HitConfirm      | S→**shooter** | R | on confirmed hit (M61) | 3 B | hit kind and victim |
 | 27 | MatchSummary    | S→C | R | match end | 6 + 43·rows B, ≤ 8 rows | winner, player stats and awards |
 | 28 | VoteCast        | C→S | R | rate limited to 1 per 45 ticks | 2 B | option index |
@@ -108,7 +108,8 @@ fields before accepting a choice. It ignores changes within 15 ticks of
 the last accepted change. A choice applies at the next spawn. The server
 supplies the knife and frag and derives the weapon mask from the selected
 slots. In Search & Destroy rounds the player keeps only the perk from the
-class. The shop controls weapons and grenades.
+class. The shop controls weapons and grenades. Gun Game ignores classes.
+The hello still requires a valid class, including a perk in the range 0–3.
 
 ### ServerReject (S→C, reliable, once)
 
@@ -156,7 +157,7 @@ that the map and mode are available and the bots fit alongside the human players
 | Field | Type | Validation |
 |-------|------|------------|
 | map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
-| mode  | u8 | 0 = FFA, 1 = TDM, 2 = CTF, 3 = Domination, 4 = Search & Destroy |
+| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint |
 | bots  | u8 | 0–7 |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 
@@ -224,14 +225,14 @@ who lack the victim's state. Use the death event to identify a kill.
 | · health                  | u8   | 0–100 |
 | · armor                   | u8   | 0–100 |
 | mode                      | u8   | follows all players, determines the next fields |
-| objectives                | varies | 32 B in CTF, 51 B in Domination, 0 B otherwise |
+| objectives                | varies | CTF 32 B, Domination 51 B, Gun Game 8 B, Kill Confirmed 17 + 15·tags B, Hardpoint 33 or 45 B, otherwise 0 B |
 | pickup_count              | u8   | 0–16 |
 | pickup_ticks              | pickup_count × u16 | 0 available, 1–1800 ticks until respawn, in marker index order |
 | streak                    | u8   | recipient's kills this life |
 | rewards                   | u8   | recipient's earned rewards, bits 0 UAV, 1 airstrike, 2 sentry, other bits zero |
 | uav_ticks                 | u16  | recipient's radar time left, 0–600 ticks |
 | owned                     | u8   | recipient's current weapon mask in slot order, bits 0–7 |
-| perk                      | u8   | recipient's current perk, 0–3 as in ClassChoice |
+| perk                      | u8   | 4 (none) in Gun Game, otherwise 0–3 as in ClassChoice |
 | strike_count              | u8   | 0–8 |
 | strikes                   | records | one 19-byte record per strike |
 | sentry_count              | u8   | 0–8 |
@@ -240,13 +241,15 @@ who lack the victim's state. Use the death event to identify a kill.
 | rockets                   | records | one 29-byte record per live rocket |
 | round                     | varies | 26 B in Search & Destroy, 0 B otherwise |
 
-Protocol 29 carries the owner's active gear in every mode. The mask has
-exactly one primary, one secondary and the knife. Search snapshots also
-accept a shop mask with a knife and any subset of the purchasable guns.
+The owner's class mask has exactly one primary, one secondary and the knife.
+Search snapshots also accept a shop mask with a knife and any subset of
+the purchasable guns.
 Both forms are legal there because Search warmup uses classes and the
 match phase travels in a separate message. Each visible player's Light
 Step bit lets listeners suppress footsteps beyond four metres. The
-remaining perk information stays private.
+remaining perk information stays private. Gun Game requires a single weapon
+bit for the current rung, perk 4 and no Light Step flags. Its reward bits,
+UAV timer, strike count and sentry count must all be zero.
 
 Protocol 15 (M60) adds the movement timers and sprint state to the server's
 snapshot so prediction can resume partway through a slide or mantle.
@@ -294,12 +297,14 @@ The server resolves contact, splash damage and knockback. The usual player
 velocity and ground flag in the next snapshot carry the impulse through
 reconciliation, including the shooter's own rocket jump.
 
-### Match modes and objectives (M59, protocol 14)
+### Match modes and objectives (M59, extended in M84, protocol 30)
 
 `MatchState` ends with a mode byte after the two u16 scores. Every snapshot
 also includes its own mode so the receiver can parse it even when packets on
 the two channels arrive in a different order. Modes are 0 FFA, 1 team
-deathmatch, 2 capture the flag, 3 domination, 4 Search & Destroy. Other values are invalid.
+deathmatch, 2 capture the flag, 3 Domination, 4 Search & Destroy, 5 Gun Game,
+6 Kill Confirmed and 7 Hardpoint. Room settings and votes use the same codes.
+Other values are invalid.
 
 * **CTF** sends two flags in team order. Each carries status (u8, 0 home,
   1 carried, 2 dropped), carrier (u8, player 0–7 if carried, 255 otherwise),
@@ -307,11 +312,33 @@ deathmatch, 2 capture the flag, 3 domination, 4 Search & Destroy. Other values a
 * **Domination** sends three points in A/B/C order. Each carries position
   (3×f32), owner and capturing team (two u8, each 0/1 or 255 for none),
   capture progress (u16, 0–180 player-ticks) and contested (u8, 0 or 1).
-* **ObjectiveEvent** carries four u8 fields. Kind is 0 taken, 1 dropped,
-  2 returned, 3 captured or 4 point captured. Index is 0–1 for flags or
-  0–2 for points. Player is 0–7 or 255 for no individual actor. Team is
-  0 or 1. The reliable event preserves the feed even if a capture and a
-  later pickup happen between snapshots.
+* **Gun Game** sends one rung (u8, 0–7) per player slot, in ID order.
+  Rungs correspond to weapon slots 5, 1, 0, 2, 6, 3, 7 and 4 in that order.
+* **Kill Confirmed** sends a tag count (u8, 0–24) followed by the live tags
+  in drop order. Each tag carries the victim's team (u8, 0 or 1), position
+  (3×f32, finite) and lifetime remaining (u16, 1–1800 ticks). Eight u16
+  scores follow in player ID order. Each counts confirmations plus denials.
+  Only confirmations increase the team score.
+* **Hardpoint** sends the active hill index (u8, 0–15 in marker order),
+  position (3×f32, finite), owner (u8, 0 or 1 for the sole team, 255 for
+  none), contested (u8, 0 or 1) and ticks until rotation (u16, 1–3600).
+  A contested hill must have owner 255. At 600 ticks or fewer, the next
+  hill's position (3×f32, finite) follows. The block ends with eight u16
+  scores in player ID order, counting seconds each player held a scoring hill.
+
+`ObjectiveEvent` carries four u8 fields in the order below. Teams are
+0 or 1. A player is 0–7, with 255 for no individual actor. Reliable delivery
+preserves transitions that happen between snapshots.
+
+| Kind | Index | Player | Team |
+|---|---|---|---|
+| 0 taken, 1 dropped, 2 returned, 3 captured | flag team 0–1 | actor or 255 | acting team |
+| 4 point captured | point 0–2 | actor or 255 | capturing team |
+| 5 confirmed | tag team 0–1 | collector | opposite team to tag |
+| 6 denied | tag team 0–1 | collector | same team as tag |
+| 7 hill changed | new hill 0–15 | 255 | ignored |
+| 8 promoted | new rung 1–7 | promoted player | player's team |
+| 9 demoted | new rung 0–6 | demoted player | player's team |
 
 ### Search & Destroy (M64, protocol 19)
 
@@ -450,11 +477,14 @@ transition on the next input.
 | aim-down-sights fraction | f32 | 0–1 |
 | tactical | u8 | 0 empty, 1 smoke, 2 flash |
 | quickdraw | u8 | 0 or 1 |
-| owned | u8 | class or shop mask as in Snapshot, must include the raised slot |
+| owned | u8 | class, shop or single-weapon mask as in Snapshot, must include the raised slot |
 
 Protocol 29 includes Quickdraw and weapon ownership in the reliable
 correction so the client can replay pending inputs with the right switch
-and aim timing even if the first snapshot of a new life is lost.
+and aim timing even if the first snapshot of a new life is lost. Protocol
+30 also accepts Gun Game's single weapon. A mask without a knife can only
+come from Gun Game and requires Quickdraw, grenades, cooking and tactical
+to be zero. A knife alone is also legal in Search.
 
 The server sends `HitConfirm` reliably to the shooter. The first u8 selects
 the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
@@ -471,19 +501,19 @@ reused player slot cannot change the results. Fields appear in this order.
 
 | Field | Type | Validation |
 |---|---|---|
-| winner | u8 | team 0–1 or FFA player id, 255 for a draw |
+| winner | u8 | player ID in FFA or Gun Game, otherwise team 0–1, 255 for a draw |
 | count | u8 | 0–8 rows |
 | per row, id | u8 | unique, 0–7 |
 | name | str | 1–16 bytes |
 | team | u8 | 0–1 |
 | kills, deaths, assists | 3 × u16 | match totals |
 | damage, shots fired, shots hit | 3 × u32 | hits ≤ shots |
-| objective score | u16 | match total |
+| objective score | u16 | final rung (1–8) in Gun Game, otherwise match total |
 | longest life | u32 | ticks at 60 Hz |
 | after the rows, most damage, best accuracy, most objectives | 3 × u8 | row ids, or 255 for no award. Accuracy requires at least 20 shots |
 
 `VoteTally` begins with a u8 count of 1–3 distinct map and mode pairs.
-Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–4) and
+Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–7) and
 vote count (u8). The total cannot exceed eight. Entry zero is next in the
 rotation and wins ties and empty ballots.
 

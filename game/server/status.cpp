@@ -46,6 +46,12 @@ std::string_view mode_name(MatchMode mode) {
             return "domination";
         case MatchMode::Search:
             return "search";
+        case MatchMode::GunGame:
+            return "gungame";
+        case MatchMode::KillConfirmed:
+            return "killconfirmed";
+        case MatchMode::Hardpoint:
+            return "hardpoint";
     }
     return "unknown";
 }

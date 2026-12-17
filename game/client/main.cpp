@@ -64,7 +64,9 @@
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
+#include "game/client/mode_display.h"
 #include "game/client/net_client.h"
+#include "game/client/objective_models.h"
 #include "game/client/pickup_items.h"
 #include "game/client/practice_range.h"
 #include "game/client/ragdolls.h"
@@ -85,6 +87,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/map_markers.h"
+#include "game/shared/objectives.h"
 #include "game/shared/penetration.h"
 #include "game/shared/player_color.h"
 #include "game/shared/player_movement.h"
@@ -1941,7 +1944,7 @@ int main(int argc, char** argv) {
         menu_error = args.error;
         eng::log::warn("{}", menu_error);
     } else if (args.bots) {
-        if (start_bots(map_path, game::MatchMode::Tdm, args.bots, game::BotSkill::Normal))
+        if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal))
             mode = Mode::Online;
     } else if (args.connect_host || args.room || args.create_private) {
         reconnect.host =
@@ -2186,7 +2189,8 @@ int main(int argc, char** argv) {
             !show_debug && !connecting() && !chat_open && !fly_mode && !highlight.active()) {
             const auto display = ImGui::GetIO().DisplaySize;
             touch.update(input, {display.x, display.y}, settings.touch_sensitivity,
-                         online && game::can_choose_class(*net));
+                         online && game::can_choose_class(*net),
+                         online && net->match_mode() == game::MatchMode::GunGame);
         }
         const bool pad_menu = !menu.capturing() && settings.pressed(input, game::PadAction::Menu);
         const bool pad_back = !menu.capturing() && (mode == Mode::Menu || session_menu) &&
@@ -3682,10 +3686,13 @@ int main(int argc, char** argv) {
                 draw_items.push_back({model, DrawKind::Character, -1, body_color(id), offset,
                                       static_cast<int>(character_skeleton->joint_count())});
 
-                // An id the server has no business sending falls back to the
-                // same slot 0 a player who has not fired yet gets.
-                const std::uint8_t slot =
+                // The Gun Game ladder can move a player to a new weapon
+                // before we see a shot from it.
+                std::uint8_t slot =
                     id < game::kMaxPlayers ? remote_weapon_slots[id] : std::uint8_t{0};
+                if (id < game::kMaxPlayers && net->match_mode() == game::MatchMode::GunGame &&
+                    net->objectives().mode == net->match_mode())
+                    slot = game::kGunLadder[net->objectives().rungs[id]];
                 const glm::mat4 weapon_model = model * hand * grip_offset;
                 draw_items.push_back({weapon_model, DrawKind::Weapon,
                                       static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
@@ -3713,13 +3720,13 @@ int main(int argc, char** argv) {
         // so is everything in it, and at 12 cm it is the SILHOUETTE against a
         // pale floor that has to read, not the shape.
         if (online && !showing_highlight) {
-            game::submit_sentries(*net, [&](const glm::mat4& model, const glm::vec3& tint) {
+            const auto submit_cube = [&](const glm::mat4& model, const glm::vec3& tint) {
                 draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
-            });
+            };
+            game::submit_sentries(*net, submit_cube);
+            game::submit_objectives(*net, static_cast<float>(clock.elapsed()), submit_cube);
             game::submit_pickups(*net, arena_markers.pickups, static_cast<float>(clock.elapsed()),
-                                 [&](const glm::mat4& model, const glm::vec3& tint) {
-                                     draw_items.push_back({model, DrawKind::Cube, -1, tint, -1, 0});
-                                 });
+                                 submit_cube);
             for (const game::GrenadeStateMsg::Live& g : net->grenades()) {
                 glm::mat4 model = glm::translate(glm::mat4{1.0f}, g.position);
                 model = glm::scale(model, glm::vec3{game::kGrenadeRadius * 2.0f});

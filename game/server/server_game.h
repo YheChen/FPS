@@ -255,7 +255,10 @@ private:
     void join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
                      eng::IServerTransport& net, const std::string& profile,
                      const PlayerClass& choice);
-    void set_spawn_loadout(Player& player);
+    void set_spawn_loadout(Player& player, std::uint8_t id);
+    void step_objectives(eng::IServerTransport& net);
+    void ladder_kill(std::uint8_t killer, std::uint8_t victim, std::uint8_t weapon,
+                     eng::IServerTransport& net);
     void handle_class_choice(Player& player, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_hello(std::uint32_t peer, eng::ByteReader& reader, eng::IServerTransport& net);
     // Swaps in the next map: rebuilds the collision world, re-seats every
@@ -283,9 +286,11 @@ private:
     void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
                       eng::IServerTransport& net);
     void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
-                       eng::IServerTransport& net, KillSource source = KillSource::Weapon);
+                       eng::IServerTransport& net, KillSource source = KillSource::Weapon,
+                       std::uint8_t weapon = kMaxWeapons);
     void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net,
-                     KillSource source = KillSource::Weapon, bool headshot = false);
+                     KillSource source = KillSource::Weapon, bool headshot = false,
+                     std::uint8_t weapon = kMaxWeapons);
     void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
     void prepare_search_player(Player& player, bool survived);
     void purchase(Player& player, BuyItem item, eng::IServerTransport& net);
@@ -359,6 +364,7 @@ private:
     std::array<std::optional<Sentry>, kMaxPlayers> sentries_{};
     RoundView round_{};
     Objectives objectives_;
+    std::uint8_t gun_winner_ = kNoPlayer;
     bool warmup_enabled_;
     Warmup warmup_{};
     MatchPhase phase_;

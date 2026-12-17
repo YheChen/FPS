@@ -123,6 +123,8 @@ inline void draw_touch_hud(const TouchInput& touch) {
     for (std::size_t i = 0; i < touch.layout.buttons.size(); ++i) {
         const auto button = static_cast<TouchButton>(i);
         const auto& hit = touch.layout.buttons[i];
+        if (hit.radius <= 0)
+            continue;
         const bool active = button == TouchButton::Aim ? touch.aim : touch.held(button);
         draw_touch_button(draw, button, {hit.center.x, hit.center.y}, hit.radius, active);
     }

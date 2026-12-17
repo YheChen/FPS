@@ -1,12 +1,217 @@
 #include "game/shared/objectives.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/shared/search.h"
+#include "game/shared/weapon.h"
 #include "tests/game/arena_markers.h"
+
+TEST_CASE("new match names and aliases select the advertised rules", "[objectives]") {
+    using enum game::MatchMode;
+    CHECK(game::match_mode_from_name("gungame") == GunGame);
+    CHECK(game::match_mode_from_name("killconfirmed") == KillConfirmed);
+    CHECK(game::match_mode_from_name("kc") == KillConfirmed);
+    CHECK(game::match_mode_from_name("hardpoint") == Hardpoint);
+    CHECK(game::match_mode_from_name("hp") == Hardpoint);
+    CHECK_FALSE(game::match_mode_from_name("hill"));
+    CHECK(game::free_for_all(GunGame));
+    CHECK_FALSE(game::free_for_all(KillConfirmed));
+    CHECK_FALSE(game::free_for_all(Hardpoint));
+}
+
+TEST_CASE("Gun Game equips every weapon once and only a final knife kill wins",
+          "[objectives][gungame]") {
+    game::Arsenal arsenal;
+    arsenal.weapons.resize(game::kMaxWeapons);
+    game::Loadout loadout;
+    loadout.quickdraw = true;
+    std::uint8_t rung = 0;
+    std::uint8_t victim = 3;
+    std::uint8_t seen = 0;
+    for (std::size_t i = 0; i < game::kGunLadder.size(); ++i) {
+        CAPTURE(i);
+        REQUIRE(rung == i);
+        game::equip_rung(loadout, arsenal, rung);
+        const auto slot = game::kGunLadder[i];
+        REQUIRE(slot < game::kMaxWeapons);
+        CHECK(loadout.slot == slot);
+        CHECK(loadout.owned == (1u << slot));
+        CHECK_FALSE(loadout.quickdraw);
+        CHECK((seen & loadout.owned) == 0);
+        seen |= loadout.owned;
+        // A switch held through a promotion cannot take back the old gun.
+        game::update_loadout(loadout, arsenal, game::kPistolSlot, false, false, 1.0f / 60);
+        CHECK(loadout.slot == slot);
+        if (i + 1 == game::kGunLadder.size())
+            break;
+        CHECK_FALSE(game::gun_game_kill(rung, victim, slot));
+        CHECK(victim == 3);
+    }
+    REQUIRE(loadout.slot == game::kKnifeSlot);
+    CHECK_FALSE(game::gun_game_kill(rung, victim, game::kRocketSlot));
+    CHECK(victim == 3);
+    CHECK(game::gun_game_kill(rung, victim, game::kKnifeSlot));
+    CHECK(victim == 2);
+    victim = 0;
+    CHECK(game::gun_game_kill(rung, victim, game::kKnifeSlot));
+    CHECK(victim == 0);
+}
+
+TEST_CASE("only a live collector scores in Kill Confirmed and a denial removes the tag",
+          "[objectives][killconfirmed]") {
+    game::Objectives match;
+    match.reset(game::MatchMode::KillConfirmed, {});
+    game::Contestants players{};
+    match.drop_tag(game::Team::B, {5, 0, 0});
+    players[0] = {game::Team::A, {5, 0, 0}, false};
+    players[1] = {game::Team::A, {3, 0, 0}, true};
+    CHECK(match.advance(players).empty());
+    REQUIRE(match.state.tags.size() == 1);
+    CHECK(match.scores[0] == 0);
+    CHECK(match.scores[1] == 0);
+    players[1].position.x = 4.0f;
+    SECTION("confirm") {
+        const auto events = match.advance(players);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == game::ObjectiveKind::Confirmed);
+        CHECK(events[0].player == 1);
+        CHECK(events[0].index == 1);
+        CHECK(events[0].team == game::Team::A);
+        CHECK(match.scores[0] == 1);
+    }
+    SECTION("deny wins the slot-order tie") {
+        players[1].team = game::Team::B;
+        players[2] = {game::Team::A, {5, 0, 0}, true};
+        const auto events = match.advance(players);
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == game::ObjectiveKind::Denied);
+        CHECK(events[0].player == 1);
+        CHECK(events[0].team == game::Team::B);
+        CHECK(match.scores[0] == 0);
+    }
+    CHECK(match.state.tags.empty());
+    CHECK(match.advance(players).empty());
+    CHECK(match.scores[1] == 0);
+}
+
+TEST_CASE("tags expire after thirty seconds and the cap evicts the oldest first",
+          "[objectives][killconfirmed]") {
+    game::Objectives match;
+    match.reset(game::MatchMode::KillConfirmed, {});
+    for (std::size_t i = 0; i < game::kMaxTags; ++i)
+        match.drop_tag(game::Team::B, {static_cast<float>(i), 0, 0});
+    match.advance({});
+    match.drop_tag(game::Team::A, {50, 0, 0});
+    REQUIRE(match.state.tags.size() == game::kMaxTags);
+    CHECK(match.state.tags.front().position.x == 1.0f);
+    CHECK(match.state.tags.back().ticks == 1800);
+    for (int tick = 0; tick < 1799; ++tick)
+        match.advance({});
+    REQUIRE(match.state.tags.size() == 1);
+    CHECK(match.state.tags.front().team == game::Team::A);
+    CHECK(match.state.tags.front().ticks == 1);
+    match.advance({});
+    CHECK(match.state.tags.empty());
+    CHECK(match.scores[0] == 0);
+    CHECK(match.scores[1] == 0);
+}
+
+TEST_CASE("the first team to confirm thirty wins even on simultaneous touches",
+          "[objectives][killconfirmed]") {
+    game::Objectives match;
+    match.reset(game::MatchMode::KillConfirmed, {});
+    game::Contestants players{};
+    players[0] = {game::Team::A, {0, 0, 0}, true};
+    players[1] = {game::Team::B, {5, 0, 0}, true};
+    match.scores = {29, 29};
+    CHECK_FALSE(match.won());
+    match.drop_tag(game::Team::A, players[1].position);
+    match.drop_tag(game::Team::B, players[0].position);
+    CHECK(match.advance(players).size() == 1);
+    CHECK(match.scores[0] == 29);
+    CHECK(match.scores[1] == 30);
+    CHECK(match.won());
+}
+
+TEST_CASE("Hardpoint warns for ten seconds and rotates every minute in marker order",
+          "[objectives][hardpoint]") {
+    game::Objectives match;
+    match.reset(game::MatchMode::Hardpoint, test::arena01_markers().objectives);
+    const auto& state = match.state;
+    const auto& hills = match.layout.hills;
+    REQUIRE(hills.size() == 3);
+    for (std::size_t i = 0; i < hills.size(); ++i) {
+        CAPTURE(i);
+        const auto next = (i + 1) % hills.size();
+        CHECK(state.hill.position == hills[i]);
+        CHECK(state.hill_index == i);
+        CHECK(state.hill_ticks == 3600);
+        for (int tick = 0; tick < 2999; ++tick)
+            match.advance({});
+        CHECK(state.next_hill == glm::vec3(0.0f));
+        match.advance({});
+        CHECK(state.hill_ticks == 600);
+        CHECK(state.next_hill == hills[next]);
+        for (int tick = 0; tick < 599; ++tick)
+            match.advance({});
+        CHECK(state.hill.position == hills[i]);
+        CHECK(state.hill_ticks == 1);
+        const auto events = match.advance({});
+        REQUIRE(events.size() == 1);
+        CHECK(events[0].kind == game::ObjectiveKind::HillChanged);
+        CHECK(events[0].index == next);
+        CHECK(state.hill.position == hills[next]);
+        CHECK(state.next_hill == glm::vec3(0.0f));
+    }
+    CHECK(state.hill_index == 0);
+}
+
+TEST_CASE("Hardpoint pays one point per team-second of exclusive control",
+          "[objectives][hardpoint]") {
+    game::Objectives match;
+    match.reset(game::MatchMode::Hardpoint, test::arena01_markers().objectives);
+    game::Contestants players{};
+    const auto& hill = match.state.hill;
+    players[0] = {game::Team::A, hill.position, true};
+    players[1] = players[0];
+    players[1].position.x += 3.0f;
+    players[2] = {game::Team::B, hill.position, false};
+    const auto advance = [&](int ticks) {
+        for (int i = 0; i < ticks; ++i)
+            match.advance(players);
+    };
+    advance(59);
+    CHECK(hill.owner == 0);
+    CHECK(match.scores[0] == 0);
+    players[2].alive = true;
+    advance(60);
+    CHECK(hill.contested);
+    CHECK(hill.owner == game::kNoPlayer);
+    CHECK(match.scores[0] == 0);
+    CHECK(match.scores[1] == 0);
+    players[0].alive = false;
+    players[1].position.x += 0.1f;
+    advance(59);
+    CHECK_FALSE(hill.contested);
+    CHECK(hill.owner == 1);
+    CHECK(match.scores[1] == 0);
+    advance(1);
+    CHECK(match.scores[1] == 1);
+    players[2].alive = false;
+    advance(60);
+    CHECK(hill.owner == game::kNoPlayer);
+    CHECK(match.scores[1] == 1);
+    match.scores[0] = 149;
+    CHECK_FALSE(match.won());
+    players[0].alive = true;
+    advance(1);
+    CHECK(match.scores[0] == 150);
+    CHECK(match.won());
+}
 
 TEST_CASE("both flags away blocks scoring until a friendly touch", "[objectives]") {
     game::Objectives game;

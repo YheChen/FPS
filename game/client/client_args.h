@@ -6,12 +6,14 @@
 #include <string_view>
 
 #include "engine/net/transport.h"
+#include "game/shared/protocol.h"
 
 namespace game {
 
 struct ClientArgs {
     std::optional<double> run_seconds;
     int bots = 0;
+    MatchMode bot_mode = MatchMode::Tdm;
     std::optional<std::string> connect_host;  // online mode when set
     std::uint16_t port = 7777;
     std::string name = "player";

@@ -9,10 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <string>
+#include <string_view>
 
 #include "game/client/match_panels.h"
+#include "game/client/mode_display.h"
 #include "game/client/ui.h"
 #include "game/shared/grenade.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
 
 namespace game {
@@ -107,9 +111,10 @@ void draw_inventory(const Block& b, const WeaponConfig& config, const WeaponStat
     const bool low = !config.melee && !reloading && state.ammo <= config.magazine_size / 5;
     const ImU32 color = low ? ui::danger : ui::accent;
     b.rect(0, 0, 216, 68, ui::panel);
-    b.label(14, net ? 17.0f : 26.0f, 19, reloading ? color : ui::white,
+    const bool grenades = net && net->match_mode() != MatchMode::GunGame;
+    b.label(14, grenades ? 17.0f : 26.0f, 19, reloading ? color : ui::white,
             reloading ? "RELOADING" : uppercase(config.name), 0.0f, 92);
-    if (net) {
+    if (grenades) {
         const ImU32 icon = net->self_grenades() > 0 ? ui::white : ui::muted;
         b.rect(14, 29, 17, 16, net->self_cooking() ? ui::danger : icon);
         b.label(22.5f, 37, 14, ui::ink, "G");
@@ -162,13 +167,15 @@ std::string_view movement_label(const PlayerState& player) {
 
 void draw_slots(const Block& b, const Arsenal& arsenal, std::uint8_t slot, float screen_width,
                 std::string_view movement, const NetClient* net) {
+    const bool ladder = net && net->match_mode() == MatchMode::GunGame;
     const bool numbers_only = screen_width < kStackSlotsBelow + kMaxWeapons * (88.0f - 32.0f);
     const float width = numbers_only ? 32.0f : 88.0f;
     const float start = -0.5f * width * static_cast<float>(arsenal.size());
     for (std::size_t i = 0; i < arsenal.size(); ++i) {
         const float x = start + static_cast<float>(i) * width + 1;
-        const bool owned = !net || net->owns_slot(static_cast<std::uint8_t>(i));
-        const bool active = owned && i == slot;
+        const auto weapon = ladder ? kGunLadder[i] : static_cast<std::uint8_t>(i);
+        const bool owned = !net || net->owns_slot(weapon);
+        const bool active = owned && weapon == slot;
         constexpr auto unavailable = IM_COL32(107, 119, 133, 255);
         b.rect(x, 0, width - 2, 30, active ? ui::accent : ui::panel);
         b.label(x + 15, 15, 17,
@@ -181,7 +188,7 @@ void draw_slots(const Block& b, const Arsenal& arsenal, std::uint8_t slot, float
                     !owned   ? unavailable
                     : active ? ui::ink
                              : ui::muted,
-                    uppercase(arsenal.weapons[i].name), 0.0f, width - 34);
+                    uppercase(arsenal.at(weapon).name), 0.0f, width - 34);
         }
     }
     if (!movement.empty()) {
@@ -203,27 +210,25 @@ void draw_practice(const Block& b, int targets, int falls) {
 }
 
 std::string_view mode_label(MatchMode mode) {
-    switch (mode) {
-        case MatchMode::Search:
-            return "SEARCH & DESTROY";
-        case MatchMode::Tdm:
-            return "TEAM DEATHMATCH";
-        case MatchMode::Ctf:
-            return "CTF  /  FIRST TO 3";
-        case MatchMode::Domination:
-            return "DOM  /  FIRST TO 200";
-        case MatchMode::Ffa:
-            return "FREE FOR ALL";
-    }
-    return {};
+    if (mode == MatchMode::Ctf)
+        return "CTF  /  FIRST TO 3";
+    if (mode == MatchMode::Domination)
+        return "DOM  /  FIRST TO 200";
+    return mode_display(mode).heading;
 }
 
 void draw_score(const Block& b, const NetClient& net) {
     const auto seconds = net.match_seconds();
     b.rect(-174, 0, 348, 50, ui::panel);
-    b.label(0, 16, 29, seconds <= 10 ? ui::danger : ui::white,
-            std::format("{:02}:{:02}", seconds / 60, seconds % 60), 0.5f, 112);
-    b.label(0, 38, 14, ui::muted, mode_label(net.match_mode()), 0.5f, 112);
+    const bool ladder = net.match_mode() == MatchMode::GunGame;
+    if (ladder) {
+        b.label(0, 16, 22, ui::white, mode_label(net.match_mode()), 0.5f, 112);
+        b.label(0, 38, 14, ui::muted, std::format("RUNG  /  {}", kGunLadder.size()));
+    } else {
+        b.label(0, 16, 29, seconds <= 10 ? ui::danger : ui::white,
+                std::format("{:02}:{:02}", seconds / 60, seconds % 60), 0.5f, 112);
+        b.label(0, 38, 14, ui::muted, mode_label(net.match_mode()), 0.5f, 112);
+    }
 
     const auto side = [&](float direction, std::string_view name, std::uint16_t score,
                           ImU32 color) {
@@ -232,12 +237,15 @@ void draw_score(const Block& b, const NetClient& net) {
         b.label(direction * 138, 25, 17, color, name, 0.5f, 54);
         b.label(direction * 86, 25, 30, ui::white, std::to_string(score), 0.5f, 43);
     };
-    if (net.match_mode() == MatchMode::Ffa) {
+    if (free_for_all(net.match_mode())) {
+        const auto score = [&](std::uint8_t id, NetClient::Scores row) {
+            return ladder ? live_objective_score(net.match_mode(), net.objectives(), id)
+                          : row.kills;
+        };
         std::uint16_t best = 0;
-        for (const auto& [id, score] : net.scores()) {
-            best = std::max(best, score.kills);
-        }
-        side(-1, "YOU", local_scores(net).kills, ui::accent);
+        for (const auto& [id, row] : net.scores())
+            best = std::max(best, score(id, row));
+        side(-1, "YOU", score(net.my_id(), local_scores(net)), ui::accent);
         side(1, "BEST", best, ui::white);
     } else {
         for (const Team team : {Team::A, Team::B}) {
@@ -252,7 +260,7 @@ struct Markers {
     struct Tag {
         float x, y, half;
     };
-    std::array<Tag, kMaxPlayers> placed{};
+    std::array<Tag, kMaxTags> placed{};
     std::size_t count = 0;
 
     void add(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
@@ -280,6 +288,7 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
     const bool near_header = std::abs(cx - display.x / 2) < half + 176 * s;
     const float top = near_header ? 130 * s : 12 * s;
     float cy = std::max(top, y - 19 * s);
+    bool fits = false;
     for (const float offset : {0.0f, -33.0f, 33.0f, -66.0f, 66.0f, -99.0f, 99.0f}) {
         const float candidate = cy + offset * s;
         if (candidate < top || candidate > display.y - 18 * s) {
@@ -296,9 +305,14 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
         if (std::none_of(placed.begin(), placed.begin() + static_cast<std::ptrdiff_t>(count),
                          overlaps)) {
             cy = candidate;
+            fits = true;
             break;
         }
     }
+    // A pile of dog tags may run out of space around one bearing. Keep the
+    // reticle clear and let the world models show any remaining tags.
+    if (!fits)
+        return;
     if (count < placed.size()) {
         placed[count++] = {cx, cy, half};
     }
@@ -394,34 +408,84 @@ void draw_points(const Block& b, const NetClient& net, const eng::Camera& camera
     }
 }
 
-}  // namespace
-
-std::string objective_event_text(const ObjectiveEventMsg& event, std::string_view actor) {
-    if (event.kind == ObjectiveKind::PointCaptured) {
-        return std::format("Team {} captured {}", team_name(event.team), "ABC"[event.index]);
+void draw_ladder(const Block& b, const NetClient& net) {
+    const auto next = static_cast<std::size_t>(net.objectives().rungs[net.my_id()]) + 1;
+    const bool final = next == kGunLadder.size();
+    b.rect(-174, 52, 348, 25, final ? ui::accent : ui::panel);
+    if (final) {
+        b.label(0, 64, 16, ui::ink, "FINAL RUNG   /   KNIFE KILL TO WIN");
+    } else {
+        b.label(0, 64, 15, ui::white,
+                std::format("NEXT   {}    /    FINISH WITH A KNIFE KILL",
+                            uppercase(kWeaponNames[kGunLadder[next]])),
+                0.5f, 326);
     }
-    const auto flag = team_name(static_cast<Team>(event.index));
-    if (event.player == kNoPlayer) {
-        return std::format("Flag {} returned home", flag);
-    }
-    const char* verb = "took";
-    switch (event.kind) {
-        case ObjectiveKind::Taken:
-            break;
-        case ObjectiveKind::Dropped:
-            verb = "dropped";
-            break;
-        case ObjectiveKind::Returned:
-            verb = "returned";
-            break;
-        case ObjectiveKind::Captured:
-            verb = "captured";
-            break;
-        case ObjectiveKind::PointCaptured:
-            break;
-    }
-    return std::format("{} {} flag {}", actor, verb, flag);
+    const float width = 348.0f / static_cast<float>(kGunLadder.size());
+    for (std::size_t i = 0; i < kGunLadder.size(); ++i)
+        b.rect(-174 + width * static_cast<float>(i), 78, width - 1, 4,
+               i < next ? ui::accent : ui::panel);
 }
+
+void draw_tags(const Block& b, const NetClient& net, const eng::Camera& camera) {
+    Markers markers;
+    int confirms = 0;
+    int denials = 0;
+    for (const auto& tag : net.objectives().tags) {
+        const bool deny = tag.team == net.my_team();
+        if (deny)
+            ++denials;
+        else
+            ++confirms;
+        const auto label =
+            std::format("{}   {:.0f}m   {}s", deny ? "DENY" : "CONFIRM",
+                        glm::distance(tag.position, camera.position), (tag.ticks + 59) / 60);
+        markers.add(camera, tag.position + glm::vec3{0, 1.35f, 0}, label, accent(tag.team));
+    }
+    b.rect(-174, 52, 348, 26, ui::panel);
+    b.label(-115, 65, 15, tint(accent(other_team(net.my_team()))),
+            std::format("CONFIRM   {}", confirms));
+    b.label(0, 65, 14, ui::white, std::format("FIRST TO {}", kConfirmGoal));
+    b.label(115, 65, 15, tint(accent(net.my_team())), std::format("DENY   {}", denials));
+}
+
+void draw_hardpoint(const Block& b, const NetClient& net, const eng::Camera& camera) {
+    const auto& state = net.objectives();
+    const auto& hill = state.hill;
+    const auto owner = static_cast<Team>(hill.owner);
+    const bool empty = hill.owner == kNoPlayer;
+    const auto color = empty ? kNeutral : accent(owner);
+    const auto status = hill.contested ? "CONTESTED"
+                        : empty        ? "NEUTRAL"
+                                       : std::format("TEAM {} HOLDS", team_name(owner));
+    const int seconds = (state.hill_ticks + 59) / 60;
+    const bool warning = state.hill_ticks <= kHillWarningTicks;
+    b.rect(-174, 52, 348, 28, ui::panel);
+    b.label(-116, 66, 15, warning ? ui::accent : ui::white,
+            std::format("HILL {}   {}s", state.hill_index + 1, seconds));
+    b.label(0, 66, 15, tint(color), status, 0.5f, 112);
+    b.label(116, 66, 14, ui::white, std::format("FIRST TO {}", kHardpointGoal));
+    b.rect(-174, 80, 348 * (static_cast<float>(state.hill_ticks) / kHillTicks), 3,
+           warning ? ui::accent : tint(color));
+    Markers markers;
+    constexpr glm::vec3 lift{0, 2.3f, 0};
+    const auto action = hill.contested           ? "CONTESTED"
+                        : empty                  ? "TAKE"
+                        : owner == net.my_team() ? "DEFEND"
+                                                 : "ATTACK";
+    markers.add(camera, hill.position + lift,
+                std::format("{}   HILL {}   {:.0f}m", action, state.hill_index + 1,
+                            glm::distance(hill.position, camera.position)),
+                color);
+    if (warning) {
+        b.rect(-174, 85, 348, 22, ui::accent);
+        b.label(0, 96, 15, ui::ink, std::format("HILL MOVES IN {}s", seconds));
+        markers.add(camera, state.next_hill + lift,
+                    std::format("NEXT   {:.0f}m", glm::distance(state.next_hill, camera.position)),
+                    kNeutral);
+    }
+}
+
+}  // namespace
 
 void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
                       const glm::vec3& color) {
@@ -478,6 +542,12 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
             draw_flags(b, net, camera, render_tick, layout);
         } else if (net.match_mode() == MatchMode::Domination) {
             draw_points(b, net, camera);
+        } else if (net.match_mode() == MatchMode::GunGame) {
+            draw_ladder(b, net);
+        } else if (net.match_mode() == MatchMode::KillConfirmed) {
+            draw_tags(b, net, camera);
+        } else if (net.match_mode() == MatchMode::Hardpoint) {
+            draw_hardpoint(b, net, camera);
         }
     }
     draw_score(b, net);

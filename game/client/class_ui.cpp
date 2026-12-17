@@ -25,6 +25,8 @@ std::string_view perk_name(Perk perk) {
             return "Flak Jacket";
         case Perk::Hardline:
             return "Hardline";
+        case Perk::None:
+            return "None";
     }
     return {};
 }
@@ -39,11 +41,15 @@ std::string_view perk_description(Perk perk) {
             return "Take half damage from explosions.";
         case Perk::Hardline:
             return "Earn each streak reward one kill earlier.";
+        case Perk::None:
+            return "Gun Game disables perks.";
     }
     return {};
 }
 
 bool can_choose_class(const NetClient& net) {
+    if (net.match_mode() == MatchMode::GunGame)
+        return false;
     return net.match_phase() == MatchPhase::Warmup ||
            (net.match_phase() == MatchPhase::Playing && !net.self_alive());
 }

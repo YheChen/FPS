@@ -47,9 +47,9 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
         error = path + ": " + *issue;
         return nullptr;
     }
-    if (mode == MatchMode::Search &&
+    if ((mode == MatchMode::Search || mode == MatchMode::GunGame) &&
         (arsenal.size() != kMaxWeapons || !arsenal.at(kKnifeSlot).melee)) {
-        error = "Search requires the full arsenal, including the knife";
+        error = "This mode requires the full arsenal, including the knife";
         return nullptr;
     }
 

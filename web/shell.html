@@ -331,7 +331,10 @@
     const match = document.getElementById('match');
     const table = board.querySelector('table');
     const note = board.querySelector('p');
-    const modes = { ffa: 'FFA', tdm: 'TDM', ctf: 'CTF', domination: 'Domination', search: 'Search & Destroy' };
+    const modes = {
+      ffa: 'FFA', tdm: 'TDM', ctf: 'CTF', domination: 'Domination', search: 'Search & Destroy',
+      gungame: 'Gun Game', killconfirmed: 'Kill Confirmed', hardpoint: 'Hardpoint'
+    };
     const compact = matchMedia('(max-width: 700px), (max-aspect-ratio: 6/5), (max-height: 500px)');
     board.open = !compact.matches;
     compact.onchange = () => { board.open = !compact.matches; };
@@ -350,6 +353,7 @@
       population.textContent = people + ' playing' + (bots ? ' + ' + bots + (bots === 1 ? ' bot' : ' bots') : '');
       const seconds = Math.max(0, data.seconds_remaining);
       clock.textContent = data.phase === 'warmup' ? 'Warmup' : data.phase === 'ended' ? 'Results' :
+        data.mode === 'gungame' ? 'In play' :
         Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' left';
       const arena = data.map.split('/').pop().replace(/\.glb$/i, '');
       match.textContent = (modes[data.mode] || data.mode) + ' on ' + arena;

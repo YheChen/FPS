@@ -21,6 +21,7 @@ namespace game {
 struct ObjectiveLayout {
     std::array<glm::vec3, 2> bases{};
     std::array<glm::vec3, 3> points{};
+    std::vector<glm::vec3> hills;  // Hardpoint rotation, in hill_N order
 };
 
 using Sites = std::array<glm::vec3, 2>;

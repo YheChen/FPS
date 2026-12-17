@@ -50,7 +50,9 @@ TEST_CASE("a class rejects swapped slots, a second frag and unknown choices", "[
     CHECK_FALSE(game::valid_class(choice));
     choice.tactical = game::GrenadeKind::Flash;
     CHECK(game::valid_class(choice));
-    choice.perk = static_cast<game::Perk>(4);
+    choice.perk = game::Perk::None;
+    CHECK_FALSE(game::valid_class(choice));
+    choice.perk = static_cast<game::Perk>(255);
     CHECK_FALSE(game::valid_class(choice));
 }
 

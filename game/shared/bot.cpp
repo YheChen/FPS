@@ -122,8 +122,21 @@ std::optional<glm::vec3> objective_goal(const ObjectiveState& objectives,
         // Escort a teammate carrying the flag, or go pick it up ourselves.
         return theirs.position;
     }
+    if (objectives.mode == MatchMode::Hardpoint)
+        return objectives.hill.position;
     std::optional<glm::vec3> best;
-    if (objectives.mode == MatchMode::Domination) {
+    if (objectives.mode == MatchMode::KillConfirmed) {
+        // Take nearby confirms and denials, leaving distant tags to
+        // teammates already fighting on that side of the map.
+        float nearest = 15.0f;
+        for (const KillTag& tag : objectives.tags) {
+            const float distance = glm::distance(position, tag.position);
+            if (distance < nearest) {
+                nearest = distance;
+                best = tag.position;
+            }
+        }
+    } else if (objectives.mode == MatchMode::Domination) {
         float nearest = std::numeric_limits<float>::max();
         for (const PointState& point : objectives.points) {
             if (point.owner == static_cast<std::uint8_t>(team)) {
@@ -301,6 +314,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         }
     }
     const bool launcher = command.weapon_slot == kRocketSlot;
+    const bool knife_only = senses.owned == (1u << kKnifeSlot);
 
     // --- aim ---------------------------------------------------------------
     // `true_*` is where the target actually is; the bot aims at that plus an
@@ -373,6 +387,16 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     if (senses.objective) {
         if (following && !holding) {
             press_toward(command, glm::normalize(to_waypoint), command.yaw);
+            set_button(command, Button::Sprint, has_button(command, Button::Forward));
+        }
+    } else if (fighting && knife_only) {
+        // The final Gun Game rung needs to close on its target, even
+        // when a rifle would already be backing away.
+        if (distance > 1.3f) {
+            const auto delta = senses.target_position - senses.position;
+            const glm::vec2 approach{delta.x, delta.z};
+            if (glm::dot(approach, approach) > 1e-6f)
+                press_toward(command, glm::normalize(approach), command.yaw);
             set_button(command, Button::Sprint, has_button(command, Button::Forward));
         }
     } else if (fighting) {
@@ -464,7 +488,8 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     const bool on_target =
         std::abs(shortest_angle_delta(state.aim_yaw, desired_yaw)) < config.fire_cone_radians &&
         std::abs(state.aim_pitch - desired_pitch) < config.fire_cone_radians;
-    const bool wants_to_shoot = engaging && senses.target_visible && reacted && on_target;
+    const bool wants_to_shoot = engaging && senses.target_visible && reacted && on_target &&
+                                (!knife_only || distance <= 2.0f);
 
     // Trigger discipline. The cycle only advances while the bot wants to
     // shoot, so a pause is not burned through while it is hunting -- and it
@@ -483,7 +508,8 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     // Also protect a launcher pinned by --bot-weapon, and withhold fire on
     // the tick we put it away if the target has closed into the blast.
     const bool unsafe_rocket = (launcher || senses.held_slot == kRocketSlot) && distance <= 5.0f;
-    if (wants_to_shoot && state.bursting && !unsafe_rocket && !senses.release_trigger) {
+    if (wants_to_shoot && (knife_only || state.bursting) && !unsafe_rocket &&
+        !senses.release_trigger) {
         set_button(command, Button::Fire, true);
     }
 

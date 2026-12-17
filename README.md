@@ -42,6 +42,15 @@ server, the build and the deployment pipeline are the project.
 - **Classes** — save three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
   class in the menu, during warmup or while waiting to respawn.
+- **Gun Game** — climb the eight-weapon ladder in free-for-all. Start
+  with a pistol and finish with a knife kill that demotes the victim.
+  The server locks the current weapon and disables classes and streaks.
+- **Kill Confirmed** — pick up an enemy tag to score or a friendly tag
+  to deny a point. The oldest of 24 tags expires first, after 30 seconds
+  or when another tag needs its place. First team to 30 wins.
+- **Hardpoint** — control the hill alone for one point per second.
+  The next hill appears ten seconds before each one-minute rotation.
+  The first team to 150 points wins.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -67,7 +76,7 @@ server, the build and the deployment pipeline are the project.
   within 20 m. See who is talking, mute players and adjust voice volume.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
-  rounds won). Bots use arena routes to attack, defend and escort. Markers
+  rounds won), Gun Game, Kill Confirmed and Hardpoint. Bots use arena routes to attack, defend and escort. Markers
   and the event feed track objectives.
 - **Objective arenas** — arena03 has twin flag rooms, two flanking routes
   and a raised Domination point B. Arena04 has two bomb sites 80 m apart
@@ -107,7 +116,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 38 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 29.
+  Currently protocol 30.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -405,7 +414,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            656 Catch2 test cases (653 with client off) + a shell test suite
+tests/            679 Catch2 test cases (676 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -444,7 +453,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
-Select a ruleset with `--mode tdm|ffa|ctf|domination|search`. A rotation entry can
+Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
@@ -452,7 +461,8 @@ For an objective rotation use
 
 Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
-Search & Destroy requires `site_a` and `site_b`.
+Search & Destroy requires `site_a` and `site_b`. Hardpoint needs 2–16
+consecutive markers from `hill_0`. Each shipped arena has three hills.
 
 Choose **Play vs Bots** in the lobby, including during a failed connection.
 For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
@@ -499,6 +509,11 @@ halves damage from frags, rockets and airstrikes. Hardline lowers each
 streak threshold by one kill. `--weapon N` temporarily selects a class
 with that weapon, leaving your saved presets intact.
 
+Try `fps_client --bots 6 --mode gungame` or `?bots=6&mode=hardpoint`.
+The server also accepts `kc` for `killconfirmed` and `hp` for `hardpoint`.
+Press Tab for standings. A tag pickup or ten scoring seconds in Hardpoint
+earns one objective award. Gun Game pays ordinary kill XP.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -523,7 +538,8 @@ different number to change your vote. A tie keeps the scheduled rotation.
 
 Throw a tactical with `Q` and cook a frag with `G`. In Search, use `9` for
 smoke ($300) or `0` for a flash ($200) in the buy phase. Keep one unused
-tactical on survival. Other modes grant the tactical selected in your class each life. For an online
+tactical on survival. Gun Game disables grenades. Other modes grant the
+tactical selected in your class each life. For an online
 test, `--tactical` requests a throw on command 60.
 
 To check corner visibility, use `--fake-latency 150` on the native client.
@@ -600,8 +616,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**656 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 653, omitting just the three Opus codec tests. Coverage includes
+**679 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 676, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -692,6 +708,10 @@ the code most:
 
 ## Scope
 
+Gun Game runs until a knife kill. Kill Confirmed and Hardpoint also
+end at the five-minute time limit. Their scoreboards show collected
+tags (including denials) and seconds on a scoring hill, respectively.
+
 Multiplayer and local bot matches enforce class ownership. Search &
 Destroy uses only your perk during rounds and sells equipment separately.
 The practice range keeps every weapon available for testing.
@@ -716,7 +736,7 @@ public room owns replay recording. Private rooms have no career stats.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports eight players per room and five match modes across
+This personal project supports eight players per room and eight match modes across
 four arenas. Three arenas have eight pickups each. The Search yard uses the
 buy phase. New maps can define objectives and up to 16 pickups without a
 C++ change. The server owns warmup, voting, tactical equipment and

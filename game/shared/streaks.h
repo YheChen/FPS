@@ -157,7 +157,7 @@ inline std::optional<std::uint8_t> step_sentry(Sentry& sentry, const Contestants
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         const Contestant& player = players[id];
         if (!player.alive || id == view.owner ||
-            (mode != MatchMode::Ffa && player.team == sentry.team)) {
+            (!free_for_all(mode) && player.team == sentry.team)) {
             continue;
         }
         const glm::vec3 chest = player.position + glm::vec3{0.0f, 0.9f, 0.0f};

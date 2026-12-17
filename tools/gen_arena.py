@@ -21,6 +21,8 @@ The translation of each marker is a world position at the player's feet.
 * `spawn_N` gives a player spawn, numbered from zero.
 * `flag_a` and `flag_b` are the two flag bases.
 * `point_0`, `point_1` and `point_2` are Domination points A, B and C.
+* `hill_N` gives a Hardpoint zone. Number 2 to 16 hills from zero without
+  gaps, in the order they go live.
 * `site_a` and `site_b` are the two bomb sites.
 * `pickup_<kind>_<n>` places a `small_health`, `large_health`, `armor` or
   `ammo` pickup. Number all pickups together from zero without gaps, up to
@@ -83,6 +85,9 @@ ARENA01_MARKERS = [
     ("point_0", (-12, 0, -10)),
     ("point_1", (0, 1.5, 0)),
     ("point_2", (12, 0, 10)),
+    ("hill_0", (0, 1.5, 0)),
+    ("hill_1", (-12, 0, -10)),
+    ("hill_2", (12, 0, 10)),
     ("site_a", (10, 0, -10)),
     ("site_b", (10, 0, 10)),
     ("pickup_armor_0", (-12, 0, -6)),
@@ -143,6 +148,9 @@ ARENA02_MARKERS = [
     ("point_0", (-16, 1.5, -6)),
     ("point_1", (0, 0, 5)),
     ("point_2", (16, 1.5, 6)),
+    ("hill_0", (0, 0, 5)),
+    ("hill_1", (-18, 1.5, 0)),
+    ("hill_2", (18, 1.5, 0)),
     ("site_a", (7, 0, -5)),
     ("site_b", (7, 0, 5)),
     ("pickup_armor_0", (-17, 1.5, 6)),
@@ -188,6 +196,9 @@ ARENA03_MARKERS = [
     ("point_0", (-16, 0, -12)),
     ("point_1", (0, 1.5, 0)),
     ("point_2", (16, 0, 12)),
+    ("hill_0", (0, 1.5, 0)),
+    ("hill_1", (-16, 0, -12)),
+    ("hill_2", (16, 0, 12)),
     ("pickup_armor_0", (-12, 0, 0)),
     ("pickup_armor_1", (12, 0, 0)),
     ("pickup_small_health_2", (-19, 0, 13)),
@@ -237,6 +248,9 @@ ARENA04_MARKERS = [
     ("flag_b", (0, 0, -56)),
     ("site_a", (-40, 0, -54)),
     ("site_b", (40, 0, -54)),
+    ("hill_0", (0, 0, -5)),
+    ("hill_1", (-34, 0, -4)),
+    ("hill_2", (34, 0, -4)),
 ]
 
 LAYOUTS = {

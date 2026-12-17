@@ -33,6 +33,7 @@ TEST_CASE("shipped map markers exactly reproduce the original arena layouts", "[
         CHECK(parsed->sites_present.all());
         CHECK(parsed->objectives.bases == expected.objectives.bases);
         CHECK(parsed->objectives.points == expected.objectives.points);
+        CHECK(parsed->objectives.hills == expected.objectives.hills);
         CHECK(parsed->sites == expected.sites);
         REQUIRE(parsed->pickups.size() == expected.pickups.size());
         for (std::size_t i = 0; i < expected.pickups.size(); ++i) {
@@ -96,6 +97,9 @@ TEST_CASE("a map needs a spawn and only the objective markers used by its mode",
     const auto m = game::parse_map_markers(nodes, error);
     REQUIRE(m);
     CHECK_FALSE(game::marker_error(*m, game::MatchMode::Search));
+    CHECK_FALSE(game::marker_error(*m, game::MatchMode::GunGame));
+    CHECK_FALSE(game::marker_error(*m, game::MatchMode::KillConfirmed));
+    CHECK(game::marker_error(*m, game::MatchMode::Hardpoint));
     CHECK(m->pickups.empty());
     CHECK(game::marker_error({}, game::MatchMode::Tdm));
     CHECK(game::marker_error(*m, game::MatchMode::Domination));
@@ -103,7 +107,8 @@ TEST_CASE("a map needs a spawn and only the objective markers used by its mode",
 
 TEST_CASE("duplicate markers fail even when two different pickup kinds share an index",
           "[markers]") {
-    for (const auto* name : {"spawn_0", "flag_a", "flag_b", "point_2", "site_b", "pickup_ammo_0"}) {
+    for (const auto* name :
+         {"spawn_0", "flag_a", "flag_b", "point_2", "hill_0", "site_b", "pickup_ammo_0"}) {
         CAPTURE(name);
         const std::array nodes{marker(name), marker(name, {2, 0, 0})};
         std::string error;
@@ -125,10 +130,26 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
         marker("flag_a", {0, std::numeric_limits<float>::infinity(), 0}),
         marker("spawn_0", {0, 0, std::numeric_limits<float>::quiet_NaN()}), marker("site_a")};
     bad.back().mesh = 0;
-    for (const auto* name :
-         {"flag_c", "flag_A", "point_3", "point_-1", "point_01", "site_", "spawn_", "spawn_1",
-          "spawn_0bad", "spawn_00", "spawn_999999999999999999999", "pickup_ammo_1",
-          "pickup_small_health_", "pickup_test_0", "pickup_armor_-1", "pickup_ammo_0foo"}) {
+    for (const auto* name : {"flag_c",
+                             "flag_A",
+                             "point_3",
+                             "point_-1",
+                             "point_01",
+                             "hill_",
+                             "hill_-1",
+                             "hill_00",
+                             "hill_0x",
+                             "site_",
+                             "spawn_",
+                             "spawn_1",
+                             "spawn_0bad",
+                             "spawn_00",
+                             "spawn_999999999999999999999",
+                             "pickup_ammo_1",
+                             "pickup_small_health_",
+                             "pickup_test_0",
+                             "pickup_armor_-1",
+                             "pickup_ammo_0foo"}) {
         bad.push_back(marker(name));
     }
     for (const auto& node : bad) {
@@ -137,6 +158,31 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
         CHECK_FALSE(game::parse_map_markers(std::span{&node, 1}, error));
         CHECK_FALSE(error.empty());
     }
+}
+
+TEST_CASE("Hardpoint requires at least two hills and rotates by consecutive numeric suffix",
+          "[markers][hardpoint]") {
+    std::string error;
+    std::vector<eng::GltfNode> nodes{marker("spawn_0"), marker("hill_0")};
+    const auto one = game::parse_map_markers(nodes, error);
+    REQUIRE(one);
+    const auto missing = game::marker_error(*one, game::MatchMode::Hardpoint);
+    REQUIRE(missing);
+    CHECK(missing->contains("hill_1"));
+    nodes.push_back(marker("hill_2", {2, 0, 0}));
+    REQUIRE_FALSE(game::parse_map_markers(nodes, error));
+    CHECK(error.contains("hill_1"));
+    nodes.push_back(marker("hill_1", {1, 0, 0}));
+    for (std::size_t i = 3; i < game::kMaxHills; ++i)
+        nodes.push_back(marker("hill_" + std::to_string(i), {static_cast<float>(i), 0, 0}));
+    const auto parsed = game::parse_map_markers(nodes, error);
+    REQUIRE(parsed);
+    CHECK_FALSE(game::marker_error(*parsed, game::MatchMode::Hardpoint));
+    REQUIRE(parsed->objectives.hills.size() == game::kMaxHills);
+    for (std::size_t i = 0; i < game::kMaxHills; ++i)
+        CHECK(parsed->objectives.hills[i].x == static_cast<float>(i));
+    nodes.push_back(marker("hill_" + std::to_string(game::kMaxHills)));
+    CHECK_FALSE(game::parse_map_markers(nodes, error));
 }
 
 TEST_CASE("a map supports sixteen numbered pickup slots and rejects a seventeenth", "[markers]") {

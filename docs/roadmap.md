@@ -1,4 +1,4 @@
-# Roadmap: the next wave (M65–M77)
+# Roadmap (M65–M90)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -16,11 +16,15 @@ checks CI runs, protocol and determinism rules, and the docs to update.
 3. If it bumped the protocol, deploy the server first, then re-run the web
    deploy ([docs/deploy.md](deploy.md#a-protocol-bump-is-a-deliberate-two-step)).
 4. Move to the next one. The table says what each milestone needs, so you can
-   skip or reorder.
+   skip or reorder. M77 is a stretch: leave it until last.
 
 Sizes are relative. A task marked L or XL names a split point: if the agent
 runs out of room, it stops there and opens the first half as its own pull
 request.
+
+M65–M77 come first: they finish what today's modes are missing. M78–M90
+build on them: playing without a server, playing with friends, progression,
+more weapons and modes, and polish.
 
 | Done | Milestone | Size | Needs |
 |---|---|---|---|
@@ -36,7 +40,20 @@ request.
 | [x] | [M74 — Gamepad with aim assist](#m74--gamepad-with-aim-assist) | M | M73 |
 | [x] | [M75 — Live server status and a leaderboard](#m75--live-server-status-and-a-leaderboard-on-the-landing-page) | M | — |
 | [x] | [M76 — Touch controls for phones](#m76--touch-controls-for-phones) | L | M73 |
-| [ ] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | — |
+| [ ] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
+| [ ] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |
+| [ ] | [M79 — Rooms: quick play and private matches](#m79--rooms-quick-play-and-private-matches) | L | M75 helps |
+| [ ] | [M80 — Moderation](#m80--moderation-admin-console-vote-kick-mute-and-a-name-filter) | L | — |
+| [ ] | [M81 — Player profiles, levels and reconnecting](#m81--player-profiles-a-saved-identity-levels-and-reconnecting) | L | M67, M73 |
+| [ ] | [M82 — Pistol, machine gun and rocket launcher](#m82--new-weapons-a-pistol-a-light-machine-gun-and-a-rocket-launcher) | L | — |
+| [ ] | [M83 — Loadouts and perks](#m83--loadouts-and-perks) | L | M68, M82 |
+| [ ] | [M84 — Gun Game, Kill Confirmed and Hardpoint](#m84--three-new-modes-gun-game-kill-confirmed-and-hardpoint) | L | M65 |
+| [ ] | [M85 — Bots that fight like people](#m85--bots-that-fight-like-people) | L | — |
+| [ ] | [M86 — Pings and quick callouts](#m86--pings-and-quick-callouts) | M | — |
+| [ ] | [M87 — 16-player matches](#m87--16-player-matches-with-compact-snapshots) | L | M66 |
+| [ ] | [M88 — Ambient occlusion, soft shadows and fog](#m88--graphics-ambient-occlusion-soft-shadows-and-fog) | L | M73 |
+| [ ] | [M89 — Sound you can read](#m89--sound-you-can-read-occlusion-surfaces-and-on-screen-cues) | M | M73 |
+| [ ] | [M90 — Jump pads and teleporters](#m90--jump-pads-and-teleporters) | M | M65 |
 | — | [R — Split ServerGame and the client by mode](#r--split-servergame-and-the-client-by-mode-on-demand) | M | on demand |
 
 ---
@@ -575,7 +592,651 @@ the game.
 **Split point.** Server relay, protocol and tests first; client capture and
 playback second.
 
-This is the riskiest item here, so do it last.
+This is the riskiest item on the roadmap. Do it after everything else, M78–M90
+included.
+
+---
+
+## M78 — Play against bots, with no server
+
+**Goal.** Anyone can play a real match against bots straight away, on the
+desktop or in the browser, even when the server is down, empty or held back
+by a protocol bump.
+
+**Today.** OFFLINE PRACTICE in the menu is a target range with a mannequin
+(`Mode::Offline` in `game/client/main.cpp`): no bots and no match.
+`game_server` is built only for native targets (`if(NOT EMSCRIPTEN)` in
+`game/CMakeLists.txt`), and `fps_client` does not link it.
+
+**Build.**
+
+- **An in-process transport.** Add a loopback pair to `engine/net`: one end
+  implements `IServerTransport`, the other `IClientTransport`, over in-memory
+  queues. Honour `set_simulation`, so the client's fake latency, jitter and
+  loss flags work offline too.
+- **The server inside the client.** Build `game_server` for every target,
+  the browser included, and link it into `fps_client`. The `fps_server`
+  executable stays native-only.
+- **A local match.** A new menu entry, PLAY VS BOTS, picks the map, mode, bot
+  count and skill. It:
+  - builds a `ServerGame` from the map the client has already loaded, the
+    arsenal, and M65's spawns and markers
+  - adds bots with `add_bot`
+  - hands `NetClient` the client end of the loopback, so the online path runs
+    unchanged: prediction, reconciliation, interpolation and the HUD
+- **The tick.** Step the server at `kTickRate` with `eng::FixedTimestep`
+  (`engine/core/time.h`) inside the client's frame, as `game/server/main.cpp`
+  does. Pause it while the session menu is open, as the practice range
+  already does.
+- **No stats.** Never call `set_stats_path` for a local match, so nothing
+  reaches a leaderboard.
+- **A fallback.** When the web client cannot reach the server, or the server
+  speaks another protocol, offer PLAY VS BOTS beside the error.
+- Keep the practice range as it is.
+
+**Tests.**
+
+- the loopback pair: ordering on both channels, disconnect from either end,
+  simulated loss and latency
+- a `ServerGame` driven over the loopback for 30 simulated seconds by a
+  scripted client: it is welcomed, receives snapshots at 20 Hz, and bots move
+  and fire
+
+**Done when** the desktop client and the web build each play a full TDM match
+against 5 bots with no server running. Record the browser's frame time with 7
+bots in the milestone doc.
+
+**Split point.** The loopback and desktop play first; the browser build
+second.
+
+**Not this milestone.** Hosting a match for other people from the client,
+and saving offline stats.
+
+---
+
+## M79 — Rooms: quick play and private matches
+
+**Goal.** Friends can play on their own. One server runs several matches at
+once: Quick Play fills public rooms, and a four-letter code or an invite link
+joins a private one.
+
+**Today.** `game/server/main.cpp` runs a single `ServerGame`. `ServerGame`
+already takes the transport on every call (`handle_event(event, net)` and
+`tick(net)`) instead of owning the connections. `ClientHello` carries only
+the player's name.
+
+**Build.**
+
+- **A room router** in `game/server`, between the transport and the games.
+  - Each room is a `ServerGame` and the peers in it.
+  - Each game sees the network through a small `IServerTransport` view that
+    polls, sends and broadcasts only to its own peers, so `ServerGame` itself
+    needs no change for rooms.
+  - The router reads each new peer's `ClientHello`, picks the room, and
+    passes the hello on.
+- **Joining.** `ClientHello` gains an optional room code, which is a protocol
+  bump.
+  - No code is Quick Play: join the public room with the most humans that
+    has space, or open a new public room when they are all full.
+  - A code joins that room, or gets a clear rejection when it does not exist
+    or is full.
+  - CREATE PRIVATE MATCH asks the server for a new room and gets its code
+    back. Codes are four letters, without I or O, drawn from the operating
+    system's random source. They are not simulation state, so they must
+    never come from the simulation's RNG.
+- **Room settings.** The player who created a private room sets its map,
+  mode, bot count and bot skill, between matches only. This is a new client
+  message, validated like every other.
+- **Limits.** `--max-rooms` (default 4) caps the load on the home server. An
+  empty room closes after 60 s; the first public room never closes.
+- **One stats writer.** `ServerGame` owns its `StatsStore` (`stats_` in
+  `game/server/server_game.h`) and saves it to one path, so two rooms would
+  overwrite each other's file. Move the store out of `ServerGame` to a single
+  owner. Private rooms record no stats, so friends can't farm the
+  leaderboard.
+- **Replays.** `--record` records the first public room.
+- **Client.** The menu gets QUICK PLAY, CREATE PRIVATE MATCH and JOIN WITH
+  CODE. A private lobby shows its code and an invite link (the web client's
+  address with `?room=CODE`), and the web client joins the room named in its
+  URL. If M75 has landed, `/status.json` lists the public rooms.
+
+**Tests.**
+
+- the router: Quick Play fills the fullest room and opens a new one when all
+  are full; a bad or full code is rejected; an empty room closes after 60 s;
+  the cap holds
+- isolation: two rooms in one test; a kill, chat line or snapshot in one
+  never reaches the other
+- the hello's new field: a round trip, and malformed codes (length,
+  alphabet)
+
+**Done when** a live server started with `--max-rooms 3` runs a public bot
+match and a private room side by side, and its log shows the players in each.
+
+**Split point.** The router, public rooms and the isolation tests first;
+private rooms, settings and the menu second.
+
+---
+
+## M80 — Moderation: admin console, vote-kick, mute and a name filter
+
+**Goal.** Whoever runs the server can remove a griefer, and players can
+protect themselves without waiting for an admin.
+
+**Today.** Nothing moderates. Chat has a cooldown (`kChatCooldownTicks` in
+`game/server/server_game.cpp`), and names are capped at `kMaxNameLength`
+bytes. There is no kick, ban or mute. Transport events carry no address, and
+every browser player reaches the server through Caddy, so all WebSocket peers
+appear to come from localhost.
+
+**Build.**
+
+- **An admin console** on the server's standard input, one command per line:
+  `status`, `kick <id>`, `ban <id> [minutes]`, `unban <address>`,
+  `mute <id>`, `say <text>`, `map <map> [mode]` and `bots <n>`. Log every
+  command.
+  - Nothing reaches it over the network in this milestone. Using it needs a
+    shell on the host.
+  - Set `stdin_open: true` on the server in `deploy/compose.yaml`, so
+    `docker attach` reaches the console, and document the detach keys in
+    `docs/deploy.md` (Ctrl-C would stop the server). Call out this
+    deploy-file change in the pull request.
+- **Addresses.** Report each peer's remote address through the transport.
+  - ENet: the UDP address.
+  - WebSocket: the TCP peer's address. When that is the loopback address,
+    use the last entry of `X-Forwarded-For`, which Caddy's `reverse_proxy`
+    adds by default. Ignore the header from any other peer, or anyone could
+    forge it.
+  - WebRTC: the address of the connection that carried its signalling.
+- **Bans** persist in a file beside the stats file, by address (and by
+  profile once M81 lands), with an expiry. The server checks them at hello.
+- **Vote-kick.** `/votekick <name>` in chat starts a 30 s vote.
+  - It passes with a strict majority of the other humans, and needs at least
+    three humans in the match.
+  - A kicked player can't rejoin for 10 minutes.
+  - One vote runs at a time, and each player may start one every 5 minutes.
+    Bots don't vote.
+  - If M79 has landed, a private room's creator can kick without a vote.
+- **Mute.** Any player can mute another's chat (and voice, once M77 lands)
+  from the scoreboard. It is client-side and lasts the session.
+- **A name filter.** A short deny list in a text file the server loads,
+  matched as whole words, case-insensitively, after folding common
+  substitutions (0→o, 1→i, 3→e, @→a, $→s).
+  - A matching name becomes `Player <id>`, and matching words in chat are
+    masked.
+  - The code must not depend on any word in the list.
+
+**Tests.**
+
+- console parsing, including malformed lines
+- `X-Forwarded-For` is honoured only from loopback, and a forged header from
+  anywhere else is ignored (`tests/net/websocket_host_tests.cpp`)
+- ban expiry and persistence
+- the vote-kick rules: threshold, minimum players, one vote at a time, the
+  cooldown, the rejoin block
+- the filter: folding, and whole-word matching, so a harmless word that
+  contains a listed one passes
+
+**Split point.** The console, addresses and bans first; vote-kick, mute and
+the filter second.
+
+**Not this milestone.** Player reports, chat logs for review, and cheat
+detection.
+
+---
+
+## M81 — Player profiles: a saved identity, levels and reconnecting
+
+**Goal.** Progress follows a player between sessions, nobody can play under
+someone else's record by typing their name, and a dropped connection doesn't
+cost the match.
+
+**Today.** The stats store keys its rows by name, and its own header warns
+that a row is only a claim: anyone who types your name adds to it
+(`game/server/stats_store.h`). A player who disconnects, even by accident,
+loses their slot at once.
+
+**Build.**
+
+- **An identity.** On first run the client creates a random 128-bit secret
+  and keeps it in its settings (M73 persists them, in `localStorage` in the
+  browser). It sends the secret in `ClientHello`, which is a protocol bump.
+  - The server stores only a hash of it. The engine already has SHA-1 for the
+    WebSocket handshake (`engine/net/websocket_host.cpp`); move it somewhere
+    shared instead of adding a second hash.
+  - Never log the secret.
+  - It is a bearer token, not a password: anyone who reads it is you, and
+    over ENet it crosses the network unencrypted. Say so in the README.
+  - The settings screen shows it as a recovery code the player can copy to
+    another device.
+- **Profiles.** The stats store keys rows by profile, and names are for
+  display only. Old name-keyed rows stay on the leaderboard as they are, and
+  no profile inherits them.
+- **Levels.** XP comes from M67's match stats: 100 per kill, 50 per assist,
+  150 per objective action, 200 for a win and 100 for finishing a match.
+  Levels run to 50. Show the level on the scoreboard and on nameplates, with
+  a level-up notice at match end.
+- **Unlocks** are cosmetic and never change stats: name-card colours to start
+  with, listed in a data file with the level that unlocks each.
+- **Reconnecting.** When a player with a profile drops mid-match, hold their
+  slot for 60 s, keeping their team, score, streak, money and owned weapons.
+  Rejoining with the same identity in that time resumes it; after that the
+  slot frees.
+- **Bots** have no profiles and earn nothing. Local matches (M78) record
+  nothing.
+
+**Tests.**
+
+- the store holds the hash and never the secret; two identities with the
+  same name stay separate
+- XP awards and the level curve
+- rejoining within 60 s restores team, score and money; after 60 s it
+  doesn't; a different identity can't take the held slot
+- the hello's new field: a round trip and malformed input
+
+**Split point.** Identity and reconnecting first; XP, levels and unlocks
+second.
+
+**Not this milestone.** Passwords, email or third-party sign-in; seasons;
+ranked play.
+
+---
+
+## M82 — New weapons: a pistol, a light machine gun and a rocket launcher
+
+**Goal.** More ways to fight, including the first weapon whose shots travel
+instead of hitting at once.
+
+**Today.** Weapons are data: one `.cfg` per weapon in `assets/weapons`,
+generated with its model by `tools/gen_weapons.py`. The server and the
+client each hard-code the same list, `{"rifle", "smg", "shotgun", "sniper",
+"knife"}`, in `game/server/main.cpp` and `game/client/main.cpp`. Slots follow
+that order, and keys 1–5 select them. Nothing in the game pushes a player
+around.
+
+**Build.**
+
+- **One weapon list** in `game/shared`, used by both, so they can't disagree.
+- **Append** the new weapons after the knife, so existing slots keep their
+  numbers. Search & Destroy hard-codes the knife's bit (`owned = 1u << 4` in
+  `game/shared/search.h`), and the snapshot's `owned` field is 8 bits, which
+  these three fill.
+- **Pistol.** A semi-automatic sidearm: 12 rounds, a fast switch, and low
+  damage with a headshot bonus. It finishes a fight; it doesn't win one. $200
+  in Search & Destroy.
+- **Light machine gun.** 100 rounds, a long reload, slow sights and a steady
+  spray. With it in hand you move 10 % slower. That changes how a player
+  moves, so it goes through `advance_player` and is predicted like
+  everything else there (AGENTS.md). Price it against the rifle.
+- **Rocket launcher.** One rocket per load and a slow reload. Rockets fly at
+  about 30 m/s and explode on contact: 100 damage at the centre, falling to
+  30 at 4 m. You take half damage from your own, and every blast pushes
+  players away, hard enough to rocket-jump.
+  - Reuse the frag's projectile code in `game/shared/grenade.h` for flight
+    and contact.
+  - The server simulates rockets. Clients draw them from fire events and
+    snapshots.
+  - Knockback is new: it changes a player other than through their own
+    commands. It reaches the owning client through the velocity the snapshot
+    already carries, and it must be recorded in the replay, with a
+    `kReplayVersion` bump (AGENTS.md).
+  - Reconciliation corrects your own rocket jump, so it arrives one round
+    trip late. Measure how that feels at `--fake-latency 150` and report it.
+    Predicting your own rockets is a later milestone.
+  - It is not for sale in Search & Destroy.
+- **Selecting them.** Add `Num6` to `Num8` to `eng::Key`, and mouse-wheel
+  weapon cycling to the engine's input (`MouseButton` has only Left and Right
+  today).
+- **Bots** choose weapons by range, and never fire a rocket at a target
+  within 5 m.
+- Generate the models and configs with `tools/gen_weapons.py`, and the sounds
+  with `tools/gen_sounds.py`.
+
+**Tests.**
+
+- every config parses and validates, and the shared list matches the files
+- rocket flight, contact, splash falloff, self-damage and knockback; a rocket
+  at your own feet launches you higher than a jump
+- the replay determinism test passes with rockets and knockback in the
+  recording
+- Search & Destroy prices, and the rocket launcher can't be bought
+
+**Split point.** The shared list, input, pistol and machine gun first; the
+rocket launcher second.
+
+---
+
+## M83 — Loadouts and perks
+
+**Goal.** Players build a class around how they like to play, instead of
+everyone carrying every gun.
+
+**Today.** Outside Search & Destroy every life starts with every weapon:
+`reset_loadout` in `game/shared/weapon.h` fills them all. Search & Destroy
+already limits what a player holds with its `owned` mask, and the server
+ignores a switch to a weapon outside it.
+
+**Build.**
+
+- **A class** is a primary (rifle, SMG, shotgun, sniper or machine gun), a
+  secondary (pistol or rocket launcher), the knife, a frag, a tactical (M68)
+  and one perk. Use the `owned` mask in every mode, so a player holds exactly
+  their class.
+- **Four perks**, each with an obvious counter:
+  - **Quickdraw:** switching and aiming 30 % faster. This changes firing, so
+    the perk reaches the owning client in the snapshot and its prediction
+    uses it.
+  - **Light step:** your footsteps are silent beyond 4 m
+    (`game/shared/footsteps.h`), including for M69's hearing rule.
+  - **Flak jacket:** half damage from frags, rockets and airstrikes.
+  - **Hardline:** streak rewards come one kill sooner
+    (`game/shared/streaks.h`).
+- **Choosing.** Players keep three classes, edited in the menu and saved in
+  settings (M73). They pick one on the death screen or in warmup, and it
+  applies at their next spawn. A new client message carries the choice; the
+  server validates every field and rate-limits it.
+- **Modes.** Search & Destroy keeps its buy menu and takes only the perk from
+  the class. Gun Game (M84) ignores classes.
+- **Bots** pick one of a few preset classes from a hash of their id
+  (`hash_u32`).
+
+**Tests.**
+
+- class validation (slots, perk, tactical), and a forged choice is rejected
+- spawning with a class holds exactly its weapons
+- each perk's effect, and Quickdraw's prediction: inputs replayed on the
+  client with the perk match the server
+- a choice made mid-life applies at the next spawn, not before
+
+**Split point.** Classes and choosing first; perks second.
+
+**Not this milestone.** Attachments, and unlocking classes by level.
+
+---
+
+## M84 — Three new modes: Gun Game, Kill Confirmed and Hardpoint
+
+**Goal.** Three proven modes, built mostly from systems the game already has.
+
+**Today.** `MatchMode` has `Ffa`, `Tdm`, `Ctf`, `Domination` and `Search`,
+and `match_mode_from_name` in `game/shared/objectives.cpp` reads `--mode`.
+
+**Build.**
+
+- **Gun Game** (`--mode gungame`). Free-for-all. Everyone climbs the same
+  ladder through every weapon in the arsenal, ending with the knife.
+  - A kill moves you up a rung; a knife kill moves the victim down one.
+  - The first knife kill on the last rung wins.
+  - Streak rewards are off.
+- **Kill Confirmed** (`--mode killconfirmed`, or `kc`). Team deathmatch in
+  which a kill scores nothing until someone collects the victim's tag.
+  - Every death drops a tag where the victim fell. An enemy who touches it
+    confirms the kill for their team; a teammate who touches it denies it.
+  - Tags expire after 30 s. They are a new, capped list in the snapshot.
+- **Hardpoint** (`--mode hardpoint`, or `hp`). One zone is live at a time.
+  - It rotates every 60 s, with a 10 s warning, through the map's `hill_N`
+    markers (M65's format). Add hills to the maps that should run it, and
+    regenerate them.
+  - A team scores a point for each second it alone holds the zone; a
+    contested zone scores for nobody.
+  - Reuse Domination's zone code.
+- Each mode gets its HUD, scoreboard, kill-feed text and README entry, and
+  bots that play it through `objective_goal`: they collect nearby tags and
+  head for the live hill.
+- If `game/server/server_game.cpp` has become hard to change safely by now,
+  do R first.
+
+**Tests.**
+
+- Gun Game: promotion, the knife demotion, the win, and that a player always
+  holds their rung's weapon
+- Kill Confirmed: confirm, deny, expiry, the tag cap, and no score without a
+  confirm
+- Hardpoint: rotation timing and order, sole-holder scoring, contested zones
+- a Harness match of each mode with 6 bots ends with a winner
+
+**Split point.** Gun Game and Kill Confirmed first; Hardpoint second.
+
+---
+
+## M85 — Bots that fight like people
+
+**Goal.** Bots are the opponents most players meet. They should take cover,
+listen, and play the objective as a team.
+
+**Today.** Bots have reaction time, aim error and drift, burst fire, grenades
+they cook, routes on M58's nav grid, and objective goals with some bots told
+to defend (`game/shared/bot.h`). They fetch pickups when they need them
+(`pickup_goal` in `game/shared/pickups.h`), and when a target breaks sight
+they head for where they last saw it. Nothing makes them listen, take cover
+or fall back when hurt.
+
+**Build.**
+
+- **Hearing.** Gunfire within 40 m, and footsteps within the ranges in
+  `game/shared/footsteps.h`, give a bot a heard position. Without a target,
+  it turns toward the sound and investigates.
+- **Cover.** When reloading, hurt, or facing more than one enemy, a bot moves
+  to a nearby nav cell out of the threat's sight, then peeks back out when
+  ready.
+- **Falling back.** Below 35 health with no target in sight, a bot heads for
+  the nearest available health pickup, or else toward its team.
+- **Weapons by range**, in modes where a bot holds several: the shotgun
+  close, the sniper far.
+- **Teamwork.**
+  - Teammates take different routes: add a cost to cells near the paths
+    teammates already follow.
+  - In CTF, one bot escorts its own carrier, and the nearest bots chase the
+    enemy carrier.
+  - In Search & Destroy, defenders split between the sites and rotate when
+    the bomb is seen.
+- **Personalities.** Aggressive or careful, from a hash of the bot's id,
+  nudging the existing `BotConfig` ranges.
+- All randomness comes from `game/shared/rng.h`, as AGENTS.md requires.
+
+**Tests.**
+
+- a bot that hears gunfire behind it turns toward it within its reaction
+  time
+- a bot reloading in an enemy's sight moves out of it
+- a hurt bot with no target walks to a health pickup
+- in a Harness CTF match, the carrier has an escort most of the time
+
+**Verify.** Play Deadly bots against Normal ones over 10 seeded TDM matches,
+before and after, and report both win counts.
+
+**Split point.** Hearing, cover and falling back first; weapons, teamwork and
+personalities second.
+
+---
+
+## M86 — Pings and quick callouts
+
+**Goal.** A team can coordinate without voice: point at something, and your
+team sees it.
+
+**Build.**
+
+- **Input.** Add a middle mouse button and the Z key to the engine's input
+  (`engine/platform/input.h`), and bind ping to both. A tap pings; holding
+  opens a wheel of four callouts: Enemy here, Defend here, Need help and On
+  my way.
+- **The server decides what was pinged.** The ping message carries no
+  position.
+  - The server casts from the pinger's eye along their latest view, against
+    the map and the players.
+  - An enemy the pinger can actually see makes an enemy ping. Anything else
+    makes a location, pickup or objective ping.
+  - Only the pinger's team receives it.
+  - Each player gets at most 3 pings in any 5 s, and 3 live at once. Pings
+    last 8 s. Enemy pings last 3 s and mark where the enemy was; they don't
+    follow them.
+- **Client.** A marker in the world with its distance, an arrow at the screen
+  edge when it is off-screen, a short sound, and a line in the kill feed such
+  as "Sam: Enemy here".
+- **Bots.** A human teammate's location ping becomes a goal for their team's
+  bots for 15 s, which makes offline play (M78) feel like a team.
+
+**Tests.**
+
+- what the server resolves: an enemy in sight, an enemy behind a wall (a
+  location ping, not an enemy ping), a pickup, an objective, nothing in range
+- the rate limit and live cap, and team-only delivery
+- round trips and malformed input for the new messages
+
+**Not this milestone.** Pinging through walls, and a minimap.
+
+---
+
+## M87 — 16-player matches with compact snapshots
+
+**Goal.** Eight-a-side matches that cost no more bandwidth than four-a-side
+does today.
+
+**Today.** `kMaxPlayers` is 8 (`game/shared/protocol.h`), and arrays across
+the code are sized by it, including `kPlayerColors` in
+`game/shared/player_color.h`. Every snapshot sends each player's position
+and velocity as three 32-bit floats each, and their view as two more, in full
+every time. Each shipped map has 8 spawns, and `InputCommand` does not
+acknowledge snapshots.
+
+**Build.**
+
+- **Measure first:** bytes per client per second with 8 bots on arena02.
+  Record it in the milestone doc.
+- **Quantize what interpolation uses.** Other players' positions and
+  velocities become 16-bit fixed point in 1/256 steps (±128 m, ±128 m/s), and
+  view angles 16 bits each. The recipient's own player stays exact:
+  reconciliation restores from it, and rounding there would mispredict every
+  tick.
+- **Delta encoding.**
+  - The input message carries the newest snapshot tick the client has
+    received.
+  - The server keeps each client's last 32 snapshots, and encodes only what
+    changed since the one that client acknowledged.
+  - With no usable baseline, it sends a full snapshot.
+  - Players can enter and leave a snapshot between baselines (M69).
+- **16 players.**
+  - Raise `kMaxPlayers` and widen everything sized by it.
+  - Add 8 colours that stay distinct under M73's colourblind option.
+  - Give every shipped map 16 spawns in `tools/gen_arena.py`.
+  - Make the scoreboard fit 16 rows.
+- **Measure again** with 8 and with 16 bots, and report server tick time with
+  15 bots. The target: 16 players cost no more bytes than 8 do today.
+
+**Tests.**
+
+- quantization round trips within tolerance, and the recipient's own player
+  is exact
+- delta encoding: a round trip against a baseline, the fallback when it is
+  missing, a stale acknowledgement, and malformed deltas
+- a 16-player Harness match: everyone spawns apart, and snapshots carry them
+  all
+
+**Split point.** Quantization and delta encoding at 8 players first; 16
+players second.
+
+---
+
+## M88 — Graphics: ambient occlusion, soft shadows and fog
+
+**Goal.** The arenas look grounded and read clearly, in the browser as well
+as on the desktop.
+
+**Today.** `engine/rendering/postfx.h` runs HDR, bloom, tonemapping and FXAA.
+There is one shadow map, with no cascades, fitted to a ~40 m arena
+(`engine/rendering/shadow_map.h`). The scene target's depth is a renderbuffer
+(`engine/rendering/render_target.h`), so no later pass can read it.
+
+**Build.**
+
+- **Depth as a texture** for the scene target, on WebGL 2 as well.
+- **Screen-space ambient occlusion** at half resolution, from depth, with a
+  depth-aware blur. It darkens ambient light only.
+- **Softer shadows:** filtered edges, and a shadow map fitted to each map's
+  bounds, so M66's larger maps stay sharp.
+- **Fog** by distance and height, set per map and tinted to its sky
+  (`engine/rendering/sky.h`).
+- **Quality presets** in M73's settings: each effect can be off, low or high,
+  and phones (M76) start on low.
+- Keep the headless `--screenshot` path working.
+
+**Verify.** Before-and-after screenshots from the same spot on each map (with
+`--fixed-yaw`), frame times on the web build at each preset, and the browser
+smoke test.
+
+**Split point.** The depth texture and ambient occlusion first; shadows, fog
+and presets second.
+
+---
+
+## M89 — Sound you can read: occlusion, surfaces and on-screen cues
+
+**Goal.** Players can tell where a sound came from and whether a wall is in
+the way, and players who can't hear well can see it.
+
+**Today.** `engine/audio/audio_engine.cpp` drives miniaudio's `ma_engine`,
+which pans and attenuates positioned sounds. Nothing muffles a sound behind a
+wall, and every floor sounds the same underfoot.
+
+**Build.**
+
+- **Occlusion.** Raycast from the listener to each positioned sound through
+  the client's physics world. A blocked sound is low-passed and quieter,
+  smoothed over a few frames, through miniaudio's node graph
+  (`ma_lpf_node`). Refresh each sound's ray at about 10 Hz, not every frame.
+- **Surfaces.** Tag map boxes with a material (concrete, metal, wood) in
+  `tools/gen_arena.py`, carried in the GLB's node names or extras. Footsteps
+  and landings play the sound for the surface underfoot; generate the new
+  sounds with `tools/gen_sounds.py`.
+- **On-screen cues**, an accessibility setting (M73). Arcs at the screen edge
+  point toward footsteps and gunfire, sized by loudness. They show only
+  sounds the audio engine is actually playing, so they reveal nothing the
+  sound doesn't.
+- `game/shared/footsteps.h` stays the authority on what can be heard.
+
+**Tests.**
+
+- occlusion's pure parts: the blocked test and the smoothing
+- surface lookup on a box map with tagged materials
+- the cue list holds only sounds within hearing range
+
+**Verify.** Screenshots with cues on, and a live run listening to bots behind
+a wall.
+
+---
+
+## M90 — Jump pads and teleporters
+
+**Goal.** Maps get vertical routes and shortcuts.
+
+**Build.**
+
+- **Markers** in M65's format: `jumppad_<n>`, with a `jumppad_<n>_target`
+  node where the jump should land, and `teleport_<n>_in` with
+  `teleport_<n>_out`.
+- **Movement.** Pads and teleporters act inside `advance_player` in
+  `game/shared/player_movement.cpp`, so prediction and the server agree.
+  - Solve each pad's launch velocity from its target and gravity once, when
+    the map loads.
+  - A teleporter keeps your speed and turns you to the exit's facing.
+  - A short teleport cooldown lives in the player's state, so it reaches the
+    owning client in the snapshot and reconciliation restores it.
+  - These are map features triggered by your own movement, so replays need
+    nothing new.
+- **Bots.** Add pads and teleporters to M58's nav grid as one-way links, so
+  bots use them.
+- Place two pads and one teleporter pair where they open a route (on arena03
+  if M66 has landed), with a visible pad, particles and a sound.
+
+**Tests.**
+
+- the launch solve lands within 0.5 m of the target
+- a teleport keeps speed and sets facing, and the cooldown stops a player
+  bouncing between two teleporters
+- reconciliation across a pad: a client replaying its inputs from a snapshot
+  taken mid-flight ends where the server does
+- a bot routes through a teleporter when that is shorter
 
 ---
 

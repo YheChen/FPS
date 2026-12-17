@@ -82,7 +82,7 @@ void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, NameCard
     const bool ranked = card.tier != RankTier::Unranked;
     const bool stack = ranked && card.badge && width < 210 * s;
     if (ranked) {
-        cell(draw, {pos.x, pos.y - (stack ? 5.5f : 0.0f) * s}, 52 * s, (stack ? 12 : 14) * s,
+        cell(draw, {pos.x, pos.y - (stack ? 5.5f : 0.0f) * s}, 52 * s, (stack ? 12.0f : 14.0f) * s,
              ui::accent, rank_name(card.tier), false, true);
         if (!stack) {
             pos.x += 58 * s;
@@ -90,7 +90,7 @@ void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, NameCard
         }
     }
     if (card.badge) {
-        cell(draw, {pos.x, pos.y + (stack ? 5.5f : 0.0f) * s}, 52 * s, (stack ? 12 : 14) * s,
+        cell(draw, {pos.x, pos.y + (stack ? 5.5f : 0.0f) * s}, 52 * s, (stack ? 12.0f : 14.0f) * s,
              kTitleColor, badge_name(card.badge), false, true);
         pos.x += 58 * s;
         width -= 58 * s;

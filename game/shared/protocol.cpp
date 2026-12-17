@@ -78,6 +78,7 @@ void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.u8(static_cast<std::uint8_t>(m.mode));
     w.u8(m.bots);
     w.u8(m.skill);
+    w.u8(m.spectators ? 1u : 0u);
 }
 
 void write_position(eng::ByteWriter& w, const glm::vec3& position) {
@@ -814,6 +815,8 @@ void write(eng::ByteWriter& w, const ClientHello& m) {
         }
     }
     write_class(w, m.player_class);
+    w.u8(m.spectator ? 1u : 0u);
+    w.u32(m.watch_room);
 }
 
 void write(eng::ByteWriter& w, const ClassChoiceMsg& m) {
@@ -1341,10 +1344,19 @@ std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* e
         hello.secret.push_back(kHexDigits[*byte & 0xf]);
     }
     const auto choice = read_class(r);
-    if (!choice || !r.finished()) {
+    if (!choice) {
         return reject(RejectReason::BadClass);
     }
     hello.player_class = *choice;
+    const auto spectator = r.u8();
+    const auto watch_room = r.u32();
+    if (!spectator || *spectator > 1 || !watch_room || !r.finished() ||
+        (*spectator && hello.create_private) ||
+        (*watch_room != 0 && (!*spectator || !hello.room.empty()))) {
+        return reject(RejectReason::RoomNotFound);
+    }
+    hello.spectator = *spectator != 0;
+    hello.watch_room = *watch_room;
     return hello;
 }
 
@@ -1361,15 +1373,17 @@ std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r) {
     const auto mode = read_mode(r);
     const auto bots = r.u8();
     const auto skill = r.u8();
+    const auto spectators = r.u8();
     if (!map || eng::normalize_asset_path(*map) != *map || eng::asset_path_escapes_root(*map) ||
         map->contains(':') ||
         std::any_of(map->begin(), map->end(),
                     [](char c) { return static_cast<unsigned char>(c) < 32 || c == 127; }) ||
         !mode || !bots || *bots >= kMaxPlayers || !skill ||
-        *skill > static_cast<std::uint8_t>(BotSkill::Deadly) || !r.finished()) {
+        *skill > static_cast<std::uint8_t>(BotSkill::Deadly) || !spectators || *spectators > 1 ||
+        !r.finished()) {
         return std::nullopt;
     }
-    return RoomSettingsMsg{*map, *mode, *bots, *skill};
+    return RoomSettingsMsg{*map, *mode, *bots, *skill, *spectators != 0};
 }
 
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
@@ -1445,7 +1459,7 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
     const auto tick = r.u32();
     const auto map = r.str(64);
     const auto team = r.u8();
-    if (!id || *id >= kMaxPlayers || !tick_rate || *tick_rate == 0 || !snapshot_rate ||
+    if (!id || !valid_player_or_none(*id) || !tick_rate || *tick_rate == 0 || !snapshot_rate ||
         *snapshot_rate == 0 || !tick || !map || !team || *team > 1 || !r.finished()) {
         return std::nullopt;
     }
@@ -1461,7 +1475,7 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r) {
     const auto reason = r.u8();
     if (!reason || *reason < static_cast<std::uint8_t>(RejectReason::VersionMismatch) ||
-        *reason > static_cast<std::uint8_t>(RejectReason::BadClass) || !r.finished()) {
+        *reason > static_cast<std::uint8_t>(RejectReason::SpectatorsOff) || !r.finished()) {
         return std::nullopt;
     }
     return ServerReject{static_cast<RejectReason>(*reason)};

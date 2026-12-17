@@ -141,6 +141,14 @@ RoomRouter::Room* RoomRouter::select_room(const ClientHello& hello, std::uint32_
                 return &room;
         return nullptr;
     }
+    if (hello.spectator) {
+        // The status page names a specific public match. A stale link must
+        // neither open a room nor reach a private one by guessing its number.
+        for (auto& room : rooms_)
+            if (room.code.empty() && (!hello.watch_room || room.number == hello.watch_room))
+                return &room;
+        return nullptr;
+    }
     if (!hello.create_private) {
         Room* best = nullptr;
         for (auto& room : rooms_) {
@@ -187,21 +195,58 @@ void RoomRouter::Room::send_info(std::uint32_t peer, eng::IServerTransport& net)
     net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
 }
 
+void RoomRouter::Room::leave_spectator(std::uint32_t peer) {
+    stream.leave(peer);
+    spectators.erase(peer);
+    spectator_names.erase(peer);
+    profiles.erase(peer);
+    last_command.erase(peer);
+    muted.erase(peer);
+}
+
+void RoomRouter::Room::close_spectators(RejectReason reason, eng::IServerTransport& net) {
+    // Stop the feed immediately, even if the transport reports disconnects later.
+    while (!spectators.empty()) {
+        const auto peer = *spectators.begin();
+        leave_spectator(peer);
+        reject(peer, reason, net);
+    }
+}
+
 bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
                            eng::IServerTransport& net) {
     const auto now = room.game->current_tick();
+    if (room.changed_at && now - *room.changed_at < kSettingsCooldown)
+        return false;
+    const auto& old = room.settings;
+    if (settings.map == old.map && settings.mode == old.mode && settings.bots == old.bots &&
+        settings.skill == old.skill) {
+        // Privacy can change mid-match without restarting play. When reopening,
+        // discard the buffer captured while spectators were disabled.
+        if (settings.spectators == old.spectators)
+            return false;
+        if (settings.spectators)
+            room.stream.reset();
+    } else if (!replace_game(room, settings, net)) {
+        return false;
+    }
+    if (!settings.spectators)
+        room.close_spectators(RejectReason::SpectatorsOff, net);
+    room.settings = settings;
+    room.changed_at = now;
+    return true;
+}
+
+bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
+                              eng::IServerTransport& net) {
+    const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
-        (room.changed_at && now - *room.changed_at < kSettingsCooldown) ||
         (settings.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons) ||
         (settings.mode == MatchMode::Search &&
          (arsenal_.size() != kMaxWeapons || !arsenal_.at(4).melee)) ||
         (settings.mode == MatchMode::Survival &&
          (room.peers.size() >= kMaxPlayers || settings.bots != 0)) ||
         room.peers.size() + settings.bots > kMaxPlayers)
-        return false;
-    const auto& old = room.settings;
-    if (settings.map == old.map && settings.mode == old.mode && settings.bots == old.bots &&
-        settings.skill == old.skill)
         return false;
     MapGeometry geometry;
     std::string json;
@@ -210,7 +255,8 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
         // both before parsing JSON or building the navigation grid.
         if (room.validated_at && now - *room.validated_at < kSettingsCooldown)
             return false;
-        json = settings.map == old.map ? room.custom_json : room.upload.take(settings.map);
+        json =
+            settings.map == room.settings.map ? room.custom_json : room.upload.take(settings.map);
         if (json.empty())
             return false;
         room.validated_at = now;
@@ -239,11 +285,14 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     room.custom_json = std::move(json);
     for (const auto peer : room.peers)
         room.send_map(peer, net);
+    if (settings.spectators)
+        for (const auto peer : room.spectators)
+            room.send_map(peer, net);
     // A late snapshot from before the change must never outrank a fresh one.
-    replacement->resume_players(*room.game, net);
+    RoomTransport view{net, room.peers};
+    replacement->resume_players(*room.game, view);
     room.game = std::move(replacement);
-    room.settings = settings;
-    room.changed_at = now;
+    room.stream.reset();
     eng::log::info("Private room {} changed to '{}' with {} humans and {} bots", room.number,
                    settings.map, room.peers.size(), settings.bots);
     return true;
@@ -283,33 +332,53 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         }
         Room* room = nullptr;
         for (auto& candidate : rooms_) {
-            if (candidate.game->has_profile(profile)) {
+            if (!profile.empty() &&
+                std::any_of(candidate.profiles.begin(), candidate.profiles.end(),
+                            [&](const auto& entry) { return entry.second == profile; })) {
                 reject(peer, RejectReason::ProfileInUse, net);
                 return;
             }
-            if (!hello->create_private && candidate.code == hello->room &&
+            if (!hello->spectator && !hello->create_private && candidate.code == hello->room &&
                 candidate.game->reserved(profile))
                 room = &candidate;
         }
         if (!room)
             room = select_room(*hello, peer);
-        if (!room || room->game->next_slot(profile) == kNoPlayer) {
+        if (!room) {
             reject(peer,
-                   !room && !hello->room.empty() ? RejectReason::RoomNotFound
-                                                 : RejectReason::ServerFull,
+                   hello->spectator || !hello->room.empty() ? RejectReason::RoomNotFound
+                                                            : RejectReason::ServerFull,
                    net);
+            return;
+        }
+        if (hello->spectator && !room->settings.spectators) {
+            reject(peer, RejectReason::SpectatorsOff, net);
+            return;
+        }
+        if (hello->spectator ? room->spectators.size() >= kMaxSpectators
+                             : room->game->next_slot(profile) == kNoPlayer) {
+            reject(peer, RejectReason::ServerFull, net);
             return;
         }
         const auto requested_name = hello->name;
         hello->name = sanitize_chat(hello->name);
         if (hello->name.empty() || filter_.matches(hello->name))
-            hello->name = "Player " + std::to_string(room->game->next_slot(profile));
+            hello->name = hello->spectator
+                              ? "Spectator"
+                              : "Player " + std::to_string(room->game->next_slot(profile));
+        room->profiles.emplace(peer, profile);
+        if (hello->spectator) {
+            room->spectators.insert(peer);
+            room->spectator_names.emplace(peer, hello->name);
+            room->send_map(peer, net);
+            room->stream.join(peer);
+            return;
+        }
         if (room->owner == peer)
             room->owner_profile = profile;
         if (!profile.empty() && !room->owner && room->owner_profile == profile &&
             room->game->reserved(profile))
             room->owner = peer;
-        room->profiles.emplace(peer, profile);
         room->names.emplace(peer, hello->name);
         room->peers.insert(peer);
         room->empty_ticks = 0;
@@ -330,6 +399,13 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
     }
 
     for (auto& room : rooms_) {
+        if (room.spectators.contains(peer)) {
+            if (event.type == eng::NetEvent::Type::Disconnected)
+                room.leave_spectator(peer);
+            else if (type == MessageType::ChatSend)
+                handle_chat(room, event, net);
+            return;  // Nothing from a spectator enters ServerGame or the replay.
+        }
         if (!room.peers.contains(peer))
             continue;
         RoomTransport view{net, room.peers};
@@ -340,7 +416,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             room.last_command.erase(peer);
             room.muted.erase(peer);
             if (room.vote.disconnect(peer, room.peers.size()))
-                announce(room, view, "Vote cancelled.");
+                announce(room.peers, view, "Vote cancelled.");
             if (room.owner == peer) {
                 room.owner.reset();
                 room.upload = {};
@@ -360,7 +436,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         if (type == MessageType::RoomSettings) {
             if (room.owner == peer) {
                 const auto settings = read_room_settings(reader);
-                if (settings && configure(room, *settings, view)) {
+                if (settings && configure(room, *settings, net)) {
                     for (const auto member : room.peers)
                         room.send_info(member, view);
                 } else {
@@ -380,14 +456,16 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
 void RoomRouter::tick(eng::IServerTransport& net) {
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         if (it != rooms_.begin() && it->peers.empty() && ++it->empty_ticks >= kEmptyTicks) {
-            eng::log::info("Room {} closed after 60 seconds without humans", it->number);
+            eng::log::info("Room {} closed after 60 seconds without human players", it->number);
+            it->close_spectators(RejectReason::RoomNotFound, net);
             it = rooms_.erase(it);
             continue;
         }
         RoomTransport view{net, it->peers};
         it->game->tick(view);
+        it->stream.tick(it->spectators, *it->game, net);
         if (it->vote.expire(it->game->current_tick()))
-            announce(*it, view, "Vote expired.");
+            announce(it->peers, view, "Vote expired.");
         ++it;
     }
 }
@@ -406,12 +484,14 @@ std::string RoomRouter::status_json() const {
     std::string result = primary;
     result.pop_back();
     result += R"(,"rooms":[)";
-    result += primary;
     for (const auto& room : rooms_) {
-        if (&room != &rooms_.front() && room.code.empty()) {
+        if (!room.code.empty())
+            continue;
+        if (&room != &rooms_.front())
             result += ',';
-            result += room.game->status_json();
-        }
+        result += &room == &rooms_.front() ? primary : room.game->status_json();
+        result.pop_back();
+        result += R"(,"id":)" + std::to_string(room.number) + '}';
     }
     result += "]}";
     return result;

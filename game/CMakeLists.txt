@@ -70,6 +70,8 @@ fps_enable_sanitizers(game_shared)
 # game. Only the dedicated executable opens network listeners.
 add_library(game_server STATIC
     server/server_game.cpp
+    server/spectator_stream.cpp
+    server/spectator_stream.h
     server/match_replay.cpp
     server/match_replay.h
     server/server_recording.cpp
@@ -114,6 +116,8 @@ fps_enable_sanitizers(game_server)
 # Client rules tested headlessly. Keep platform backends out of this target.
 if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
     add_library(game_client_core STATIC
+        client/spectator_view.cpp
+        client/spectator_view.h
         client/theater_controls.cpp
         client/theater_controls.h
         client/gamepad.cpp
@@ -154,6 +158,7 @@ fps_enable_sanitizers(game_voice_codec)
 add_executable(fps_client
     client/box_scene.h
     client/map_history.h
+    client/spectator_hud.h
     client/theater_hud.h
     client/replay_session.cpp
     client/replay_session.h

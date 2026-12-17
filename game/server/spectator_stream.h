@@ -1,0 +1,46 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "engine/net/transport.h"
+#include "game/shared/protocol.h"
+
+namespace game {
+class ServerGame;
+
+// A single timeline per room, regardless of the number of viewers.
+// Never bootstrap a late viewer from the live scoreboard or roster.
+class SpectatorStream {
+public:
+    static constexpr std::uint32_t kDelay = 30 * 60;
+    void tick(const std::set<std::uint32_t>& spectators, ServerGame& game,
+              eng::IServerTransport& net);
+    void reset() { *this = {}; }
+    void join(std::uint32_t peer) { welcomed_.erase(peer); }
+    void leave(std::uint32_t peer) { welcomed_.erase(peer); }
+
+private:
+    using Packet = std::vector<std::uint8_t>;
+    struct Frame {
+        std::uint32_t tick = 0;
+        std::string map;
+        std::array<Packet, kMaxPlayers> names;
+        std::array<Packet, kMaxPlayers> scores;
+        Packet match, summary, snapshot, grenades;
+    };
+    struct Batch {
+        std::uint32_t tick;
+        std::vector<Packet> events;
+        std::optional<Frame> frame;
+    };
+    std::deque<Batch> queue_;
+    std::optional<Frame> displayed_;
+    std::set<std::uint32_t> welcomed_;
+};
+}  // namespace game

@@ -59,7 +59,7 @@ and goals that keep players coming back.
 | [x] | [M91 — Co-op survival against waves of bots](#m91--co-op-survival-hold-out-against-waves-of-bots) | L | M87 helps |
 | [x] | [M92 — A map editor](#m92--a-map-editor-build-test-and-share-maps) | XL | M65, M78 |
 | [x] | [M93 — Replay theater](#m93--replay-theater-rewatch-recent-matches-from-anyones-view) | L | M75, M78 |
-| [ ] | [M94 — Watch live matches without joining](#m94--watch-live-matches-without-joining) | M | M79 |
+| [x] | [M94 — Watch live matches without joining](#m94--watch-live-matches-without-joining) | M | M79 |
 | [ ] | [M95 — Catch aimbots and triggerbots](#m95--catch-aimbots-and-triggerbots) | L | M69, M80 |
 | [ ] | [M96 — Competitive rules for private matches](#m96--competitive-rules-for-private-matches) | M | M67, M79 |
 | [ ] | [M97 — Skill rating and balanced teams](#m97--skill-rating-and-balanced-teams) | M | M81 |

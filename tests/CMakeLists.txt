@@ -53,6 +53,7 @@ add_executable(engine_tests
     game/player_movement_tests.cpp
     game/prediction_tests.cpp
     game/replay_tests.cpp
+    game/spectator_view_tests.cpp
     game/theater_tests.cpp
     game/rocket_tests.cpp
     game/shot_prediction_tests.cpp
@@ -82,6 +83,7 @@ if(NOT EMSCRIPTEN)
     target_sources(engine_tests PRIVATE
         server/loopback_match_tests.cpp
         server/room_router_tests.cpp
+        server/spectator_stream_tests.cpp
         server/moderation_tests.cpp
         server/vote_kick_tests.cpp
         server/server_game_tests.cpp

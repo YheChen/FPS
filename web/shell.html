@@ -136,9 +136,13 @@
     font-variant-numeric: tabular-nums;
     line-height: 1.4;
   }
-  #live, #board summary { display: flex; align-items: center; gap: .5rem; }
-  #live { font-weight: 700; }
-  #live::before {
+  #server:not([hidden]) { display: flex; flex-direction: column; max-height: 80vh; }
+  #rooms { flex: none; max-height: max(5rem, 24vh); }
+  .room, .live, #board summary { display: flex; align-items: center; gap: .5rem; }
+  .room + .room { margin-top: .55rem; border-top: 1px solid #364452; padding-top: .55rem; }
+  .room [role="status"] { flex: 1; min-width: 0; }
+  .live { font-weight: 700; }
+  .live::before {
     content: "";
     width: .5rem;
     height: .5rem;
@@ -146,12 +150,27 @@
     background: var(--muted);
     flex: none;
   }
-  #live.online::before { background: #65ebbd; }
-  #clock { margin-left: auto; color: #ffcf45; }
-  #match { margin: .16rem 0 0 1rem; color: var(--muted); overflow-wrap: anywhere; }
-  #match:empty { margin: 0; }
-  #board { margin-top: .75rem; border-top: 1px solid #364452; }
+  .live.online::before { background: #65ebbd; }
+  .clock { margin-left: auto; color: #ffcf45; white-space: nowrap; }
+  .match { margin: .16rem 0 0 1rem; color: var(--muted); overflow-wrap: anywhere; }
+  .match:empty { margin: 0; }
+  .watch {
+    padding: .45rem .6rem;
+    color: #0b1017;
+    background: #ffcf45;
+    text-decoration: none;
+    text-align: center;
+    white-space: nowrap;
+    font: 800 .75rem/1.25 system-ui, sans-serif;
+    letter-spacing: .06em;
+  }
+  .watch small { display: block; font-size: .6875rem; font-weight: 600; letter-spacing: normal; }
+  .watch:hover, .watch:focus-visible { background: #ffe098; }
+  #board { margin-top: .75rem; border-top: 1px solid #364452; max-height: calc(50vh + 2rem); }
   #board summary {
+    position: sticky;
+    top: 0;
+    background: #0b1017;
     padding-top: .7rem;
     font-weight: 800;
     font-size: .75rem;
@@ -164,8 +183,7 @@
   #board summary:hover, #board summary:focus-visible { color: #ffcf45; }
   #board summary::after { content: "+"; margin-left: auto; color: #ffcf45; font-size: 1rem; }
   #board[open] summary::after { content: "−"; }
-  #standings {
-    max-height: min(50vh, calc(74vh - 8rem));
+  #rooms, #board {
     overflow: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
@@ -187,17 +205,12 @@
   #server .rank { display: inline-block; width: 1.65rem; color: var(--muted); }
   @media (max-width: 700px), (max-aspect-ratio: 6/5), (max-height: 500px) {
     #server { font-size: .75rem; padding: .45rem .75rem; }
+    #rooms { max-height: min(14rem, 47vh); }
     #board { margin-top: .35rem; }
     #board summary { padding-top: .25rem; font-size: .65rem; }
   }
   @media (max-aspect-ratio: 6/5) {
     #server { width: 92%; bottom: .5rem; right: 4%; }
-    #board { margin: 0; border: none; }
-    #board summary { position: absolute; right: .75rem; top: .3rem; }
-    #clock { margin: 0; }
-  }
-  @media (max-width: 375px) {
-    #board summary { position: static; }
   }
   @media (max-width: 1200px) {
     #splash:not([hidden]) + #server { display: none; }
@@ -220,9 +233,14 @@
   </div>
 </div>
 <aside id="server" data-origin="@FPS_STATUS_ORIGIN@" aria-label="Game server">
-  <div role="status" aria-atomic="true">
-    <div id="live"><span id="population">Checking server</span><span id="clock"></span></div>
-    <div id="match"></div>
+  <div id="rooms">
+    <div class="room">
+      <div role="status" aria-atomic="true">
+        <div class="live"><span class="population">Checking server</span><span class="clock"></span></div>
+        <div class="match"></div>
+      </div>
+      <a class="watch" hidden>WATCH<small>30s delay</small></a>
+    </div>
   </div>
   <details id="board">
     <summary>Leaderboard</summary>
@@ -325,10 +343,24 @@
   (function () {
     const panel = document.getElementById('server');
     const board = document.getElementById('board');
-    const live = document.getElementById('live');
-    const population = document.getElementById('population');
-    const clock = document.getElementById('clock');
-    const match = document.getElementById('match');
+    const rooms = document.getElementById('rooms');
+    const query = new URLSearchParams(location.search);
+    // Room IDs belong to the server that supplied the list. Preserve an
+    // explicit transport only when it reaches that same server.
+    const connect = query.get('connect');
+    if (connect !== null) {
+      try {
+        const address = connect.includes('://') ? connect.replace(/^rtc/, 'ws') :
+          'ws://' + connect + (/:\d+$/.test(connect) ? '' : ':7777');
+        const target = new URL(address);
+        if (!/^wss?:$/.test(target.protocol) || target.username || target.password || target.hash ||
+            target.origin.replace(/^ws/, 'http') !== new URL(panel.dataset.origin).origin) {
+          query.delete('connect');
+        }
+      } catch {
+        query.delete('connect');
+      }
+    }
     const table = board.querySelector('table');
     const note = board.querySelector('p');
     const modes = {
@@ -340,9 +372,26 @@
     compact.onchange = () => { board.open = !compact.matches; };
 
     function showStatus(data) {
+      const list = Array.isArray(data?.rooms) && data.rooms.length ? data.rooms : [data];
+      // Reuse links across polls so a keyboard user keeps focus.
+      while (rooms.children.length > list.length) rooms.lastElementChild.remove();
+      list.forEach((room, index) => {
+        const row = rooms.children[index] || rooms.appendChild(rooms.firstElementChild.cloneNode(true));
+        showRoom(row, room);
+      });
+    }
+
+    function showRoom(row, data) {
+      const live = row.querySelector('.live');
+      const population = row.querySelector('.population');
+      const clock = row.querySelector('.clock');
+      const match = row.querySelector('.match');
+      const watch = row.querySelector('.watch');
       const online = Array.isArray(data?.players) && typeof data.map === 'string' &&
                      Number.isInteger(data.seconds_remaining);
       live.classList.toggle('online', online);
+      watch.hidden = !online || !Number.isInteger(data.id) || data.id < 1 || data.id > 0xffffffff;
+      if (watch.hidden) watch.removeAttribute('href');
       if (!online) {
         population.textContent = 'Server offline';
         clock.textContent = match.textContent = '';
@@ -358,6 +407,14 @@
         Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' left';
       const arena = data.map.split('/').pop().replace(/\.glb$/i, '');
       match.textContent = (modes[data.mode] || data.mode) + ' on ' + arena;
+      if (!watch.hidden) {
+        const params = new URLSearchParams({ watch: data.id });
+        for (const key of ['connect', 'touch', 'quality']) {
+          if (query.has(key)) params.set(key, query.get(key));
+        }
+        watch.href = '?' + params;
+        watch.setAttribute('aria-label', 'Watch room ' + data.id + ', ' + match.textContent + ', 30 second delay');
+      }
     }
 
     function showScores(entries) {

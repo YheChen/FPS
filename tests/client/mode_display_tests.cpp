@@ -12,26 +12,26 @@ namespace {
 
 using namespace game;
 
-TEST_CASE("the scoreboard gives each slot its own mute shortcut", "[client][scoreboard]") {
-    CHECK(MuteShortcut{0}.label() == "[1]");
-    CHECK(MuteShortcut{7}.label() == "[8]");
-    CHECK(MuteShortcut{8}.label() == "[Shift+1]");
-    CHECK(MuteShortcut{15}.label() == "[Shift+8]");
+TEST_CASE("the scoreboard gives each slot its own shortcut", "[client][scoreboard]") {
+    CHECK(PlayerShortcut{0}.label() == "[1]");
+    CHECK(PlayerShortcut{7}.label() == "[8]");
+    CHECK(PlayerShortcut{8}.label() == "[Shift+1]");
+    CHECK(PlayerShortcut{15}.label() == "[Shift+8]");
     for (std::uint8_t slot = 0; slot < kMaxPlayers; ++slot) {
         eng::InputState input;
         if (slot >= 8)
             input.apply_key(slot % 2 ? eng::Key::LeftShift : eng::Key::RightShift, true);
         input.apply_key(static_cast<eng::Key>(static_cast<int>(eng::Key::Num1) + slot % 8), true);
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
-            CHECK(MuteShortcut{id}.pressed(input) == (slot == id));
+            CHECK(PlayerShortcut{id}.pressed(input) == (slot == id));
         input.begin_frame();
-        CHECK_FALSE(MuteShortcut{slot}.pressed(input));
+        CHECK_FALSE(PlayerShortcut{slot}.pressed(input));
     }
     eng::InputState movement;
     movement.apply_key(eng::Key::Space, true);
     movement.apply_key(eng::Key::LeftShift, true);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
-        CHECK_FALSE(MuteShortcut{id}.pressed(movement));
+        CHECK_FALSE(PlayerShortcut{id}.pressed(movement));
 }
 
 TEST_CASE("a full scoreboard preserves space for the level badges", "[client][scoreboard]") {

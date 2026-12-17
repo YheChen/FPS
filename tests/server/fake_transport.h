@@ -194,6 +194,8 @@ inline std::vector<std::uint8_t> hello_bytes(std::uint16_t version, std::string_
     writer.u8(choice.secondary);
     writer.u8(static_cast<std::uint8_t>(choice.tactical));
     writer.u8(static_cast<std::uint8_t>(choice.perk));
+    writer.u8(0);   // player
+    writer.u32(0);  // no watch target
     return {writer.data().begin(), writer.data().end()};
 }
 

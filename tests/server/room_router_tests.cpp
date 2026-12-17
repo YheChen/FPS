@@ -105,14 +105,26 @@ struct Rooms {
         const auto welcome = last(peer, Type::ServerWelcome, game::read_server_welcome);
         CHECK(welcome.map == game::custom_map_path(json));
         CHECK(transfer.take(welcome.map) == json);
-        CHECK(last(peer, Type::RoomInfo, game::read_room_info).settings.map == welcome.map);
+        if (welcome.player_id == game::kNoPlayer)
+            CHECK(net.count_to(peer, Type::RoomInfo) == 0);
+        else
+            CHECK(last(peer, Type::RoomInfo, game::read_room_info).settings.map == welcome.map);
+    }
+
+    void connect(std::uint32_t peer, const game::ClientHello& hello) {
+        net.addresses.try_emplace(peer, "192.0.2." + std::to_string(peer));
+        net.queue_connect(peer);
+        send(peer, hello);
     }
 
     void join(std::uint32_t peer, std::string name, std::string code = {}, bool create = false,
               std::string secret = {}) {
-        net.addresses.try_emplace(peer, "192.0.2." + std::to_string(peer));
-        net.queue_connect(peer);
-        send(peer, game::ClientHello{std::move(name), std::move(code), create, std::move(secret)});
+        connect(peer, {std::move(name), std::move(code), create, std::move(secret)});
+    }
+
+    void watch(std::uint32_t peer, game::ClientHello hello = {"viewer"}) {
+        hello.spectator = true;
+        connect(peer, hello);
     }
 
     std::string create_private(std::uint32_t peer, std::string secret = {}) {
@@ -172,6 +184,95 @@ TEST_CASE("Public and private matches share one room cap", "[server][rooms]") {
     h.join(5, "friend", code);
     CHECK(h.net.count_to(5, Type::ServerWelcome) == 1);
     CHECK(h.router.player_count() == game::kMaxPlayers + 2);
+}
+
+TEST_CASE("Each room admits sixteen spectators independently of its player slots",
+          "[server][rooms][spectators]") {
+    Rooms h{2};
+    for (std::uint32_t peer = 1; peer <= game::kMaxPlayers; ++peer)
+        h.join(peer, "player");
+    h.net.clear();
+    for (std::uint32_t peer = 21; peer <= 36; ++peer)
+        h.watch(peer);
+    h.watch(37);
+    REQUIRE(h.net.disconnected == std::vector<std::uint32_t>{37});
+    CHECK(h.last(37, Type::ServerReject, game::read_server_reject).reason == Reason::ServerFull);
+    h.tick(1);
+    CHECK(h.net.count(Type::ServerWelcome) == 16);
+    CHECK(h.net.count(Type::PlayerJoined) == 0);
+    CHECK(h.last(21, Type::ServerWelcome, game::read_server_welcome).player_id == game::kNoPlayer);
+    CHECK(h.router.player_count() == game::kMaxPlayers);
+    CHECK_FALSE(h.router.status_json().contains("viewer"));
+
+    h.leave(21);
+    h.watch(38);
+    const auto code = h.create_private(40);
+    h.watch(41, {"friend", code});
+    h.tick(1);
+    for (const auto peer : {38u, 41u})
+        CHECK(h.last(peer, Type::ServerWelcome, game::read_server_welcome).player_id ==
+              game::kNoPlayer);
+    CHECK(h.router.player_count() == game::kMaxPlayers + 1);
+}
+
+TEST_CASE("Watch links select a public room by stable id and never expose private rooms",
+          "[server][rooms][spectators]") {
+    Rooms h{3};
+    const auto code = h.create_private(1);  // id 2, absent from status
+    for (std::uint32_t peer = 2; peer <= game::kMaxPlayers + 2; ++peer)
+        h.join(peer, "player");
+    const auto status = h.router.status_json();
+    CHECK(status.contains(R"("id":1)"));
+    CHECK_FALSE(status.contains(R"("id":2)"));
+    CHECK(status.contains(R"("id":3)"));
+    CHECK_FALSE(status.contains(code));
+    h.watch(30, {.name = "first", .watch_room = 1});
+    h.watch(31, {.name = "guess", .watch_room = 2});
+    h.watch(32, {.name = "other", .watch_room = 3});
+    h.watch(33, {.name = "stale", .watch_room = 4});
+    for (const auto peer : {31u, 33u})
+        CHECK(h.last(peer, Type::ServerReject, game::read_server_reject).reason ==
+              Reason::RoomNotFound);
+    h.watch(34, {"guest", code});
+    h.watch(35, {.name = "also", .watch_room = 3});
+    h.net.clear();
+    h.send(32, game::ChatSendMsg{"hello"});
+    CHECK(h.net.count(Type::ChatMessage) == 2);
+    CHECK(h.net.count_to(32, Type::ChatMessage) == 1);
+    CHECK(h.net.count_to(35, Type::ChatMessage) == 1);
+}
+
+TEST_CASE("Spectators cannot play, change team balance or participate in kick votes",
+          "[server][rooms][spectators]") {
+    Rooms h;
+    h.join(1, "caller");
+    h.watch(10, {"target"});  // A namesake must not make the vote ambiguous.
+    h.join(2, "voter");
+    h.watch(11);
+    h.join(3, "target");
+    CHECK(h.last(1, Type::ServerWelcome, game::read_server_welcome).team == game::Team::A);
+    const auto second = h.last(2, Type::ServerWelcome, game::read_server_welcome);
+    CHECK(second.player_id == 1);
+    CHECK(second.team == game::Team::B);
+    h.net.clear();
+    h.send(10, game::ClientHello{"retry", {}, true});
+    h.send(10, game::VoiceFrameMsg{game::kNoPlayer, 1, {42}});
+    h.send(10, game::PingRequestMsg{});
+    h.net.queue_message(10, test::input_bytes(1, {}));
+    h.pump();
+    CHECK(h.net.sent.empty());
+    h.tick(3);
+    CHECK(h.router.player_count() == 3);
+    CHECK(h.last(1, Type::Snapshot, game::read_snapshot).players.size() == 3);
+    CHECK(h.net.count_to(10, Type::Snapshot) == 0);
+    h.net.clear();
+    h.send(1, game::ChatSendMsg{"/votekick target"});
+    CHECK(h.net.count_to(2, Type::ChatMessage) == 1);
+    CHECK_FALSE(h.net.anything_sent_to(10));
+    h.send(10, game::ChatSendMsg{"/yes"});
+    CHECK(h.net.disconnected.empty());
+    h.send(2, game::ChatSendMsg{"/yes"});
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{3});
 }
 
 TEST_CASE("Quick Play routes a returning profile to its full room ahead of an open room",
@@ -279,12 +380,79 @@ TEST_CASE("An empty room expires after 60 continuous seconds without humans", "[
     h.leave(2);
     h.tick(3599);
     CHECK(h.router.player_count() == 1);  // the bot cannot keep the room open
+    h.watch(5, {"late viewer", code});    // nor can a spectator
     h.tick(1);
+    CHECK(h.last(5, Type::ServerReject, game::read_server_reject).reason == Reason::RoomNotFound);
     h.join(3, "late", code);
     CHECK(h.last(3, Type::ServerReject, game::read_server_reject).reason == Reason::RoomNotFound);
     CHECK(h.router.first().current_tick() == 7199);
     CHECK(h.router.player_count() == 0);
     h.create_private(4);  // capacity reclaimed
+}
+
+TEST_CASE("Only the private owner can close and reopen spectating without resetting live play",
+          "[server][rooms][spectators]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.watch(3, {"viewer", code});
+    h.tick(600);
+    REQUIRE(h.last(1, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Playing);
+    auto settings = h.last(1, Type::RoomInfo, game::read_room_info).settings;
+    REQUIRE(settings.spectators);
+    settings.spectators = false;
+    h.net.clear();
+    h.send(2, settings);
+    h.send(3, settings);
+    CHECK(h.net.sent.empty());
+    auto invalid = settings;
+    invalid.map = "maps/second.glb";  // A live map change rejects the whole request.
+    h.send(1, invalid);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.spectators);
+    CHECK(h.net.disconnected.empty());
+    h.send(1, settings);
+    CHECK_FALSE(h.last(2, Type::RoomInfo, game::read_room_info).settings.spectators);
+    h.watch(4, {"new", code});
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{3, 4});
+    for (const auto peer : {3u, 4u})
+        CHECK(h.last(peer, Type::ServerReject, game::read_server_reject).reason ==
+              Reason::SpectatorsOff);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    settings.spectators = true;
+    h.send(1, settings);  // still on cooldown
+    CHECK_FALSE(h.last(1, Type::RoomInfo, game::read_room_info).settings.spectators);
+    h.net.clear();
+    h.tick(1803);
+    h.send(1, settings);
+    CHECK(h.last(2, Type::RoomInfo, game::read_room_info).settings.spectators);
+    h.watch(5, {"new", code});
+    h.tick(3);
+    CHECK(h.last(5, Type::ServerWelcome, game::read_server_welcome).player_id == game::kNoPlayer);
+    CHECK(h.net.count_to(5, Type::Snapshot) == 0);  // no footage from the closed period
+    CHECK(h.net.count_to(1, Type::ServerWelcome) == 0);
+    CHECK_FALSE(h.net.anything_sent_to(3));
+    CHECK(h.router.player_count() == 2);
+}
+
+TEST_CASE("A private custom map reaches current and late spectators before their welcomes",
+          "[server][rooms][spectators][box_map]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.watch(2, {"first", code});
+    h.tick(1);
+    h.net.clear();
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    const auto json = game::write_box_map(map);
+    h.upload(1, json);
+    h.watch(3, {"late", code});
+    h.tick(1);
+    for (const auto peer : {2u, 3u}) {
+        h.check_download(peer, json);
+        CHECK(h.last(peer, Type::ServerWelcome, game::read_server_welcome).player_id ==
+              game::kNoPlayer);
+        CHECK(h.net.count_to(peer, Type::PlayerJoined) == 0);
+    }
 }
 
 TEST_CASE("Only a private room's connected creator can change valid settings", "[server][rooms]") {
@@ -508,6 +676,10 @@ TEST_CASE("Recording belongs to the permanent public room, including its initial
     h.join(1, "first");
     h.join(2, "overflow");
     h.create_private(3);
+    h.watch(4);
+    h.net.queue_message(4, test::input_bytes(1, {}));
+    h.pump();
+    h.leave(4);
     h.tick(1);
     REQUIRE(h.router.first().write_replay());
     const auto replay = game::read_replay_file(path);
@@ -543,6 +715,13 @@ TEST_CASE("Completed matches from both public rooms enter the archive, private m
     h.tick(100);
     REQUIRE(h.last(30, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Ended);
     CHECK(names == std::vector<std::string>{"first", "first", "overflow", "overflow"});
+    h.watch(40);
+    h.net.clear();
+    h.send(40, game::VoteCastMsg{0});
+    CHECK(h.net.count(Type::VoteTally) == 0);
+    h.send(1, game::VoteCastMsg{0});
+    CHECK(h.last(2, Type::VoteTally, game::read_vote_tally).choices.front().votes == 1);
+    CHECK_FALSE(h.net.anything_sent_to(40));
 }
 
 TEST_CASE("A successful vote blocks both the target's address and profile",
@@ -635,6 +814,49 @@ TEST_CASE("Authoritative display names, filtered chat and server mutes reach roo
     CHECK_FALSE(h.net.anything_sent_to(2));
     REQUIRE(h.router.admin("say news", h.net));
     CHECK(h.last(2, Type::ChatMessage, game::read_chat_message).sender == game::kNoPlayer);
+}
+
+TEST_CASE("Spectator chat is filtered, rate limited and confined to the room's spectators",
+          "[server][rooms][spectators][moderation]") {
+    Rooms h;
+    test::TempDir dir;
+    std::ofstream(dir.file("words")) << "bad\n";
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(1, "player");
+    h.watch(2, {" b@d ", {}, false, kSecret});
+    h.watch(3, {"friend"});
+    h.join(4, "alias", {}, false, kSecret);
+    CHECK(h.last(4, Type::ServerReject, game::read_server_reject).reason == Reason::ProfileInUse);
+    const auto code = h.create_private(5);
+    h.watch(6, {"other", code});
+    h.net.clear();
+    h.send(2, game::ChatSendMsg{" B@D\n badge "});
+    h.send(2, game::ChatSendMsg{"too fast"});
+    CHECK(h.net.count(Type::ChatMessage) == 2);
+    for (const auto peer : {2u, 3u}) {
+        const auto message = h.last(peer, Type::ChatMessage, game::read_chat_message);
+        CHECK(message.sender == game::kNoPlayer);
+        CHECK(message.text == "Spectator: *** badge");
+    }
+    CHECK_FALSE(h.net.anything_sent_to(1));
+    CHECK_FALSE(h.net.anything_sent_to(6));
+    h.net.clear();
+    h.send(1, game::ChatSendMsg{"players only"});
+    CHECK_FALSE(h.net.anything_sent_to(2));
+    CHECK_FALSE(h.net.anything_sent_to(3));
+
+    h.tick(game::kChatCooldownTicks);
+    h.send(2, game::ChatSendMsg{std::string(game::kMaxChatLength, 'a')});
+    CHECK(h.last(3, Type::ChatMessage, game::read_chat_message).text.size() ==
+          game::kMaxChatLength);
+    REQUIRE(h.router.admin("mute 2", h.net));
+    h.tick(game::kChatCooldownTicks);
+    h.net.clear();
+    h.send(2, game::ChatSendMsg{"muted"});
+    CHECK(h.net.sent.empty());
+    REQUIRE(h.router.admin("ban 2", h.net));
+    h.watch(7, {"moved", code, false, kSecret});
+    CHECK(h.last(7, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
 }
 
 TEST_CASE("Console changes preserve humans and only use configured maps", "[server][rooms]") {

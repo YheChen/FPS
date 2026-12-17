@@ -554,7 +554,7 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
             continue;
         }
         const bool talking = net.talking(id);
-        if (!player.xp && !talking && !net.boss(id))
+        if (!net.spectator() && !player.xp && !talking && !net.boss(id))
             continue;
         const auto pose = player.history.sample(render_tick);
         if (!pose || !(pose->flags & kFlagAlive))

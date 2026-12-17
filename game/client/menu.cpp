@@ -37,7 +37,8 @@ constexpr ImVec2 kCenter{0.5f, 0.5f};
 enum class Icon { Player, Server, Practice, Play, Power, Back };
 
 bool same_settings(const RoomSettingsMsg& a, const RoomSettingsMsg& b) {
-    return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill;
+    return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill &&
+           a.spectators == b.spectators;
 }
 
 // Positions inside the menu column are in 720p units. The column stays vertically
@@ -892,9 +893,24 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         draw->AddRectFilled(body.at(271, 126), body.at(404, 168), hot ? kHover : kField, 2 * s);
         text(draw, body.at(338, 147), 19 * s, accent,
              ImGui::GetTime() < copied_until_ ? "COPIED" : "COPY LINK", kCenter, true);
-        draw->PushClipRect(body.at(0, 172), body.at(kWidth, 210), true);
-        text(draw, body.at(0, 190), 17 * s, white, invite_, kMiddle);
-        draw->PopClipRect();
+        ImGui::BeginDisabled(!room_.settings.spectators);
+        if (body.half_button(192, true, "COPY WATCH LINK")) {
+            auto link = invite_;
+            if (auto key = link.find("?room="); key != std::string::npos)
+                link.replace(key, 6, "?watch=");
+            copy_text(link, "Copy this spectator link");
+            copied_until_ = ImGui::GetTime() + 2.0;
+        }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!room_.owner || feedback_ == Feedback::Pending);
+        if (body.half_button(192, false,
+                             room_.settings.spectators ? "WATCHING ON" : "WATCHING OFF")) {
+            draft_ = room_.settings;
+            draft_.spectators = !draft_.spectators;
+            feedback_ = Feedback::Pending;
+            action = MenuAction::ApplySettings;
+        }
+        ImGui::EndDisabled();
 
         if (room_.owner && status.phase != MatchPhase::Playing && !maps_.empty()) {
             const bool pending = feedback_ == Feedback::Pending;

@@ -13,6 +13,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "game/shared/bot_tactics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/nav.h"
@@ -1087,6 +1088,84 @@ TEST_CASE("bots chase to knife range on the last Gun Game rung", "[bot][gungame]
     const auto swing = run(state, senses, config, 20);
     CHECK(game::has_button(swing, game::Button::Fire));
     CHECK_FALSE(game::has_button(swing, game::Button::Back));
+}
+
+TEST_CASE("Chamber bots chase with an empty pistol and use the round a kill earns", "[bot][oitc]") {
+    auto senses = looking_at_enemy(8.0f);
+    game::Loadout loadout;
+    loadout.owned = game::kChamberWeapons;
+    loadout.slot = game::kPistolSlot;
+    senses.owned = loadout.owned;
+    senses.held_slot = loadout.slot;
+    senses.equipped = game::forced_bot_weapon(game::MatchMode::Oitc, loadout);
+    auto config = game::bot_config_for(game::BotSkill::Deadly);
+    config.weapon_slot = game::kPistolSlot;
+    game::BotState state;
+    const auto chase = run(state, senses, config, 20);
+    CHECK(chase.weapon_slot == game::kKnifeSlot);
+    CHECK(game::has_button(chase, game::Button::Sprint));
+    CHECK_FALSE(game::has_button(chase, game::Button::Fire));
+    CHECK_FALSE(game::has_button(chase, game::Button::Reload));
+
+    loadout.slot = chase.weapon_slot;
+    senses.held_slot = loadout.slot;
+    senses.target_position.z = -1.5f;
+    senses.forward_clearance = 1.9f;  // the opponent has backed against a wall
+    const auto swing = run(state, senses, config, 20);
+    CHECK(game::has_button(swing, game::Button::Fire));
+    CHECK_FALSE(game::has_button(swing, game::Button::Forward));
+    CHECK_FALSE(game::has_button(swing, game::Button::Back));
+
+    senses.target_position.z = -12.0f;
+    ++loadout.weapons[game::kPistolSlot].ammo;
+    senses.equipped = game::forced_bot_weapon(game::MatchMode::Oitc, loadout);
+    config.weapon_slot = game::kKnifeSlot;
+    const auto shoot = run(state, senses, config, 20);
+    CHECK(shoot.weapon_slot == game::kPistolSlot);
+    CHECK(game::has_button(shoot, game::Button::Fire));
+}
+
+TEST_CASE("infected follow a route to a ping and round cover even after spotting the survivor",
+          "[bot][infected][route]") {
+    game::BotSenses senses;
+    senses.owned = game::kInfectedWeapons;
+    senses.held_slot = game::kKnifeSlot;
+    senses.position = {-5, 0, 0};
+    senses.objective = glm::vec3{5, 0, 0};
+    const auto config = game::bot_config_for(game::BotSkill::Deadly);
+    game::BotState state;
+    const auto waypoint =
+        game::navigate(state, walled_grid(), senses.position, senses.objective, config, kDt, 1);
+    REQUIRE(waypoint);
+    senses.has_waypoint = true;
+    senses.waypoint = *waypoint;
+    const auto hunt = run(state, senses, config, 30);
+    CHECK(game::has_button(hunt, game::Button::Forward));
+    CHECK(game::has_button(hunt, game::Button::Sprint));
+    CHECK_FALSE(game::has_button(hunt, game::Button::Fire));
+
+    senses.has_target = senses.target_visible = true;
+    senses.target_position = *senses.objective;
+    senses.objective.reset();
+    const auto close = run(state, senses, config, 30);
+    CHECK(game::has_button(close, waypoint->z < 0.0f ? game::Button::Left : game::Button::Right));
+    CHECK_FALSE(game::has_button(close, game::Button::Fire));
+}
+
+TEST_CASE("survivors regroup while shooting and leave their leader room to move",
+          "[bot][infected]") {
+    auto senses = looking_at_enemy(12.0f);
+    senses.objective = glm::vec3{6, 0, 0};
+    senses.objective_radius = 3.0f;
+    const auto config = game::bot_config_for(game::BotSkill::Deadly);
+    game::BotState state;
+    const auto regroup = run(state, senses, config, 10);
+    CHECK(game::has_button(regroup, game::Button::Right));
+    CHECK(game::has_button(regroup, game::Button::Fire));
+    senses.objective = glm::vec3{2, 0, 0};
+    const auto hold = run(state, senses, config, 10);
+    CHECK_FALSE(game::has_button(hold, game::Button::Right));
+    CHECK(game::has_button(hold, game::Button::Fire));
 }
 
 TEST_CASE("bots gather nearby tags and hold the active hill through the warning",

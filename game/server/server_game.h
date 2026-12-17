@@ -34,6 +34,7 @@
 #include "game/shared/match_flow.h"
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
+#include "game/shared/party.h"
 #include "game/shared/pickups.h"
 #include "game/shared/ping_budget.h"
 #include "game/shared/player_class.h"
@@ -501,6 +502,14 @@ private:
     std::uint16_t spawned_ = 0;
     std::uint32_t next_invader_tick_ = 0;
     Objectives objectives_;
+    void start_party(eng::IServerTransport& net);
+    void step_party(eng::IServerTransport& net);
+    void party_join(Player& player);
+    void infect(std::uint8_t id, eng::IServerTransport& net);
+    bool party_started_ = false;
+    std::uint32_t infection_ticks_ = kInfectionTicks;
+    std::uint32_t lone_ticks_ = 0;
+    std::uint8_t party_winner_ = kNoPlayer;
     std::uint8_t gun_winner_ = kNoPlayer;
     bool warmup_enabled_;
     Warmup warmup_{};

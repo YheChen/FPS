@@ -487,3 +487,16 @@ TEST_CASE("teleporting redirects speed and facing and blocks the return gate for
 }
 
 }  // namespace
+
+TEST_CASE("An infected player's movement cap is fifteen percent faster", "[movement][party]") {
+    TestArena arena;
+    game::PlayerState state;
+    state.infected = true;
+    state.position = {0, 0.1f, 0};
+    eng::CharacterController controller{arena.world, state.position};
+    auto forward = command_with(kForward);
+    forward.weapon_slot = game::kKnifeSlot;
+    for (int i = 0; i < 90; ++i)
+        game::advance_player(state, forward, game::kTickSeconds, controller, arena.world);
+    CHECK(-state.velocity.z == Approx(game::kMove.max_speed * 1.15f).margin(0.01f));
+}

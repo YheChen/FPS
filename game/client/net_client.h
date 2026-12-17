@@ -185,6 +185,8 @@ public:
         std::uint16_t deaths = 0;
     };
     const std::map<std::uint8_t, Scores>& scores() const { return scores_; }
+    std::uint8_t chamber_lives(std::uint8_t id) const;
+    std::uint16_t chamber_contenders() const;
 
     // Includes legacy records. Names are display labels and may repeat.
     const LeaderboardMsg& leaderboard() const { return leaderboard_; }
@@ -196,8 +198,8 @@ public:
     // partial set of timers with the current arena's marker indices.
     bool has_pickup_state(std::size_t count) const {
         return state_ == State::InGame && match_phase_ == MatchPhase::Playing &&
-               match_mode_ != MatchMode::Search && objectives_.mode == match_mode_ &&
-               pickup_ticks_.size() == count;
+               match_mode_ != MatchMode::Search && !party_mode(match_mode_) &&
+               objectives_.mode == match_mode_ && pickup_ticks_.size() == count;
     }
     const std::vector<std::uint16_t>& pickup_ticks() const { return pickup_ticks_; }
     std::uint8_t streak() const { return streak_; }
@@ -226,6 +228,10 @@ public:
     bool owns_slot(std::uint8_t slot) const { return owns_weapon(owned_, slot); }
     Perk perk() const { return perk_; }
     bool quickdraw() const { return quickdraw_; }
+    bool infected() const { return match_mode_ == MatchMode::Infected && my_team_ == Team::B; }
+    bool fixed_loadout() const {
+        return match_mode_ == MatchMode::GunGame || match_mode_ == MatchMode::Oitc || infected();
+    }
     bool uses_team_camera() const {
         return match_mode_ == MatchMode::Search || match_mode_ == MatchMode::Survival;
     }

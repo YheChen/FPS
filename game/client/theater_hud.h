@@ -16,6 +16,7 @@
 #include "game/client/theater.h"
 #include "game/client/ui.h"
 #include "game/server/match_replay.h"
+#include "game/shared/party.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
 
@@ -46,6 +47,8 @@ inline void draw_theater_hud(const MatchReplay& player, const Theater& theater,
         timer = "FINAL";
     else if (score.phase == MatchPhase::Warmup)
         timer = "WARMUP";
+    else if (score.mode == MatchMode::Oitc)
+        timer = "LIVES";
     else if (ladder)
         timer = "RUNG";
     else if (wave && !seconds)
@@ -56,7 +59,22 @@ inline void draw_theater_hud(const MatchReplay& player, const Theater& theater,
     const auto side = [&](float x, std::string_view label, ImU32 color) {
         ui::text(draw, at(x, 42), 22 * s, color, label, middle, true);
     };
-    if (free_for_all(score.mode)) {
+    if (score.mode == MatchMode::Oitc) {
+        int contenders = 0;
+        for (std::uint8_t slot = 0; slot < kMaxPlayers; ++slot) {
+            const auto entry = player.actor(slot);
+            if (entry.active && lives_left(entry.stats.deaths))
+                ++contenders;
+        }
+        if (actor.active)
+            side(-130, std::format("#{}   {}", id + 1, lives_left(actor.stats.deaths)), ui::accent);
+        side(130, std::format("{} LEFT", contenders), ui::white);
+    } else if (score.mode == MatchMode::Infected) {
+        ui::text(draw, at(-130, 42), 16 * s, ui::accent, survivor_count(score.score_a), middle,
+                 true);
+        ui::text(draw, at(130, 42), 16 * s, ui::white, std::format("{} INFECTED", score.score_b),
+                 middle, true);
+    } else if (free_for_all(score.mode)) {
         const auto points = [&](std::uint8_t slot, const ReplayActor& entry) {
             return ladder ? live_objective_score(score.mode, player.objectives(), slot)
                           : entry.stats.kills;

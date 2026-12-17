@@ -318,7 +318,8 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     const auto goal = senses.objective || !investigate ? senses.objective : senses.heard;
     const glm::vec3 destination =
         senses.has_waypoint ? senses.waypoint : goal.value_or(senses.position);
-    const bool holding = goal && horizontal_distance(senses.position, *goal) <= 0.5f;
+    const bool holding =
+        goal && horizontal_distance(senses.position, *goal) <= senses.objective_radius;
 
     // A route with nothing to shoot at is walked facing where it goes. The
     // timer is topped up so the idle heading change below never fires over
@@ -349,7 +350,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         }
     }
     const bool launcher = command.weapon_slot == kRocketSlot;
-    const bool knife_only = senses.owned == (1u << kKnifeSlot);
+    const bool knife = command.weapon_slot == kKnifeSlot;
 
     // --- aim ---------------------------------------------------------------
     // `true_*` is where the target actually is; the bot aims at that plus an
@@ -438,15 +439,19 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         // Keep walking straight until the sound registers, even if the
         // server already found a route to it.
         set_button(command, Button::Forward, true);
-    } else if (fighting && knife_only) {
-        // The final Gun Game rung needs to close on its target, even
-        // when a rifle would already be backing away.
-        if (distance > 1.3f) {
-            const auto delta = senses.target_position - senses.position;
+    } else if (fighting && knife) {
+        // A visible torso across low cover can still require a detour.
+        // Commit to the target itself inside reach, leaving enough room
+        // for two charging players to brake before crossing each other.
+        if (distance > 1.6f) {
+            const auto aim =
+                senses.has_waypoint && distance > 2.0f ? senses.waypoint : senses.target_position;
+            const auto delta = aim - senses.position;
             const glm::vec2 approach{delta.x, delta.z};
             if (glm::dot(approach, approach) > 1e-6f)
                 press_toward(command, glm::normalize(approach), command.yaw);
-            set_button(command, Button::Sprint, has_button(command, Button::Forward));
+            set_button(command, Button::Sprint,
+                       distance > 2.0f && has_button(command, Button::Forward));
         }
     } else if (fighting) {
         // Circle-strafe, backing off to hold a working range.
@@ -507,7 +512,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     // are, and backing away from one it is walking beside -- which the ray
     // sees whenever the gaze crosses it -- would undo the route a tick at a
     // time. A route that really is wrong is caught by navigate()'s stuck rule.
-    if (!state.pad_flight && !holding && !senses.has_waypoint &&
+    if (!state.pad_flight && !holding && !senses.has_waypoint && !(fighting && knife) &&
         senses.forward_clearance < config.wall_avoid_distance) {
         set_button(command, Button::Forward, false);
         set_button(command, Button::Back, true);
@@ -543,8 +548,8 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     const bool on_target =
         std::abs(shortest_angle_delta(state.aim_yaw, desired_yaw)) < config.fire_cone_radians &&
         std::abs(state.aim_pitch - desired_pitch) < config.fire_cone_radians;
-    const bool wants_to_shoot = engaging && senses.target_visible && reacted && on_target &&
-                                (!knife_only || distance <= 2.0f);
+    const bool wants_to_shoot =
+        engaging && senses.target_visible && reacted && on_target && (!knife || distance <= 2.0f);
 
     // Trigger discipline. The cycle only advances while the bot wants to
     // shoot, so a pause is not burned through while it is hunting -- and it
@@ -563,8 +568,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     // Also protect a launcher pinned by --bot-weapon, and withhold fire on
     // the tick we put it away if the target has closed into the blast.
     const bool unsafe_rocket = (launcher || senses.held_slot == kRocketSlot) && distance <= 5.0f;
-    if (wants_to_shoot && (knife_only || state.bursting) && !unsafe_rocket &&
-        !senses.release_trigger) {
+    if (wants_to_shoot && (knife || state.bursting) && !unsafe_rocket && !senses.release_trigger) {
         set_button(command, Button::Fire, true);
     }
 

@@ -41,6 +41,7 @@ add_library(game_shared STATIC
     shared/nav.h
     shared/objectives.cpp
     shared/objectives.h
+    shared/party.h
     shared/penetration.cpp
     shared/ping.cpp
     shared/ping.h

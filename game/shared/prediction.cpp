@@ -90,8 +90,9 @@ void Prediction::update_smoothing(float dt) {
     }
 }
 
-void Prediction::reset(const glm::vec3& position) {
+void Prediction::reset(const glm::vec3& position, bool infected) {
     state_ = {};
+    state_.infected = infected;
     state_.position = position;
     previous_state_ = state_;
     pending_.clear();

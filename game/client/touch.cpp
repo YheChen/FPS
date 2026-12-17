@@ -16,8 +16,16 @@ constexpr std::size_t index(TouchButton button) {
 
 }  // namespace
 
-TouchLayout touch_layout(glm::vec2 display, bool gun_game) {
+TouchLayout touch_layout(glm::vec2 display, TouchKit kit) {
     TouchLayout layout;
+    if (kit == TouchKit::Shop) {
+        // Keep the centre for the shop.
+        const float radius = 0.05f * std::min(display.x, display.y);
+        layout.buttons[index(TouchButton::Menu)] = {{radius * 1.2f, display.y * 0.5f}, radius};
+        layout.buttons[index(TouchButton::Scoreboard)] = {
+            {display.x - radius * 1.2f, display.y * 0.5f}, radius};
+        return layout;
+    }
     // Leave a clear strip above the ammo HUD and an open drag area beside
     // the reticle. Limit radii on narrower screens so targets stay separate.
     const float unit = std::min(display.y, 0.65f * display.x);
@@ -27,14 +35,18 @@ TouchLayout touch_layout(glm::vec2 display, bool gun_game) {
     };
     place(TouchButton::Menu, 0.06f, 0.22f);
     place(TouchButton::Scoreboard, 0.16f, 0.22f);
-    if (!gun_game) {
+    if (kit == TouchKit::Standard)
         place(TouchButton::Streak, 0.26f, 0.22f);
+    if (kit == TouchKit::Standard || kit == TouchKit::Survivor)
         place(TouchButton::Grenade, 0.94f, 0.30f);
+    if (kit != TouchKit::Infected && kit != TouchKit::GunGame)
         place(TouchButton::Cycle, 0.73f, 0.71f);
-    }
-    place(TouchButton::Use, 0.715f, 0.30f);
-    place(TouchButton::Aim, 0.825f, 0.275f);
-    place(TouchButton::Reload, 0.72f, 0.50f);
+    if (kit == TouchKit::Standard || kit == TouchKit::GunGame)
+        place(TouchButton::Use, 0.715f, 0.30f);
+    if (kit != TouchKit::Infected)
+        place(TouchButton::Aim, 0.825f, 0.275f);
+    if (kit != TouchKit::Infected && kit != TouchKit::Chamber)
+        place(TouchButton::Reload, 0.72f, 0.50f);
     place(TouchButton::Fire, 0.86f, 0.49f, 0.09f);
     place(TouchButton::Crouch, 0.84f, 0.72f);
     place(TouchButton::Jump, 0.945f, 0.69f);
@@ -78,24 +90,18 @@ bool TouchInput::ranking_drag() const {
 }
 
 void TouchInput::update(const eng::InputState& input, glm::vec2 display, float sensitivity,
-                        bool class_picker, bool gun_game, bool shopping) {
+                        bool class_picker, TouchKit kit) {
+    // A survivor can still use the lightning button for a warmup class change.
+    if (class_picker && kit == TouchKit::Survivor)
+        kit = TouchKit::Standard;
+    // Clear held buttons when a shop opens or a player changes sides.
     const auto reset = [&] {
         *this = {};
         display_ = display;
-        gun_game_ = gun_game;
-        shopping_ = shopping;
-        if (shopping) {
-            // Keep the centre for the shop. No held fire or aim may leak
-            // from a purchase into the first tick of the next wave.
-            const float radius = 0.05f * std::min(display.x, display.y);
-            layout.buttons[index(TouchButton::Menu)] = {{radius * 1.2f, display.y * 0.5f}, radius};
-            layout.buttons[index(TouchButton::Scoreboard)] = {
-                {display.x - radius * 1.2f, display.y * 0.5f}, radius};
-        } else {
-            layout = touch_layout(display, gun_game);
-        }
+        kit_ = kit;
+        layout = touch_layout(display, kit);
     };
-    if (display != display_ || gun_game != gun_game_ || shopping != shopping_)
+    if (display != display_ || kit != kit_)
         reset();
     if (display.x <= 0.0f || display.y <= 0.0f)
         return;
@@ -119,7 +125,7 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
             if (slot != fingers_.size())
                 continue;
             slot = hit_test(point);
-            if (shopping && slot >= kTouchButtonCount)
+            if (kit == TouchKit::Shop && slot >= kTouchButtonCount)
                 continue;
             if (fingers_[slot])
                 continue;

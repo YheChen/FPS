@@ -19,8 +19,9 @@
 
 namespace game {
 
-// Version 8 records destruction and restore ticks alongside the inputs.
-inline constexpr std::uint16_t kReplayVersion = 8;
+// Version 9 adds Infected and One in the Chamber. Starting teams, the tick
+// and recorded inputs determine conversions, lives and ammunition.
+inline constexpr std::uint16_t kReplayVersion = 9;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;

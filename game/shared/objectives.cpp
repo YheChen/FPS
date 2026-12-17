@@ -85,6 +85,10 @@ std::string_view match_mode_name(MatchMode mode) {
             return "hardpoint";
         case MatchMode::Survival:
             return "survival";
+        case MatchMode::Infected:
+            return "infected";
+        case MatchMode::Oitc:
+            return "oitc";
     }
     return "unknown";
 }
@@ -108,6 +112,10 @@ std::optional<MatchMode> match_mode_from_name(std::string_view name) {
         return MatchMode::KillConfirmed;
     if (name == "hardpoint" || name == "hp")
         return MatchMode::Hardpoint;
+    if (name == "infected")
+        return MatchMode::Infected;
+    if (name == "oitc")
+        return MatchMode::Oitc;
     return std::nullopt;
 }
 

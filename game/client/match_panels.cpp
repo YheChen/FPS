@@ -20,6 +20,7 @@
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
 #include "game/shared/objectives.h"
+#include "game/shared/party.h"
 #include "game/shared/player_color.h"
 #include "game/shared/series.h"
 
@@ -113,9 +114,9 @@ std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
     }
     if (net.match_mode() == MatchMode::Survival)
         return std::format("RUN OVER   /   WAVE {}", net.team_score(Team::A));
-    // Only the summary identifies the winning knife kill. Two players can
-    // occupy the last rung with different kill counts.
-    if (net.match_mode() == MatchMode::GunGame)
+    // Wait for the server's winner. One survivor can beat fifteen infected,
+    // and two Gun Game players can finish on the same rung.
+    if (net.match_mode() == MatchMode::GunGame || party_mode(net.match_mode()))
         return "MATCH OVER";
     if (net.match_mode() == MatchMode::Ffa) {
         if (rows.empty() || rows.front().second.kills == 0 ||
@@ -153,6 +154,9 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
         const float mid = y + 19 * s;
         if (ffa) {
             ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, "PLAYERS", {0, 0.5f}, true);
+        } else if (net.match_mode() == MatchMode::Infected) {
+            ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, infected_side(team), {0, 0.5f},
+                     true);
         } else if (net.match_mode() == MatchMode::Survival) {
             ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white,
                      team == Team::A ? "SURVIVORS" : "WAVE ENEMIES", {0, 0.5f}, true);
@@ -219,9 +223,12 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
                            it == net.players().end() ? NameCard{} : it->second.name_card(),
                            net.player_name(id), mine);
             if (!stat.empty()) {
-                const auto value = live_objective_score(net.match_mode(), net.objectives(), id);
-                ui::text(draw, {objective, cy}, 20 * s, ui::accent, std::to_string(value),
-                         {1, 0.5f}, true);
+                const auto value =
+                    live_objective_score(net.match_mode(), net.objectives(), id, score.deaths);
+                const bool out = net.match_mode() == MatchMode::Oitc && !lives_left(score.deaths) &&
+                                 net.match_phase() != MatchPhase::Warmup;
+                ui::text(draw, {objective, cy}, 20 * s, out ? ui::danger : ui::accent,
+                         out ? "OUT" : std::to_string(value), {1, 0.5f}, true);
             }
             ui::text(draw, {kills, cy}, 20 * s, ui::white, std::to_string(score.kills), {1, 0.5f},
                      true);
@@ -331,11 +338,15 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     const bool ffa = free_for_all(net.match_mode());
     std::string result = "DRAW";
     const bool survival = net.match_mode() == MatchMode::Survival;
+    const bool infected = net.match_mode() == MatchMode::Infected;
+    const bool chamber = net.match_mode() == MatchMode::Oitc;
     if (survival) {
         result = "RUN OVER";
     } else if (summary.winner != kNoPlayer) {
         if (!ffa && summary.winner <= static_cast<std::uint8_t>(Team::B)) {
-            result = std::format("TEAM {} WINS", team_name(static_cast<Team>(summary.winner)));
+            const auto team = static_cast<Team>(summary.winner);
+            result = infected ? std::format("{} WIN", infected_side(team))
+                              : std::format("TEAM {} WINS", team_name(team));
         } else if (const auto* winner = find_row(summary.winner); ffa && winner) {
             result = std::format("{} wins", winner->name);
         }
@@ -349,6 +360,10 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     if (survival) {
         label(446, 60, 290, 30, ui::accent,
               std::format("WAVE {} REACHED", net.team_score(Team::A)));
+    } else if (infected) {
+        label(446, 60, 290, 21, ui::muted,
+              std::format("{}   /   {} INFECTED", survivor_count(net.team_score(Team::A)),
+                          net.team_score(Team::B)));
     } else if (!ffa) {
         label(446, 60, 290, 24, ui::muted,
               std::format("A   {}   /   {}   B", net.team_score(Team::A), net.team_score(Team::B)));
@@ -376,8 +391,21 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
           [](const MatchRow& row) { return std::to_string(row.damage); });
     award(330, "BEST ACCURACY   /   20+ SHOTS", summary.best_accuracy, accuracy);
     const auto& mode = mode_display(net.match_mode());
-    award(638, mode.award, summary.most_objectives,
-          [](const MatchRow& row) { return std::to_string(row.objectives); });
+    if (chamber) {
+        award(638, mode.award, summary.winner, [](const MatchRow& row) {
+            const auto lives = lives_left(row.deaths);
+            return std::format("{} {}", lives, lives == 1 ? "LIFE" : "LIVES");
+        });
+    } else if (infected) {
+        const auto best = std::max_element(
+            summary.rows.begin(), summary.rows.end(),
+            [](const auto& a, const auto& b) { return a.longest_ticks < b.longest_ticks; });
+        award(638, "LONGEST LIFE", best == summary.rows.end() ? kNoPlayer : best->id,
+              [](const MatchRow& row) { return std::format("{}s", row.longest_ticks / 60); });
+    } else {
+        award(638, mode.award, summary.most_objectives,
+              [](const MatchRow& row) { return std::to_string(row.objectives); });
+    }
 
     label(36, 196, 170, 16, ui::muted, "PLAYER");
     constexpr std::array<float, 8> columns{326, 390, 454, 536, 642, 734, 826, 924};
@@ -387,7 +415,9 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
                                                    "DAMAGE",
                                                    "HITS / SHOTS",
                                                    "ACCURACY",
-                                                   mode.stat.empty() ? "OBJECTIVES" : mode.stat,
+                                                   infected            ? "ROLE"
+                                                   : mode.stat.empty() ? "OBJECTIVES"
+                                                                       : mode.stat,
                                                    "LONGEST LIFE"};
     for (std::size_t i = 0; i < columns.size(); ++i) {
         label(columns[i], 196, i < 3 ? 56.0f : 82.0f, 16, ui::muted, headings[i], true);
@@ -404,16 +434,19 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         }
         draw_name_card(draw, at(62, cy), 206 * s, s, net.summary_card(row.id), row.name, mine);
         const auto seconds = row.longest_ticks / 60;
-        const std::array values{std::to_string(row.kills),
-                                std::to_string(row.deaths),
-                                std::to_string(row.assists),
-                                std::to_string(row.damage),
-                                std::format("{} / {}", row.hits, row.shots),
-                                accuracy(row),
-                                std::to_string(row.objectives),
-                                std::format("{}:{:02}", seconds / 60, seconds % 60)};
+        const std::array values{
+            std::to_string(row.kills),
+            std::to_string(row.deaths),
+            std::to_string(row.assists),
+            std::to_string(row.damage),
+            std::format("{} / {}", row.hits, row.shots),
+            accuracy(row),
+            infected ? std::string(row.team == Team::A ? "SURVIVOR" : "INFECTED")
+                     : std::to_string(chamber ? lives_left(row.deaths) : row.objectives),
+            std::format("{}:{:02}", seconds / 60, seconds % 60)};
         for (std::size_t i = 0; i < columns.size(); ++i) {
-            label(columns[i], cy, i == 4 ? 98.0f : 56.0f, 19, ui::white, values[i], true);
+            const float width = i == 4 ? 98.0f : i == 6 && infected ? 82.0f : 56.0f;
+            label(columns[i], cy, width, 19, ui::white, values[i], true);
         }
         top += row_height;
     }
@@ -479,7 +512,8 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
     const bool stacked = careers && display.x < both_width * ui::scale() && display.x < display.y;
     std::vector<Row> rows(net.scores().begin(), net.scores().end());
     const auto score = [&](const Row& row) {
-        return live_objective_score(net.match_mode(), net.objectives(), row.first);
+        return live_objective_score(net.match_mode(), net.objectives(), row.first,
+                                    row.second.deaths);
     };
     std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
         if (score(a) != score(b))
@@ -520,17 +554,21 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
     const bool round_clock =
         net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::Search;
     const bool wave = net.match_phase() == MatchPhase::Playing && survival;
+    const bool chamber =
+        net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::Oitc;
     const int seconds = round_clock ? (net.round().ticks + 59) / 60 : net.match_seconds();
     ui::text(draw, {right - 22 * s, y + 26 * s}, 15 * s, ui::muted,
              net.match_phase() == MatchPhase::Warmup ? "WARMUP"
              : ended                                 ? "NEXT MATCH"
              : ladder                                ? (net.spectator() ? "TOP RUNG" : "YOUR RUNG")
              : wave                                  ? "WAVE"
+             : chamber                               ? "PLAYERS LEFT"
              : round_clock                           ? "ROUND TIME"
                                                      : "TIME LEFT",
              {1, 0.5f}, true);
     ui::text(draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
-             wave     ? std::to_string(net.team_score(Team::A))
+             chamber  ? std::to_string(net.chamber_contenders())
+             : wave   ? std::to_string(net.team_score(Team::A))
              : ladder ? std::format("{} / {}",
                                     net.spectator() && !rows.empty()
                                         ? score(rows.front())
@@ -623,7 +661,12 @@ void draw_death(ImDrawList* draw, const NetClient& net) {
     const float right = x + 180 * s;
     draw->AddRectFilled({left, y}, {right, y + (replay ? 93 : 58) * s}, ui::panel);
     draw->AddRectFilled({left, y}, {right, y + 3 * s}, ui::danger);
-    ui::text(draw, {x, y + 30 * s}, 32 * s, ui::white, "ELIMINATED", {0.5f, 0.5f}, true);
+    const auto title =
+        net.match_mode() == MatchMode::Oitc && net.match_phase() == MatchPhase::Playing
+            ? (net.chamber_lives(net.my_id()) ? "RESPAWNING" : "OUT OF LIVES")
+        : net.infected() ? "YOU ARE INFECTED"
+                         : "ELIMINATED";
+    ui::text(draw, {x, y + 30 * s}, 32 * s, ui::white, title, {0.5f, 0.5f}, true);
     if (replay) {
         const auto id = net.kill_cam_killer();
         const auto name = net.player_name(id);

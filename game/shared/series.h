@@ -9,7 +9,7 @@
 namespace game {
 
 constexpr bool series_mode(MatchMode mode) {
-    return !free_for_all(mode) && mode != MatchMode::Survival;
+    return !free_for_all(mode) && mode != MatchMode::Survival && mode != MatchMode::Infected;
 }
 
 constexpr std::uint16_t ready_bit(std::uint8_t slot) {

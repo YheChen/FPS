@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 39, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 40, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -32,7 +32,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
 | 7  | Snapshot        | S→C | U | 20/s | 2,623 B | full or delta against this recipient's acknowledged snapshot |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
-| 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
+| 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after (0–150), damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
@@ -122,7 +122,8 @@ fields before accepting a choice. It ignores changes within 15 ticks of
 the last accepted change. A choice applies at the next spawn. The server
 supplies the knife and frag and derives the weapon mask from the selected
 slots. In Search & Destroy rounds the player keeps only the perk from the
-class. The shop controls weapons and grenades. Gun Game ignores classes.
+class. The shop controls weapons and grenades. Gun Game, One in the Chamber
+and team B in Infected ignore classes.
 The hello still requires a valid class, including a perk in the range 0–3.
 
 ### ServerReject (S→C, reliable, once)
@@ -211,7 +212,7 @@ and whether the bots fit alongside the human players.
 | Field | Type | Validation |
 |-------|------|------------|
 | map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
-| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival |
+| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the Chamber |
 | bots  | u8 | 0–15. The server requires 0 in Survival and reserves at least one slot for wave enemies. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 | spectators | u8 | 0 = disabled, 1 = allowed (default) |
@@ -221,8 +222,9 @@ and whether the bots fit alongside the human players.
 | pauses | u8 | 0 = disabled, 1 = allow team pauses and automatic pauses on disconnect |
 
 The last four fields default to zero. The server limits series to team
-matches on rotation maps, excluding Survival. It accepts overtime only in
-Search and rejects pauses in FFA and Gun Game.
+matches on rotation maps, excluding Survival and Infected. It accepts
+overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
+One in the Chamber.
 
 **RoomInfo** starts with a `string` code using the same alphabet and length
 as `ClientHello`, followed by a `u8` owner flag (1 for the creator, 0 for
@@ -399,7 +401,7 @@ zero. Each update gives an absolute replacement value.
 | 7 | pitch | radians within ±π/2 |
 | 8 | state flags | u8, bit 0 on ground, 1 alive, 2 crouching, 3 team B, 4 sprinting, 5 Light Step, other bits zero |
 | 9 | movement | slide ticks (u8, 0–36), slide cooldown (u8, 0–90), mantle ticks (u8, 0–12), packed jump and teleport state (u8, bit 0 jump held, bits 1–5 teleport cooldown 0–30, bits 6–7 zero), then a finite 3×f32 target only while mantling |
-| 10 | health | u8, 0–100 |
+| 10 | health | u8, 0–150 for team B in Infected, 0–100 otherwise |
 | 11 | armor | u8, 0–100 |
 
 For the recipient, bits 0–7 carry finite f32 values for exact reconciliation.
@@ -425,7 +427,7 @@ mode cannot change in a delta. Only Search & Destroy and Survival use bit 6.
 |---|---|---|
 | 0 | mode and objectives | u8 mode followed by CTF 32 B, Domination 51 B, Gun Game 16 B, Kill Confirmed 33 + 15·tags B, Hardpoint 49 or 61 B, Survival 32 B, otherwise 0 B |
 | 1 | pickups | u8 count 0–16, then one u16 timer per marker in index order, 0 available or 1–1800 ticks until respawn |
-| 2 | private state | streak (u8), rewards (u8, bits 0 UAV, 1 airstrike, 2 sentry, others zero), UAV ticks (u16, 0–600), owned weapon mask (u8), perk (u8, 4 in Gun Game, 0–3 otherwise) |
+| 2 | private state | streak (u8), rewards (u8, bits 0 UAV, 1 airstrike, 2 sentry, others zero), UAV ticks (u16, 0–600), owned weapon mask (u8), perk (u8, 4 for Gun Game, One in the Chamber and team B in Infected, 0–3 otherwise) |
 | 3 | strikes | u8 count 0–16, then 19 bytes per strike |
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
@@ -496,15 +498,15 @@ The server resolves contact, splash damage and knockback. The usual player
 velocity and ground flag in the next snapshot carry the impulse through
 reconciliation, including the shooter's own rocket jump.
 
-### Match modes and objectives (M59, extended in M84 and M91, protocol 34)
+### Match modes and objectives (M59, extended through M100, protocol 40)
 
 `MatchState` ends with a mode byte after the two u16 scores. Full snapshots
 include their own mode and deltas inherit it. This lets the receiver parse
 snapshots even when packets on the two channels arrive in a different
 order. Modes are 0 FFA, 1 team
 deathmatch, 2 capture the flag, 3 Domination, 4 Search & Destroy, 5 Gun Game,
-6 Kill Confirmed, 7 Hardpoint and 8 Survival. Room settings and votes use the same codes.
-Other values are invalid.
+6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected and 10 One in the
+Chamber. Room settings and votes use the same codes. Other values are invalid.
 
 * **CTF** sends two flags in team order. Each carries status (u8, 0 home,
   1 carried, 2 dropped), carrier (u8, player 0–15 if carried, 255 otherwise),
@@ -527,6 +529,28 @@ Other values are invalid.
   scores in player ID order, counting seconds each player held a scoring hill.
 * **Survival** sends sixteen u16 revive counts in player ID order. The
   wave, downed players and wallet travel separately in section 6.
+* **Infected** uses the two scores for survivor and infected counts, up to
+  16 players combined. The live clock runs from 180 seconds to zero. The
+  team B flag in each player row identifies infected players. The owning
+  client applies the 15% speed bonus when replaying
+  inputs from that snapshot. Team B has up to 150 health, only the knife
+  (mask 0x10) and perk 4 (none). Team A keeps its class and the usual
+  100 health limit. Team B sees the last survivor for one second immediately
+  and every ten seconds thereafter, using the existing UAV timer (0–60
+  ticks) and visible player rows.
+* **One in the Chamber** keeps both scores and the live clock at zero.
+  Players have the pistol and knife (mask 0x30) and perk 4.
+  `WeaponStatus` carries ammunition after a shot or kill. Each player's
+  remaining lives are three minus the deaths in their latest reliable
+  `ScoreUpdate`, with a minimum of zero. The winner is a player ID.
+
+Neither party mode adds bytes after the mode in the objectives section.
+Both require zero pickups, streak, rewards, strikes and sentries. Only an
+infected recipient can receive a nonzero UAV timer. One in the Chamber
+also requires zero rockets. Players without a perk must have Light Step
+clear. The receiver validates health and inventory against the reconstructed
+team flags even when a delta inherits those fields. Replay version 9 uses
+the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
 0 or 1. A player is 0–15, with 255 for no individual actor. Reliable delivery
@@ -714,14 +738,16 @@ transition on the next input.
 | aim-down-sights fraction | f32 | 0–1 |
 | tactical | u8 | 0 empty, 1 smoke, 2 flash |
 | quickdraw | u8 | 0 or 1 |
-| owned | u8 | class, shop or single-weapon mask as in Snapshot, must include the raised slot |
+| owned | u8 | any valid Snapshot weapon mask, must include the raised slot |
 
 Protocol 29 includes Quickdraw and weapon ownership in the reliable
 correction so the client can replay pending inputs with the right switch
 and aim timing even if the first snapshot of a new life is lost. Protocol
 30 also accepts Gun Game's single weapon. A mask without a knife can only
 come from Gun Game and requires Quickdraw, grenades, cooking and tactical
-to be zero. A knife alone is also legal in Search.
+to be zero. A knife alone is also legal in Search and Infected. The pistol
+and knife together can be a Search purchase or the One in the Chamber loadout.
+Only the snapshot carries a mode, so it enforces the mode-specific masks.
 
 The server sends `HitConfirm` reliably to the shooter. The first u8 selects
 the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
@@ -740,7 +766,7 @@ reused player slot cannot change the results. Fields appear in this order.
 
 | Field | Type | Validation |
 |---|---|---|
-| winner | u8 | player ID in FFA or Gun Game, otherwise team 0–1, 255 for a draw |
+| winner | u8 | player ID in FFA, Gun Game or One in the Chamber, otherwise team 0–1, 255 for a draw |
 | count | u8 | 0–16 rows |
 | per row, id | u8 | unique, 0–15 |
 | name | str | 1–16 bytes |
@@ -752,7 +778,7 @@ reused player slot cannot change the results. Fields appear in this order.
 | after the rows, most damage, best accuracy, most objectives | 3 × u8 | row ids, or 255 for no award. Accuracy requires at least 20 shots |
 
 `VoteTally` begins with a u8 count of 1–3 distinct map and mode pairs.
-Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–7) and
+Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–10) and
 vote count (u8). The total cannot exceed sixteen. Entry zero is next in the
 rotation and wins ties and empty ballots.
 

@@ -73,6 +73,7 @@ struct PlayerState {
     // used for HUD/FOV feedback and future stamina.
     bool sprinting = false;
     MovementTech tech{};
+    bool infected = false;  // Infected, team B in the authoritative snapshot.
 };
 
 // Eye height for the player's current stance (used for the camera and as the

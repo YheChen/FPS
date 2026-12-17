@@ -26,7 +26,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 39;
+inline constexpr std::uint16_t kProtocolVersion = 40;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -238,12 +238,26 @@ enum class MatchMode : std::uint8_t {
     GunGame,
     KillConfirmed,
     Hardpoint,
-    Survival
+    Survival,
+    Infected,
+    Oitc
 };
+inline constexpr MatchMode kLastMatchMode = MatchMode::Oitc;
 
 constexpr bool free_for_all(MatchMode mode) {
-    return mode == MatchMode::Ffa || mode == MatchMode::GunGame;
+    return mode == MatchMode::Ffa || mode == MatchMode::GunGame || mode == MatchMode::Oitc;
 }
+
+constexpr bool party_mode(MatchMode mode) {
+    return mode == MatchMode::Infected || mode == MatchMode::Oitc;
+}
+
+// Infected uses the existing team B flag for the knife-only role. In One
+// in the Chamber deaths count against lives in the reliable score updates.
+inline constexpr std::uint8_t kInfectedWeapons = 1u << kKnifeSlot;
+inline constexpr std::uint8_t kChamberWeapons = (1u << kPistolSlot) | (1u << kKnifeSlot);
+inline constexpr std::uint8_t kInfectedHealth = 150;
+inline constexpr std::uint8_t kChamberLives = 3;
 
 enum class FlagStatus : std::uint8_t { Home, Carried, Dropped };
 

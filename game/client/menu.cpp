@@ -305,7 +305,7 @@ struct Column {
             setup.best_of = 0;
         if (setup.mode != MatchMode::Search)
             setup.overtime = false;
-        if (free_for_all(setup.mode))
+        if (free_for_all(setup.mode) || party_mode(setup.mode))
             setup.pauses = false;
         if (setup.mode == MatchMode::Survival) {
             // Keep the offline count intact for cycling back to another mode.
@@ -332,6 +332,11 @@ struct Column {
                                                                  kMaxPlayers - min_bots));
         segments(top + 3 * step, "Skill", setup.skill,
                  std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
+        if (min_bots && party_mode(setup.mode))
+            text(draw, at(0, 453), 17 * s, muted,
+                 setup.mode == MatchMode::Infected ? "Survive 3 minutes or turn and hunt."
+                                                   : "Three lives. Each kill earns a bullet.",
+                 kMiddle);
     }
 
     void room_rules(RoomSettingsMsg& setup) const {
@@ -342,17 +347,17 @@ struct Column {
             segments(335, "Best of", length, std::array{"OFF", "1", "3", "5"});
             setup.best_of = lengths[length];
         } else {
-            text(draw, at(0, 335), 18 * s, muted, "Series need a team mode and a rotation map.",
+            text(draw, at(0, 335), 18 * s, muted, "Series need fixed teams and a rotation map.",
                  kMiddle);
         }
         if (setup.mode == MatchMode::Search)
             toggle(382, "Overtime in pairs of rounds", setup.overtime);
         else
             text(draw, at(0, 382), 18 * s, muted, "Overtime requires Search & Destroy.", kMiddle);
-        if (!free_for_all(setup.mode))
+        if (!free_for_all(setup.mode) && !party_mode(setup.mode))
             toggle(429, "Team pauses  /  2 x 60s per map", setup.pauses);
         else
-            text(draw, at(0, 429), 18 * s, muted, "Pauses require teams.", kMiddle);
+            text(draw, at(0, 429), 18 * s, muted, "Pauses require fixed teams.", kMiddle);
     }
 
     MenuAction team_actions(NetClient& net, std::size_t& selection) const {
@@ -475,7 +480,7 @@ struct Column {
         text(draw, at(0, 592), 20 * s, accent,
              std::format("CLASS {} SELECTED FOR NEXT SPAWN", prefs.selected_class + 1), kMiddle,
              true);
-        text(draw, at(0, 621), 17 * s, muted, "Search uses only your perk. Gun Game skips classes.",
+        text(draw, at(0, 621), 17 * s, muted, "Search uses perks only. Fixed kits skip classes.",
              kMiddle);
     }
 

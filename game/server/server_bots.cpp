@@ -45,7 +45,7 @@ void ServerGame::bot_step(std::uint8_t source, glm::vec3 from) {
 
 std::vector<glm::vec3> ServerGame::teammate_paths(std::uint8_t id) const {
     std::vector<glm::vec3> points;
-    if (free_for_all(mode()))
+    if (free_for_all(mode()) || (mode() == MatchMode::Infected && players_[id]->team == Team::A))
         return points;
     // Spread out at the next fork. Ignore the distant, often shared end
     // of the route so the final approach to a flag stays cheap.
@@ -86,8 +86,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     senses.weapon_count = arsenal_.size();
     senses.held_slot = bot.loadout.slot;
     senses.owned = bot.wallet.owned;
-    if (mode() == MatchMode::GunGame)
-        senses.equipped = bot.loadout.slot;
+    senses.equipped = forced_bot_weapon(mode(), bot.loadout);
     senses.release_trigger = !arsenal_.at(senses.held_slot).automatic &&
                              bot.loadout.weapons[senses.held_slot].trigger_was_held;
     senses.blind_ticks = bot.blind_ticks;
@@ -118,6 +117,9 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
 
     std::array<BotTarget, kMaxPlayers> candidates{};
     std::optional<glm::vec3> friendly;
+    const bool infected = mode() == MatchMode::Infected && bot.team == Team::B;
+    const bool survivor = mode() == MatchMode::Infected && bot.team == Team::A;
+    auto leader = bot_id;
     float nearest = std::numeric_limits<float>::max();
     int threats = 0;
     const bool search = mode() == MatchMode::Search && phase_ == MatchPhase::Playing;
@@ -128,11 +130,22 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         const auto position = other.state.position;
         const float distance = glm::distance(position, senses.position);
         if (!free_for_all(mode()) && other.team == bot.team) {
+            // Rally on the same living human, or let the first surviving
+            // bot lead. Following the nearest friend would split into pairs.
+            if (survivor && players_[leader]->is_bot && (!other.is_bot || id < leader))
+                leader = id;
             if (distance < nearest) {
                 nearest = distance;
                 friendly = position;
             }
             continue;
+        }
+        if (infected && bot.streak.uav_ticks > 0) {
+            // The last-survivor pulse supplies a destination through
+            // cover. Only the visibility test below can permit a swing.
+            bot.memory.last_seen = position;
+            bot.memory.seen_at = tick_;
+            bot.memory.noise.reset();
         }
         if (distance > config.sight_range ||
             (distance > 2.0f && glm::dot(position - senses.position, forward) < -0.2f * distance))
@@ -163,6 +176,26 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     } else if (memory.last_seen && tick_ - memory.seen_at <= 120) {
         senses.has_target = true;
         senses.target_position = *memory.last_seen;
+    }
+    if (party_mode(mode())) {
+        // Stay with the group while firing. Only stop a little short
+        // when the leader is on our side of the wall.
+        if (survivor && leader != bot_id) {
+            senses.objective = players_[leader]->state.position;
+            if (!blocked(eye, *senses.objective + glm::vec3{0, 1.1f, 0}))
+                senses.objective_radius = 3.0f;
+        } else if (infected && !senses.target_visible && !senses.heard && memory.last_seen &&
+                   tick_ - memory.seen_at < 10 * 60) {
+            // Search the last contact until we reach it, then roam.
+            if (glm::distance(senses.position, *memory.last_seen) > 1.0f) {
+                senses.objective = memory.last_seen;
+            } else {
+                memory.last_seen.reset();
+                senses.has_target = false;
+            }
+        }
+        // No detours to pick up ammo or hide in cover during a knife chase.
+        return senses;
     }
     if (search && round_.phase == RoundPhase::Live && round_.carrier == kNoPlayer &&
         bot.team != round_.attackers && glm::distance(eye, round_.bomb) <= config.sight_range &&

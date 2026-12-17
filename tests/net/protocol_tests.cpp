@@ -17,14 +17,18 @@
 
 #include "engine/core/sha1.h"
 #include "game/shared/box_map.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_class.h"
 #include "game/shared/replay.h"
+#include "game/shared/series.h"
 #include "game/shared/weapon.h"
 
 namespace {
 
 constexpr std::size_t kSnapshotHeader = 24;                   // full frame, including the type byte
 constexpr std::size_t kEmptySnapshot = kSnapshotHeader + 11;  // TDM without players or pickups
+constexpr auto kUnknownMode =
+    static_cast<game::MatchMode>(static_cast<std::uint8_t>(game::kLastMatchMode) + 1u);
 
 template <typename Message>
 std::vector<std::uint8_t> encode(const Message& message) {
@@ -447,7 +451,7 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     rejects({"../outside.glb"});
     rejects({"/maps/arena01.glb"});
     rejects({std::string("foo\0bar", 7)});
-    rejects({valid.map, static_cast<game::MatchMode>(9)});
+    rejects({valid.map, kUnknownMode});
     rejects({valid.map, valid.mode, game::kMaxPlayers, 0});
     rejects({valid.map, valid.mode, 0, 4});
     for (const auto length : std::array<std::uint8_t, 4>{2, 4, 7, 255}) {
@@ -1586,7 +1590,7 @@ TEST_CASE("snapshots carry private class state and each visible player's Light S
     for (const auto mode :
          {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
           game::MatchMode::Domination, game::MatchMode::Search, game::MatchMode::KillConfirmed,
-          game::MatchMode::Hardpoint, game::MatchMode::Survival}) {
+          game::MatchMode::Hardpoint, game::MatchMode::Survival, game::MatchMode::Infected}) {
         snapshot.objectives.mode = mode;
         for (const auto perk : {game::Perk::Quickdraw, game::Perk::LightStep,
                                 game::Perk::FlakJacket, game::Perk::Hardline}) {
@@ -1798,7 +1802,7 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
          {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
           game::MatchMode::Domination, game::MatchMode::Search, game::MatchMode::GunGame,
           game::MatchMode::KillConfirmed, game::MatchMode::Hardpoint, game::MatchMode::Survival,
-          static_cast<game::MatchMode>(9)}) {
+          game::MatchMode::Infected, game::MatchMode::Oitc, kUnknownMode}) {
         CAPTURE(mode);
         game::MatchStateMsg match;
         match.mode = mode;
@@ -1807,6 +1811,9 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
         if (mode == game::MatchMode::GunGame) {
             snapshot.perk = game::Perk::None;
             snapshot.owned = 1u << game::kPistolSlot;
+        } else if (mode == game::MatchMode::Oitc) {
+            snapshot.perk = game::Perk::None;
+            snapshot.owned = game::kChamberWeapons;
         }
         const game::RoomSettingsMsg settings{"maps/arena01.glb", mode};
         const game::VoteTallyMsg tally{{{settings.map, mode, 0}}};
@@ -1814,7 +1821,7 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
         const auto snap = decode(encode(snapshot), Type::Snapshot, game::read_snapshot);
         const auto room = decode(encode(settings), Type::RoomSettings, game::read_room_settings);
         const auto vote = decode(encode(tally), Type::VoteTally, game::read_vote_tally);
-        if (mode == static_cast<game::MatchMode>(9)) {
+        if (mode == kUnknownMode) {
             CHECK_FALSE(state);
             CHECK_FALSE(snap);
             CHECK_FALSE(room);
@@ -1830,6 +1837,168 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
             CHECK(vote->choices.front().mode == mode);
         }
     }
+}
+
+TEST_CASE("party mode names and starting teams survive replay encoding",
+          "[protocol][replay][party]") {
+    CHECK(game::match_mode_from_name("infected") == game::MatchMode::Infected);
+    CHECK(game::match_mode_from_name("oitc") == game::MatchMode::Oitc);
+    CHECK_FALSE(game::free_for_all(game::MatchMode::Infected));
+    CHECK(game::free_for_all(game::MatchMode::Oitc));
+    for (const auto mode : {game::MatchMode::Infected, game::MatchMode::Oitc}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::series_mode(mode));
+        CHECK(game::match_mode_from_name(game::match_mode_name(mode)) == mode);
+        game::Replay replay;
+        replay.map_path = "maps/arena01.glb";
+        replay.mode = mode;
+        replay.start_tick = 700;
+        replay.end_tick = 750;
+        replay.arsenal.weapons.resize(game::kMaxWeapons);
+        replay.arsenal.weapons[game::kKnifeSlot].melee = true;
+        replay.players.push_back({7, "bot", {}, true, 0, game::Team::B});
+        const auto loaded = game::decode_replay(game::encode_replay(replay));
+        REQUIRE(loaded);
+        CHECK(loaded->mode == mode);
+        CHECK(loaded->start_tick == replay.start_tick);
+        REQUIRE(loaded->players.size() == 1);
+        CHECK(loaded->players.front().team == game::Team::B);
+        replay.events.push_back({701, {}, {}, game::ReplayControl::PauseA});
+        CHECK(game::encode_replay(replay).empty());
+        replay.events.clear();
+        replay.events.push_back(
+            {701,
+             {eng::NetEvent::Type::Disconnected, 1, eng::NetChannel::Reliable, {}},
+             {},
+             game::ReplayControl::None,
+             1});
+        CHECK(game::encode_replay(replay).empty());
+        replay.events.clear();
+        replay.arsenal.weapons.pop_back();
+        CHECK(game::encode_replay(replay).empty());
+    }
+}
+
+TEST_CASE("party clocks and scores respect match phase and player limits", "[protocol][party]") {
+    game::MatchStateMsg state{game::MatchPhase::Playing, 180, 15, 1, game::MatchMode::Infected};
+    const auto read = [&] {
+        return decode(encode(state), game::MessageType::MatchState, game::read_match_state);
+    };
+    REQUIRE(read());
+    ++state.score_b;
+    CHECK_FALSE(read());
+    --state.score_b;
+    ++state.seconds_remaining;
+    CHECK_FALSE(read());
+    state.mode = game::MatchMode::Oitc;
+    state.seconds_remaining = 0;
+    CHECK_FALSE(read());
+    state.score_a = state.score_b = 0;
+    REQUIRE(read());
+    state.seconds_remaining = 20;
+    CHECK_FALSE(read());
+    state.phase = game::MatchPhase::Ended;
+    REQUIRE(read());
+}
+
+TEST_CASE("Infected snapshots validate the team, health and inventory after a conversion",
+          "[protocol][snapshot][infected]") {
+    game::Snapshot base;
+    base.server_tick = 90;
+    base.objectives.mode = game::MatchMode::Infected;
+    base.players.resize(3);
+    base.players[0].flags = game::kFlagTeamB;
+    base.players[0].health = 150;
+    base.players[1].player_id = 8;
+    base.players[2].player_id = 11;
+    check_framing(base, game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(receive_snapshot(snapshot_bytes(base, 8), 8));
+    auto next = base;
+    next.server_tick += 3;
+    const auto delta = [&] {
+        return receive_snapshot(snapshot_bytes(next, 8, &base), 8, {&base, 1});
+    };
+    next.players[0].flags = 0;
+    CHECK_FALSE(delta());  // a survivor cannot inherit 150 HP
+    next.players[0].flags = game::kFlagTeamB;
+    next.uav_ticks = 1;
+    CHECK_FALSE(delta());  // the survivor does not receive the reveal
+    next.uav_ticks = 0;
+    next.players[1].flags = game::kFlagTeamB;
+    next.players[1].health = 0;
+    CHECK_FALSE(delta());  // an infected player cannot inherit a class
+    next.owned = 1u << game::kKnifeSlot;
+    next.perk = game::Perk::None;
+    REQUIRE(delta());
+    next.players[1].health = 150;
+    next.uav_ticks = 60;
+    const auto result = delta();
+    REQUIRE(result);
+    CHECK(result->players[1].health == 150);
+    CHECK(result->players[1].flags == game::kFlagTeamB);
+    CHECK(result->owned == game::kInfectedWeapons);
+    CHECK(result->perk == game::Perk::None);
+    CHECK(result->uav_ticks == 60);
+    SECTION("extra health") {
+        next.players[1].health = 151;
+    }
+    SECTION("extra weapon") {
+        next.owned = game::kChamberWeapons;
+    }
+    SECTION("class perk") {
+        next.perk = game::Perk::Quickdraw;
+    }
+    SECTION("remote Light Step") {
+        next.players[0].light_step = true;
+    }
+    SECTION("reward") {
+        next.rewards = 1;
+    }
+    SECTION("excess reveal time") {
+        ++next.uav_ticks;
+    }
+    CHECK_FALSE(delta());
+}
+
+TEST_CASE("One in the Chamber snapshots require just the pistol and knife",
+          "[protocol][snapshot][oitc]") {
+    game::Snapshot frame;
+    frame.objectives.mode = game::MatchMode::Oitc;
+    frame.players.emplace_back();
+    frame.owned = (1u << game::kPistolSlot) | (1u << game::kKnifeSlot);
+    frame.perk = game::Perk::None;
+    check_framing(frame, game::MessageType::Snapshot, game::read_snapshot);
+    const auto read = [&] { return receive_snapshot(snapshot_bytes(frame, 0), 0); };
+    const auto full = read();
+    REQUIRE(full);
+    CHECK(full->owned == game::kChamberWeapons);
+    CHECK(full->perk == game::Perk::None);
+    SECTION("missing pistol") {
+        frame.owned = game::kInfectedWeapons;
+    }
+    SECTION("extra weapon") {
+        frame.owned = game::class_weapons({});
+    }
+    SECTION("perk") {
+        frame.perk = game::Perk::Quickdraw;
+    }
+    SECTION("extra health even with the team B flag") {
+        frame.players.front().flags = game::kFlagTeamB;
+        frame.players.front().health = 101;
+    }
+    SECTION("pickup") {
+        frame.pickup_ticks.push_back(0);
+    }
+    SECTION("radar") {
+        frame.uav_ticks = 1;
+    }
+    SECTION("sentry") {
+        frame.sentries.push_back({0, {}, 0.0f, 1, 100});
+    }
+    SECTION("rocket") {
+        frame.rockets.push_back({0, 4, {5, 6, 7}, {0, 0, 30}});
+    }
+    CHECK_FALSE(read());
 }
 
 TEST_CASE("flag snapshots validate carrier and countdown against status",
@@ -2528,6 +2697,15 @@ TEST_CASE("hit confirmations validate kind and victim", "[protocol][hit]") {
 }
 
 TEST_CASE("hostile combat messages are rejected", "[protocol]") {
+    {
+        game::PlayerDamagedMsg hit{1, 0, 150.0f, 1.0f};
+        const auto read = [&] {
+            return decode(encode(hit), game::MessageType::PlayerDamaged, game::read_player_damaged);
+        };
+        REQUIRE(read());
+        hit.health += 0.5f;
+        CHECK_FALSE(read());
+    }
     // Shooter id out of range.
     {
         eng::ByteWriter w;
@@ -2815,7 +2993,7 @@ TEST_CASE("vote tallies bound the ballot and total votes", "[protocol][vote]") {
     CHECK_FALSE(read());
     tally.choices.resize(1);
     CHECK(read());
-    tally.choices[0].mode = static_cast<game::MatchMode>(9);
+    tally.choices[0].mode = kUnknownMode;
     CHECK_FALSE(read());
     tally.choices[0].mode = game::MatchMode::Tdm;
     tally.choices[0].map = std::string(65, 'x');

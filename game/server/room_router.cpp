@@ -257,7 +257,8 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
         if ((settings.best_of &&
              (!series_mode(settings.mode) || settings.map.starts_with(kCustomMapPrefix))) ||
             (settings.overtime && settings.mode != MatchMode::Search) ||
-            (settings.pauses && free_for_all(settings.mode)) || !replace_game(room, settings, net))
+            (settings.pauses && (free_for_all(settings.mode) || party_mode(settings.mode))) ||
+            !replace_game(room, settings, net))
             return false;
         room.competition = competition_for(settings);
         room.series_started = false;
@@ -274,7 +275,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
                               eng::IServerTransport& net, bool continue_series) {
     const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
-        (settings.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons) ||
+        ((settings.mode == MatchMode::GunGame || party_mode(settings.mode)) &&
+         arsenal_.size() < kMaxWeapons) ||
         (settings.mode == MatchMode::Search &&
          (arsenal_.size() != kMaxWeapons || !arsenal_.at(4).melee)) ||
         (settings.mode == MatchMode::Survival &&

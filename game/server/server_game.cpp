@@ -94,8 +94,8 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup)
       warmup_enabled_(warmup),
       phase_(warmup ? MatchPhase::Warmup : MatchPhase::Playing) {
     require_markers(map_name_, markers_, map.mode);
-    if (map.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons)
-        throw std::invalid_argument("Gun Game needs the complete arsenal");
+    if ((map.mode == MatchMode::GunGame || party_mode(map.mode)) && arsenal_.size() < kMaxWeapons)
+        throw std::invalid_argument("Gun Game and party modes need the complete arsenal");
     if (map.custom)
         add_box_collision(world_, *map.custom);
     else
@@ -285,10 +285,12 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         }
         restore_player(player, held_[slot]);
     } else {
-        if (preserved_team)
+        if (mode() == MatchMode::Infected && party_started_)
+            player.team = Team::B;
+        else if (preserved_team)
             player.team = *preserved_team;
-        else if (replay_sides_ ||
-                 (stats_ && !free_for_all(mode()) && mode() != MatchMode::Survival))
+        else if (replay_sides_ || (stats_ && !free_for_all(mode()) &&
+                                   mode() != MatchMode::Survival && !party_mode(mode())))
             player.team = split_teams(net, slot, profile);
         else
             player.team = assign_team();
@@ -296,6 +298,7 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         player.state.position = spawn;
         objectives_.state.rungs[slot] = 0;
         set_spawn_loadout(player, slot);
+        party_join(player);
         if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup) {
             prepare_search_player(player, false);
             if (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing) {
@@ -352,6 +355,10 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
                      eng::NetChannel::Reliable, true);
         }
     }
+    if (mode() == MatchMode::Oitc && players_[slot]->stats.deaths)
+        broadcast_reliable(
+            encode(ScoreUpdateMsg{slot, players_[slot]->stats.kills, players_[slot]->stats.deaths}),
+            net);
     send_weapon_status(*players_[slot], net);
     // Preserve the original burst tick. A late join sees only what remains.
     for (const auto& cloud : smoke_)
@@ -541,6 +548,8 @@ bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
             return false;
         const auto& bot = *players_[slot];
         broadcast_reliable(encode(PlayerJoined{slot, bot.name, bot.team, true}), net);
+        if (mode() == MatchMode::Oitc && bot.observing)
+            broadcast_reliable(encode(ScoreUpdateMsg{slot, 0, bot.stats.deaths}), net);
         ++bots;
     }
     return true;
@@ -580,6 +589,7 @@ bool ServerGame::add_bot(std::string name) {
     player.controller = std::make_unique<eng::CharacterController>(world_, spawn);
     objectives_.state.rungs[*slot] = 0;
     set_spawn_loadout(player, *slot);
+    party_join(player);
     if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup) {
         prepare_search_player(player, false);
         if (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing) {
@@ -637,7 +647,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     }
     players_[player_id].reset();
     if (phase_ == MatchPhase::Warmup && (stats_ || replay_sides_) && !free_for_all(mode()) &&
-        mode() != MatchMode::Survival)
+        mode() != MatchMode::Survival && !party_mode(mode()))
         split_teams(net);
     for (auto& slot : players_) {
         if (slot) {
@@ -669,11 +679,14 @@ void ServerGame::tick(eng::IServerTransport& net) {
         update_match(net);
     std::erase_if(smoke_,
                   [this](const SmokeCloud& cloud) { return tick_ - cloud.tick >= kSmokeTicks; });
+    if (party_mode(mode()) && phase_ == MatchPhase::Playing && !party_started_)
+        start_party(net);
     const bool search = mode() == MatchMode::Search && phase_ != MatchPhase::Warmup;
     const bool survival = mode() == MatchMode::Survival && phase_ != MatchPhase::Warmup;
     const bool shopping =
         (search && round_.phase == RoundPhase::Buy) || (survival && survival_.break_ticks > 0);
-    const bool frozen = shopping || (search && round_.phase == RoundPhase::Result);
+    const bool frozen = shopping || (search && round_.phase == RoundPhase::Result) ||
+                        (phase_ == MatchPhase::Playing && party_mode(mode()) && !party_started_);
     for (auto& slot : players_) {
         if (!slot)
             continue;
@@ -688,7 +701,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             slot->stats.longest_ticks = std::max(slot->stats.longest_ticks, slot->life_ticks);
         }
     }
-    if (phase_ == MatchPhase::Playing && !frozen && mode() != MatchMode::GunGame)
+    if (phase_ == MatchPhase::Playing && !frozen && mode() != MatchMode::GunGame &&
+        !party_mode(mode()))
         step_rewards(net);
 
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
@@ -794,7 +808,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
         player.view_pitch = command.pitch;
 
         if (!player.alive) {
-            if (search || survival || phase_ != MatchPhase::Playing)
+            if (search || survival || phase_ != MatchPhase::Playing ||
+                (mode() == MatchMode::Oitc && !lives_left(player.stats.deaths)))
                 continue;
             player.respawn_remaining -= kTickSeconds;
             if (player.respawn_remaining <= 0.0f) {
@@ -847,7 +862,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // from the same button and the same sprint state, because the
             // cone it rolls below depends on it. Trusting a client-reported
             // aim flag would be trusting a client-reported spread.
-            if (phase_ == MatchPhase::Playing && activate && mode() != MatchMode::GunGame)
+            if (phase_ == MatchPhase::Playing && activate && mode() != MatchMode::GunGame &&
+                !party_mode(mode()))
                 activate_reward(id, command);
             if (tactical && !player.cooking && !wants_grenade(command) &&
                 player.wallet.tactical != GrenadeKind::Frag) {
@@ -905,6 +921,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             step_search(net);
         else if (survival)
             step_survival(net);
+        else if (party_mode(mode()))
+            step_party(net);
         else
             step_pickups(net);
         step_objectives(net);
@@ -1136,7 +1154,12 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         all.server_tick = tick_;
         all.broken = cover_.broken;
         all.objectives = objectives_.state;
-        all.pickup_ticks = pickup_ticks_;
+        if (!party_mode(mode()))
+            all.pickup_ticks = pickup_ticks_;
+        if (mode() == MatchMode::Oitc) {
+            all.owned = kChamberWeapons;
+            all.perk = Perk::None;
+        }
         all.round = round_;
         if (mode() == MatchMode::Survival)
             all.survival = survival_view(std::bitset<kMaxPlayers>{}.set());
@@ -1230,7 +1253,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
                     snapshot.objectives.objective_counts[id] = players_[id]->stats.objectives;
             }
         }
-        snapshot.pickup_ticks = pickup_ticks_;
+        if (!party_mode(mode()))
+            snapshot.pickup_ticks = pickup_ticks_;
         snapshot.round = round_;
         // Objective markers also contain positions. Do not let a carrier
         // bypass the filter via the copy of their pose in objective state.
@@ -1342,8 +1366,11 @@ MatchStateMsg ServerGame::match_state() const {
         m.seconds_remaining = static_cast<std::uint16_t>(std::max(0.0f, match_remaining_));
     if (mode() == MatchMode::Search && phase_ == MatchPhase::Playing)
         m.seconds_remaining = static_cast<std::uint16_t>((round_.ticks + 59) / 60);
-    if (mode() == MatchMode::GunGame && phase_ == MatchPhase::Playing)
+    if ((mode() == MatchMode::GunGame || mode() == MatchMode::Oitc) &&
+        phase_ == MatchPhase::Playing)
         m.seconds_remaining = 0;
+    if (mode() == MatchMode::Infected && phase_ == MatchPhase::Playing)
+        m.seconds_remaining = static_cast<std::uint16_t>((infection_ticks_ + 59) / 60);
     const auto& scores = mode() == MatchMode::Tdm ? team_kills_ : objectives_.scores;
     m.score_a = scores[0];
     m.score_b = scores[1];
@@ -1356,6 +1383,8 @@ MatchStateMsg ServerGame::match_state() const {
 }
 
 Team ServerGame::assign_team() const {
+    if (mode() == MatchMode::Infected && party_started_)
+        return Team::B;
     if (mode() == MatchMode::Survival)
         return Team::A;
     int counts[2]{};
@@ -1823,8 +1852,10 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
         if (damage_by_victim[id] <= 0.0f || !players_[id]) {
             continue;
         }
-        damage_player(id, shooter_id, damage_by_victim[id], zone_by_victim[id], net,
-                      KillSource::Weapon, event.slot);
+        damage_player(
+            id, shooter_id,
+            mode() == MatchMode::Oitc && event.slot == kPistolSlot ? 100.0f : damage_by_victim[id],
+            zone_by_victim[id], net, KillSource::Weapon, event.slot);
     }
 }
 
@@ -1894,6 +1925,8 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
         return;
     }
     ++victim.stats.deaths;
+    if (mode() == MatchMode::Infected && victim.team == Team::A)
+        infect(victim_id, net);
     if (mode() == MatchMode::Survival && victim.team == Team::A) {
         victim.down = Downed{kBleedTicks};
         victim.down_tick = tick_;
@@ -1914,7 +1947,9 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
         if (mode() == MatchMode::GunGame)
             ladder_kill(killer_id, victim_id, source == KillSource::Rocket ? kRocketSlot : weapon,
                         net);
-        else if (players_[killer_id]->alive)
+        else if (mode() == MatchMode::Oitc)
+            players_[killer_id]->loadout.weapons[kPistolSlot].ammo = 1;
+        else if (mode() != MatchMode::Infected && players_[killer_id]->alive)
             earn_kill(players_[killer_id]->streak, players_[killer_id]->perk == Perk::Hardline);
         if (mode() == MatchMode::Search ||
             (mode() == MatchMode::Survival && players_[killer_id]->team == Team::A))
@@ -1985,7 +2020,7 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     player.state.position = spawn;
     player.controller->set_position(spawn);
     player.controller->set_velocity({0.0f, 0.0f, 0.0f});
-    reset_health(player.health);
+    player.health = {};
     set_spawn_loadout(player, player_id);
     if (search) {
         if (survivor) {
@@ -2015,7 +2050,113 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     send_weapon_status(player, net);
 }
 
+// Late entrants cannot buy three new lives by reconnecting. Profile
+// reservations restore the life already in progress instead.
+void ServerGame::party_join(Player& player) {
+    if (mode() == MatchMode::Oitc && party_started_) {
+        player.stats.deaths = kChamberLives;
+        player.observing = true;
+        player.alive = false;
+        player.health.current = 0;
+    }
+}
+
+void ServerGame::infect(std::uint8_t id, eng::IServerTransport& net) {
+    auto& player = *players_[id];
+    player.team = Team::B;
+    // Change the inventory even while dead, before the next owner snapshot.
+    set_spawn_loadout(player, id);
+    player.health.current = 0;
+    player.weapon_sequence = player.last_processed_input;
+    forget_visibility(id);
+    broadcast_reliable(encode(PlayerJoined{id, player.name, player.team, player.is_bot}), net);
+    send_weapon_status(player, net);
+}
+
+void ServerGame::start_party(eng::IServerTransport& net) {
+    std::vector<std::uint8_t> roster;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+        if (players_[id])
+            roster.push_back(id);
+    if (roster.size() < 2)
+        return;
+    party_started_ = true;
+    if (mode() != MatchMode::Infected)
+        return;
+
+    // The roster is fixed after the warmup replay boundary. Replay and
+    // server both run this code before consuming the first live command.
+    const auto first = first_infected(tick_, roster);
+    for (const auto id : roster) {
+        auto& player = *players_[id];
+        player.team = id == first ? Team::B : Team::A;
+        player.health = {};
+        set_spawn_loadout(player, id);
+        player.weapon_sequence = player.last_processed_input;
+        broadcast_reliable(encode(PlayerJoined{id, player.name, player.team, player.is_bot}), net);
+        send_weapon_status(player, net);
+    }
+}
+
+void ServerGame::step_party(eng::IServerTransport& net) {
+    if (!party_started_)
+        return;
+    if (mode() == MatchMode::Oitc) {
+        // A player waiting for a respawn still counts as a contender.
+        std::uint8_t last = kNoPlayer;
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (!players_[id] || !lives_left(players_[id]->stats.deaths))
+                continue;
+            if (last != kNoPlayer)
+                return;
+            last = id;
+        }
+        party_winner_ = last;
+        end_match(net);
+        return;
+    }
+
+    std::array<std::uint16_t, 2> counts{};
+    for (const auto& p : players_)
+        if (p)
+            ++counts[static_cast<std::size_t>(p->team)];
+    const bool changed = objectives_.scores != counts;
+    objectives_.scores = counts;
+    --infection_ticks_;
+    if (!counts[0] || !counts[1] || !infection_ticks_) {
+        party_winner_ = static_cast<std::uint8_t>(counts[0] ? Team::A : Team::B);
+        end_match(net);
+        return;
+    }
+    if (changed)
+        broadcast_reliable(encode(match_state()), net);
+    if (counts[0] != 1)
+        lone_ticks_ = 0;
+    for (auto& p : players_)
+        if (p && p->team == Team::B)
+            p->streak.uav_ticks = counts[0] == 1 ? infection_reveal(lone_ticks_) : 0;
+    if (counts[0] == 1)
+        ++lone_ticks_;
+}
+
 void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
+    player.state.infected = mode() == MatchMode::Infected && player.team == Team::B;
+    if (player.state.infected || mode() == MatchMode::Oitc) {
+        auto& loadout = player.loadout;
+        loadout = {};
+        reset_loadout(loadout, arsenal_);
+        loadout.chamber = mode() == MatchMode::Oitc;
+        loadout.owned = loadout.chamber ? kChamberWeapons : kInfectedWeapons;
+        loadout.slot = loadout.chamber ? kPistolSlot : kKnifeSlot;
+        loadout.weapons[kPistolSlot].ammo = loadout.chamber ? 1 : 0;
+        if (player.state.infected)
+            player.health.max = player.health.current = kInfectedHealth;
+        player.wallet.owned = loadout.owned;
+        player.wallet.tactical = GrenadeKind::Frag;
+        player.grenades = 0;
+        player.perk = Perk::None;
+        return;
+    }
     if (mode() == MatchMode::GunGame) {
         equip_rung(player.loadout, arsenal_, objectives_.state.rungs[id]);
         player.wallet.owned = player.loadout.owned;
@@ -2045,7 +2186,7 @@ void ServerGame::handle_class_choice(Player& player, eng::ByteReader& reader,
             net.disconnect(player.peer);
         return;
     }
-    if (mode() == MatchMode::GunGame)
+    if (mode() == MatchMode::GunGame || mode() == MatchMode::Oitc || player.state.infected)
         return;
     if (player.last_class_choice && tick_ - *player.last_class_choice < kClassChoiceCooldownTicks)
         return;
@@ -2260,7 +2401,9 @@ void ServerGame::end_match(eng::IServerTransport& net) {
         }
         summary_.rows.push_back(std::move(row));
     }
-    if (mode() == MatchMode::Survival)
+    if (party_mode(mode()))
+        summary_.winner = party_winner_;
+    else if (mode() == MatchMode::Survival)
         summary_.winner = static_cast<std::uint8_t>(Team::B);
     else if (!free_for_all(mode()) && state.score_a != state.score_b)
         summary_.winner =
@@ -2287,7 +2430,7 @@ void ServerGame::end_match(eng::IServerTransport& net) {
 
 void ServerGame::update_match(eng::IServerTransport& net) {
     if (phase_ == MatchPhase::Warmup) {
-        if (hold_warmup_)
+        if (hold_warmup_ || (party_mode(mode()) && player_count() < 2))
             return;
         if (ready_up_) {
             restart_match(net);
@@ -2298,9 +2441,9 @@ void ServerGame::update_match(eng::IServerTransport& net) {
         for (const auto& slot : players_) {
             if (!slot || slot->is_bot)
                 continue;
-            if (free_for_all(mode()) || slot->team == Team::A)
+            if (free_for_all(mode()) || party_mode(mode()) || slot->team == Team::A)
                 human_a = true;
-            if (free_for_all(mode()) || slot->team == Team::B)
+            if (free_for_all(mode()) || party_mode(mode()) || slot->team == Team::B)
                 human_b = true;
         }
         const auto previous = warmup_.seconds();
@@ -2312,7 +2455,7 @@ void ServerGame::update_match(eng::IServerTransport& net) {
     }
     if (phase_ == MatchPhase::Playing) {
         if (mode() != MatchMode::Search && mode() != MatchMode::GunGame &&
-            mode() != MatchMode::Survival)
+            mode() != MatchMode::Survival && !party_mode(mode()))
             match_remaining_ -= kTickSeconds;
         if (match_remaining_ <= 0.0f)
             end_match(net);
@@ -2328,8 +2471,9 @@ void ServerGame::set_map_rotation(std::vector<MapGeometry> rotation) {
     // file may appear several times, each with different requirements.
     for (const auto& entry : rotation) {
         require_markers(entry.name, entry.markers, entry.mode);
-        if (entry.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons)
-            throw std::invalid_argument("Gun Game needs the complete arsenal");
+        if ((entry.mode == MatchMode::GunGame || party_mode(entry.mode)) &&
+            arsenal_.size() < kMaxWeapons)
+            throw std::invalid_argument("Gun Game and party modes need the complete arsenal");
     }
     std::size_t current = 0;
     if (!rotation.empty()) {
@@ -2453,7 +2597,8 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Before advance_map, because the spawn each player is re-seated at is
     // chosen from the team they are on.
     if (!next_survival) {
-        if (stats_ && !free_for_all(rotate ? tally_.choices[winning_option(tally_)].mode : mode()))
+        const auto next_mode = rotate ? tally_.choices[winning_option(tally_)].mode : mode();
+        if (stats_ && !free_for_all(next_mode) && !party_mode(next_mode))
             split_teams(net);
         else if (!series_)
             rebalance_teams();
@@ -2468,6 +2613,10 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     smoke_.clear();
     strikes_ = {};
     sentries_ = {};
+    party_started_ = false;
+    infection_ticks_ = kInfectionTicks;
+    lone_ticks_ = 0;
+    party_winner_ = kNoPlayer;
     gun_winner_ = kNoPlayer;
     rally_ = {};
     bomb_spotted_ = false;

@@ -97,7 +97,9 @@ void draw_health(const Block& b, const NetClient* net) {
     b.rect(21.5f, 15.5f, 7, 22, color);
     b.label(77, 25, 42, health <= 25.0f ? color : ui::white,
             std::format("{:.0f}", std::ceil(health)), 0.5f, 68);
-    b.meter(w, health / 100.0f, color, 10);
+    const bool infected = net && net->infected();
+    const float maximum = infected ? static_cast<float>(kInfectedHealth) : 100.0f;
+    b.meter(w, health / maximum, color, static_cast<int>(maximum / 10.0f));
     if (net) {
         const auto score = local_scores(*net);
         b.rect(119, 12, 1, 28, ui::line);
@@ -108,13 +110,28 @@ void draw_health(const Block& b, const NetClient* net) {
     }
 }
 
-void draw_inventory(const Block& b, const WeaponConfig& config, const WeaponState& state,
+void draw_inventory(const Block& b, const WeaponConfig& config, const Loadout& loadout,
                     const NetClient* net) {
+    const auto& state = loadout.weapons[loadout.slot];
     const bool reloading = state.reloading();
     const bool low = !config.melee && !reloading && state.ammo <= config.magazine_size / 5;
     const ImU32 color = low ? ui::danger : ui::accent;
     b.rect(0, 0, 216, 68, ui::panel);
-    const bool grenades = net && net->match_mode() != MatchMode::GunGame;
+    if (loadout.chamber) {
+        // The pistol's single round is still relevant with the knife raised.
+        const bool loaded = loadout.weapons[kPistolSlot].ammo > 0;
+        b.label(14, 17, 19, ui::white, uppercase(config.name), 0, 94);
+        b.label(14, 37, 14, loaded ? ui::accent : ui::danger,
+                loaded         ? "PISTOL READY"
+                : config.melee ? "PISTOL EMPTY"
+                               : "USE KNIFE",
+                0, 94);
+        b.rect(112, 12, 1, 28, ui::line);
+        b.label(164, 25, 36, loaded ? ui::white : ui::danger, loaded ? "1 / 1" : "0 / 1");
+        b.meter(216, loaded ? 1.0f : 0.0f, ui::accent, 1);
+        return;
+    }
+    const bool grenades = net && !net->fixed_loadout();
     b.label(14, grenades ? 17.0f : 26.0f, 19, reloading ? color : ui::white,
             reloading ? "RELOADING" : uppercase(config.name), 0.0f, 92);
     if (grenades) {
@@ -224,7 +241,10 @@ void draw_score(const Block& b, const NetClient& net) {
     const auto seconds = net.match_seconds();
     b.rect(-174, 0, 348, 50, ui::panel);
     const bool ladder = net.match_mode() == MatchMode::GunGame;
-    if (ladder) {
+    if (net.match_mode() == MatchMode::Oitc) {
+        b.label(0, 16, 21, ui::white, "ONE IN THE", 0.5f, 112);
+        b.label(0, 36, 21, ui::white, "CHAMBER", 0.5f, 112);
+    } else if (ladder) {
         b.label(0, 16, 22, ui::white, mode_label(net.match_mode()), 0.5f, 112);
         b.label(0, 38, 14, ui::muted, std::format("RUNG  /  {}", kGunLadder.size()));
     } else {
@@ -237,10 +257,34 @@ void draw_score(const Block& b, const NetClient& net) {
                           ImU32 color) {
         b.rect(direction * 172 - 2, 0, 4, 50, color);
         b.rect(direction * 61, 10, 1, 30, ui::line);
+        if (party_mode(net.match_mode())) {
+            b.label(direction * 115, 13, 15, color, name, 0.5f, 96);
+            b.label(direction * 115, 35, 26, ui::white, std::to_string(score));
+            return;
+        }
         b.label(direction * 138, 25, 17, color, name, 0.5f, 54);
         b.label(direction * 86, 25, 30, ui::white, std::to_string(score), 0.5f, 43);
     };
-    if (free_for_all(net.match_mode())) {
+    if (net.match_mode() == MatchMode::Oitc) {
+        const auto lives = net.chamber_lives(net.my_id());
+        side(-1, "YOUR LIVES", lives, lives <= 1 ? ui::danger : ui::accent);
+        side(1, "PLAYERS LEFT", net.chamber_contenders(), ui::white);
+        b.rect(-174, 52, 348, 25, ui::panel);
+        b.label(
+            0, 64, 15, ui::muted,
+            lives ? "PISTOL KILLS IN ONE HIT   /   +1 ROUND PER KILL" : "WAITING FOR NEXT MATCH",
+            0.5f, 328);
+    } else if (net.match_mode() == MatchMode::Infected) {
+        side(-1, infected_side(Team::A), net.team_score(Team::A), tint(accent(Team::A)));
+        side(1, infected_side(Team::B), net.team_score(Team::B), tint(accent(Team::B)));
+        const bool last = net.team_score(Team::A) == 1;
+        const auto goal =
+            net.infected() ? (last ? "HUNT THE LAST SURVIVOR" : "INFECTED   /   HUNT THE SURVIVORS")
+                           : (last ? "LAST SURVIVOR   /   REVEALED EVERY 10s"
+                                   : "SURVIVOR   /   STAY ALIVE UNTIL TIME RUNS OUT");
+        b.rect(-174, 52, 348, 25, tint(accent(net.my_team())));
+        b.label(0, 64, 15, ui::ink, goal, 0.5f, 328);
+    } else if (free_for_all(net.match_mode())) {
         const auto score = [&](std::uint8_t id, NetClient::Scores row) {
             return ladder ? live_objective_score(net.match_mode(), net.objectives(), id)
                           : row.kills;
@@ -646,8 +690,7 @@ void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Ar
         draw_practice({draw, {cx, 13 * s}, s}, practice_kills, practice_deaths);
     }
     draw_health({draw, {22 * s, y}, s}, net);
-    draw_inventory({draw, {display.x - 238 * s, y}, s}, arsenal.at(loadout.slot),
-                   loadout.weapons[loadout.slot], net);
+    draw_inventory({draw, {display.x - 238 * s, y}, s}, arsenal.at(loadout.slot), loadout, net);
     const float slots_y = w < kStackSlotsBelow ? y - 34 * s : bottom - 30 * s;
     draw_slots({draw, {cx, slots_y}, s}, arsenal, loadout.slot, w, movement_label(player), net);
 }

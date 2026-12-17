@@ -12,10 +12,20 @@
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 
 inline constexpr float kGunshotRange = 40.0f;
+
+// A mode can override both the usual range preference and --bot-weapon.
+inline std::optional<std::uint8_t> forced_bot_weapon(MatchMode mode, const Loadout& loadout) {
+    if (mode == MatchMode::GunGame)
+        return loadout.slot;
+    if (mode == MatchMode::Oitc)
+        return loadout.weapons[kPistolSlot].ammo > 0 ? kPistolSlot : kKnifeSlot;
+    return std::nullopt;
+}
 
 // A sound is a point in time, never a handle to a hidden player.
 struct BotMemory {

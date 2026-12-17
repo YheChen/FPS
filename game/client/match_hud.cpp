@@ -20,7 +20,7 @@ constexpr glm::vec3 kNeutral{0.98f, 0.88f, 0.50f};
 
 // Lift the darker body colours for text, which covers only a few pixels.
 glm::vec3 accent(Team team) {
-    return glm::mix(team_color(team), glm::vec3(1.0f), 0.35f);
+    return glm::mix(ui::team_tint(team), glm::vec3(1.0f), 0.35f);
 }
 
 ImU32 tint(const glm::vec3& color) {

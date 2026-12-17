@@ -1605,3 +1605,28 @@ forward so the feet cannot balance in the symmetrical bind pose.
 
 - No server corpses or new wire messages.
 - Recorded playbacks and the practice mannequin retain authored animation.
+
+## M73 — Persistent settings ✅
+
+**Visible result.** The lobby and pause menu now have aim, audio, display
+and graphics controls. Preview the reticle and choose a gold and blue
+team palette. Bind a key or mouse button to any of 23 actions.
+
+**Design.** Both storage backends use the same platform-free parser in
+`game_client_core`. Unknown settings are ignored, finite sliders are
+clamped and malformed fields leave defaults intact. Old five-field files
+load directly. The browser writes one versioned entry and tolerates
+disabled storage. The scene scales independently from the HUD. Low
+shadows use a 1024² map and high uses 2048² with a 3×3 comparison filter.
+
+**What went wrong.** A browser tab can close without running the native
+shutdown path. Changes now save as the player makes them. Disabling the
+shadow pass also removed its depth-state setup, so the scene explicitly
+restores depth testing.
+
+**Measured results.** 498 tests passed in each build. Chrome restored sensitivity 0.0119 after a reload, persisted shadows off, displayed a conflicting S binding and cancelled a second capture with Escape. A native 2560×1440 capture showed the green circular reticle with a 1280×720 scene and full-resolution HUD.
+
+**Not done, deliberately**
+
+- No cloud profile or cross-device sync.
+- Escape, Enter and the debug keys retain their fixed functions.

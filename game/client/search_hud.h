@@ -14,6 +14,7 @@
 #include "engine/rendering/camera.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
+#include "game/client/ui.h"
 #include "game/shared/health.h"
 #include "game/shared/input_command.h"
 #include "game/shared/map_markers.h"
@@ -203,8 +204,10 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
     const auto& round = net.round();
     const int seconds = (round.ticks + 59) / 60;
     bar.box(-184, 0, 368, 67, kPanel);
-    bar.text(-164, 20, 20, kRed, std::format("A  {}", net.team_score(Team::A)), 0);
-    bar.text(164, 20, 20, kBlue, std::format("{}  B", net.team_score(Team::B)), 1);
+    bar.text(-164, 20, 20, ui::colourblind ? IM_COL32(255, 193, 62, 255) : kRed,
+             std::format("A  {}", net.team_score(Team::A)), 0);
+    bar.text(164, 20, 20, ui::colourblind ? IM_COL32(117, 174, 255, 255) : kBlue,
+             std::format("{}  B", net.team_score(Team::B)), 1);
     bar.text(0, 20, 19, IM_COL32_WHITE,
              std::format("ROUND {}/13   {:02}:{:02}", round.number, seconds / 60, seconds % 60));
     bar.text(0, 49, 15, kDim,

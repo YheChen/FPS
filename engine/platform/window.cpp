@@ -14,35 +14,43 @@ namespace {
 
 // Maps the SDL scancodes we care about onto engine keys.
 std::optional<Key> translate_scancode(SDL_Scancode scancode) {
+    if (scancode >= SDL_SCANCODE_A && scancode <= SDL_SCANCODE_Z) {
+        return static_cast<Key>(static_cast<int>(Key::A) + static_cast<int>(scancode) -
+                                SDL_SCANCODE_A);
+    }
+    if (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_0) {
+        return static_cast<Key>(static_cast<int>(Key::Num1) + static_cast<int>(scancode) -
+                                SDL_SCANCODE_1);
+    }
     switch (scancode) {
-        case SDL_SCANCODE_W:
-            return Key::W;
-        case SDL_SCANCODE_A:
-            return Key::A;
-        case SDL_SCANCODE_S:
-            return Key::S;
-        case SDL_SCANCODE_D:
-            return Key::D;
-        case SDL_SCANCODE_R:
-            return Key::R;
-        case SDL_SCANCODE_E:
-            return Key::E;
-        case SDL_SCANCODE_K:
-            return Key::K;
-        case SDL_SCANCODE_Q:
-            return Key::Q;
-        case SDL_SCANCODE_G:
-            return Key::G;
-        case SDL_SCANCODE_T:
-            return Key::T;
         case SDL_SCANCODE_SPACE:
             return Key::Space;
         case SDL_SCANCODE_LSHIFT:
             return Key::LeftShift;
+        case SDL_SCANCODE_RSHIFT:
+            return Key::RightShift;
         case SDL_SCANCODE_LCTRL:
             return Key::LeftControl;
+        case SDL_SCANCODE_RCTRL:
+            return Key::RightControl;
+        case SDL_SCANCODE_LALT:
+            return Key::LeftAlt;
+        case SDL_SCANCODE_RALT:
+            return Key::RightAlt;
+        case SDL_SCANCODE_UP:
+            return Key::Up;
+        case SDL_SCANCODE_DOWN:
+            return Key::Down;
+        case SDL_SCANCODE_LEFT:
+            return Key::Left;
+        case SDL_SCANCODE_RIGHT:
+            return Key::Right;
         case SDL_SCANCODE_TAB:
             return Key::Tab;
+        case SDL_SCANCODE_BACKSPACE:
+            return Key::Backspace;
+        case SDL_SCANCODE_CAPSLOCK:
+            return Key::CapsLock;
         case SDL_SCANCODE_ESCAPE:
             return Key::Escape;
         case SDL_SCANCODE_RETURN:
@@ -53,20 +61,6 @@ std::optional<Key> translate_scancode(SDL_Scancode scancode) {
             return Key::F2;
         case SDL_SCANCODE_F3:
             return Key::F3;
-        case SDL_SCANCODE_1:
-            return Key::Num1;
-        case SDL_SCANCODE_2:
-            return Key::Num2;
-        case SDL_SCANCODE_3:
-            return Key::Num3;
-        case SDL_SCANCODE_4:
-            return Key::Num4;
-        case SDL_SCANCODE_5:
-            return Key::Num5;
-        case SDL_SCANCODE_6:
-            return Key::Num6;
-        case SDL_SCANCODE_7:
-            return Key::Num7;
         default:
             return std::nullopt;
     }
@@ -78,6 +72,12 @@ std::optional<MouseButton> translate_mouse_button(Uint8 button) {
             return MouseButton::Left;
         case SDL_BUTTON_RIGHT:
             return MouseButton::Right;
+        case SDL_BUTTON_MIDDLE:
+            return MouseButton::Middle;
+        case SDL_BUTTON_X1:
+            return MouseButton::X1;
+        case SDL_BUTTON_X2:
+            return MouseButton::X2;
         default:
             return std::nullopt;
     }

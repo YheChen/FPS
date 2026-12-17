@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 // Input state as a pure, platform-free state machine. The platform layer
@@ -9,27 +10,34 @@
 // builds.
 namespace eng {
 
-// The keys the game actually uses. Extend as needed; kCount stays last.
+// Contiguous letters and digits follow the order of physical scancodes.
 enum class Key : std::uint8_t {
-    W,
     A,
-    S,
+    B,
+    C,
     D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
     R,
-    T,  // chat (M50)
-    G,  // frag grenade
-    Q,  // tactical grenade
-    E,  // plant or defuse
-    K,  // activate streak reward
-    Space,
-    LeftShift,
-    LeftControl,
-    Tab,
-    Escape,
-    Enter,
-    F1,
-    F2,
-    F3,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
     Num1,
     Num2,
     Num3,
@@ -37,12 +45,37 @@ enum class Key : std::uint8_t {
     Num5,
     Num6,
     Num7,
+    Num8,
+    Num9,
+    Num0,
+    Space,
+    LeftShift,
+    RightShift,
+    LeftControl,
+    RightControl,
+    LeftAlt,
+    RightAlt,
+    Up,
+    Down,
+    Left,
+    Right,
+    Tab,
+    Backspace,
+    CapsLock,
+    Escape,
+    Enter,
+    F1,
+    F2,
+    F3,
     kCount,
 };
 
 enum class MouseButton : std::uint8_t {
     Left,
     Right,
+    Middle,
+    X1,
+    X2,
     kCount,
 };
 

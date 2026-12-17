@@ -3,6 +3,7 @@
 #include "engine/rendering/gl.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 #include <utility>
 
@@ -131,7 +132,7 @@ void main() {
 
 }  // namespace
 
-std::optional<PostFx> PostFx::create(int width, int height) {
+std::optional<PostFx> PostFx::create(int width, int height, float render_scale) {
     PostFx fx;
 
     fx.bright_ = Shader::create("postfx_bright", kFullscreenVertex, kBrightFragment);
@@ -144,8 +145,7 @@ std::optional<PostFx> PostFx::create(int width, int height) {
 
     glGenVertexArrays(1, &fx.empty_vao_);
 
-    if (!fx.resize(width, height)) {
-        glDeleteVertexArrays(1, &fx.empty_vao_);
+    if (!fx.resize(width, height, render_scale)) {
         return std::nullopt;
     }
 
@@ -155,13 +155,20 @@ std::optional<PostFx> PostFx::create(int width, int height) {
     return fx;
 }
 
-bool PostFx::resize(int width, int height) {
+bool PostFx::resize(int width, int height, float render_scale) {
     // A degenerate size is clamped rather than rejected. The browser canvas
     // reports 0x0 until it has been laid out, so failing here would abort
     // startup on the web while working fine natively; the frame loop resizes
     // again once the real size arrives.
-    width = std::max(1, width);
-    height = std::max(1, height);
+    drawable_ = {std::max(1, width), std::max(1, height)};
+    const auto scaled = [render_scale](int pixels) {
+        return std::max(1, static_cast<int>(std::round(static_cast<float>(pixels) * render_scale)));
+    };
+    width = scaled(drawable_.x);
+    height = scaled(drawable_.y);
+    if (width == width_ && height == height_) {
+        return true;
+    }
 
     const int half_width = half_resolution(width);
     const int half_height = half_resolution(height);
@@ -199,6 +206,7 @@ PostFx::PostFx(PostFx&& other) noexcept
       composite_(std::move(other.composite_)),
       fxaa_(std::move(other.fxaa_)),
       empty_vao_(std::exchange(other.empty_vao_, 0u)),
+      drawable_(other.drawable_),
       width_(other.width_),
       height_(other.height_),
       last_pass_count_(other.last_pass_count_) {}
@@ -217,6 +225,7 @@ PostFx& PostFx::operator=(PostFx&& other) noexcept {
         composite_ = std::move(other.composite_);
         fxaa_ = std::move(other.fxaa_);
         empty_vao_ = std::exchange(other.empty_vao_, 0u);
+        drawable_ = other.drawable_;
         width_ = other.width_;
         height_ = other.height_;
         last_pass_count_ = other.last_pass_count_;
@@ -291,7 +300,7 @@ void PostFx::resolve(const Settings& settings) {
         ldr_->bind();
     } else {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(0, 0, width_, height_);
+        glViewport(0, 0, drawable_.x, drawable_.y);
     }
     composite_->bind();
     composite_->set_int("u_scene", 0);
@@ -305,7 +314,7 @@ void PostFx::resolve(const Settings& settings) {
 
     if (fxaa) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(0, 0, width_, height_);
+        glViewport(0, 0, drawable_.x, drawable_.y);
         fxaa_->bind();
         fxaa_->set_int("u_source", 0);
         fxaa_->set_vec2("u_texel",

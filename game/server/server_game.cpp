@@ -528,6 +528,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
             g.thrower = kNoPlayer;
     const auto vote = players_[player_id]->vote;
     forget_visibility(player_id);
+    highlight_.forget(player_id);
     players_[player_id].reset();
     for (auto& slot : players_)
         if (slot)
@@ -726,6 +727,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
             if (players_[id] && !players_[id]->alive)
                 respawn_player(id, net);
     } else if (phase_ == MatchPhase::Playing) {
+        sample_highlight();
         if (search)
             step_search(net);
         else
@@ -737,8 +739,11 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 if (event.player < kMaxPlayers && players_[event.player] &&
                     (event.kind == ObjectiveKind::Captured ||
                      event.kind == ObjectiveKind::Returned ||
-                     event.kind == ObjectiveKind::PointCaptured))
+                     event.kind == ObjectiveKind::PointCaptured)) {
                     ++players_[event.player]->stats.objectives;
+                    if (event.kind == ObjectiveKind::Captured)
+                        highlight_.objective(tick_, event.player);
+                }
                 broadcast_reliable(encode(event), net);
             }
             if (objectives_.won())
@@ -746,6 +751,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             else if (previous != objectives_.scores)
                 broadcast_reliable(encode(match_state()), net);
         }
+        if (phase_ == MatchPhase::Playing)
+            highlight_.finish_tick(tick_);
     }
 
     // Reset per-second rate counters.
@@ -951,10 +958,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         sp.armor = static_cast<std::uint8_t>(std::ceil(p.health.armor));
         sp.yaw = p.view_yaw;
         sp.pitch = p.view_pitch;
-        sp.flags = (p.state.on_ground ? kFlagOnGround : 0u) | (p.alive ? kFlagAlive : 0u) |
-                   (p.state.crouching ? kFlagCrouching : 0u) |
-                   (p.state.sprinting ? kFlagSprinting : 0u) |
-                   (p.team == Team::B ? kFlagTeamB : 0u);
+        sp.flags = p.pose_flags();
     }
 
     last_snapshot_rays_ = 0;
@@ -1527,6 +1531,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
 
     if (phase_ == MatchPhase::Playing) {
         // One trigger pull counts once even if several pellets hit.
+        highlight_.fire(tick_, event);
         ++shooter.stats.shots;
         if (std::any_of(hit_any.begin(), hit_any.end(), [](bool hit) { return hit; }))
             ++shooter.stats.hits;
@@ -1582,11 +1587,11 @@ void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, fl
                  eng::NetChannel::Reliable, true);
     }
     if (died)
-        kill_player(victim_id, attacker, net, source);
+        kill_player(victim_id, attacker, net, source, zone == HitZone::Head);
 }
 
 void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
-                             eng::IServerTransport& net, KillSource source) {
+                             eng::IServerTransport& net, KillSource source, bool headshot) {
     Player& victim = *players_[victim_id];
     victim.alive = false;
     victim.streak = {};
@@ -1605,6 +1610,8 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     ++victim.stats.deaths;
     const bool credited = killer_id != kNoPlayer && killer_id != victim_id && players_[killer_id];
     if (credited) {
+        highlight_.kill(tick_, killer_id, victim_id, headshot);
+        highlight_kill_ = true;
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (id != killer_id && players_[id] && victim.assists.earned(id, tick_))
                 ++players_[id]->stats.assists;
@@ -1760,6 +1767,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
     if (round_.actor < kMaxPlayers && players_[round_.actor] &&
         (round_.phase == RoundPhase::Planted || round_.reason == RoundReason::Defused)) {
         ++players_[round_.actor]->stats.objectives;
+        highlight_.objective(tick_, round_.actor);
         pay(players_[round_.actor]->wallet, 300);
     }
     if (round_.phase == RoundPhase::Result) {
@@ -1830,11 +1838,37 @@ void ServerGame::handle_vote(std::uint8_t sender, eng::ByteReader& reader,
     eng::log::info("Vote: player {} chose option {}", sender, vote->index + 1);
 }
 
+void ServerGame::sample_highlight() {
+    // Capture one coherent frame after all movement and combat, including
+    // the exact final pose of a kill between two scheduled snapshots.
+    if (tick_ % kSnapshotDivisor != 0 && !highlight_kill_)
+        return;
+    highlight_kill_ = false;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!players_[id])
+            continue;
+        const auto& p = *players_[id];
+        highlight_.sample(
+            tick_, id, p.name, p.team,
+            {0, p.state.position, p.view_yaw, p.view_pitch, p.pose_flags(), p.loadout.slot});
+    }
+}
+
 void ServerGame::end_match(eng::IServerTransport& net) {
     phase_ = MatchPhase::Ended;
     restart_ticks_ = static_cast<std::uint32_t>(kMatchRestartSeconds * 60.0f);
     const auto state = match_state();
     broadcast_reliable(encode(state), net);
+
+    // A capture or the deciding Search round can end play on the same
+    // tick as the highest-scoring kill. Reveal the saved views only now.
+    highlight_.finish_tick(tick_);
+    if (const auto& clip = highlight_.best()) {
+        const auto bytes = encode(*clip);
+        broadcast_reliable(bytes, net);
+        eng::log::info("Play of the Game: player {}, {} points, {} ticks, {} bytes", clip->hero,
+                       clip->score, clip->duration_ticks, bytes.size());
+    }
 
     // Freeze the results while the vote is open. A late join gets exactly
     // the same rows even if a player disconnects or their slot is reused.
@@ -1988,6 +2022,8 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
 }
 
 void ServerGame::restart_match(eng::IServerTransport& net) {
+    highlight_.clear();
+    highlight_kill_ = false;
     const bool rotate = phase_ == MatchPhase::Ended;
     if (rotate) {
         const auto& winner = tally_.choices[winning_option(tally_)];

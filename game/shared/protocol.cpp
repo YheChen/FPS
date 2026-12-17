@@ -1,8 +1,12 @@
 #include "game/shared/protocol.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <string_view>
 #include <type_traits>
 
 namespace game {
@@ -11,6 +15,8 @@ namespace {
 
 constexpr float kMaxPitch = 1.5533f;  // ~89 degrees
 constexpr float kPi = std::numbers::pi_v<float>;
+constexpr std::uint8_t kKnownPlayerFlags =
+    kFlagOnGround | kFlagAlive | kFlagCrouching | kFlagTeamB | kFlagSprinting;
 
 void write_position(eng::ByteWriter& w, const glm::vec3& position) {
     w.f32(position.x);
@@ -432,6 +438,45 @@ void write(eng::ByteWriter& w, const KillCamMsg& m) {
     }
 }
 
+void write(eng::ByteWriter& w, const HighlightMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::Highlight));
+    w.u8(m.hero);
+    w.u32(m.score);
+    w.u16(m.duration_ticks);
+    const auto tracks = std::min<std::size_t>(m.tracks.size(), kMaxPlayers);
+    w.u8(static_cast<std::uint8_t>(tracks));
+    for (std::size_t i = 0; i < tracks; ++i) {
+        const auto& track = m.tracks[i];
+        w.u8(track.id);
+        w.str(track.name.size() <= kMaxNameLength ? std::string_view{track.name}
+                                                  : std::string_view{});
+        w.u8(static_cast<std::uint8_t>(track.team));
+        const auto count = std::min(track.samples.size(), kHighlightMaxSamples);
+        w.u8(static_cast<std::uint8_t>(count));
+        for (std::size_t j = 0; j < count; ++j) {
+            const auto& sample = track.samples[j];
+            w.u16(sample.tick);
+            write_position(w, sample.position);
+            // Bot yaw accumulates full turns over the course of a match.
+            w.f32(std::remainder(sample.yaw, 2.0f * kPi));
+            w.f32(sample.pitch);
+            w.u8(sample.flags);
+            w.u8(sample.slot);
+        }
+    }
+    const auto events = std::min(m.events.size(), kHighlightMaxEvents);
+    w.u8(static_cast<std::uint8_t>(events));
+    for (std::size_t i = 0; i < events; ++i) {
+        const auto& event = m.events[i];
+        w.u16(event.tick);
+        w.u8(event.actor);
+        w.u8(event.victim);
+        w.u8(event.slot);
+        write_position(w, event.from);
+        write_position(w, event.to);
+    }
+}
+
 void write(eng::ByteWriter& w, const MatchStateMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::MatchState));
     w.u8(static_cast<std::uint8_t>(m.phase));
@@ -693,10 +738,8 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
         const auto yaw = r.f32();
         const auto pitch = r.f32();
         const auto flags = r.u8();
-        constexpr std::uint8_t known_flags =
-            kFlagOnGround | kFlagAlive | kFlagCrouching | kFlagTeamB | kFlagSprinting;
         if (!id || *id >= kMaxPlayers || !px || !py || !pz || !vx || !vy || !vz || !yaw || !pitch ||
-            !flags || (*flags & ~known_flags) != 0) {
+            !flags || (*flags & ~kKnownPlayerFlags) != 0) {
             return std::nullopt;
         }
         p.player_id = *id;
@@ -918,6 +961,77 @@ std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r) {
         return std::nullopt;
     }
     return message;
+}
+
+std::optional<HighlightMsg> read_highlight(eng::ByteReader& r) {
+    const auto hero = r.u8();
+    const auto score = r.u32();
+    const auto duration = r.u16();
+    const auto tracks = r.u8();
+    if (!hero || *hero >= kMaxPlayers || !score || *score == 0 || !duration || *duration == 0 ||
+        *duration > kHighlightMaxTicks || !tracks || *tracks == 0 || *tracks > kMaxPlayers) {
+        return std::nullopt;
+    }
+    HighlightMsg m;
+    m.hero = *hero;
+    m.score = *score;
+    m.duration_ticks = *duration;
+    m.tracks.reserve(*tracks);
+    std::array<bool, kMaxPlayers> seen{};
+    for (std::uint8_t i = 0; i < *tracks; ++i) {
+        const auto id = r.u8();
+        const auto name = r.str(kMaxNameLength);
+        const auto team = r.u8();
+        const auto count = r.u8();
+        if (!id || *id >= kMaxPlayers || seen[*id] || !name || !team || *team > 1 || !count ||
+            *count == 0 || *count > kHighlightMaxSamples) {
+            return std::nullopt;
+        }
+        seen[*id] = true;
+        auto& track = m.tracks.emplace_back();
+        track.id = *id;
+        track.name = *name;
+        track.team = static_cast<Team>(*team);
+        track.samples.reserve(*count);
+        for (std::uint8_t j = 0; j < *count; ++j) {
+            const auto tick = r.u16();
+            const auto position = read_position(r);
+            const auto yaw = r.f32();
+            const auto pitch = r.f32();
+            const auto flags = r.u8();
+            const auto slot = r.u8();
+            if (!tick || *tick > *duration || (j && *tick <= track.samples.back().tick) ||
+                !position || !yaw || std::abs(*yaw) > kPi || !pitch ||
+                std::abs(*pitch) > kPi * 0.5f || !flags || (*flags & ~kKnownPlayerFlags) != 0 ||
+                !slot || *slot >= kMaxWeapons) {
+                return std::nullopt;
+            }
+            track.samples.push_back({*tick, *position, *yaw, *pitch, *flags, *slot});
+        }
+    }
+    const auto events = r.u8();
+    if (!seen[*hero] || !events || *events > kHighlightMaxEvents) {
+        return std::nullopt;
+    }
+    m.events.reserve(*events);
+    for (std::uint8_t i = 0; i < *events; ++i) {
+        const auto tick = r.u16();
+        const auto actor = r.u8();
+        const auto victim = r.u8();
+        const auto slot = r.u8();
+        const auto from = read_position(r);
+        const auto to = read_position(r);
+        if (!tick || *tick > *duration || (i && *tick < m.events.back().tick) || !actor ||
+            *actor >= kMaxPlayers || !seen[*actor] || !victim || *victim == *actor ||
+            (*victim != kNoPlayer && (*victim >= kMaxPlayers || !seen[*victim])) || !slot ||
+            *slot >= kMaxWeapons || !from || !to) {
+            return std::nullopt;
+        }
+        m.events.push_back({*tick, *actor, *victim, *slot, *from, *to});
+    }
+    if (!r.finished())
+        return std::nullopt;
+    return m;
 }
 
 std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r) {

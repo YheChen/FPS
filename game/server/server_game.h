@@ -18,6 +18,7 @@
 #include "game/shared/bot.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
+#include "game/shared/highlight.h"
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
 #include "game/shared/lag_comp.h"
@@ -127,6 +128,12 @@ private:
         // Which side, assigned by the server on join and never by the client.
         Team team = Team::A;
 
+        std::uint8_t pose_flags() const {
+            return (state.on_ground ? kFlagOnGround : 0u) | (alive ? kFlagAlive : 0u) |
+                   (state.crouching ? kFlagCrouching : 0u) |
+                   (state.sprinting ? kFlagSprinting : 0u) | (team == Team::B ? kFlagTeamB : 0u);
+        }
+
         // Grenades (M55). `cooking` is the pin being out: the server sets it
         // when it sees the button go down and clears it on release, so the
         // cook time is measured here rather than reported by a client.
@@ -217,11 +224,12 @@ private:
     void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
                        eng::IServerTransport& net, KillSource source = KillSource::Weapon);
     void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net,
-                     KillSource source = KillSource::Weapon);
+                     KillSource source = KillSource::Weapon, bool headshot = false);
     void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
     void prepare_search_player(Player& player, bool survived);
     void purchase(Player& player, BuyItem item, eng::IServerTransport& net);
     void step_search(eng::IServerTransport& net);
+    void sample_highlight();
     void end_match(eng::IServerTransport& net);
     void update_match(eng::IServerTransport& net);
     void restart_match(eng::IServerTransport& net);
@@ -272,6 +280,8 @@ private:
     StatsStore stats_;
     bool stats_enabled_ = false;
     ReplayRecorder recorder_;
+    HighlightRecorder highlight_;
+    bool highlight_kill_ = false;
     std::filesystem::path replay_path_;
     std::uint32_t tick_ = 0;
     std::uint32_t last_snapshot_rays_ = 0;

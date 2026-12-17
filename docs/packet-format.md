@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 22, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 23, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -54,6 +54,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 28 | VoteCast        | C→S | R | rate limited to 1 per 45 ticks | 2 B | option index |
 | 29 | VoteTally       | S→C | R | voting opens and on change | 2 + 67·choices B, ≤ 3 choices | maps, modes and counts |
 | 30 | Flashed         | S→**affected player** | R | on flash | 5 B | intensity |
+| 31 | Highlight       | S→C | R | at most once at match end, before the summary | 32,746 B | one Play of the Game clip |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -362,3 +363,22 @@ receive a burst with the original tick for each active cloud.
 
 `Flashed` carries a single finite f32 from 0 to 1. The server computes
 each player's intensity independently and sends it only to that player.
+
+## Play of the Game (M70, protocol 23)
+
+The server sends one reliable `Highlight` before `MatchSummary` when the
+match has a qualifying kill. It uses clip-relative 60 Hz ticks. The
+client can skip playback without changing the server's end timer.
+
+| Field in wire order | Encoding | Limits |
+|---|---|---|
+| hero, score, duration | u8, u32, u16 | hero must have a track, positive score, 1–480 ticks |
+| track count | u8 | 1–8 |
+| each track's id, name, team, sample count | u8, str, u8, u8 | unique id 0–7, 1–16 bytes, team 0 or 1, 1–160 samples |
+| each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, f32, f32, u8, u8 | strictly increasing ticks per track, yaw within ±π, pitch within ±π/2, snapshot flags, slot 0–4 |
+| event count | u8 | 0–64 |
+| each event's tick, actor, victim, weapon, from, to | u16, u8, u8, u8, 3×f32, 3×f32 | nondecreasing ticks, actor has a track, victim is a different tracked player or 255 for a tracer, slot 0–4 |
+
+Every tick lies between zero and duration inclusive. Tracers and kills can
+share a tick. At maximum size, the clip uses 10 fixed bytes, 8 tracks of
+20 + 160 × 24 bytes and 64 events of 29 bytes. All floats must be finite.

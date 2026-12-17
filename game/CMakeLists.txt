@@ -6,6 +6,8 @@ add_library(game_shared STATIC
     shared/footsteps.cpp
     shared/footsteps.h
     shared/health.h
+    shared/highlight.cpp
+    shared/highlight.h
     shared/hitscan.h
     shared/grenade.cpp
     shared/grenade.h
@@ -48,6 +50,8 @@ fps_enable_sanitizers(game_shared)
 if(FPS_BUILD_CLIENT)
 add_executable(fps_client
     client/main.cpp
+    client/highlight_playback.cpp
+    client/highlight_playback.h
     client/match_hud.cpp
     client/match_hud.h
     client/match_panels.cpp

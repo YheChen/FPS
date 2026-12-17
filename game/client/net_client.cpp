@@ -142,6 +142,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // frame using the map named in a welcome from ago.
                 server_map_ = change->map;
                 pending_map_change_ = change->map;
+                highlight_.reset();
                 for (auto& [id, player] : players_) {
                     player.seen_in_snapshot = false;
                     player.history = {};
@@ -394,11 +395,18 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 match_phase_ = m->phase;
                 if (match_phase_ != MatchPhase::Ended) {
                     summary_.reset();
+                    highlight_.reset();
                     vote_choices_.clear();
                 }
                 match_seconds_ = m->seconds_remaining;
                 team_score_a_ = m->score_a;
                 team_score_b_ = m->score_b;
+            }
+            break;
+        }
+        case MessageType::Highlight: {
+            if (auto clip = read_highlight(reader)) {
+                highlight_ = std::move(clip);
             }
             break;
         }

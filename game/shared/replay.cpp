@@ -25,6 +25,7 @@ void write_command(eng::ByteWriter& writer, const ReplayCommand& entry) {
     writer.f32(entry.command.pitch);
     writer.u16(entry.command.buttons);
     writer.u8(entry.command.weapon_slot);
+    writer.u8(static_cast<std::uint8_t>(entry.command.purchase));
 }
 
 std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
@@ -34,6 +35,7 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
     const auto pitch = reader.f32();
     const auto buttons = reader.u16();
     const auto weapon_slot = reader.u8();
+    const auto purchase = reader.u8();
     // A poisoned reader means the file ran out mid-command; checking ok()
     // once is enough, because the first failed read poisons every read after
     // it (see byte_buffer.h).
@@ -48,11 +50,12 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
     entry.command.pitch = *pitch;
     entry.command.buttons = *buttons;
     entry.command.weapon_slot = *weapon_slot;
+    entry.command.purchase = static_cast<BuyItem>(*purchase);
 
     // Same validation the wire protocol applies: a replay file is just as
     // untrusted as a packet.
     if (entry.player_id >= kMaxPlayers || entry.command.weapon_slot >= kMaxWeapons ||
-        buy_item(entry.command) > BuyItem::Grenade) {
+        entry.command.buttons > kButtonMask || entry.command.purchase > BuyItem::Flash) {
         return std::nullopt;
     }
     return entry;

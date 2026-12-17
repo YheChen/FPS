@@ -89,6 +89,15 @@ void NetClient::poll() {
     }
 }
 
+void NetClient::advance_flash(float dt) {
+    flash_left_ = std::max(0.0f, flash_left_ - dt);
+}
+
+float NetClient::flash_strength() const {
+    // Full strength for the first half, then a linear recovery.
+    return std::min(flash_peak_, 2.0f * flash_left_ / (kFlashTicks * kTickSeconds));
+}
+
 void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
     eng::ByteReader reader{{data.data(), data.size()}};
     const auto type = read_message_type(reader);
@@ -133,6 +142,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 objectives_ = {};
                 round_ = {};
                 grenades_.clear();
+                smoke_clouds_.clear();
+                flash_left_ = 0;
                 money_ = 0;
                 owned_ = 0;
                 objective_events_.clear();
@@ -165,7 +176,17 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // world at the point it went off.
                 std::erase_if(grenades_,
                               [&](const GrenadeStateMsg::Live& g) { return g.id == m->id; });
+                if (m->kind == GrenadeKind::Smoke) {
+                    smoke_clouds_.push_back({m->position, m->tick});
+                }
                 grenade_blasts_.push_back(*m);
+            }
+            break;
+        }
+        case MessageType::Flashed: {
+            if (const auto m = read_flashed(reader); m && m->intensity > flash_strength()) {
+                flash_peak_ = m->intensity;
+                flash_left_ = flash_peak_ * kFlashTicks * kTickSeconds;
             }
             break;
         }
@@ -222,8 +243,15 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             latest_server_tick_ = snapshot->server_tick;
             objectives_ = snapshot->objectives;
             round_ = snapshot->round;
+            std::erase_if(smoke_clouds_, [&](const SmokeCloud& cloud) {
+                // A reliable burst may overtake a snapshot from before it.
+                return latest_server_tick_ >= cloud.tick &&
+                       latest_server_tick_ - cloud.tick >= kSmokeTicks;
+            });
             if (snapshot->objectives.mode == MatchMode::Search && search_frozen()) {
                 grenades_.clear();
+                smoke_clouds_.clear();
+                flash_left_ = 0;
             }
             money_ = snapshot->money;
             owned_ = snapshot->owned;
@@ -328,6 +356,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     life_known_ = true;
                     pending_self_ack_.reset();
                     self_alive_ = true;
+                    flash_left_ = 0;
                     self_health_ = 100.0f;
                     self_armor_ = 0;
                     kill_cam_.clear();
@@ -350,6 +379,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (match_phase_ != m->phase) {
                     // A reset discards live grenades without a blast event.
                     grenades_.clear();
+                    smoke_clouds_.clear();
+                    flash_left_ = 0;
                 }
                 match_phase_ = m->phase;
                 if (match_phase_ != MatchPhase::Ended) {
@@ -382,6 +413,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 self_magazine_ = m->magazine;
                 self_switching_ = m->switching;
                 self_grenades_ = m->grenades;
+                self_tactical_ = m->tactical;
                 self_cooking_ = m->cooking;
                 pending_weapon_status_ = *m;
             }

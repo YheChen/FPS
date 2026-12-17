@@ -111,9 +111,20 @@ void draw_inventory(const Block& b, const WeaponConfig& config, const WeaponStat
         const ImU32 icon = net->self_grenades() > 0 ? ui::white : ui::muted;
         b.rect(14, 29, 17, 16, net->self_cooking() ? ui::danger : icon);
         b.label(22.5f, 37, 14, ui::ink, "G");
-        b.label(37, 37, 14, net->self_cooking() ? ui::danger : icon,
-                net->self_cooking() ? "COOKING" : std::format("GRENADE {}", net->self_grenades()),
-                0.0f, 70);
+        if (net->self_cooking()) {
+            b.label(37, 37, 14, ui::danger, "COOKING", 0.0f, 70);
+        } else {
+            b.label(38, 37, 14, icon, std::to_string(net->self_grenades()));
+            const auto kind = net->self_tactical();
+            const ImU32 tactical = kind == GrenadeKind::Frag ? ui::muted : ui::accent;
+            b.rect(50, 29, 17, 16, tactical);
+            b.label(58.5f, 37, 14, ui::ink, "Q");
+            b.label(72, 37, 13, tactical,
+                    kind == GrenadeKind::Smoke   ? "SMOKE"
+                    : kind == GrenadeKind::Flash ? "FLASH"
+                                                 : "0",
+                    0.0f, 36);
+        }
     }
     b.rect(112, 12, 1, 28, ui::line);
     if (config.melee) {

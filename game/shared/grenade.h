@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 
 #include <glm/glm.hpp>
 
@@ -27,6 +28,30 @@ inline constexpr std::uint8_t kGrenadesPerLife = 1;
 
 // Seconds from pulling the pin to detonation, in hand or not.
 inline constexpr float kGrenadeFuseSeconds = 3.0f;
+constexpr float grenade_fuse(GrenadeKind kind) {
+    return kind == GrenadeKind::Smoke   ? 1.5f
+           : kind == GrenadeKind::Flash ? 1.2f
+                                        : kGrenadeFuseSeconds;
+}
+
+struct SmokeCloud {
+    glm::vec3 position{};
+    std::uint32_t tick = 0;
+};
+inline constexpr std::uint32_t kSmokeGrowTicks = 90;
+inline constexpr std::uint32_t kSmokeHoldTicks = 720;
+inline constexpr std::uint32_t kSmokeFadeTicks = 120;
+inline constexpr std::uint32_t kSmokeTicks = kSmokeGrowTicks + kSmokeHoldTicks + kSmokeFadeTicks;
+inline constexpr std::uint32_t kFlashTicks = 180;
+inline constexpr float kSmokeRadius = 5.0f;
+inline constexpr float kFlashRange = 20.0f;
+
+float smoke_radius(const SmokeCloud& cloud, std::uint32_t tick);
+bool smoke_blocks(std::span<const SmokeCloud> clouds, glm::vec3 from, glm::vec3 to,
+                  std::uint32_t tick);
+// Forward is the unit view vector. The caller checks geometry and smoke together.
+float flash_intensity(glm::vec3 eye, glm::vec3 forward, glm::vec3 burst, bool blocked);
+
 // How hard it leaves the hand, and from where relative to the eye.
 //
 // 24 m/s, not the 16 M55 shipped with. A throw only reaches v^2/g -- 11.6 m at
@@ -88,6 +113,7 @@ struct GrenadeState {
     glm::vec3 velocity{0.0f};
     float fuse_remaining = kGrenadeFuseSeconds;
     bool in_hand = true;  // pin pulled, not yet released
+    GrenadeKind kind = GrenadeKind::Frag;
 };
 
 // The velocity a throw leaves with, from where the thrower is looking.

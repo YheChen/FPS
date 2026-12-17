@@ -31,7 +31,7 @@ namespace game {
 
 // Bumped whenever the layout below changes. Files carrying any other version
 // are rejected rather than guessed at.
-inline constexpr std::uint16_t kReplayVersion = 1;
+inline constexpr std::uint16_t kReplayVersion = 2;
 
 // Guards against a corrupt header asking for a huge allocation.
 inline constexpr std::uint32_t kMaxReplayFrames = 60u * 60u * 60u;  // one hour at 60 Hz

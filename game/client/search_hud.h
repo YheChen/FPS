@@ -82,27 +82,34 @@ inline void draw_shop(const Panel& p, const NetClient& net) {
         std::string_view label;
         bool owned;
     };
-    const std::array<Option, 6> options{
+    const std::array<Option, 8> options{
         {{BuyItem::Rifle, '1', "Rifle", net.owns_slot(0)},
          {BuyItem::Smg, '2', "SMG", net.owns_slot(1)},
          {BuyItem::Shotgun, '3', "Shotgun", net.owns_slot(2)},
          {BuyItem::Sniper, '4', "Sniper", net.owns_slot(3)},
          {BuyItem::Armor, '5', "Armor", net.self_armor() >= kMaxArmor},
-         {BuyItem::Grenade, 'G', "Grenade", net.self_grenades() > 0}}};
-    p.box(-182, 0, 364, 280, kPanel);
+         {BuyItem::Grenade, 'G', "Frag", net.self_grenades() > 0},
+         {BuyItem::Smoke, '6', "Smoke", net.self_tactical() == GrenadeKind::Smoke},
+         {BuyItem::Flash, '7', "Flash", net.self_tactical() == GrenadeKind::Flash}}};
+    p.box(-182, 0, 364, 344, kPanel);
     p.box(-182, 0, 364, 3, kGold);
     p.text(-160, 27, 21, IM_COL32_WHITE, "BUY PHASE", 0);
     p.text(160, 27, 21, kGold, std::format("${}", net.money()), 1);
     float y = 64;
     for (const auto& option : options) {
         const int cost = price(option.item);
-        const bool available = !option.owned && net.money() >= cost;
+        const bool full = (option.item == BuyItem::Smoke || option.item == BuyItem::Flash) &&
+                          net.self_tactical() != GrenadeKind::Frag;
+        const bool available = !option.owned && !full && net.money() >= cost;
         const auto tint = available ? kGold : kDim;
         p.box(-163, y - 12, 26, 24, tint);
         p.text(-150, y, 16, kPanel, std::string_view(&option.key, 1));
         p.text(-124, y, 17, available ? IM_COL32_WHITE : kDim, option.label, 0);
         p.text(160, y, 17, option.owned ? kBlue : tint,
-               option.owned ? "OWNED" : std::format("${}", cost), 1);
+               option.owned ? "OWNED"
+               : full       ? "SLOT FULL"
+                            : std::format("${}", cost),
+               1);
         y += 32;
     }
     const bool opponent =
@@ -110,7 +117,7 @@ inline void draw_shop(const Panel& p, const NetClient& net) {
             const auto& player = row.second;
             return player.seen_in_snapshot && player.alive && player.team != net.my_team();
         });
-    p.text(0, 258, 15, kDim,
+    p.text(0, 322, 15, kDim,
            opponent ? "Press a key to buy before the timer ends" : "Waiting for the other team");
 }
 
@@ -207,7 +214,7 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
     const float cy = screen.y * 0.5f;
     if (round.phase == RoundPhase::Buy) {
         if (net.self_alive()) {
-            draw_shop({draw, {cx, cy - 140 * s}, s}, net);
+            draw_shop({draw, {cx, cy - 172 * s}, s}, net);
         }
     } else if (round.phase == RoundPhase::Result) {
         const Panel result{draw, {cx, cy - 42 * s}, s};

@@ -23,7 +23,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 21;
+inline constexpr std::uint16_t kProtocolVersion = 22;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -95,6 +95,7 @@ enum class MessageType : std::uint8_t {
     MatchSummary = 27,
     VoteCast = 28,
     VoteTally = 29,
+    Flashed = 30,
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -109,7 +110,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::VoteTally;
+inline constexpr MessageType kLastMessageType = MessageType::Flashed;
 
 // An SDP session description runs to a couple of kilobytes -- by far the
 // largest thing on this wire, and the reason long_str exists. A candidate
@@ -514,6 +515,8 @@ struct WeaponSlotStatus {
     bool trigger_was_held = false;
 };
 
+enum class GrenadeKind : std::uint8_t { Frag, Smoke, Flash };
+
 // Sent only to the owning player when their ammo/reload state changes.
 struct WeaponStatusMsg {
     std::uint8_t ammo = 0;
@@ -539,15 +542,19 @@ struct WeaponStatusMsg {
     std::array<WeaponSlotStatus, kMaxWeapons> weapons{};
     RecoilState recoil{};
     float ads_fraction = 0.0f;
+    GrenadeKind tactical = GrenadeKind::Frag;  // Frag denotes an empty tactical slot.
 };
 
 // Where the live grenades are. Sent at the snapshot rate, unreliably: a
 // dropped update is corrected by the next one.
 struct GrenadeStateMsg {
+    // A player can have a frag and a tactical grenade in flight at once.
+    static constexpr std::size_t kMaxLive = 2u * kMaxPlayers;
     struct Live {
         std::uint8_t id = 0;
         std::uint8_t thrower = kNoPlayer;
         glm::vec3 position{0.0f};
+        GrenadeKind kind = GrenadeKind::Frag;
     };
     std::vector<Live> grenades;
 };
@@ -558,6 +565,12 @@ struct GrenadeExplodedMsg {
     std::uint8_t id = 0;
     std::uint8_t thrower = kNoPlayer;
     glm::vec3 position{0.0f};
+    GrenadeKind kind = GrenadeKind::Frag;
+    std::uint32_t tick = 0;
+};
+
+struct FlashedMsg {
+    float intensity = 0.0f;  // server-computed strength for this recipient
 };
 
 // --- encode ---------------------------------------------------------------
@@ -584,6 +597,7 @@ void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m);
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m);
 void write(eng::ByteWriter& w, const GrenadeExplodedMsg& m);
+void write(eng::ByteWriter& w, const FlashedMsg& m);
 void write(eng::ByteWriter& w, const RtcOfferMsg& m);
 void write(eng::ByteWriter& w, const RtcAnswerMsg& m);
 void write(eng::ByteWriter& w, const RtcCandidateMsg& m);
@@ -615,6 +629,7 @@ std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);
 std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r);
 std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r);
+std::optional<FlashedMsg> read_flashed(eng::ByteReader& r);
 std::optional<RtcOfferMsg> read_rtc_offer(eng::ByteReader& r);
 std::optional<RtcAnswerMsg> read_rtc_answer(eng::ByteReader& r);
 std::optional<RtcCandidateMsg> read_rtc_candidate(eng::ByteReader& r);

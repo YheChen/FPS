@@ -146,8 +146,7 @@ TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]")
     CHECK(m->commands[0].yaw == Catch::Approx(0.5f));
 }
 
-TEST_CASE("streak input round-trips while reserved purchase codes are rejected",
-          "[protocol][streak]") {
+TEST_CASE("streak input round-trips while reserved buttons are rejected", "[protocol][streak]") {
     game::InputPacket packet;
     packet.newest_sequence = 1;
     auto& command = packet.commands.emplace_back();
@@ -159,7 +158,9 @@ TEST_CASE("streak input round-trips while reserved purchase codes are rejected",
     REQUIRE(received);
     REQUIRE(received->commands.size() == 1);
     CHECK(game::has_button(received->commands.front(), game::Button::Streak));
-    command.buttons |= 0xe000u;
+    command.buttons = 0x4000u;
+    CHECK_FALSE(read());
+    command.buttons = 0x8000u;
     CHECK_FALSE(read());
 }
 
@@ -171,9 +172,11 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
     game::set_button(command, game::Button::Forward, true);
     game::set_button(command, game::Button::Use, true);
     game::set_button(command, game::Button::Streak, true);
+    game::set_button(command, game::Button::Tactical, true);
     const auto actions = command.buttons;
-    for (const auto item : {Item::Rifle, Item::Smg, Item::Shotgun, Item::Sniper, Item::Armor,
-                            Item::Grenade, Item::None, static_cast<Item>(7)}) {
+    for (const auto item :
+         {Item::Rifle, Item::Smg, Item::Shotgun, Item::Sniper, Item::Armor, Item::Grenade,
+          Item::Smoke, Item::Flash, Item::None, static_cast<Item>(9)}) {
         game::set_buy_item(command, item);
         const auto decoded =
             decode(encode(packet), game::MessageType::Input, game::read_input_packet);
@@ -182,7 +185,7 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
         recorder.add_player(0, "alice", {});
         recorder.record(1, 0, command);
         const auto replay = game::decode_replay(game::encode_replay(recorder.replay()));
-        if (item == static_cast<Item>(7)) {
+        if (item == static_cast<Item>(9)) {
             CHECK_FALSE(decoded);
             CHECK_FALSE(replay);
             continue;
@@ -194,7 +197,8 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
         REQUIRE(replay->frames[0].commands.size() == 1);
         const auto& received = decoded->commands.front();
         CHECK(game::buy_item(received) == item);
-        CHECK((received.buttons & game::kButtonMask) == actions);
+        CHECK(received.buttons == actions);
+        CHECK(game::buy_item(replay->frames[0].commands[0].command) == item);
         CHECK(received.buttons == replay->frames[0].commands[0].command.buttons);
     }
 }
@@ -898,6 +902,73 @@ TEST_CASE("WeaponStatus carries the whole loadout and the input it is current to
         CHECK(m->weapons[i].reload_remaining_seconds == 1.5f + f);
         CHECK(m->weapons[i].trigger_was_held == (i % 2 == 1));
     }
+}
+
+TEST_CASE("grenade kinds survive inventory, flight and the reliable burst", "[protocol][grenade]") {
+    using Kind = game::GrenadeKind;
+    using Msg = game::MessageType;
+    for (const auto kind : {Kind::Frag, Kind::Smoke, Kind::Flash}) {
+        auto status = full_status();
+        status.tactical = kind;
+        const auto inventory = decode(encode(status), Msg::WeaponStatus, game::read_weapon_status);
+        REQUIRE(inventory);
+        CHECK(inventory->tactical == kind);
+        game::GrenadeStateMsg live;
+        for (std::uint8_t i = 0; i < 2u * game::kMaxPlayers; ++i)
+            live.grenades.push_back({i, static_cast<std::uint8_t>(i / 2), {1, 2, 3}, kind});
+        const auto flight = decode(encode(live), Msg::GrenadeState, game::read_grenade_state);
+        REQUIRE(flight);
+        REQUIRE(flight->grenades.size() == live.grenades.size());
+        CHECK(flight->grenades.back().kind == kind);
+        check_framing(live, Msg::GrenadeState, game::read_grenade_state);
+
+        const game::GrenadeExplodedMsg burst{0, game::kNoPlayer, {4, 5, 6}, kind, 0x12345678u};
+        const auto event = decode(encode(burst), Msg::GrenadeExploded, game::read_grenade_exploded);
+        REQUIRE(event);
+        CHECK(event->kind == kind);
+        CHECK(event->tick == burst.tick);
+        check_framing(burst, Msg::GrenadeExploded, game::read_grenade_exploded);
+    }
+}
+
+TEST_CASE("malformed grenade kinds and counts are rejected", "[protocol][grenade]") {
+    using Msg = game::MessageType;
+    const auto invalid = static_cast<game::GrenadeKind>(3);
+    auto status = full_status();
+    status.tactical = invalid;
+    CHECK_FALSE(decode(encode(status), Msg::WeaponStatus, game::read_weapon_status));
+    status.tactical = game::GrenadeKind::Smoke;
+    status.grenades = 2;
+    CHECK_FALSE(decode(encode(status), Msg::WeaponStatus, game::read_weapon_status));
+    game::GrenadeStateMsg live;
+    live.grenades.push_back({2, 1, {}, invalid});
+    CHECK_FALSE(decode(encode(live), Msg::GrenadeState, game::read_grenade_state));
+    game::GrenadeExplodedMsg burst;
+    burst.kind = invalid;
+    CHECK_FALSE(decode(encode(burst), Msg::GrenadeExploded, game::read_grenade_exploded));
+    live.grenades.resize(game::GrenadeStateMsg::kMaxLive);
+    live.grenades.front().kind = game::GrenadeKind::Flash;
+    auto bytes = encode(live);
+    ++bytes.at(1);
+    bytes.resize(bytes.size() + 15);
+    CHECK_FALSE(decode(bytes, Msg::GrenadeState, game::read_grenade_state));
+}
+
+TEST_CASE("a flash delivers one bounded finite intensity", "[protocol][grenade]") {
+    const auto read = [](float value) {
+        return decode(encode(game::FlashedMsg{value}), game::MessageType::Flashed,
+                      game::read_flashed);
+    };
+    for (float value : {0.0f, 0.375f, 1.0f}) {
+        const auto msg = read(value);
+        REQUIRE(msg);
+        CHECK(msg->intensity == value);
+    }
+    check_framing(game::FlashedMsg{1.0f}, game::MessageType::Flashed, game::read_flashed);
+    CHECK_FALSE(read(-0.01f));
+    CHECK_FALSE(read(1.01f));
+    CHECK_FALSE(read(std::numeric_limits<float>::infinity()));
+    CHECK_FALSE(read(std::numeric_limits<float>::quiet_NaN()));
 }
 
 TEST_CASE("a WeaponStatus that would wedge the predicted tick is rejected", "[protocol]") {

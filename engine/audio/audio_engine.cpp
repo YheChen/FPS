@@ -13,6 +13,9 @@ extern "C" void ma_device__on_notification_unlocked(ma_device*);
 
 #include "engine/audio/audio_engine.h"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -53,6 +56,29 @@ struct AudioEngine::Impl {
     ma_engine engine{};
     bool engine_ready = false;
 
+    // Only the target crosses threads. The mixer owns all filter history and
+    // the stable Impl address survives moves of the AudioEngine handle.
+    std::atomic<float> muffle{0.0f};
+    std::array<float, MA_MAX_CHANNELS> low{};
+
+    static void filter(void* context, float* output, ma_uint64 frames) {
+        auto& audio = *static_cast<Impl*>(context);
+        const float amount = audio.muffle.load(std::memory_order_relaxed);
+        if (amount == 0)
+            return;
+        const auto channels = ma_engine_get_channels(&audio.engine);
+        // One pole near 600 Hz at 48 kHz. Blend toward a quieter, band-limited
+        // signal even for sounds already playing when the effect starts.
+        for (ma_uint64 i = 0; i < frames; ++i) {
+            for (ma_uint32 ch = 0; ch < channels; ++ch) {
+                float& history = audio.low[ch];
+                history += 0.075f * (*output - history);
+                *output += amount * (0.2f * history - *output);
+                ++output;
+            }
+        }
+    }
+
     // Mirrors what was last pushed into miniaudio's listener. Kept so a
     // spatial play can report where the sound landed relative to the ears
     // without reading back through miniaudio's atomics.
@@ -85,7 +111,10 @@ AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) {}
 
 std::optional<AudioEngine> AudioEngine::create() {
     AudioEngine audio;
-    if (ma_engine_init(nullptr, &audio.impl_->engine) != MA_SUCCESS) {
+    auto config = ma_engine_config_init();
+    config.onProcess = Impl::filter;
+    config.pProcessUserData = audio.impl_.get();
+    if (ma_engine_init(&config, &audio.impl_->engine) != MA_SUCCESS) {
         log::error("miniaudio engine init failed (no audio device?)");
         return std::nullopt;
     }
@@ -198,6 +227,10 @@ void AudioEngine::set_master_volume(float volume) {
     if (impl_->engine_ready) {
         ma_engine_set_volume(&impl_->engine, volume);
     }
+}
+
+void AudioEngine::set_muffle(float amount) {
+    impl_->muffle.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::update() {

@@ -17,7 +17,8 @@ enum class Key : std::uint8_t {
     D,
     R,
     T,  // chat (M50)
-    G,  // grenade (M55)
+    G,  // frag grenade
+    Q,  // tactical grenade
     E,  // plant or defuse
     K,  // activate streak reward
     Space,
@@ -34,6 +35,8 @@ enum class Key : std::uint8_t {
     Num3,
     Num4,
     Num5,
+    Num6,
+    Num7,
     kCount,
 };
 

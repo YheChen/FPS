@@ -247,6 +247,12 @@ void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
         }
     }
     send_weapon_status(*players_[*slot], net);
+    // Preserve the original burst tick. A late join sees only what remains.
+    for (const auto& cloud : smoke_)
+        net.send(peer,
+                 encode(GrenadeExplodedMsg{0, kNoPlayer, cloud.position, GrenadeKind::Smoke,
+                                           cloud.tick}),
+                 eng::NetChannel::Reliable, true);
 }
 
 // Relays one player's chat to everyone, INCLUDING the sender -- seeing your
@@ -371,6 +377,9 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
     const Player& bot = *players_[bot_id];
     BotSenses senses;
     senses.position = bot.state.position;
+    senses.blind_ticks = bot.blind_ticks;
+    if (senses.blind_ticks > 0)
+        return senses;
     int earlier_bots = 0;
     for (std::uint8_t id = 0; id < bot_id; ++id) {
         if (players_[id] && players_[id]->is_bot && players_[id]->team == bot.team)
@@ -435,6 +444,11 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
         if (id == bot_id || !players_[id]) {
             continue;
         }
+        const auto chest = players_[id]->state.position + glm::vec3{0.0f, 1.1f, 0.0f};
+        // Exclude a concealed enemy even from route selection. Another
+        // enemy in plain sight may still be a valid target.
+        if (smoke_blocks(smoke_, eye, chest, tick_))
+            continue;
         candidates[id] =
             BotTarget{players_[id]->state.position,
                       mode() == MatchMode::Ffa ? other_team(bot.team) : players_[id]->team,
@@ -521,6 +535,8 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
 void ServerGame::tick(eng::IServerTransport& net) {
     ++tick_;
     update_match(net);
+    std::erase_if(smoke_,
+                  [this](const SmokeCloud& cloud) { return tick_ - cloud.tick >= kSmokeTicks; });
     const bool search = mode() == MatchMode::Search && phase_ != MatchPhase::Warmup;
     const bool frozen =
         search && (round_.phase == RoundPhase::Buy || round_.phase == RoundPhase::Result);
@@ -549,10 +565,12 @@ void ServerGame::tick(eng::IServerTransport& net) {
         InputCommand command = player.last_command;
         if (player.is_bot) {
             BotSenses senses = sense_for_bot(id);
+            if (player.blind_ticks != 0)
+                --player.blind_ticks;
             // The route (M58): toward the enemy the senses picked, or nowhere
             // in particular. A dead bot is going nowhere, and planning from
             // where its body lies would only be dropped on respawn.
-            if (player.alive) {
+            if (player.alive && senses.blind_ticks == 0) {
                 const std::optional<glm::vec3> chase =
                     senses.objective    ? senses.objective
                     : senses.has_target ? std::optional<glm::vec3>{senses.target_position}
@@ -615,6 +633,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
         const bool activate =
             has_button(command, Button::Streak) && !has_button(player.last_command, Button::Streak);
+        const bool tactical = has_button(command, Button::Tactical) &&
+                              !has_button(player.last_command, Button::Tactical);
         player.last_command = command;
         // Recorded here, at the point of consumption. Recording arriving
         // packets instead would miss the starvation path above, where the
@@ -663,6 +683,12 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // aim flag would be trusting a client-reported spread.
             if (phase_ == MatchPhase::Playing && activate)
                 activate_reward(id, command);
+            if (tactical && !player.cooking && !wants_grenade(command) &&
+                player.wallet.tactical != GrenadeKind::Frag) {
+                const auto kind = std::exchange(player.wallet.tactical, GrenadeKind::Frag);
+                throw_grenade(id, kind, grenade_fuse(kind));
+                send_weapon_status(player, net);
+            }
             update_grenade_button(id, command, net);
             const bool aim = wants_ads(command, player.state.sprinting);
             const WeaponTickResult shot =
@@ -812,7 +838,8 @@ void ServerGame::step_rewards(eng::IServerTransport& net) {
             sentry.reset();
             continue;
         }
-        if (const auto target = step_sentry(*sentry, contestants(), mode(), world_)) {
+        if (const auto target =
+                step_sentry(*sentry, contestants(), mode(), world_, smoke_, tick_)) {
             damage_player(*target, id, 15.0f, HitZone::Torso, net, KillSource::Sentry);
         }
     }
@@ -853,7 +880,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         GrenadeStateMsg live;
         live.grenades.reserve(grenades_.size());
         for (const GrenadeState& g : grenades_) {
-            live.grenades.push_back({g.id, g.thrower, g.position});
+            live.grenades.push_back({g.id, g.thrower, g.position, g.kind});
         }
         const auto bytes = encode(live);
         for (const auto& slot : players_) {
@@ -929,6 +956,7 @@ void ServerGame::send_weapon_status(const Player& player, eng::IServerTransport&
     }
     WeaponStatusMsg status = describe_loadout(player.loadout, arsenal_, player.weapon_sequence);
     status.grenades = player.grenades;
+    status.tactical = player.wallet.tactical;
     status.cooking = player.cooking;
     net.send(player.peer, encode(status), eng::NetChannel::Reliable, true);
 }
@@ -1110,26 +1138,31 @@ void ServerGame::update_grenade_button(std::uint8_t player_id, const InputComman
         // Released: it leaves the hand with whatever fuse is left. A grenade
         // thrown at 0.4 s remaining is a grenade that airbursts, and that is
         // the entire point of having cooked it.
-        const glm::vec3 eye =
-            player.state.position + glm::vec3{0.0f, eye_height_for(player.state), 0.0f};
-        const glm::vec3 aim = view_direction(player.view_yaw, player.view_pitch);
-        GrenadeState g;
-        g.id = next_grenade_id_++;
-        if (next_grenade_id_ == 0) {
-            next_grenade_id_ = 1;  // 0 is never a live id
-        }
-        g.thrower = player_id;
-        g.team = player.team;
-        g.position = eye + aim * kGrenadeThrowOffset;
-        g.velocity =
-            grenade_throw_velocity(player.view_yaw, player.view_pitch, player.state.velocity);
-        g.fuse_remaining = player.cook_remaining;
-        g.in_hand = false;
-        grenades_.push_back(g);
+        throw_grenade(player_id, GrenadeKind::Frag, player.cook_remaining);
         player.cooking = false;
         player.cook_remaining = 0.0f;
         send_weapon_status(player, net);
     }
+}
+
+void ServerGame::throw_grenade(std::uint8_t player_id, GrenadeKind kind, float fuse) {
+    const auto& player = *players_[player_id];
+    const glm::vec3 eye =
+        player.state.position + glm::vec3{0.0f, eye_height_for(player.state), 0.0f};
+    const glm::vec3 aim = view_direction(player.view_yaw, player.view_pitch);
+    GrenadeState g;
+    g.id = next_grenade_id_++;
+    if (next_grenade_id_ == 0) {
+        next_grenade_id_ = 1;  // 0 is never a live id
+    }
+    g.thrower = player_id;
+    g.team = player.team;
+    g.position = eye + aim * kGrenadeThrowOffset;
+    g.velocity = grenade_throw_velocity(player.view_yaw, player.view_pitch, player.state.velocity);
+    g.kind = kind;
+    g.fuse_remaining = fuse;
+    g.in_hand = false;
+    grenades_.push_back(g);
 }
 
 // One tick of every grenade in the air, plus the ones that went off.
@@ -1188,7 +1221,8 @@ void ServerGame::step_grenades(eng::IServerTransport& net) {
             }
         }
 
-        if (g.fuse_remaining <= 0.0f) {
+        // A float countdown can leave a few microseconds after 72 or 90 ticks.
+        if (g.fuse_remaining <= 1e-5f) {
             detonate(g, net);
             grenades_.erase(grenades_.begin() + static_cast<std::ptrdiff_t>(i));
             continue;
@@ -1204,8 +1238,37 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
     // grenades are being thrown at all is to stand in the arena and watch.
     eng::log::info("Grenade {} from player {} detonated at ({:.1f},{:.1f},{:.1f})", grenade.id,
                    grenade.thrower, grenade.position.x, grenade.position.y, grenade.position.z);
-    broadcast_reliable(encode(GrenadeExplodedMsg{grenade.id, grenade.thrower, grenade.position}),
+    broadcast_reliable(encode(GrenadeExplodedMsg{grenade.id, grenade.thrower, grenade.position,
+                                                 grenade.kind, tick_}),
                        net);
+    if (grenade.kind == GrenadeKind::Smoke) {
+        smoke_.push_back({grenade.position, tick_});
+        return;
+    }
+    if (grenade.kind == GrenadeKind::Flash) {
+        // Friends and the thrower need to look away too. Distance, facing
+        // and occlusion all come from authoritative state at detonation.
+        for (auto& slot : players_) {
+            if (!slot || !slot->alive)
+                continue;
+            const auto eye = slot->state.position + glm::vec3{0, eye_height_for(slot->state), 0};
+            const bool blocked = smoke_blocks(smoke_, eye, grenade.position, tick_) ||
+                                 !blast_visible(world_, grenade.position, eye);
+            const auto forward = view_direction(slot->view_yaw, slot->view_pitch);
+            const float intensity = flash_intensity(eye, forward, grenade.position, blocked);
+            if (intensity <= 0.0f)
+                continue;
+            if (slot->is_bot) {
+                const auto ticks = static_cast<std::uint32_t>(std::ceil(intensity * kFlashTicks));
+                slot->blind_ticks = std::max(slot->blind_ticks, ticks);
+            } else {
+                net.send(slot->peer, encode(FlashedMsg{intensity}), eng::NetChannel::Reliable,
+                         true);
+            }
+        }
+        return;
+    }
+
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id] || !players_[id]->alive) {
             continue;
@@ -1487,8 +1550,11 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     const bool survivor = search && player.alive;
     const auto old_slot = player.loadout.slot;
     const auto armor = player.health.armor;
-    if (!search)
+    player.blind_ticks = 0;
+    if (!search) {
         player.grenades = kGrenadesPerLife;
+        player.wallet.tactical = GrenadeKind::Smoke;
+    }
     player.cooking = false;
     player.cook_remaining = 0.0f;
     // A route planned from where the body fell describes a walk from
@@ -1519,6 +1585,7 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
 void ServerGame::prepare_search_player(Player& player, bool survived) {
     if (!survived) {
         player.grenades = 0;
+        player.wallet.tactical = GrenadeKind::Frag;
         player.wallet.owned = Wallet{}.owned;
         player.loadout.slot = arsenal_.clamp_slot(4);
     }
@@ -1577,6 +1644,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
                 encode(GrenadeExplodedMsg{next_grenade_id_++, kNoPlayer, round_.bomb}), net);
         }
         grenades_.clear();
+        smoke_.clear();
         strikes_ = {};
         sentries_ = {};
         for (auto& slot : players_) {
@@ -1816,6 +1884,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Rotate first: advance_map re-seats every controller in the new world,
     // and respawn_player below steps a controller.
     grenades_.clear();
+    smoke_.clear();
     strikes_ = {};
     sentries_ = {};
     if (!rotate || !advance_map(net)) {

@@ -170,6 +170,7 @@ struct BotSenses {
     float yaw = 0.0f;
     bool on_ground = false;
 
+    std::uint32_t blind_ticks = 0;
     bool has_target = false;
     glm::vec3 target_position{0.0f};
     // False when the target is known but behind cover: the bot keeps moving

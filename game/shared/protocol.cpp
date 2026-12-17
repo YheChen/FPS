@@ -28,6 +28,13 @@ std::optional<glm::vec3> read_position(eng::ByteReader& r) {
     return glm::vec3{*x, *y, *z};
 }
 
+std::optional<GrenadeKind> read_grenade_kind(eng::ByteReader& r) {
+    const auto kind = r.u8();
+    if (!kind || *kind > static_cast<std::uint8_t>(GrenadeKind::Flash))
+        return std::nullopt;
+    return static_cast<GrenadeKind>(*kind);
+}
+
 std::optional<MatchMode> read_mode(eng::ByteReader& r) {
     const auto mode = r.u8();
     if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Search)) {
@@ -216,6 +223,7 @@ void write_command_body(eng::ByteWriter& w, const InputCommand& c) {
     w.f32(c.pitch);
     w.u16(c.buttons);
     w.u8(c.weapon_slot);
+    w.u8(static_cast<std::uint8_t>(c.purchase));
 }
 
 // Reads one command body; validates and normalizes angles.
@@ -225,7 +233,9 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
     const auto pitch = r.f32();
     const auto buttons = r.u16();
     const auto weapon_slot = r.u8();
-    if (!yaw || !pitch || !buttons || !weapon_slot) {
+    const auto purchase = r.u8();
+    if (!yaw || !pitch || !buttons || *buttons > kButtonMask || !weapon_slot || !purchase ||
+        *purchase > static_cast<std::uint8_t>(BuyItem::Flash)) {
         return std::nullopt;
     }
     if (*yaw < -8.0f || *yaw > 8.0f || *pitch < -kMaxPitch - 0.01f || *pitch > kMaxPitch + 0.01f) {
@@ -237,10 +247,8 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
     c.yaw = std::remainder(*yaw, 2.0f * kPi);
     c.pitch = std::clamp(*pitch, -kMaxPitch, kMaxPitch);
     c.buttons = *buttons;
-    if (buy_item(c) > BuyItem::Grenade) {
-        return std::nullopt;
-    }
     c.weapon_slot = *weapon_slot;
+    c.purchase = static_cast<BuyItem>(*purchase);
     return c;
 }
 
@@ -496,6 +504,7 @@ void write(eng::ByteWriter& w, const WeaponStatusMsg& m) {
     w.u8(m.recoil.shots);
     w.f32(m.recoil.idle);
     w.f32(m.ads_fraction);
+    w.u8(static_cast<std::uint8_t>(m.tactical));
 }
 
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m) {
@@ -503,16 +512,15 @@ void write(eng::ByteWriter& w, const GrenadeStateMsg& m) {
     // A u8 count, capped the same way the snapshot caps players: one byte
     // says how many follow, and a reader that trusted a bigger number than
     // can exist would be trusting the wire about how much to allocate.
-    const std::uint8_t count =
-        static_cast<std::uint8_t>(std::min<std::size_t>(m.grenades.size(), kMaxPlayers));
+    const std::uint8_t count = static_cast<std::uint8_t>(
+        std::min<std::size_t>(m.grenades.size(), GrenadeStateMsg::kMaxLive));
     w.u8(count);
     for (std::uint8_t i = 0; i < count; ++i) {
         const GrenadeStateMsg::Live& g = m.grenades[i];
         w.u8(g.id);
         w.u8(g.thrower);
-        w.f32(g.position.x);
-        w.f32(g.position.y);
-        w.f32(g.position.z);
+        write_position(w, g.position);
+        w.u8(static_cast<std::uint8_t>(g.kind));
     }
 }
 
@@ -520,9 +528,14 @@ void write(eng::ByteWriter& w, const GrenadeExplodedMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::GrenadeExploded));
     w.u8(m.id);
     w.u8(m.thrower);
-    w.f32(m.position.x);
-    w.f32(m.position.y);
-    w.f32(m.position.z);
+    write_position(w, m.position);
+    w.u8(static_cast<std::uint8_t>(m.kind));
+    w.u32(m.tick);
+}
+
+void write(eng::ByteWriter& w, const FlashedMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::Flashed));
+    w.f32(m.intensity);
 }
 
 void write(eng::ByteWriter& w, const RtcOfferMsg& m) {
@@ -1022,7 +1035,7 @@ std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
     // so every WeaponStatus failed to decode.
     const auto grenades = r.u8();
     const auto cooking = r.u8();
-    if (!grenades.has_value() || !cooking || *cooking > 1) {
+    if (!grenades || *grenades > 1 || !cooking || *cooking > 1) {
         return std::nullopt;
     }
     WeaponStatusMsg m{*ammo,           *reloading == 1, *slot,        *magazine,
@@ -1059,18 +1072,20 @@ std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
     const auto shots = r.u8();
     const auto idle = r.f32();
     const auto ads = r.f32();
-    if (!yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
+    const auto tactical = read_grenade_kind(r);
+    if (!tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
         *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !r.finished()) {
         return std::nullopt;
     }
     m.recoil = {*yaw, *pitch, *shots, *idle};
     m.ads_fraction = *ads;
+    m.tactical = *tactical;
     return m;
 }
 
 std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r) {
     const auto count = r.u8();
-    if (!count || *count > kMaxPlayers) {
+    if (!count || *count > GrenadeStateMsg::kMaxLive) {
         return std::nullopt;
     }
     GrenadeStateMsg m;
@@ -1078,13 +1093,12 @@ std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r) {
     for (std::uint8_t i = 0; i < *count; ++i) {
         const auto id = r.u8();
         const auto thrower = r.u8();
-        const auto x = r.f32();
-        const auto y = r.f32();
-        const auto z = r.f32();
-        if (!id || !thrower || !valid_player_or_none(*thrower) || !x || !y || !z) {
+        const auto position = read_position(r);
+        const auto kind = read_grenade_kind(r);
+        if (!id || !thrower || !valid_player_or_none(*thrower) || !position || !kind) {
             return std::nullopt;
         }
-        m.grenades.push_back({*id, *thrower, glm::vec3{*x, *y, *z}});
+        m.grenades.push_back({*id, *thrower, *position, *kind});
     }
     if (!r.finished()) {
         return std::nullopt;
@@ -1095,13 +1109,21 @@ std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r) {
 std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r) {
     const auto id = r.u8();
     const auto thrower = r.u8();
-    const auto x = r.f32();
-    const auto y = r.f32();
-    const auto z = r.f32();
-    if (!id || !thrower || !valid_player_or_none(*thrower) || !x || !y || !z || !r.finished()) {
+    const auto position = read_position(r);
+    const auto kind = read_grenade_kind(r);
+    const auto tick = r.u32();
+    if (!id || !thrower || !valid_player_or_none(*thrower) || !position || !kind || !tick ||
+        !r.finished()) {
         return std::nullopt;
     }
-    return GrenadeExplodedMsg{*id, *thrower, glm::vec3{*x, *y, *z}};
+    return GrenadeExplodedMsg{*id, *thrower, *position, *kind, *tick};
+}
+
+std::optional<FlashedMsg> read_flashed(eng::ByteReader& r) {
+    const auto intensity = r.f32();
+    if (!intensity || *intensity < 0.0f || *intensity > 1.0f || !r.finished())
+        return std::nullopt;
+    return FlashedMsg{*intensity};
 }
 
 std::optional<RtcOfferMsg> read_rtc_offer(eng::ByteReader& r) {

@@ -55,6 +55,9 @@ public:
     // Master volume multiplier (0..1) applied to all sounds.
     void set_master_volume(float volume);
 
+    // Temporary low-pass and attenuation applied after all sounds are mixed.
+    void set_muffle(float amount);
+
 private:
     AudioEngine();
     // Shared body of play()/play_at(); a non-null `position` is what makes an

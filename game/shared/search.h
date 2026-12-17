@@ -162,7 +162,8 @@ inline void advance_round(RoundView& round, const Sites& sites, const Contestant
 struct Wallet {
     std::uint16_t money = 3000;
     std::uint8_t losses = 0;
-    std::uint8_t owned = 1u << 4;  // every new life starts with the knife
+    std::uint8_t owned = 1u << 4;              // every new life starts with the knife
+    GrenadeKind tactical = GrenadeKind::Frag;  // Frag occupies its own slot, so this means empty.
 };
 
 inline void pay(Wallet& wallet, int amount) {
@@ -193,7 +194,10 @@ constexpr int price(BuyItem item) {
         case BuyItem::Armor:
             return 650;
         case BuyItem::Grenade:
+        case BuyItem::Smoke:
             return 300;
+        case BuyItem::Flash:
+            return 200;
         case BuyItem::None:
             return 0;
     }
@@ -218,6 +222,10 @@ inline bool buy(Wallet& wallet, BuyItem item, Health& health, std::uint8_t& gren
             return false;
         }
         grenades = 1;
+    } else if (item == BuyItem::Smoke || item == BuyItem::Flash) {
+        if (wallet.tactical != GrenadeKind::Frag)
+            return false;
+        wallet.tactical = item == BuyItem::Smoke ? GrenadeKind::Smoke : GrenadeKind::Flash;
     } else {
         // The four buyable weapons are numbered in arsenal order.
         const auto slot = static_cast<std::uint8_t>(static_cast<int>(item) - 1);

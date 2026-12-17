@@ -6,11 +6,13 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 
 #include <glm/glm.hpp>
 
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
+#include "game/shared/grenade.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/objectives.h"
 #include "game/shared/penetration.h"
@@ -126,7 +128,9 @@ struct Sentry {
 // Deployments belong to the server. This step owns the aim and cooldown
 // only, returning the player slot to damage on a firing tick.
 inline std::optional<std::uint8_t> step_sentry(Sentry& sentry, const Contestants& players,
-                                               MatchMode mode, const eng::PhysicsWorld& world) {
+                                               MatchMode mode, const eng::PhysicsWorld& world,
+                                               std::span<const SmokeCloud> smoke = {},
+                                               std::uint32_t tick = 0) {
     auto& view = sentry.view;
     if (view.health == 0 || view.ticks == 0) {
         return std::nullopt;
@@ -144,7 +148,8 @@ inline std::optional<std::uint8_t> step_sentry(Sentry& sentry, const Contestants
         }
         const glm::vec3 chest = player.position + glm::vec3{0.0f, 0.9f, 0.0f};
         const float distance = glm::distance(view.position, chest);
-        if (distance < nearest && blast_visible(world, view.position, chest)) {
+        if (distance < nearest && !smoke_blocks(smoke, view.position, chest, tick) &&
+            blast_visible(world, view.position, chest)) {
             nearest = distance;
             target = id;
         }

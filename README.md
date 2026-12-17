@@ -28,6 +28,8 @@ server, the build and the deployment pipeline are the project.
   20 Hz snapshots. Clients never send positions or hit claims.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
+- **Tactical grenades** — smoke screens block vision for players, sentries
+  and bots. Face away from a flash to reduce the whiteout and muffled audio.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
   rounds won). Bots use arena routes to attack, defend and escort. Markers
@@ -67,10 +69,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 29 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 30 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 21.
+  Currently protocol 22.
 - **Three interchangeable transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -370,7 +372,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            458 Catch2 test cases + a shell test suite
+tests/            468 Catch2 test cases + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -441,6 +443,11 @@ diagnostics and `F3` for physics debug drawing.
 During results, press `1`, `2` or `3` to choose a map and mode. Press a
 different number to change your vote. A tie keeps the scheduled rotation.
 
+Throw a tactical with `Q` and cook a frag with `G`. In Search, use `6` for
+smoke ($300) or `7` for a flash ($200) in the buy phase. Keep one unused
+tactical on survival. Other modes grant a fresh smoke per life. For an online
+test, `--tactical` requests a throw on command 60.
+
 **Browser client** (Emscripten + WebGL 2):
 
 ```sh
@@ -469,7 +476,7 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**458 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
+**468 Catch2 test cases** in [`tests/`](tests), run by `ctest` on every push
 and pull request. They cover the parts where a bug is invisible until someone
 plays: protocol round-trips and malformed-packet handling, the `ByteReader`
 poisoning discipline, prediction and reconciliation, the interpolation buffer,
@@ -560,6 +567,7 @@ the code most:
 
 ## Scope
 
+The server controls tactical inventory, detonation and exposure.
 Warmup and voting run on the dedicated server.
 This personal project supports eight players and five match modes. It ships
 four arenas. Three have eight pickups each, and the Search yard uses the buy phase.

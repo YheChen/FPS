@@ -2477,6 +2477,15 @@ int main(int argc, char** argv) {
             const bool was_connecting = connecting();
             net->advance_flash(static_cast<float>(dt));
             net->poll();
+            // Drop cached poses before processing fire events. Hidden
+            // movement should never sound like a stride on reappearance.
+            for (const auto& [id, remote] : net->players()) {
+                if (!remote.seen_in_snapshot || remote.new_track) {
+                    remote_animations.erase(id);
+                    remote_footsteps.erase(id);
+                    remote_hand_transforms.erase(id);
+                }
+            }
             if (was_connecting && !connecting()) {
                 sync_cursor();
             }
@@ -2875,8 +2884,9 @@ int main(int argc, char** argv) {
                             }
                         }
                         for (const auto& [id, remote] : net->players()) {
-                            if (id == net->my_id() || net->same_team(id)) {
-                                continue;  // teammates do not stop bullets (M52)
+                            if (id == net->my_id() || net->same_team(id) ||
+                                !remote.seen_in_snapshot) {
+                                continue;
                             }
                             const auto pose = remote.history.sample(remote_render_tick);
                             if (pose && (pose->flags & game::kFlagAlive) == 0) {
@@ -3204,7 +3214,7 @@ int main(int argc, char** argv) {
                 }
                 if (damage.attacker == net->my_id() && damage.victim != net->my_id()) {
                     const auto victim = net->players().find(damage.victim);
-                    if (victim != net->players().end()) {
+                    if (victim != net->players().end() && victim->second.seen_in_snapshot) {
                         damage_numbers.push_back(
                             {victim->second.position + glm::vec3{0.0f, 1.4f, 0.0f}, damage.amount,
                              1.1f});
@@ -3572,7 +3582,7 @@ int main(int argc, char** argv) {
         // Remote players (online): interpolated ~100 ms in the past.
         if (online) {
             for (const auto& [id, remote] : net->players()) {
-                if (id == net->my_id() || id == watching || remote.history.empty()) {
+                if (id == net->my_id() || id == watching || !remote.seen_in_snapshot) {
                     continue;
                 }
                 const auto pose = remote.history.sample(remote_render_tick);

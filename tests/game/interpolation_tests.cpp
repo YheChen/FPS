@@ -50,6 +50,22 @@ TEST_CASE("non-increasing pushes are ignored", "[interp]") {
     CHECK(buffer.sample(10.0)->position.x == Approx(1.0f));
 }
 
+TEST_CASE("one missed snapshot interpolates but a returning opponent starts a new track",
+          "[interp][visibility]") {
+    game::SnapshotBuffer buffer;
+    buffer.push(sample_at(30, 1.0f));
+    buffer.push(sample_at(36, 3.0f));
+    CHECK(buffer.sample(33)->position.x == Approx(2.0f));
+    buffer.push(sample_at(45, 10.0f));
+    REQUIRE(buffer.size() == 1);
+    // The render clock still trails the snapshot that made them visible.
+    const auto pose = buffer.sample(45.0 - game::kInterpolationDelayTicks);
+    REQUIRE(pose);
+    CHECK(pose->position.x == Approx(10.0f));
+    buffer.push(sample_at(48, 12.0f));
+    CHECK(buffer.sample(46.5)->position.x == Approx(11.0f));
+}
+
 TEST_CASE("yaw interpolates across the wrap boundary", "[interp]") {
     constexpr float kPi = std::numbers::pi_v<float>;
     game::SnapshotBuffer buffer;

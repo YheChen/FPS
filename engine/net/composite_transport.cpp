@@ -45,6 +45,11 @@ void CompositeTransport::disconnect(std::uint32_t peer) {
     }
 }
 
+std::uint32_t CompositeTransport::rtt_ms(std::uint32_t peer) const {
+    const auto index = child_of(peer);
+    return index < children_.size() ? children_[index]->rtt_ms(local_of(peer)) : 0;
+}
+
 std::size_t CompositeTransport::peer_count() const {
     std::size_t total = 0;
     for (const auto& child : children_) {

@@ -34,6 +34,7 @@ add_executable(engine_tests
     game/prediction_tests.cpp
     game/replay_tests.cpp
     game/shot_prediction_tests.cpp
+    game/visibility_tests.cpp
     game/weapon_tests.cpp
     net/byte_buffer_tests.cpp
     net/composite_transport_tests.cpp

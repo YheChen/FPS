@@ -34,6 +34,7 @@ struct NetPlayer {
     bool on_ground = false;
     bool crouching = false;
     bool seen_in_snapshot = false;
+    bool new_track = false;  // interpolation restarted during the latest poll
     bool alive = false;
     std::uint8_t health = 100;
     std::uint8_t armor = 0;

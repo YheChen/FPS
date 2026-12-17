@@ -32,7 +32,7 @@ more weapons and modes, and polish.
 | [x] | [M66 — Two maps built for the objective modes](#m66--two-maps-built-for-the-objective-modes) | L | M65 |
 | [x] | [M67 — Warmup, a match summary and a map vote](#m67--warmup-a-match-summary-and-a-map-vote) | L | M65 |
 | [x] | [M68 — Smoke and flash grenades](#m68--smoke-and-flash-grenades) | M | — |
-| [ ] | [M69 — Fog of war](#m69--fog-of-war-stop-sending-enemies-a-player-cannot-see) | L | M68 helps |
+| [x] | [M69 — Fog of war](#m69--fog-of-war-stop-sending-enemies-a-player-cannot-see) | L | M68 helps |
 | [ ] | [M70 — Play of the Game](#m70--play-of-the-game) | L | M67 |
 | [ ] | [M71 — Bullet holes, scorch marks and blood](#m71--bullet-holes-scorch-marks-and-blood-on-the-walls) | M | — |
 | [ ] | [M72 — Ragdolls](#m72--ragdolls) | L | — |

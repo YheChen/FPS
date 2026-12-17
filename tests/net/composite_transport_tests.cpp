@@ -29,6 +29,8 @@ public:
     }
     void broadcast(std::span<const std::uint8_t>, eng::NetChannel, bool) override { ++broadcasts; }
     void disconnect(std::uint32_t peer) override { disconnected.push_back(peer); }
+    std::uint32_t rtt_ms(std::uint32_t peer) const override { return delay + peer; }
+    std::uint32_t delay = 0;
     std::size_t peer_count() const override { return peer_count_value; }
     const eng::NetStats& stats() const override { return fake_stats; }
 
@@ -79,6 +81,10 @@ TEST_CASE("composite routes send/disconnect to the owning child", "[composite]")
 
     composite.send(peer_a, payload_a, eng::NetChannel::Reliable, true);
     composite.send(peer_b, payload_b, eng::NetChannel::Reliable, true);
+    b_raw->delay = 100;
+    CHECK(composite.rtt_ms(peer_a) == 7);
+    CHECK(composite.rtt_ms(peer_b) == 142);
+    CHECK(composite.rtt_ms(eng::CompositeTransport::make_global(2, 7)) == 0);
     composite.disconnect(peer_b);
 
     REQUIRE(a_raw->sent.size() == 1);

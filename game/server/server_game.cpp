@@ -10,9 +10,11 @@
 
 #include "engine/core/log.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/interpolation.h"
 #include "game/shared/penetration.h"
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
+#include "game/shared/visibility.h"
 
 namespace game {
 
@@ -330,6 +332,15 @@ void ServerGame::handle_input(Player& player, eng::ByteReader& reader, eng::ISer
     // again into the legal rewind window at fire time).
     if (packet->view_tick > player.view_tick) {
         player.view_tick = packet->view_tick;
+        // The rendered snapshot travelled out and this packet travelled
+        // back. This also sees WS/RTC delay and --fake-latency, which
+        // sits outside ENet. Sample only advancing timestamps, never grow
+        // the estimate during silence, and bound it at use.
+        if (packet->view_tick <= tick_) {
+            const double age = static_cast<double>(tick_ - packet->view_tick);
+            player.input_rtt_seconds =
+                static_cast<float>(std::max(0.0, age - kInterpolationDelayTicks) / kTickRate);
+        }
     }
 }
 
@@ -516,6 +527,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
         if (g.thrower == player_id)
             g.thrower = kNoPlayer;
     const auto vote = players_[player_id]->vote;
+    forget_visibility(player_id);
     players_[player_id].reset();
     for (auto& slot : players_)
         if (slot)
@@ -866,6 +878,35 @@ void ServerGame::step_pickups(eng::IServerTransport& net) {
     }
 }
 
+// Search follows the lowest living ally id, matching spectate_teammate.
+// A late joiner with nobody left to watch is a spectator. Other dead
+// players keep their own viewpoint and still receive the separate killcam.
+std::uint8_t ServerGame::viewpoint(std::uint8_t recipient) const {
+    const auto& player = *players_[recipient];
+    if (mode() == MatchMode::Search && !player.alive) {
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (players_[id] && players_[id]->alive && players_[id]->team == player.team)
+                return id;
+        }
+        if (player.observing)
+            return kNoPlayer;
+    }
+    return recipient;
+}
+
+void ServerGame::forget_visibility(std::uint8_t id) {
+    // Neither a reused slot nor a respawn across the map gets the
+    // previous occupant's half second of visibility in either direction.
+    for (auto& player : players_) {
+        if (player) {
+            player->last_visible[id].reset();
+            player->replicated.reset(id);
+        }
+    }
+    players_[id]->last_visible = {};
+    players_[id]->replicated.reset();
+}
+
 void ServerGame::send_snapshots(eng::IServerTransport& net) {
     // Grenades ride the snapshot CADENCE but not the snapshot itself: a
     // snapshot is per-player state the client reconciles its own prediction
@@ -890,14 +931,18 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         }
     }
 
-    // Shared player list; per-recipient last_processed_input header.
-    std::vector<SnapshotPlayer> everyone;
+    // Build the pose for each occupied slot once. The packet itself
+    // contains only the rows selected for the recipient's viewpoint.
+    std::array<SnapshotPlayer, kMaxPlayers> poses{};
+    std::array<std::uint16_t, 2> team_uav{};
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (!players_[i]) {
             continue;
         }
         const Player& p = *players_[i];
-        SnapshotPlayer sp;
+        auto& radar = team_uav[static_cast<std::size_t>(p.team)];
+        radar = std::max(radar, p.streak.uav_ticks);
+        auto& sp = poses[i];
         sp.player_id = i;
         sp.position = p.state.position;
         sp.velocity = p.state.velocity;
@@ -910,25 +955,80 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
                    (p.state.crouching ? kFlagCrouching : 0u) |
                    (p.state.sprinting ? kFlagSprinting : 0u) |
                    (p.team == Team::B ? kFlagTeamB : 0u);
-        everyone.push_back(sp);
     }
 
-    for (const auto& slot : players_) {
+    last_snapshot_rays_ = 0;
+    std::bitset<kMaxPlayers> computed;
+    for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
+        auto& slot = players_[recipient];
         if (!slot || slot->is_bot) {
             continue;  // nothing to send a snapshot to
+        }
+        const auto source = viewpoint(recipient);
+        const auto uav = mode() == MatchMode::Ffa ? slot->streak.uav_ticks
+                                                  : team_uav[static_cast<std::size_t>(slot->team)];
+        // A watcher uses the exact same visibility mask, even if they
+        // have a higher round-trip time or arrived after the last sighting.
+        if (source == kNoPlayer) {
+            slot->replicated.set();
+        } else {
+            auto& viewer = *players_[source];
+            if (!computed.test(source)) {
+                computed.set(source);
+                viewer.replicated.reset();
+                const float measured = static_cast<float>(net.rtt_ms(viewer.peer)) / 1000.0f;
+                // The input timestamp is untrusted. Limit its contribution
+                // to 150 ms of one-way prediction regardless of the claim.
+                const float rtt = std::min(0.30f, std::max(measured, viewer.input_rtt_seconds));
+                for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+                    if (!players_[id])
+                        continue;
+                    if (id == source ||
+                        (mode() != MatchMode::Ffa && players_[id]->team == viewer.team)) {
+                        viewer.replicated.set(id);
+                        continue;
+                    }
+                    const VisibilityQuery query{poses[source], poses[id], tick_, rtt,
+                                                false,         uav > 0,   false};
+                    auto& last = viewer.last_visible[id];
+                    // Only a fresh reason to send can renew the hold.
+                    if (should_replicate(query, world_, smoke_, last_snapshot_rays_))
+                        last = tick_;
+                    if (recently_visible(tick_, last))
+                        viewer.replicated.set(id);
+                }
+            }
+            slot->replicated = viewer.replicated;
         }
         Snapshot snapshot;
         snapshot.server_tick = tick_;
         snapshot.last_processed_input = slot->last_processed_input;
-        snapshot.players = everyone;
+        snapshot.players.reserve(kMaxPlayers);
+        int enemies = 0;
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (!players_[id] || !slot->replicated.test(id))
+                continue;
+            snapshot.players.push_back(poses[id]);
+            if (id != recipient && (mode() == MatchMode::Ffa || players_[id]->team != slot->team))
+                ++enemies;
+        }
+        if (tick_ % 300 == 0)
+            eng::log::info("Visibility: player {} sent {} enemies", recipient, enemies);
         snapshot.objectives = objectives_.state;
         snapshot.pickup_ticks = pickup_ticks_;
         snapshot.round = round_;
+        // Objective markers also contain positions. Do not let a carrier
+        // bypass the filter via the copy of their pose in objective state.
+        for (auto& flag : snapshot.objectives.flags)
+            if (flag.carrier < kMaxPlayers && !slot->replicated.test(flag.carrier))
+                flag.position = {};
+        if (snapshot.round.carrier < kMaxPlayers && !slot->replicated.test(snapshot.round.carrier))
+            snapshot.round.bomb = {};
         snapshot.money = slot->wallet.money;
         snapshot.owned = phase_ == MatchPhase::Warmup ? 31 : slot->wallet.owned;
         snapshot.streak = slot->streak.kills;
         snapshot.rewards = slot->streak.rewards;
-        snapshot.uav_ticks = slot->streak.uav_ticks;
+        snapshot.uav_ticks = uav;
         for (const auto& strike : strikes_)
             if (strike)
                 snapshot.strikes.push_back(*strike);
@@ -937,6 +1037,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
                 snapshot.sentries.push_back(sentry->view);
         net.send(slot->peer, encode(snapshot), eng::NetChannel::Sequenced, false);
     }
+    if (tick_ % 300 == 0)
+        eng::log::info("Visibility: {} rays in snapshot tick {}", last_snapshot_rays_, tick_);
 }
 
 // --- combat -----------------------------------------------------------------
@@ -1458,8 +1560,19 @@ void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, fl
         victim.assists.hit(attacker, dealt, tick_);
     }
     amount -= absorbed;
-    broadcast_reliable(
-        encode(PlayerDamagedMsg{victim_id, attacker, victim.health.current, amount, zone}), net);
+    // Keep hit feedback and headshot attribution for everyone, but only
+    // give out the remaining health of players present in their snapshot.
+    for (const auto& recipient : players_) {
+        if (!recipient || recipient->is_bot)
+            continue;
+        const bool known = &*recipient == &victim ||
+                           (mode() != MatchMode::Ffa && recipient->team == victim.team) ||
+                           recipient->replicated.test(victim_id);
+        const float remaining = known ? victim.health.current : 0.0f;
+        net.send(recipient->peer,
+                 encode(PlayerDamagedMsg{victim_id, attacker, remaining, amount, zone}),
+                 eng::NetChannel::Reliable, true);
+    }
     if (attacker < kMaxPlayers && attacker != victim_id && players_[attacker] &&
         !players_[attacker]->is_bot) {
         const auto kind = died                    ? HitKind::Kill
@@ -1578,7 +1691,18 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     // command consumed so far and the client replays only the ones after.
     player.weapon_sequence = player.last_processed_input;
     player.alive = true;
-    broadcast_reliable(encode(PlayerRespawnedMsg{player_id, spawn}), net);
+    forget_visibility(player_id);
+    // The owner needs its exact spawn for prediction. Enemies still get
+    // the life reset, then the new position in their first visible snapshot.
+    for (const auto& recipient : players_) {
+        if (!recipient || recipient->is_bot)
+            continue;
+        const bool friendly =
+            &*recipient == &player || (mode() != MatchMode::Ffa && recipient->team == player.team);
+        net.send(recipient->peer,
+                 encode(PlayerRespawnedMsg{player_id, friendly ? spawn : glm::vec3{}}),
+                 eng::NetChannel::Reliable, true);
+    }
     send_weapon_status(player, net);
 }
 

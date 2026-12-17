@@ -114,8 +114,8 @@ inline void draw_shop(const Panel& p, const NetClient& net) {
     }
     const bool opponent =
         std::any_of(net.players().begin(), net.players().end(), [&](const auto& row) {
-            const auto& player = row.second;
-            return player.seen_in_snapshot && player.alive && player.team != net.my_team();
+            // Opposing players can be hidden at their spawn during Buy.
+            return row.second.team != net.my_team();
         });
     p.text(0, 322, 15, kDim,
            opponent ? "Press a key to buy before the timer ends" : "Waiting for the other team");

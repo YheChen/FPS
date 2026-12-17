@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 30, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 31, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -62,6 +62,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 36 | ProfileProgress | S→C | R | join and match end | 7 B | player id, career XP and level-up flag |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
+| 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
+| 40 | Ping | S→**sender's team** | R | once per resolved ping | 16 B | sender, callout, target kind and fixed world position |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -579,3 +581,28 @@ Each sender has a 640-byte budget that refills by 64 bytes per tick
 Each listener receives up to three simultaneous speakers. A speaker holds a
 slot for 12 ticks (200 ms) after the latest relay. Muting or disconnecting
 releases the slot immediately.
+
+## Pings and quick callouts (M86, protocol 31)
+
+| Field in wire order | Encoding | Accepted values |
+|---|---|---|
+| **PingRequest** callout | u8 | 0 automatic, 1 Enemy here, 2 Defend here, 3 Need help, 4 On my way |
+| **Ping** player | u8 | sender's slot, 0–7 |
+| callout | u8 | same choices as PingRequest |
+| kind | u8 | 0 location, 1 enemy, 2 pickup, 3 objective |
+| position | 3 × f32 | finite world coordinates x, y, z |
+
+Both messages require an exact length. The server identifies the sender
+from the connection and casts an 80 m ray from their eye along their latest
+view. A callout selects the wording only. Even “Enemy here” requires a
+visible opponent to produce an enemy marker. An enemy ping carries a
+single sighting with no target ID or subsequent position updates.
+
+Only living players in team modes can ping during warmup or play. The
+server ignores requests while blinded or during a Search & Destroy round
+result. Each sender can have three active markers and make three requests
+in any 300 ticks. A miss counts as a request and produces no message.
+The server sends the result to the sender and their teammates. Enemy
+markers last 180 ticks (3 s) and all others last 480 ticks (8 s).
+An admin mute blocks requests at the server. A local mute hides incoming
+pings from that player for that listener.

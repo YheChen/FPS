@@ -21,7 +21,7 @@ struct KillFeedEntry {
     std::string victim_name;
     float ttl;
     bool headshot = false;
-    std::string objective{};
+    std::string announcement{};  // Objective updates and team callouts.
     KillSource source = KillSource::Weapon;
 };
 

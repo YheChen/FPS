@@ -14,6 +14,7 @@
 
 #include "game/client/match_panels.h"
 #include "game/client/mode_display.h"
+#include "game/client/ping.h"
 #include "game/client/ui.h"
 #include "game/shared/grenade.h"
 #include "game/shared/objectives.h"
@@ -490,6 +491,38 @@ void draw_hardpoint(const Block& b, const NetClient& net, const eng::Camera& cam
 void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
                       const glm::vec3& color) {
     Markers{}.add(camera, anchor, label, color);
+}
+
+void draw_ping_markers(const eng::Camera& camera, const PingMarkers& pings) {
+    const auto screen = ImGui::GetIO().DisplaySize;
+    const float s = std::min(hud_scale(), screen.y / 360.0f);
+    if (pings.active().empty() || s <= 0.0f)
+        return;
+    auto* draw = ImGui::GetBackgroundDrawList();
+    const auto projection = camera.view_projection();
+    Markers labels;
+    for (const auto& marker : pings.active()) {
+        const auto& ping = marker.ping;
+        // Reserve red for a sighting confirmed by the server. A manually
+        // chosen "Enemy here" over empty ground is an ordinary warning.
+        const glm::vec3 color = ping.kind == PingKind::Enemy ? glm::vec3{1.0f, 0.42f, 0.36f}
+                                                             : glm::vec3{1.0f, 0.81f, 0.27f};
+        const auto clip = projection * glm::vec4(ping.position, 1.0f);
+        if (const auto arrow = ping_arrow(clip, {screen.x, screen.y}, 10 * s)) {
+            const auto dir = arrow->direction;
+            const glm::vec2 side{-dir.y, dir.x};
+            const auto at = [&](float back, float across) {
+                const auto p = arrow->tip + (side * across - dir * back) * s;
+                return ImVec2{p.x, p.y};
+            };
+            draw->AddTriangleFilled(at(-3, 0), at(18, 12), at(18, -12), ui::ink);
+            draw->AddTriangleFilled(at(1, 0), at(16, 8), at(16, -8), tint(color));
+        } else {
+            const auto label = std::format("{}   {:.0f}m", ping_label(ping.callout, ping.kind),
+                                           glm::distance(camera.position, ping.position));
+            labels.add(camera, ping.position, label, color);
+        }
+    }
 }
 
 void draw_nameplates(const NetClient& net, const eng::Camera& camera,

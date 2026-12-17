@@ -436,7 +436,7 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     }
     if (!ended) {
         cell(draw, {origin.x, y + (h - 22) * s}, (w - 40) * s, 16 * s, ui::muted,
-             "Press 1-8 under MUTE to toggle chat and voice.");
+             "Press 1-8 under MUTE to toggle chat, voice and pings.");
     }
 }
 
@@ -451,15 +451,15 @@ void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeed
         const float alpha = std::clamp(entry.ttl, 0.0f, 1.0f);
         const float cy = y + 15 * s;
         const float size = 16 * s;
-        if (!entry.objective.empty()) {
-            const float w = std::min(max_width, ui::measure(size, entry.objective).x + 38 * s);
+        if (!entry.announcement.empty()) {
+            const float w = std::min(max_width, ui::measure(size, entry.announcement).x + 38 * s);
             const float left = right - w;
             draw->AddRectFilled({left, y}, {right, y + 30 * s}, fade(ui::panel, alpha));
             draw->AddQuadFilled({left + 14 * s, cy - 6 * s}, {left + 20 * s, cy},
                                 {left + 14 * s, cy + 6 * s}, {left + 8 * s, cy},
                                 fade(ui::accent, alpha));
             cell(draw, {left + 28 * s, cy}, w - 38 * s, size, fade(ui::white, alpha),
-                 entry.objective);
+                 entry.announcement);
         } else {
             const auto tag = entry.headshot ? "HEADSHOT" : "killed";
             const float gap = ui::measure(14 * s, tag, true).x + 20 * s;

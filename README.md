@@ -30,7 +30,7 @@ server, the build and the deployment pipeline are the project.
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
   share its four-letter code or send friends an invite link.
-- **Moderation** — mute another player's chat and voice, start a kick vote
+- **Moderation** — mute another player's chat, voice and pings, start a kick vote
   or remove a guest from your own private room. Operators have a local
   console, persistent bans and a configurable word filter.
 - **Profiles** — take your recovery code to another device, earn XP in
@@ -55,6 +55,10 @@ server, the build and the deployment pipeline are the project.
   within earshot. They take cover to reload, fall back to health pickups,
   and use different lanes. A teammate escorts the flag carrier. Search
   defenders split up and regroup on sightings of the bomb.
+- **Team pings** — point at a location, enemy, pickup or objective.
+  Teammates get a marker with distance, an arrow for off-screen pings,
+  a short sound and a feed entry. Bots investigate the latest location
+  for up to 15 seconds.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -117,10 +121,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 38 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 40 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 30.
+  Currently protocol 31.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -418,7 +422,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            692 Catch2 test cases (689 with client off) + a shell test suite
+tests/            712 Catch2 test cases (709 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -522,6 +526,12 @@ Try `--bots 6 --bot-skill normal --mode ctf --map maps/arena03.glb`.
 Leave `--bot-weapon` unset to let bots choose among their guns by range.
 Crouching and Light Step reduce how far away a bot hears footsteps.
 
+Tap middle mouse or `Z` to ping. Hold for a quarter of a second, drag up
+for **Enemy here**, right for **Defend here**, down for **Need help** or
+left for **On my way**, then release. Release at the centre to cancel.
+Both bindings can be changed in Controls. Muting a player also hides
+their pings.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -591,7 +601,7 @@ press in a browser requests microphone permission on HTTPS or localhost.
 Release to stop recording. Your team and **nearby opponents within 20 m**
 can hear you. Free-for-all uses distance alone. Hold the scoreboard
 (default `Tab`) and press the number in a player's **MUTE** column to mute
-or unmute both chat and voice. Mutes last until either player disconnects. Rebind push to
+or unmute chat, voice and pings. Mutes last until either player disconnects. Rebind push to
 talk under **Controls → Combat**. If another action already uses that key,
 choose an unused one to enable the microphone. Adjust playback under
 **Settings → General → Voice volume**.
@@ -624,8 +634,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**692 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 689, omitting just the three Opus codec tests. Coverage includes
+**712 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 709, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -715,6 +725,12 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Pings work in team games, including offline matches with bots. The server
+resolves targets within 80 m from the sender's current view. Enemy
+sightings mark a fixed position for three seconds. Other markers last
+eight seconds. Each player can have three active markers and make three
+requests in any five seconds.
 
 Bots share player movement, gear limits and weapon rules. Their decision
 memory tracks heard and last-seen locations for a few seconds. Seats get

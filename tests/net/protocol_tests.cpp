@@ -2396,6 +2396,80 @@ TEST_CASE("voice mute accepts only player slots and a single boolean", "[protoco
     CHECK_FALSE(decode(bytes, type, game::read_voice_mute));
 }
 
+TEST_CASE("ping requests carry only the chosen callout", "[protocol][ping]") {
+    using Callout = game::Callout;
+    constexpr auto type = game::MessageType::PingRequest;
+    for (const auto callout :
+         {Callout::Auto, Callout::Enemy, Callout::Defend, Callout::Help, Callout::OnMyWay}) {
+        CAPTURE(callout);
+        const game::PingRequestMsg request{callout};
+        const auto bytes = encode(request);
+        REQUIRE(bytes == std::vector<std::uint8_t>{39, static_cast<std::uint8_t>(callout)});
+        const auto decoded = decode(bytes, type, game::read_ping_request);
+        REQUIRE(decoded);
+        CHECK(decoded->callout == callout);
+        check_framing(request, type, game::read_ping_request);
+    }
+    CHECK_FALSE(decode(encode(game::PingRequestMsg{static_cast<Callout>(5)}), type,
+                       game::read_ping_request));
+}
+
+TEST_CASE("team pings keep the sender's callout separate from the resolved target",
+          "[protocol][ping]") {
+    using Callout = game::Callout;
+    using Kind = game::PingKind;
+    constexpr auto type = game::MessageType::Ping;
+    const std::array<game::PingMsg, 5> pings{{
+        {0, Callout::Auto, Kind::Enemy, {-2.5f, 0.0f, 9.0f}},
+        {1, Callout::Enemy, Kind::Location, {1.0f, 2.0f, 3.0f}},
+        {2, Callout::Defend, Kind::Objective, {2.0f, 5.0f, -3.0f}},
+        {3, Callout::Help, Kind::Pickup, {9.0f, 7.0f, -1.0f}},
+        {game::kMaxPlayers - 1, Callout::OnMyWay, Kind::Location, {0.0f, 0.0f, 0.0f}},
+    }};
+    for (const auto& ping : pings) {
+        CAPTURE(ping.callout, ping.kind);
+        const auto bytes = encode(ping);
+        REQUIRE(bytes.size() == 16);
+        CHECK(bytes[0] == 40);
+        CHECK(bytes[1] == ping.player);
+        CHECK(bytes[2] == static_cast<std::uint8_t>(ping.callout));
+        CHECK(bytes[3] == static_cast<std::uint8_t>(ping.kind));
+        const auto decoded = decode(bytes, type, game::read_ping);
+        REQUIRE(decoded);
+        CHECK(decoded->player == ping.player);
+        CHECK(decoded->callout == ping.callout);
+        CHECK(decoded->kind == ping.kind);
+        CHECK(decoded->position == ping.position);
+        check_framing(ping, type, game::read_ping);
+    }
+}
+
+TEST_CASE("team pings reject invalid senders, enums and non-finite positions", "[protocol][ping]") {
+    game::PingMsg ping;
+    SECTION("player past the last slot") {
+        ping.player = game::kMaxPlayers;
+    }
+    SECTION("anonymous sender") {
+        ping.player = game::kNoPlayer;
+    }
+    SECTION("unknown callout") {
+        ping.callout = static_cast<game::Callout>(5);
+    }
+    SECTION("unknown target kind") {
+        ping.kind = static_cast<game::PingKind>(4);
+    }
+    SECTION("NaN") {
+        ping.position.x = std::numeric_limits<float>::quiet_NaN();
+    }
+    SECTION("infinity") {
+        ping.position.y = std::numeric_limits<float>::infinity();
+    }
+    SECTION("negative infinity") {
+        ping.position.z = -std::numeric_limits<float>::infinity();
+    }
+    CHECK_FALSE(decode(encode(ping), game::MessageType::Ping, game::read_ping));
+}
+
 // --- text chat (M50) --------------------------------------------------------
 
 TEST_CASE("chat messages round-trip", "[protocol][chat]") {

@@ -211,6 +211,12 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::VoiceMute:
             break;  // only clients send these
+        case MessageType::Ping: {
+            if (const auto ping = read_ping(reader); ping && !muted(ping->player)) {
+                pings_.push_back(*ping);
+            }
+            break;
+        }
         case MessageType::ChatMessage: {
             if (const auto chat = read_chat_message(reader)) {
                 if (chat->sender == kNoPlayer) {
@@ -247,6 +253,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 money_ = 0;
                 owned_ = 0;
                 objective_events_.clear();
+                pings_.clear();
                 pickup_ticks_.clear();
                 streak_ = 0;
                 rewards_ = 0;
@@ -538,6 +545,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (const auto m = read_match_state(reader)) {
                 match_mode_ = m->mode;
                 if (match_phase_ != m->phase) {
+                    pings_.clear();
                     // A reset discards projectiles without a blast event.
                     grenades_.clear();
                     rockets_ = {};
@@ -602,6 +610,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::PingRequest:
         case MessageType::ClassChoice:
         case MessageType::RoomSettings:
         case MessageType::VoteCast:
@@ -626,6 +635,15 @@ void NetClient::cast_vote(std::uint8_t index) {
     }
     eng::ByteWriter writer;
     write(writer, VoteCastMsg{index});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+void NetClient::send_ping(Callout callout) {
+    if (state_ != State::InGame || match_phase_ == MatchPhase::Ended || !self_alive_ ||
+        free_for_all(match_mode_))
+        return;
+    eng::ByteWriter writer;
+    write(writer, PingRequestMsg{callout});
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 

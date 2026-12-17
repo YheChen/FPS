@@ -13,6 +13,8 @@
 
 namespace game {
 
+class PingMarkers;
+
 // Two 238-unit corner plates, eight 32-unit slot numbers and 10-unit gutters.
 inline constexpr float kStackSlotsBelow = 2 * 238.0f + kMaxWeapons * 32.0f + 20.0f;
 
@@ -20,6 +22,7 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
                     const ObjectiveLayout& layout);
 void draw_nameplates(const NetClient& net, const eng::Camera& camera,
                      const eng::PhysicsWorld& world, double render_tick, std::uint8_t watching);
+void draw_ping_markers(const eng::Camera& camera, const PingMarkers& pings);
 
 // The local loadout includes prediction. Only health, scores and grenades come
 // from the network. Practice has no connection and keeps a local tally.

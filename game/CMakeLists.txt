@@ -24,6 +24,9 @@ add_library(game_shared STATIC
     shared/objectives.cpp
     shared/objectives.h
     shared/penetration.cpp
+    shared/ping.cpp
+    shared/ping.h
+    shared/ping_budget.h
     shared/penetration.h
     shared/player_class.h
     shared/player_color.h
@@ -57,6 +60,7 @@ add_library(game_server STATIC
     server/server_game.cpp
     server/server_modes.cpp
     server/server_bots.cpp
+    server/server_pings.cpp
     server/server_profiles.cpp
     server/server_rockets.cpp
     server/server_game.h
@@ -95,6 +99,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/gamepad.cpp
         client/gamepad.h
         client/rocket_view.h
+        client/ping.cpp
+        client/ping.h
         client/mode_display.h
         client/weapon_controls.h
         client/settings.cpp
@@ -141,6 +147,8 @@ add_executable(fps_client
     client/match_panels.h
     client/practice_range.h
     client/class_ui.cpp
+    client/ping_hud.cpp
+    client/ping_hud.h
     client/class_ui.h
     client/objective_models.h
     client/profile_ui.cpp

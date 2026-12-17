@@ -257,6 +257,12 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         memory.cover.reset();
         return senses;
     }
+    // The latest human location remains a team goal even after the marker
+    // fades. Finishing an interaction, returning a flag and urgent cover
+    // take priority. Sightings never become moving tracking targets.
+    const auto& rally = rally_[static_cast<std::size_t>(bot.team)];
+    if (rally && tick_ - rally->tick < 15 * 60)
+        senses.objective = rally->position;
     if (!senses.target_visible && bot.health.current < 35.0f) {
         const auto goal = retreat_goal(senses.position, markers_.pickups, pickup_ticks_, friendly);
         if (goal) {

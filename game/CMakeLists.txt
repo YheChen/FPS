@@ -44,6 +44,12 @@ add_executable(fps_client
     client/main.cpp
     client/match_hud.cpp
     client/match_hud.h
+    client/match_panels.cpp
+    client/match_panels.h
+    client/menu.cpp
+    client/menu.h
+    client/ui.cpp
+    client/ui.h
     client/net_client.cpp
     client/net_client.h
     # Browser-only, and guarded by #if __EMSCRIPTEN__ so a native build
@@ -51,7 +57,7 @@ add_executable(fps_client
     client/rtc_transport.cpp
     client/rtc_transport.h
 )
-target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_shared)
+target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_shared stb)
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
 
@@ -101,6 +107,12 @@ if(EMSCRIPTEN)
     endif()
     # Emit fps_client.html (+ .js, .wasm, .data).
     set_target_properties(fps_client PROPERTIES SUFFIX ".html")
+    # Changes to the shell and preloaded UI assets also require a relink.
+    set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_SOURCE_DIR}/web/shell.html"
+        "${CMAKE_SOURCE_DIR}/assets/ui/lobby.jpg"
+        "${CMAKE_SOURCE_DIR}/assets/ui/Barlow-SemiBold.ttf"
+        "${CMAKE_SOURCE_DIR}/assets/ui/BarlowCondensed-Bold.ttf")
 
     # The favicon is a real HTTP request, so it cannot ride in the --preload-file
     # bundle (that is a virtual filesystem inside the wasm module, invisible to

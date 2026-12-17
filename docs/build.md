@@ -263,6 +263,7 @@ emcmake cmake --preset web -DFPS_WARNINGS_AS_ERRORS=ON
 cmake --build --preset web --parallel
 node tools/web_smoke.mjs                  # loads it in headless Chrome
 node tools/web_smoke.mjs --zero-canvas     # ...and again, canvas starved
+node tools/web_smoke.mjs --ui --screenshots build/ui-preview
 ```
 
 ## The browser smoke test
@@ -271,6 +272,10 @@ node tools/web_smoke.mjs --zero-canvas     # ...and again, canvas starved
 `build/web/game/fps_client.html` in headless Chrome and checks that the client
 is really running. It needs Node 22+ (for the built-in `WebSocket` it uses to
 drive the DevTools protocol) and a system Chrome or Chromium. No `npm install`.
+
+Add `--ui` to click through the lobby, settings and controls, enter offline
+practice, pause, resume, and confirm the return to the lobby. The optional
+`--screenshots DIR` saves a PNG for each step, including a failed transition.
 
 It exists because **a green Emscripten build predicts almost nothing.** Every
 web-only defect this project has shipped compiled cleanly and broke at runtime:

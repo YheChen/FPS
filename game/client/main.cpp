@@ -54,10 +54,13 @@
 #include "game/client/fly_camera.h"
 #include "game/client/hit_feedback.h"
 #include "game/client/match_hud.h"
+#include "game/client/match_panels.h"
+#include "game/client/menu.h"
 #include "game/client/net_client.h"
 #include "game/client/pickup_items.h"
 #include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
+#include "game/client/ui.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
@@ -90,12 +93,13 @@ namespace {
 // The body is JavaScript, and clang-format reads it as C++: it turns the
 // object literal's `frames:` into a `frames :` label. Still valid JS, but it
 // reads like a typo, so this one block opts out.
-EM_JS(void, fps_publish_smoke, (int frames, double seconds, int distinct_colors, double mean_luma), {
+EM_JS(void, fps_publish_smoke, (int frames, double seconds, int distinct_colors, double mean_luma, const char* screen), {
     Module.fpsSmoke = {
         frames: frames,
         seconds: seconds,
         distinctColors: distinct_colors,
         meanLuma: mean_luma,
+        ui: UTF8ToString(screen),
     };
 });
 // clang-format on
@@ -338,7 +342,7 @@ struct ClientArgs {
     std::optional<double> screenshot_at;
     std::optional<std::string> replay_path;  // --replay: watch a recording
     bool audio_trace = false;                // dump every spatialized sound
-    // Geometry is loaded once, before the menu, because the menu orbits it.
+    // Geometry is loaded before the menu for offline practice and the fallback backdrop.
     // So the map has to be chosen before the server can be asked which one it
     // is running; a mismatch is caught at the welcome instead.
     std::string map = "maps/arena01.glb";  // --map
@@ -358,6 +362,18 @@ EM_JS(int, fps_read_query_param, (const char* key, char* out, int max), {
     stringToUTF8(value, out, max);
     return 1;
 });
+// WebSocket construction throws synchronously for a malformed URL.
+// Reject it in the menu so the player can edit the address and retry.
+EM_JS(int, fps_valid_address, (const char* address, int port), {
+    const host = UTF8ToString(address);
+    if (host.includes(' ') || host.includes('#')) return 0;
+    try {
+        const url = new URL(host.includes('://') ? host.replace(/^rtc/, 'ws') : 'ws://' + host + ':' + port);
+        return (url.protocol === 'ws:' || url.protocol === 'wss:') && !url.username && !url.password;
+    } catch (e) {
+        return 0;
+    }
+});
 // clang-format on
 
 std::optional<std::string> query_param(const char* key) {
@@ -369,6 +385,24 @@ std::optional<std::string> query_param(const char* key) {
     return std::string(buffer.c_str());
 }
 #endif
+
+// CLI and lobby both accept host:port. A WebSocket or RTC URL carries
+// its own port, so it must reach the browser transport intact.
+std::string server_host(std::string_view address, std::uint16_t& port) {
+    const auto colon = address.find(':');
+    if (colon != std::string_view::npos && colon == address.rfind(':') &&
+        !address.contains("://")) {
+        const auto tail = address.substr(colon + 1);
+        std::uint16_t parsed = 0;
+        const auto* end = tail.data() + tail.size();
+        const auto result = std::from_chars(tail.data(), end, parsed);
+        if (result.ec == std::errc{} && result.ptr == end && parsed != 0) {
+            port = parsed;
+            address = address.substr(0, colon);
+        }
+    }
+    return std::string(address);
+}
 
 ClientArgs parse_args(int argc, char** argv) {
     ClientArgs args;
@@ -390,34 +424,7 @@ ClientArgs parse_args(int argc, char** argv) {
             }
         } else if (arg == "--connect") {
             if (const auto value = next_value()) {
-                // host:port as well as a bare host, because one address split
-                // across two flags is a thing to get wrong every single time.
-                // --port still works and still wins if given separately.
-                //
-                // A value carrying a SCHEME is left exactly as it is: an
-                // "rtc://host:7777" address keeps its port inside the string
-                // on purpose -- the WebRTC transport signals over the ws://
-                // form of that whole URL and never reads args.port -- so
-                // splitting it here would quietly drop the port and fall back
-                // to 80/443. That is why this looks for "://" rather than
-                // just for a colon.
-                std::string_view rest = *value;
-                const bool has_scheme = rest.find("://") != std::string_view::npos;
-                const std::size_t colon = rest.rfind(':');
-                if (!has_scheme && colon != std::string_view::npos) {
-                    const std::string_view tail = rest.substr(colon + 1);
-                    std::uint16_t port = 0;
-                    // All digits and in range, or it is not a port and the
-                    // colon belongs to whatever the host actually is.
-                    if (!tail.empty() &&
-                        std::from_chars(tail.data(), tail.data() + tail.size(), port).ec ==
-                            std::errc{} &&
-                        port != 0) {
-                        args.port = port;
-                        rest = rest.substr(0, colon);
-                    }
-                }
-                args.connect_host = std::string(rest);
+                args.connect_host = server_host(*value, args.port);
             }
         } else if (arg == "--port") {
             if (const auto value = next_value()) {
@@ -1357,57 +1364,11 @@ struct Tracer {
     float ttl;
 };
 
-// Killer and victim are kept as ids as well as names so the feed can show who
-// each one is in the colour they are wearing out in the arena.
-struct KillFeedEntry {
-    std::uint8_t killer;
-    std::uint8_t victim;
-    std::string killer_name;
-    std::string victim_name;
-    float ttl;
-    bool headshot = false;
-    std::string objective{};
-    game::KillSource source = game::KillSource::Weapon;
-};
-
-// Draws a player's identity colour as a chip in front of their name, and
-// leaves the cursor on the same line for it.
-//
-// A chip rather than colouring the name itself: half the palette is dark on
-// purpose (see player_color.h), and dark text over a transparent HUD is
-// exactly what a name must never be. The chip shows the raw albedo without the
-// scene's tonemap -- at this size it needs the full strength, and the hue is
-// what carries the match to the figure anyway.
-// Takes the colour rather than deriving it from the id, because what a chip
-// has to MATCH is the figure in the world -- and online that figure is team
-// coloured (M52). A chip that kept showing identity colours would put a cyan
-// square next to a name whose body is red, and in a team game the question a
-// colour answers is "mine or theirs".
-void player_chip(const glm::vec3& color, float alpha) {
-    const float size = ImGui::GetTextLineHeight();
-    const ImVec2 top_left = ImGui::GetCursorScreenPos();
-    const ImVec2 bottom_right{top_left.x + size, top_left.y + size};
-    ImDrawList* list = ImGui::GetWindowDrawList();
-    list->AddRectFilled(top_left, bottom_right,
-                        ImGui::GetColorU32(ImVec4{color.r, color.g, color.b, alpha}), 2.0f);
-    // Outlined both ways: a dark chip needs an edge against the scoreboard's
-    // dark panel, a bright one needs one against the sky behind the kill feed.
-    list->AddRect(top_left, bottom_right, ImGui::GetColorU32(ImVec4{0.0f, 0.0f, 0.0f, alpha}),
-                  2.0f);
-    ImGui::Dummy({size, size});
-    ImGui::SameLine();
-}
-
-// User preferences persisted next to the executable's working directory.
-struct Settings {
-    float sensitivity = 0.002f;  // radians per pixel
-    float fov_degrees = 70.0f;
-    float volume = 1.0f;
-    std::string name = "player";
-    std::string last_ip = "127.0.0.1";
-};
+using game::KillFeedEntry;
+using game::Settings;
 
 constexpr const char* kSettingsFile = "fps_settings.cfg";
+constexpr std::size_t kAddressCapacity = 256;
 
 Settings load_settings() {
     Settings s;
@@ -1437,7 +1398,7 @@ Settings load_settings() {
             to_float(s.volume);
         } else if (key == "name" && !value.empty() && value.size() <= game::kMaxNameLength) {
             s.name = std::string(value);
-        } else if (key == "last_ip" && !value.empty() && value.size() < 64) {
+        } else if (key == "last_ip" && !value.empty() && value.size() < kAddressCapacity) {
             s.last_ip = std::string(value);
         }
     }
@@ -1459,7 +1420,7 @@ void save_settings(const Settings& s) {
 }
 
 enum class Mode : std::uint8_t {
-    Menu,     // main menu over an orbiting arena view
+    Menu,     // lobby, settings and controls
     Offline,  // practice range (targets)
     Online,   // connected to a server
     Replay,   // watching a recorded match, no local player
@@ -1609,6 +1570,8 @@ int main(int argc, char** argv) {
         eng::log::error("Could not locate the assets/ directory");
         return 1;
     }
+    game::ui::configure(*assets_root);
+    game::Menu menu{*assets_root};
     eng::AssetCache assets{*assets_root};
     // NOT const: the server can rotate the map out from under us between
     // matches (M51), and everything derived from it below is rebuilt when it
@@ -2123,20 +2086,8 @@ int main(int argc, char** argv) {
     std::string menu_error;
 
     // --- chat (M50) -------------------------------------------------------
-    // One line as it will be drawn, plus when it arrived so the log can fade
-    // out of the way instead of sitting on top of the game forever.
-    struct ChatEntry {
-        std::string name;
-        std::string text;
-        double received = 0.0;
-        bool mine = false;
-    };
-    // Six lines is what fits above the HUD without covering the arena, and
-    // eight seconds is long enough to read a sentence you were not watching
-    // for. Both are display limits; the wire cap is kMaxChatLength.
+    using game::ChatEntry;
     constexpr std::size_t kChatLogLines = 6;
-    constexpr double kChatVisibleSeconds = 8.0;
-    constexpr double kChatFadeSeconds = 1.5;
     std::deque<ChatEntry> chat_log;
     bool chat_open = false;
     char chat_input[128]{};
@@ -2154,6 +2105,7 @@ int main(int argc, char** argv) {
     // docs/deploy.md, "a protocol bump is a deliberate two-step".
     struct Reconnect {
         std::string host;  // the address to go back to; outlives the waiting
+        std::uint16_t port = 0;
         int attempts = 0;
         float seconds_until = 0.0f;
         bool waiting() const { return attempts > 0; }
@@ -2163,13 +2115,14 @@ int main(int argc, char** argv) {
         }
     };
     Reconnect reconnect;
+    reconnect.port = args.port;
     // Linear, capped. The window is bounded by a CI run, so backing off past
     // a few seconds only adds dead time to the recovery it is waiting for.
     const auto retry_delay = [](int attempts) {
         return std::min(15.0f, 1.5f * static_cast<float>(attempts));
     };
-    char menu_name[17]{};
-    char menu_ip[64]{};
+    char menu_name[game::kMaxNameLength + 1]{};
+    char menu_ip[kAddressCapacity]{};
     std::snprintf(menu_name, sizeof(menu_name), "%s", settings.name.c_str());
     std::snprintf(menu_ip, sizeof(menu_ip), "%s", settings.last_ip.c_str());
 #if defined(__EMSCRIPTEN__)
@@ -2193,6 +2146,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         reconnect.host = *args.connect_host;
+        std::snprintf(menu_ip, sizeof(menu_ip), "%s", reconnect.host.c_str());
         // The client predicts on its OWN physics world with the shared
         // movement code; the server remains authoritative.
         prediction.emplace(world, spawn);
@@ -2252,21 +2206,11 @@ int main(int argc, char** argv) {
     // Where each player was last hit, so a death can be reported as a headshot.
     std::array<game::HitZone, game::kMaxPlayers> last_damage_zone{};
     std::vector<DamageNumber> damage_numbers;
-    const auto player_name = [&](std::uint8_t id) -> std::string {
-        if (!online) {
-            return "?";
-        }
-        const auto it = net->players().find(id);
-        return it != net->players().end() ? it->second.name : "world";
+    const auto player_name = [&](std::uint8_t id) {
+        return online ? game::match_player_name(*net, id) : std::string("?");
     };
-    // Team colours in team modes, individual colours in FFA and offline.
-    const auto body_color = [&](std::uint8_t id) -> glm::vec3 {
-        if (!online || net->match_mode() == game::MatchMode::Ffa) {
-            return game::player_color(id);
-        }
-        const auto it = net->players().find(id);
-        return it != net->players().end() ? game::team_color(it->second.team)
-                                          : game::player_color(id);
+    const auto body_color = [&](std::uint8_t id) {
+        return online ? game::match_player_color(*net, id) : game::player_color(id);
     };
 
     // Everything that has to be thrown away when the ground moves under it.
@@ -2314,13 +2258,46 @@ int main(int argc, char** argv) {
     fly.camera.position = spawn + glm::vec3{0.0f, 8.0f, 12.0f};
     fly.camera.pitch = -0.5f;
     bool fly_mode = false;
-    bool draw_physics = true;
-
+    bool draw_physics = false;
+    bool show_debug = false;
+    bool session_menu = false;
+    const auto connecting = [&] {
+        return online && net->state() != game::NetClient::State::InGame;
+    };
     eng::InputState input;
+    const auto sync_cursor = [&] {
+        const bool captured = mode != Mode::Menu && !connecting() && !session_menu && !show_debug &&
+                              (mode != Mode::Replay ||
+                               (playback->follow < 0 && input.is_down(eng::MouseButton::Right)));
+        if (captured != window->relative_mouse()) {
+            window->set_relative_mouse(captured);
+        }
+    };
+    const auto leave_session = [&] {
+        online = false;
+        mode = Mode::Menu;
+        session_menu = false;
+        show_debug = false;
+        fly_mode = false;
+        chat_open = false;
+        chat_focus_pending = false;
+        pending_buy = game::BuyItem::None;
+        chat_log.clear();
+        menu.reset();
+        net.reset();
+        prediction.reset();
+        playback.reset();
+        replay_animations.clear();
+        kill_feed.clear();
+        recent_commands.clear();
+        remote_render_tick = -1.0;
+        sync_cursor();
+    };
+
     eng::Clock clock;
     eng::FixedTimestep step{1.0 / game::kTickRate};
 
-    window->set_relative_mouse(mode != Mode::Menu);
+    sync_cursor();
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
@@ -2334,6 +2311,8 @@ int main(int argc, char** argv) {
     std::size_t frame_ms_cursor = 0;
 
 #if defined(__EMSCRIPTEN__)
+    bool had_pointer_lock = false;
+    bool capturing_click = false;
     int web_frames = 0;
     int web_distinct_colors = 0;
     float web_mean_luma = 0.0f;
@@ -2368,12 +2347,46 @@ int main(int argc, char** argv) {
         if (!window->poll(input, &*imgui)) {
             running = false;
         }
-        if (input.was_pressed(eng::Key::Escape) && !chat_open && mode != Mode::Menu) {
-            window->set_relative_mouse(!window->relative_mouse());
+        if (mode == Mode::Replay) {
+            sync_cursor();
         }
+        bool escape = input.was_pressed(eng::Key::Escape);
+#if defined(__EMSCRIPTEN__)
+        // Browsers can consume Escape themselves when releasing pointer lock.
+        // SDL still reports relative mode until we explicitly turn it off.
+        const bool locked =
+            EM_ASM_INT({ return document.pointerLockElement == Module.canvas; }) != 0;
+        escape |= window->relative_mouse() && had_pointer_lock && !locked;
+        // The gesture used to acquire capture belongs to the interface until
+        // mouse-up, even if Chrome delivered pointer lock in that same frame.
+        capturing_click = input.is_down(eng::MouseButton::Left) &&
+                          (capturing_click || !had_pointer_lock || !locked);
+        had_pointer_lock = locked;
+        const bool mouse_ready = locked && !capturing_click;
+#else
+        const bool mouse_ready = window->relative_mouse();
+#endif
+        if (escape) {
+            if (chat_open) {
+                chat_open = false;
+            } else if (show_debug) {
+                show_debug = false;
+            } else if (connecting()) {
+                reconnect.stop_waiting();
+                leave_session();
+            } else if (!menu.back() && mode != Mode::Menu) {
+                session_menu = !session_menu;
+            }
+            sync_cursor();
+        }
+        if (input.was_pressed(eng::Key::F2) && !chat_open && !session_menu) {
+            show_debug = !show_debug;
+            sync_cursor();
+        }
+        const bool blocked = session_menu || show_debug || connecting() || mode == Mode::Menu;
         if (online && net->match_mode() == game::MatchMode::Search) {
             fly_mode = false;
-        } else if (input.was_pressed(eng::Key::F1)) {
+        } else if (input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
             fly_mode = !fly_mode;
             eng::log::debug("fly mode: {}", fly_mode);
         }
@@ -2382,7 +2395,7 @@ int main(int argc, char** argv) {
         }
         // Weapon selection is state, not an edge: we keep sending the chosen
         // slot every tick so a dropped packet cannot lose the switch.
-        if (mode != Mode::Menu && !chat_open) {
+        if (!blocked && !chat_open) {
             const std::array<eng::Key, 5> slot_keys = {
                 eng::Key::Num1, eng::Key::Num2, eng::Key::Num3, eng::Key::Num4, eng::Key::Num5};
             const bool buying = online && net->match_mode() == game::MatchMode::Search &&
@@ -2409,21 +2422,16 @@ int main(int argc, char** argv) {
         // Chat opens on T or Enter, and only online -- there is nobody to talk
         // to in offline practice, and a stray T there would silently eat the
         // player's next few keystrokes.
-        if (online && !chat_open && mode != Mode::Menu &&
+        if (online && !chat_open && !blocked &&
             (input.was_pressed(eng::Key::T) || input.was_pressed(eng::Key::Enter))) {
             chat_open = true;
             chat_focus_pending = true;
             chat_input[0] = '\0';
         }
-        // Esc closes chat FIRST, before it would toggle mouse capture: with
-        // the box open, Esc means "never mind", not "release the mouse".
-        if (chat_open && input.was_pressed(eng::Key::Escape)) {
-            chat_open = false;
-        }
 
         // Aim is frozen while typing. Otherwise moving the mouse to reach for
         // a key drags the view across the arena.
-        if (window->relative_mouse() && !fly_mode && !chat_open && mode != Mode::Menu) {
+        if (mouse_ready && !fly_mode && !chat_open && !blocked) {
             // Scale look speed with the zoom, so a given mouse movement
             // sweeps the same distance ON SCREEN whether or not the sights
             // are up. Without this, scoping the sniper to a third of the FOV
@@ -2438,12 +2446,16 @@ int main(int argc, char** argv) {
                                     eng::Camera::kMaxPitchRadians);
         }
 
-        const bool reload_requested = input.was_pressed(eng::Key::R);
+        const bool reload_requested = !blocked && input.was_pressed(eng::Key::R);
         bool reload_consumed = false;
 
         if (online) {
             net->set_simulation(sim_config);
+            const bool was_connecting = connecting();
             net->poll();
+            if (was_connecting && !connecting()) {
+                sync_cursor();
+            }
             if (net->self_alive()) {
                 kill_cam_elapsed = 0.0f;
             }
@@ -2503,13 +2515,12 @@ int main(int argc, char** argv) {
                     // load, so every position it sends is meaningless.
                     menu_error =
                         "server rotated to " + *next_map + ", which this client cannot load";
-                    net.reset();
-                    prediction.reset();
-                    online = false;
-                    mode = Mode::Menu;
-                    window->set_relative_mouse(false);
+                    reconnect.stop_waiting();
+                    leave_session();
                 }
             }
+        }
+        if (online) {
             // Geometry has to be loaded before the server can be asked which
             // map it runs, so the welcome is the first chance to find out we
             // guessed wrong. A mismatch is not a degraded match, it is a
@@ -2576,14 +2587,7 @@ int main(int argc, char** argv) {
                 } else {
                     menu_error = "disconnected from server";
                 }
-                net.reset();
-                prediction.reset();
-                online = false;
-                mode = Mode::Menu;
-                kill_feed.clear();
-                recent_commands.clear();
-                remote_render_tick = -1.0;
-                window->set_relative_mouse(false);
+                leave_session();
             }
         }
 
@@ -2605,7 +2609,12 @@ int main(int argc, char** argv) {
             }
         }
 
-        step.advance(dt);
+        // Consume no practice or replay time during pause. Online sessions
+        // keep polling and sending numbered neutral commands while in menus.
+        const bool paused = session_menu && !online;
+        if (!paused) {
+            step.advance(dt);
+        }
         while (step.consume_tick()) {
             sim_time += game::kTickSeconds;
             ++client_tick;
@@ -2666,21 +2675,15 @@ int main(int argc, char** argv) {
                 // flowing (so acks stay in sync) but nothing is predicted.
                 game::InputCommand command =
                     make_command(input, view_yaw, view_pitch, input_sequence++, desired_slot);
-                if (!window->relative_mouse() && !args.auto_fire) {
+                if (!mouse_ready && !args.auto_fire) {
                     game::set_button(command, game::Button::Fire, false);  // menu clicks
                 }
                 // Right-clicks in a menu are not aiming either. Cleared in the
                 // command rather than ignored locally, because the server
                 // reads the command: a client that ignored the bit while the
                 // server honoured it would predict hip fire for a scoped shot.
-                if (!window->relative_mouse()) {
+                if (!mouse_ready) {
                     game::set_button(command, game::Button::Aim, false);
-                }
-                // Typing is not playing: "reload in 3" must not reload, walk
-                // forward and fire. The view angles are already frozen above;
-                // this is the other half.
-                if (chat_open) {
-                    command.buttons = 0;
                 }
                 if (args.auto_fire) {
                     game::set_button(command, game::Button::Fire, auto_fire_now);
@@ -2699,12 +2702,15 @@ int main(int argc, char** argv) {
                 if (args.auto_walk) {
                     game::set_button(command, game::Button::Forward, true);
                 }
+                if (chat_open || blocked) {
+                    command.buttons = 0;
+                }
                 // Queue the key edge until a simulation tick, then include
                 // it in the usual redundant input history for packet loss.
                 if (net->search_frozen()) {
                     command.buttons = 0;
                     command.weapon_slot = loadout.slot;
-                    if (!chat_open && net->round().phase == game::RoundPhase::Buy) {
+                    if (!blocked && !chat_open && net->round().phase == game::RoundPhase::Buy) {
                         game::set_buy_item(command, pending_buy);
                     }
                 } else if (!net->owns_slot(command.weapon_slot)) {
@@ -2865,7 +2871,7 @@ int main(int argc, char** argv) {
 
             game::InputCommand command =
                 make_command(input, view_yaw, view_pitch, input_sequence++, desired_slot);
-            if (chat_open) {
+            if (chat_open || blocked) {
                 command.buttons = 0;
             }
             if (args.auto_fire) {
@@ -2894,12 +2900,12 @@ int main(int argc, char** argv) {
             // --- weapon -------------------------------------------------
             // Mouse capture gates firing so menu clicks do not shoot;
             // --auto-fire is an explicit request and bypasses that.
-            const bool fire_held = game::has_button(command, game::Button::Fire) &&
-                                   (window->relative_mouse() || args.auto_fire);
+            const bool fire_held =
+                game::has_button(command, game::Button::Fire) && (mouse_ready || args.auto_fire);
             // Same gate as firing: the right mouse button is a menu click
             // until the mouse is captured.
-            const bool aim_held = game::wants_ads(command, player.sprinting) &&
-                                  (window->relative_mouse() || args.aim);
+            const bool aim_held =
+                game::wants_ads(command, player.sprinting) && (mouse_ready || args.aim);
             const game::WeaponTickResult shot = game::update_loadout(
                 loadout, arsenal, desired_slot, fire_held, reload_requested && !reload_consumed,
                 game::kTickSeconds, aim_held, player.crouching);
@@ -3286,7 +3292,9 @@ int main(int argc, char** argv) {
         } else if (fly_mode || mode == Mode::Replay) {
             // A replay has no local player, so the free camera is the default
             // rather than a debug toggle.
-            fly.update(input, static_cast<float>(dt), window->relative_mouse());
+            if (!blocked && !chat_open && window->relative_mouse()) {
+                fly.update(input, static_cast<float>(dt), true);
+            }
             camera = fly.camera;
         } else if (kill_cam_active) {
             // Killcam: the seconds before this death, from the killer's eyes.
@@ -3853,7 +3861,9 @@ int main(int argc, char** argv) {
                                  {0.2f, 0.6f, 1.0f});
             }
         }
-        debug_draw->axes(glm::mat4{1.0f}, 2.0f);
+        if (draw_physics) {
+            debug_draw->axes(glm::mat4{1.0f}, 2.0f);
+        }
         draw_calls += debug_draw->flush(view_projection) > 0 ? 1 : 0;
 
         // Pass 3: the first-person weapon, still inside the HDR target so its
@@ -3921,22 +3931,47 @@ int main(int argc, char** argv) {
         postfx->resolve(postfx_settings);
         draw_calls += postfx->last_pass_count();
 
-        // --- debug UI -----------------------------------------------------
+#if defined(__EMSCRIPTEN__)
+        // Sample the resolved scene before drawing the opaque lobby. Its art
+        // would otherwise mask a broken 3D renderer in the web smoke test.
+        // Read back once, after startup and the first nonzero canvas size.
+        ++web_frames;
+        if (web_distinct_colors == 0 && web_frames >= kSmokeSignatureFrame &&
+            window->width_px() > 0 && window->height_px() > 0) {
+            if (const auto signature =
+                    eng::read_framebuffer_signature(window->width_px(), window->height_px())) {
+                web_distinct_colors = signature->distinct_colors;
+                web_mean_luma = signature->mean_luma;
+            }
+        }
+#endif
+
+        // --- interface ----------------------------------------------------
         imgui->begin_frame();
         frame_ms_history[frame_ms_cursor] = static_cast<float>(dt * 1000.0);
         frame_ms_cursor = (frame_ms_cursor + 1) % frame_ms_history.size();
 
-        // --- main menu ---------------------------------------------------
-        if (mode == Mode::Menu) {
-            const ImVec2 display_size = ImGui::GetIO().DisplaySize;
-            ImGui::SetNextWindowPos({display_size.x * 0.5f, display_size.y * 0.45f},
-                                    ImGuiCond_Always, {0.5f, 0.5f});
-            ImGui::SetNextWindowSize({420, 0}, ImGuiCond_Always);
-            ImGui::Begin(
-                "FPS", nullptr,
-                ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
-            ImGui::InputText("name", menu_name, sizeof(menu_name));
-            ImGui::InputText("server address", menu_ip, sizeof(menu_ip));
+        using game::MenuAction;
+        using game::MenuContext;
+        const bool in_menu = mode == Mode::Menu || session_menu || connecting();
+        if (in_menu) {
+            const auto context = mode == Mode::Menu     ? MenuContext::Lobby
+                                 : connecting()         ? MenuContext::Connecting
+                                 : online               ? MenuContext::Match
+                                 : mode == Mode::Replay ? MenuContext::Replay
+                                                        : MenuContext::Practice;
+            const std::string_view message =
+                connecting() ? (net->state() == game::NetClient::State::AwaitingWelcome
+                                    ? "Waiting for the server to accept your player"
+                                    : "Contacting server")
+                             : std::string_view(menu_error);
+            const float last_volume = settings.volume;
+            const auto action =
+                menu.draw({context, message, reconnect.attempts, reconnect.seconds_until}, settings,
+                          menu_name, menu_ip);
+            if (audio && last_volume != settings.volume) {
+                audio->set_master_volume(settings.volume);
+            }
 
             const auto start_session = [&](Mode next) {
                 settings.name = menu_name[0] != '\0' ? menu_name : "player";
@@ -3960,405 +3995,227 @@ int main(int argc, char** argv) {
                 weapon_history.clear();
                 shot_ledger.clear();
                 hit_feedback = {};
+                viewmodel = {};
+                desired_slot = args.weapon ? arsenal.clamp_slot(*args.weapon) : 0;
+                damage_numbers.clear();
+                tracers.clear();
+                kills = 0;
+                deaths = 0;
+                for (auto& target : targets) {
+                    target.position = target.home;
+                    game::reset_health(target.health);
+                    target.respawn_remaining = 0;
+                }
+                shot_prediction_enabled = true;
+                menu.reset();
+                show_debug = false;
                 mode = next;
                 online = next == Mode::Online;
-                window->set_relative_mouse(true);
+                sync_cursor();
             };
 
-            // Native: ENet/UDP to host:port. Browser: WebSocket to the
-            // address (a ws://host:port or wss://domain URL).
-            if (ImGui::Button("Connect", {200, 0})) {
-                reconnect.stop_waiting();  // a manual connect overrides the wait
-                reconnect.host = menu_ip;
-                net = game::NetClient::connect(menu_ip, args.port, menu_name);
-                if (net) {
-                    prediction.emplace(world, spawn);
-                    start_session(Mode::Online);
-                } else {
-                    menu_error = "could not start a connection (bad address?)";
-                }
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Practice offline", {200, 0})) {
+            if (action == MenuAction::Resume) {
+                session_menu = false;
+                menu.reset();
+                sync_cursor();
+            } else if (action == MenuAction::Leave) {
+                reconnect.stop_waiting();
+                leave_session();
+            } else if (action == MenuAction::Quit) {
+                running = false;
+            } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
                 start_session(Mode::Offline);
-            }
-            if (!menu_error.empty()) {
-                ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "%s", menu_error.c_str());
-            }
-
-            // Waiting out a protocol mismatch: count down, then try again.
-            if (reconnect.waiting()) {
-                reconnect.seconds_until -= static_cast<float>(dt);
-                ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f},
-                                   "Server is updating - retrying in %.0fs (attempt %d)",
-                                   std::max(0.0f, reconnect.seconds_until), reconnect.attempts);
+            } else if (action == MenuAction::CancelRetry) {
+                reconnect.stop_waiting();
+            } else if (action == MenuAction::Join) {
+                reconnect.stop_waiting();
+                reconnect.port = args.port;
+                reconnect.host = server_host(menu_ip, reconnect.port);
+                if (reconnect.host.empty()) {
+                    menu_error = "Enter a server address to join a match.";
 #if defined(__EMSCRIPTEN__)
-                // Retrying alone cannot fix this half of it. The wasm this
-                // page is running was compiled against the older protocol and
-                // will keep being rejected no matter how many times it asks;
-                // only fetching the newly published client helps, and that
-                // means a page load. Offered as a button rather than done
-                // automatically: an auto-reload that races a deploy still in
-                // flight would just reload into the same client, repeatedly,
-                // and a page that reloads itself under a player is worse than
-                // one that asks.
-                ImGui::TextWrapped(
-                    "This page is running an older client than the server. Reload to fetch "
-                    "the updated one.");
-                if (ImGui::Button("Reload for the updated client", {260, 0})) {
-                    emscripten_run_script("location.reload()");
-                }
+                } else if (!fps_valid_address(reconnect.host.c_str(), reconnect.port)) {
+                    menu_error =
+                        "Check the server address. Try ws://localhost:7778 for a local game.";
 #endif
-                if (reconnect.seconds_until <= 0.0f) {
-                    net = game::NetClient::connect(reconnect.host, args.port, menu_name);
+                } else {
+                    net = game::NetClient::connect(reconnect.host, reconnect.port, menu_name);
                     if (net) {
                         prediction.emplace(world, spawn);
                         start_session(Mode::Online);
                     } else {
-                        // Could not even open a socket -- the server is
-                        // probably mid-restart. Same wait, same message.
+                        menu_error = "Could not connect. Check the server address and try again.";
+                    }
+                }
+            }
+#if defined(__EMSCRIPTEN__)
+            if (action == MenuAction::Reload) {
+                emscripten_run_script("location.reload()");
+            }
+#endif
+            if (mode == Mode::Menu && reconnect.waiting()) {
+                reconnect.seconds_until -= static_cast<float>(dt);
+                if (reconnect.seconds_until <= 0.0f) {
+                    net = game::NetClient::connect(reconnect.host, reconnect.port, menu_name);
+                    if (net) {
+                        prediction.emplace(world, spawn);
+                        start_session(Mode::Online);
+                    } else {
                         ++reconnect.attempts;
                         reconnect.seconds_until = retry_delay(reconnect.attempts);
                     }
                 }
             }
+        }
 
-            ImGui::SeparatorText("settings");
-            ImGui::SliderFloat("sensitivity", &settings.sensitivity, 0.0005f, 0.01f, "%.4f");
-            ImGui::SliderFloat("field of view", &settings.fov_degrees, 50.0f, 120.0f, "%.0f");
-            if (ImGui::SliderFloat("volume", &settings.volume, 0.0f, 1.0f) && audio) {
-                audio->set_master_volume(settings.volume);
+        if (show_debug) {
+            ImGui::SetNextWindowPos({10, 10}, ImGuiCond_FirstUseEver);
+            ImGui::Begin("Debug");
+            ImGui::Text("%.1f fps (%.2f ms)", ImGui::GetIO().Framerate,
+                        1000.0f / ImGui::GetIO().Framerate);
+            ImGui::PlotLines("frame ms", frame_ms_history.data(),
+                             static_cast<int>(frame_ms_history.size()),
+                             static_cast<int>(frame_ms_cursor), nullptr, 0.0f, 33.3f, {220, 60});
+            ImGui::Text("draw calls: %d", draw_calls);
+            ImGui::Text("pos: (%.2f, %.2f, %.2f)", player.position.x, player.position.y,
+                        player.position.z);
+            ImGui::Text("vel: (%.2f, %.2f, %.2f) |h|=%.2f", player.velocity.x, player.velocity.y,
+                        player.velocity.z, std::hypot(player.velocity.x, player.velocity.z));
+            ImGui::Text("on_ground: %s", player.on_ground ? "yes" : "no");
+            if (online) {
+                ImGui::Separator();
+                ImGui::Text("net: %s | id %u | rtt %u ms", net->state_name(), net->my_id(),
+                            net->rtt_ms());
+                ImGui::Text("server tick %u | acked input %u | pending %zu", net->server_tick(),
+                            net->last_processed_input(), prediction->pending().size());
+                ImGui::Text("players %zu | rx %llu B tx %llu B", net->players().size(),
+                            static_cast<unsigned long long>(net->stats().bytes_received),
+                            static_cast<unsigned long long>(net->stats().bytes_sent));
+                ImGui::Text("prediction error: %.4f m", last_reconcile_error);
+                ImGui::PlotLines("pred err", prediction_error_history.data(),
+                                 static_cast<int>(prediction_error_history.size()),
+                                 static_cast<int>(prediction_error_cursor), nullptr, 0.0f, 0.5f,
+                                 {220, 50});
+                if (ImGui::CollapsingHeader("network simulation")) {
+                    ImGui::SliderInt("latency ms (one-way)", &sim_config.latency_ms, 0, 300);
+                    ImGui::SliderInt("jitter ms", &sim_config.jitter_ms, 0, 100);
+                    ImGui::SliderFloat("loss %%", &sim_config.loss_percent, 0.0f, 30.0f);
+                }
+            }
+            ImGui::Checkbox("physics debug (F3)", &draw_physics);
+            ImGui::Checkbox("fly mode (F1)", &fly_mode);
+
+            if (ImGui::CollapsingHeader("post-processing")) {
+                ImGui::Text("scene target: %s", postfx->hdr() ? "RGBA16F" : "RGBA8 (no HDR)");
+                ImGui::Checkbox("bloom", &postfx_settings.bloom);
+                ImGui::SameLine();
+                ImGui::Checkbox("fxaa", &postfx_settings.fxaa);
+                ImGui::SliderFloat("exposure", &postfx_settings.exposure, 0.1f, 4.0f);
+                ImGui::SliderFloat("bloom threshold", &postfx_settings.bloom_threshold, 0.0f, 4.0f);
+                ImGui::SliderFloat("bloom knee", &postfx_settings.bloom_knee, 0.0f, 1.0f);
+                ImGui::SliderFloat("bloom intensity", &postfx_settings.bloom_intensity, 0.0f, 2.0f);
             }
 
-            ImGui::Separator();
-            if (ImGui::Button("Quit")) {
-                running = false;
+            if (ImGui::CollapsingHeader("sky")) {
+                ImGui::ColorEdit3("horizon", &sky_params.horizon_color.x);
+                ImGui::ColorEdit3("zenith", &sky_params.zenith_color.x);
+                ImGui::ColorEdit3("sun", &sky_params.sun_color.x);
+                // Sun intensity ranges well past 1.0 because the disc is the only
+                // thing in the sky the bright pass is meant to catch.
+                ImGui::SliderFloat("sun intensity", &sky_params.sun_intensity, 0.0f, 40.0f);
+                ImGui::SliderFloat("sun radius", &sky_params.sun_angular_radius, 0.005f, 0.15f);
+                ImGui::SliderFloat("halo intensity", &sky_params.halo_intensity, 0.0f, 0.5f);
             }
+            ImGui::TextDisabled("F2 closes diagnostics");
             ImGui::End();
         }
 
-        ImGui::SetNextWindowPos({10, 10}, ImGuiCond_FirstUseEver);
-        ImGui::Begin("Debug");
-        ImGui::Text("%.1f fps (%.2f ms)", ImGui::GetIO().Framerate,
-                    1000.0f / ImGui::GetIO().Framerate);
-        ImGui::PlotLines("frame ms", frame_ms_history.data(),
-                         static_cast<int>(frame_ms_history.size()),
-                         static_cast<int>(frame_ms_cursor), nullptr, 0.0f, 33.3f, {220, 60});
-        ImGui::Text("draw calls: %d", draw_calls);
-        ImGui::Text("pos: (%.2f, %.2f, %.2f)", player.position.x, player.position.y,
-                    player.position.z);
-        ImGui::Text("vel: (%.2f, %.2f, %.2f) |h|=%.2f", player.velocity.x, player.velocity.y,
-                    player.velocity.z, std::hypot(player.velocity.x, player.velocity.z));
-        ImGui::Text("on_ground: %s", player.on_ground ? "yes" : "no");
-        if (online) {
-            ImGui::Separator();
-            ImGui::Text("net: %s | id %u | rtt %u ms", net->state_name(), net->my_id(),
-                        net->rtt_ms());
-            ImGui::Text("server tick %u | acked input %u | pending %zu", net->server_tick(),
-                        net->last_processed_input(), prediction->pending().size());
-            ImGui::Text("players %zu | rx %llu B tx %llu B", net->players().size(),
-                        static_cast<unsigned long long>(net->stats().bytes_received),
-                        static_cast<unsigned long long>(net->stats().bytes_sent));
-            ImGui::Text("prediction error: %.4f m", last_reconcile_error);
-            ImGui::PlotLines("pred err", prediction_error_history.data(),
-                             static_cast<int>(prediction_error_history.size()),
-                             static_cast<int>(prediction_error_cursor), nullptr, 0.0f, 0.5f,
-                             {220, 50});
-            if (ImGui::CollapsingHeader("network simulation")) {
-                ImGui::SliderInt("latency ms (one-way)", &sim_config.latency_ms, 0, 300);
-                ImGui::SliderInt("jitter ms", &sim_config.jitter_ms, 0, 100);
-                ImGui::SliderFloat("loss %%", &sim_config.loss_percent, 0.0f, 30.0f);
-            }
-        }
-        ImGui::Checkbox("physics debug (F3)", &draw_physics);
-        ImGui::Checkbox("fly mode (F1)", &fly_mode);
+        if (mode == Mode::Replay && !in_menu && !show_debug) {
+            const auto display = ImGui::GetIO().DisplaySize;
+            const float dock_scale = std::min(game::ui::scale(), display.x / 506.0f);
+            if (dock_scale > 0) {
+                ImGui::SetNextWindowPos({display.x * 0.5f, display.y - 22 * dock_scale},
+                                        ImGuiCond_Always, {0.5f, 1});
+                ImGui::SetNextWindowSize({480 * dock_scale, 0});
+                ImGui::Begin("##replay", nullptr,
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDecoration);
+                ImGui::SetWindowFontScale(dock_scale);
+                const std::size_t total = playback->replay.frames.size();
+                ImGui::TextColored({1, 0.81f, 0.27f, 1}, "REPLAY");
+                ImGui::SameLine();
+                ImGui::Text("  %zu / %zu     Tick %u", playback->next_frame, total,
+                            playback->current_tick());
+                ImGui::ProgressBar(total == 0 ? 0.0f
+                                              : static_cast<float>(playback->next_frame) /
+                                                    static_cast<float>(total),
+                                   {-1, 3 * dock_scale}, "");
+                const int previous_follow = playback->follow;
+                if (ImGui::Button(playback->paused ? "play" : "pause")) {
+                    playback->paused = !playback->paused;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("restart")) {
+                    reset_playback(*playback, world);
+                    replay_animations.clear();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("step") && playback->paused) {
+                    step_playback(*playback, world);
+                }
+                ImGui::SliderFloat("speed", &playback->speed, 0.1f, 4.0f);
 
-        if (mode == Mode::Replay) {
-            ImGui::Separator();
-            const std::size_t total = playback->replay.frames.size();
-            ImGui::Text("replay: frame %zu / %zu (tick %u)", playback->next_frame, total,
-                        playback->current_tick());
-            if (ImGui::Button(playback->paused ? "play" : "pause")) {
-                playback->paused = !playback->paused;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("restart")) {
-                reset_playback(*playback, world);
-                replay_animations.clear();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("step") && playback->paused) {
-                step_playback(*playback, world);
-            }
-            ImGui::SliderFloat("speed", &playback->speed, 0.1f, 4.0f);
-
-            // Follow list. -1 is the free camera.
-            if (ImGui::BeginCombo("camera",
-                                  playback->follow < 0
+                // Follow list. -1 is the free camera.
+                if (ImGui::BeginCombo(
+                        "camera", playback->follow < 0
                                       ? "free"
                                       : playback->actors[static_cast<std::size_t>(playback->follow)]
                                             .name.c_str())) {
-                if (ImGui::Selectable("free", playback->follow < 0)) {
-                    playback->follow = -1;
-                }
-                for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
-                    if (!playback->actors[id].active) {
-                        continue;
+                    if (ImGui::Selectable("free", playback->follow < 0)) {
+                        playback->follow = -1;
                     }
-                    const bool selected = playback->follow == static_cast<int>(id);
-                    if (ImGui::Selectable(playback->actors[id].name.c_str(), selected)) {
-                        playback->follow = static_cast<int>(id);
-                    }
-                }
-                ImGui::EndCombo();
-            }
-            if (playback->finished()) {
-                ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f}, "end of replay");
-            }
-        }
-
-        if (ImGui::CollapsingHeader("post-processing")) {
-            ImGui::Text("scene target: %s", postfx->hdr() ? "RGBA16F" : "RGBA8 (no HDR)");
-            ImGui::Checkbox("bloom", &postfx_settings.bloom);
-            ImGui::SameLine();
-            ImGui::Checkbox("fxaa", &postfx_settings.fxaa);
-            ImGui::SliderFloat("exposure", &postfx_settings.exposure, 0.1f, 4.0f);
-            ImGui::SliderFloat("bloom threshold", &postfx_settings.bloom_threshold, 0.0f, 4.0f);
-            ImGui::SliderFloat("bloom knee", &postfx_settings.bloom_knee, 0.0f, 1.0f);
-            ImGui::SliderFloat("bloom intensity", &postfx_settings.bloom_intensity, 0.0f, 2.0f);
-        }
-
-        if (ImGui::CollapsingHeader("sky")) {
-            ImGui::ColorEdit3("horizon", &sky_params.horizon_color.x);
-            ImGui::ColorEdit3("zenith", &sky_params.zenith_color.x);
-            ImGui::ColorEdit3("sun", &sky_params.sun_color.x);
-            // Sun intensity ranges well past 1.0 because the disc is the only
-            // thing in the sky the bright pass is meant to catch.
-            ImGui::SliderFloat("sun intensity", &sky_params.sun_intensity, 0.0f, 40.0f);
-            ImGui::SliderFloat("sun radius", &sky_params.sun_angular_radius, 0.005f, 0.15f);
-            ImGui::SliderFloat("halo intensity", &sky_params.halo_intensity, 0.0f, 0.5f);
-        }
-        ImGui::TextDisabled(
-            "Esc: capture | WASD+Space | Shift: sprint | Ctrl: crouch | 1-5: weapon | LMB "
-            "fire | RMB aim | R reload | T chat");
-        ImGui::End();
-
-        // --- chat (M50) ---------------------------------------------------
-        // Bottom left, above the HUD line. Old lines fade rather than vanish,
-        // and everything stays visible while the box is open so you can see
-        // what you are replying to.
-        if (online && mode != Mode::Menu && (!chat_log.empty() || chat_open)) {
-            const ImVec2 display = ImGui::GetIO().DisplaySize;
-            ImDrawList* overlay = ImGui::GetForegroundDrawList();
-            const float line_height = ImGui::GetTextLineHeightWithSpacing();
-            float y = display.y - 140.0f - line_height * static_cast<float>(chat_log.size());
-            for (const ChatEntry& entry : chat_log) {
-                const double age = sim_time - entry.received;
-                float fade = 1.0f;
-                if (!chat_open && age > kChatVisibleSeconds) {
-                    fade =
-                        1.0f - static_cast<float>((age - kChatVisibleSeconds) / kChatFadeSeconds);
-                }
-                if (fade <= 0.0f) {
-                    y += line_height;
-                    continue;
-                }
-                const int a = static_cast<int>(std::clamp(fade, 0.0f, 1.0f) * 255.0f);
-                const std::string text = entry.name + ": " + entry.text;
-                // A shadow, because chat lands over whatever the arena
-                // happens to be showing and white on concrete is unreadable.
-                overlay->AddText({25.0f, y + 1.0f}, IM_COL32(0, 0, 0, a * 3 / 4), text.c_str());
-                overlay->AddText(
-                    {24.0f, y},
-                    entry.mine ? IM_COL32(255, 226, 140, a) : IM_COL32(235, 235, 235, a),
-                    text.c_str());
-                y += line_height;
-            }
-
-            if (chat_open) {
-                ImGui::SetNextWindowPos({20.0f, display.y - 130.0f}, ImGuiCond_Always);
-                ImGui::SetNextWindowSize({std::min(560.0f, display.x - 40.0f), 0});
-                ImGui::Begin("chat", nullptr,
-                             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar |
-                                 ImGuiWindowFlags_AlwaysAutoResize);
-                if (chat_focus_pending) {
-                    ImGui::SetKeyboardFocusHere();
-                    chat_focus_pending = false;
-                }
-                ImGui::SetNextItemWidth(-1.0f);
-                // kMaxChatLength + 1 is enforced by the buffer itself, so the
-                // box cannot accept what the wire would refuse.
-                if (ImGui::InputText("##chat", chat_input,
-                                     std::min(sizeof(chat_input), game::kMaxChatLength + 1),
-                                     ImGuiInputTextFlags_EnterReturnsTrue)) {
-                    net->send_chat(chat_input);
-                    chat_input[0] = '\0';
-                    chat_open = false;
-                }
-                ImGui::TextDisabled("Enter to send, Esc to cancel");
-                ImGui::End();
-            }
-        }
-
-        // --- match UI (online) ---------------------------------------------
-        if (online) {
-            const ImVec2 display_size = ImGui::GetIO().DisplaySize;
-
-            if (net->match_mode() == game::MatchMode::Search) {
-                game::draw_search_hud(*net, camera, watching);
-            } else {
-                game::draw_match_hud(*net, camera, remote_render_tick);
-                game::draw_pickup_hud(*net, camera);
-            }
-            game::draw_streak_hud(*net, camera);
-
-            // Kill feed, top right.
-            if (!kill_feed.empty()) {
-                ImGui::SetNextWindowPos({display_size.x - 12.0f, 12.0f}, ImGuiCond_Always,
-                                        {1.0f, 0.0f});
-                ImGui::Begin("##killfeed", nullptr,
-                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                 ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
-                for (const KillFeedEntry& entry : kill_feed) {
-                    const float alpha = std::min(1.0f, entry.ttl);
-                    const ImVec4 text_color{1.0f, 0.85f, 0.4f, alpha};
-                    if (!entry.objective.empty()) {
-                        ImGui::TextColored({1.0f, 1.0f, 1.0f, alpha}, "%s",
-                                           entry.objective.c_str());
-                        continue;
-                    }
-                    player_chip(body_color(entry.killer), alpha);
-                    ImGui::TextColored(text_color, "%s killed", entry.killer_name.c_str());
-                    ImGui::SameLine();
-                    game::draw_kill_source(entry.source, alpha);
-                    player_chip(body_color(entry.victim), alpha);
-                    ImGui::TextColored(text_color, "%s", entry.victim_name.c_str());
-                    if (entry.headshot) {
-                        ImGui::SameLine();
-                        ImGui::TextColored({1.0f, 0.77f, 0.25f, alpha}, "(headshot)");
-                    }
-                }
-                ImGui::End();
-            }
-
-            // Scoreboard: held Tab, or automatically on the end screen.
-            const bool match_over = net->match_phase() == game::MatchPhase::Ended;
-            if (input.is_down(eng::Key::Tab) || match_over) {
-                ImGui::SetNextWindowPos({display_size.x * 0.5f, display_size.y * 0.35f},
-                                        ImGuiCond_Always, {0.5f, 0.5f});
-                ImGui::Begin("Scoreboard", nullptr,
-                             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
-                                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoInputs);
-                if (match_over) {
-                    ImGui::SetWindowFontScale(1.4f);
-                    ImGui::Text("MATCH OVER - restarting in %us", net->match_seconds());
-                    ImGui::SetWindowFontScale(1.0f);
-                    ImGui::Separator();
-                }
-                const bool ffa = net->match_mode() == game::MatchMode::Ffa;
-                std::vector<std::pair<std::uint8_t, game::NetClient::Scores>> rows(
-                    net->scores().begin(), net->scores().end());
-                std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-                    return a.second.kills > b.second.kills;
-                });
-                const auto team_of = [&](std::uint8_t id) {
-                    const auto it = net->players().find(id);
-                    return it != net->players().end() ? it->second.team : game::Team::A;
-                };
-                for (const game::Team team : {net->my_team(), game::other_team(net->my_team())}) {
-                    if (ffa) {
-                        ImGui::TextUnformatted("FREE FOR ALL");
-                    } else {
-                        const glm::vec3 c = game::team_color(team);
-                        ImGui::TextColored({c.r, c.g, c.b, 1.0f}, "TEAM %s - %u",
-                                           game::team_name(team), net->team_score(team));
-                    }
-                    if (ImGui::BeginTable(game::team_name(team), 3, ImGuiTableFlags_Borders)) {
-                        ImGui::TableSetupColumn("player");
-                        ImGui::TableSetupColumn("kills");
-                        ImGui::TableSetupColumn("deaths");
-                        ImGui::TableHeadersRow();
-                        for (const auto& [id, score] : rows) {
-                            if (!ffa && team_of(id) != team) {
-                                continue;
-                            }
-                            ImGui::TableNextRow();
-                            ImGui::TableSetColumnIndex(0);
-                            player_chip(body_color(id), 1.0f);
-                            ImGui::Text("%s%s", player_name(id).c_str(),
-                                        id == net->my_id() ? " (you)" : "");
-                            ImGui::TableSetColumnIndex(1);
-                            ImGui::Text("%u", score.kills);
-                            ImGui::TableSetColumnIndex(2);
-                            ImGui::Text("%u", score.deaths);
+                    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+                        if (!playback->actors[id].active) {
+                            continue;
                         }
-                        ImGui::EndTable();
-                    }
-                    if (ffa) {
-                        break;
-                    }
-                }
-
-                // Career records, when the server keeps them. Below the live
-                // scores and visually secondary, because the match is what
-                // the player is in the middle of.
-                if (!net->leaderboard().empty()) {
-                    ImGui::Separator();
-                    ImGui::Text("ALL-TIME");
-                    // Said here, not in a README nobody opens. There are no
-                    // accounts and nothing checks who typed what, so these are
-                    // claims. A leaderboard that looks authoritative and is
-                    // not would be worse than having none at all.
-                    ImGui::TextColored({0.7f, 0.7f, 0.7f, 1.0f},
-                                       "names are unverified - anyone can type any name");
-                    if (ImGui::BeginTable("careers", 4, ImGuiTableFlags_Borders)) {
-                        ImGui::TableSetupColumn("player");
-                        ImGui::TableSetupColumn("kills");
-                        ImGui::TableSetupColumn("deaths");
-                        ImGui::TableSetupColumn("matches");
-                        ImGui::TableHeadersRow();
-                        for (const game::LeaderboardEntry& entry : net->leaderboard()) {
-                            ImGui::TableNextRow();
-                            ImGui::TableSetColumnIndex(0);
-                            ImGui::Text("%s", entry.name.c_str());
-                            ImGui::TableSetColumnIndex(1);
-                            ImGui::Text("%u", entry.kills);
-                            ImGui::TableSetColumnIndex(2);
-                            ImGui::Text("%u", entry.deaths);
-                            ImGui::TableSetColumnIndex(3);
-                            ImGui::Text("%u", entry.matches);
+                        const bool selected = playback->follow == static_cast<int>(id);
+                        if (ImGui::Selectable(playback->actors[id].name.c_str(), selected)) {
+                            playback->follow = static_cast<int>(id);
                         }
-                        ImGui::EndTable();
                     }
+                    ImGui::EndCombo();
                 }
-                ImGui::End();
-            }
-
-            // Death overlay.
-            if (!net->self_alive() && !match_over && net->match_mode() != game::MatchMode::Search) {
-                ImGui::SetNextWindowPos({display_size.x * 0.5f, display_size.y * 0.5f},
-                                        ImGuiCond_Always, {0.5f, 0.5f});
-                ImGui::Begin("##dead", nullptr,
-                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                 ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
-                ImGui::SetWindowFontScale(2.0f);
-                ImGui::TextColored({1.0f, 0.3f, 0.3f, 1.0f}, "YOU DIED");
-                // Without this the view jumping to somewhere the player was
-                // not just reads as a camera bug. Naming the killer is what
-                // makes it legible as a killcam.
-                if (!net->kill_cam().empty()) {
-                    ImGui::SetWindowFontScale(1.0f);
-                    player_chip(body_color(net->kill_cam_killer()), 1.0f);
-                    ImGui::TextColored({0.85f, 0.85f, 0.85f, 1.0f}, "killed by %s",
-                                       player_name(net->kill_cam_killer()).c_str());
+                if (playback->finished()) {
+                    ImGui::TextColored({1.0f, 0.8f, 0.3f, 1.0f}, "end of replay");
+                }
+                if (playback->follow < 0) {
+                    ImGui::TextDisabled("Hold right mouse to fly");
+                }
+                if (previous_follow != playback->follow) {
+                    sync_cursor();
                 }
                 ImGui::End();
             }
         }
 
-        if (!fly_mode && mode != Mode::Menu && mode != Mode::Replay &&
+        const bool scores_open = online && (input.is_down(eng::Key::Tab) ||
+                                            net->match_phase() == game::MatchPhase::Ended);
+        if (online && !in_menu) {
+            if (!scores_open) {
+                if (net->match_mode() == game::MatchMode::Search) {
+                    game::draw_search_hud(*net, camera, watching);
+                } else {
+                    game::draw_match_hud(*net, camera, remote_render_tick);
+                    game::draw_pickup_hud(*net, camera);
+                }
+                game::draw_streak_hud(*net, camera);
+            }
+            game::draw_match_panels(*net, kill_feed, scores_open);
+            game::draw_match_chat(*net, chat_log, sim_time, chat_open, chat_focus_pending,
+                                  chat_input, scores_open);
+        }
+
+        if (!fly_mode && !in_menu && !scores_open && mode != Mode::Replay &&
             (!online || net->self_alive())) {
             const auto size = ImGui::GetIO().DisplaySize;
             hit_feedback.draw(*ImGui::GetBackgroundDrawList(), {size.x * 0.5f, size.y * 0.5f});
@@ -4367,10 +4224,9 @@ int main(int argc, char** argv) {
         // --- HUD ---------------------------------------------------------
         // Nothing here applies to a replay: there is no local player whose
         // health, ammo or score any of it could describe.
-        if (!fly_mode && mode != Mode::Menu && mode != Mode::Replay &&
-            !(online && net->match_mode() == game::MatchMode::Search &&
-              (net->search_frozen() || !net->self_alive()))) {
-            ImDrawList* overlay = ImGui::GetForegroundDrawList();
+        if (!fly_mode && !in_menu && mode != Mode::Replay && !scores_open &&
+            (!online || (net->self_alive() && !net->search_frozen()))) {
+            ImDrawList* overlay = ImGui::GetBackgroundDrawList();
             const ImVec2 center{ImGui::GetIO().DisplaySize.x * 0.5f,
                                 ImGui::GetIO().DisplaySize.y * 0.5f};
 
@@ -4401,17 +4257,16 @@ int main(int argc, char** argv) {
                 return static_cast<int>(std::clamp(a, 0.0f, 1.0f) * 255.0f);
             };
 
-            const ImU32 cross_color =
-                IM_COL32(240, 240, 240, reticle_alpha(0.86f * (1.0f - scope)));
-            constexpr float kArm = 9.0f;
-            overlay->AddLine({center.x - gap - kArm, center.y}, {center.x - gap, center.y},
-                             cross_color, 2.0f);
-            overlay->AddLine({center.x + gap, center.y}, {center.x + gap + kArm, center.y},
-                             cross_color, 2.0f);
-            overlay->AddLine({center.x, center.y - gap - kArm}, {center.x, center.y - gap},
-                             cross_color, 2.0f);
-            overlay->AddLine({center.x, center.y + gap}, {center.x, center.y + gap + kArm},
-                             cross_color, 2.0f);
+            const auto arm = [&](float x, float y) {
+                const ImVec2 a{center.x + gap * x, center.y + gap * y};
+                const ImVec2 b{a.x + 8 * x, a.y + 8 * y};
+                overlay->AddLine(a, b, IM_COL32(0, 0, 0, reticle_alpha(0.68f * (1 - scope))), 4);
+                overlay->AddLine(a, b, IM_COL32(255, 255, 255, reticle_alpha(1 - scope)), 2);
+            };
+            arm(1, 0);
+            arm(-1, 0);
+            arm(0, 1);
+            arm(0, -1);
 
             if (scope > 0.0f) {
                 const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -4455,78 +4310,30 @@ int main(int argc, char** argv) {
                                  IM_COL32(255, 220, 90, static_cast<int>(255 * fade)), text);
             }
 
-            const ImVec2 display = ImGui::GetIO().DisplaySize;
-            ImGui::SetNextWindowPos({display.x * 0.5f, display.y - 20.0f}, ImGuiCond_Always,
-                                    {0.5f, 1.0f});
-            ImGui::Begin("##hud", nullptr,
-                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                             ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
-            ImGui::SetWindowFontScale(1.6f);
-            // Predicted online (M57): the count drops on the tick of the
-            // trigger, not one round trip later when the server agrees.
-            const bool hud_reloading = loadout.weapons[loadout.slot].reloading();
-            const int hud_ammo = loadout.weapons[loadout.slot].ammo;
-            const int hud_mag = hud_weapon.magazine_size;
-            const int hud_kills = online ? [&] {
-                const auto it = net->scores().find(net->my_id());
-                return it != net->scores().end() ? static_cast<int>(it->second.kills) : 0;
-            }()
-                                         : kills;
-            const int hud_deaths = online ? [&] {
-                const auto it = net->scores().find(net->my_id());
-                return it != net->scores().end() ? static_cast<int>(it->second.deaths) : 0;
-            }()
-                                          : deaths;
-            const float hud_health = online ? net->self_health() : 100.0f;
-
-            if (hud_reloading) {
-                ImGui::Text("HP %.0f    %s  RELOADING    K %d / D %d", hud_health,
-                            hud_weapon.name.c_str(), hud_kills, hud_deaths);
-            } else {
-                ImGui::Text("HP %.0f    %s  %d / %d    K %d / D %d", hud_health,
-                            hud_weapon.name.c_str(), hud_ammo, hud_mag, hud_kills, hud_deaths);
-            }
-            // Grenades (M55). One line, and only online, because grenades are
-            // a server-owned thing and offline practice has no server to own
-            // them. COOKING is called out in red and counts DOWN, because the
-            // number that matters while the pin is out is how long you have,
-            // and a player discovering that by dying has learned the wrong
-            // lesson about the mechanic.
-            if (online) {
-                if (net->self_cooking()) {
-                    ImGui::TextColored({1.0f, 0.35f, 0.25f, 1.0f}, "COOKING");
-                } else {
-                    ImGui::TextColored(net->self_grenades() > 0 ? ImVec4{0.85f, 0.85f, 0.85f, 1.0f}
-                                                                : ImVec4{0.45f, 0.45f, 0.45f, 1.0f},
-                                       "G  grenade x%u", net->self_grenades());
-                }
-            }
-            ImGui::SetWindowFontScale(1.0f);
-            // Weapon slots; the raised one is highlighted.
-            bool first_slot = true;
-            for (std::size_t i = 0; i < arsenal.size(); ++i) {
-                if (online && !net->owns_slot(static_cast<std::uint8_t>(i))) {
-                    continue;
-                }
-                if (!first_slot) {
-                    ImGui::SameLine();
-                }
-                first_slot = false;
-                const bool active = i == hud_slot;
-                ImGui::TextColored(
-                    active ? ImVec4{1.0f, 0.85f, 0.35f, 1.0f} : ImVec4{0.55f, 0.6f, 0.65f, 1.0f},
-                    "[%zu] %s", i + 1, arsenal.weapons[i].name.c_str());
-            }
-            if (player.crouching) {
-                ImGui::SameLine();
-                ImGui::TextColored({0.5f, 0.8f, 1.0f, 1.0f}, "  CROUCH");
-            } else if (player.sprinting) {
-                ImGui::SameLine();
-                ImGui::TextColored({1.0f, 0.7f, 0.4f, 1.0f}, "  SPRINT");
-            }
-            ImGui::End();
+            game::draw_player_hud(player, loadout, arsenal, online ? &*net : nullptr, kills,
+                                  deaths);
         }
+#if defined(__EMSCRIPTEN__)
+        if (!in_menu && window->relative_mouse() && !locked && !chat_open && !scores_open &&
+            (!online || (net->self_alive() && !net->search_frozen()))) {
+            const auto size = ImGui::GetIO().DisplaySize;
+            const float s = game::ui::scale();
+            const float x = size.x * 0.5f;
+            const float y = size.y * 0.68f;
+            auto* draw = ImGui::GetBackgroundDrawList();
+            draw->AddRectFilled({x - 116 * s, y - 18 * s}, {x + 116 * s, y + 18 * s},
+                                game::ui::panel);
+            game::ui::text(draw, {x, y}, 17 * s, game::ui::white, "Click to capture mouse",
+                           {0.5f, 0.5f});
+        }
+#else
+        // ImGui and the menu artwork already use display-encoded colors.
+        glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
         imgui->end_frame();
+#if !defined(__EMSCRIPTEN__)
+        glEnable(GL_FRAMEBUFFER_SRGB);
+#endif
 
         const bool last_frame = args.run_seconds && clock.elapsed() >= *args.run_seconds;
 
@@ -4562,25 +4369,14 @@ int main(int argc, char** argv) {
             }
         }
 #else
-        // Same "before the swap" rule as the screenshot above, and the same
-        // reason not to do it every frame: the readback is synchronous and
-        // would itself become the thing being measured.
-        //
-        // "First frame at or after N with a non-degenerate framebuffer",
-        // not "frame N", because the canvas can still be 0-high that late --
-        // that is the startup race the clamp in PostFx::resize exists for,
-        // and fingerprinting into it would report a broken client that is
-        // in fact about to come up fine.
-        ++web_frames;
-        if (web_distinct_colors == 0 && web_frames >= kSmokeSignatureFrame &&
-            window->width_px() > 0 && window->height_px() > 0) {
-            if (const auto signature =
-                    eng::read_framebuffer_signature(window->width_px(), window->height_px())) {
-                web_distinct_colors = signature->distinct_colors;
-                web_mean_luma = signature->mean_luma;
-            }
-        }
-        fps_publish_smoke(web_frames, clock.elapsed(), web_distinct_colors, web_mean_luma);
+        const char* screen = mode == Mode::Menu || session_menu ? menu.page_name(session_menu)
+                             : connecting()                     ? "connecting"
+                             : scores_open                      ? "scoreboard"
+                             : chat_open                        ? "chat"
+                             : online                           ? "match"
+                             : mode == Mode::Offline            ? "practice"
+                                                                : "replay";
+        fps_publish_smoke(web_frames, clock.elapsed(), web_distinct_colors, web_mean_luma, screen);
 #endif
 
         window->swap();

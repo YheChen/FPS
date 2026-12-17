@@ -7,12 +7,18 @@
 
 #include "engine/rendering/camera.h"
 #include "game/client/net_client.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 
 std::string objective_event_text(const ObjectiveEventMsg& event, std::string_view actor);
 
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick);
+
+// The local loadout includes prediction. Only health, scores and grenades come
+// from the network. Practice has no connection and keeps a local tally.
+void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Arsenal& arsenal,
+                     const NetClient* net, int practice_kills, int practice_deaths);
 
 // World position of the label's anchor. Drawn underneath scoreboard and menus.
 void draw_world_label(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,

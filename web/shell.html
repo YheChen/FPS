@@ -12,65 +12,167 @@
   html, body {
     margin: 0;
     height: 100%;
-    background: #0e1216;
-    color: #cfd6dd;
+    background: #0b1017;
+    color: #f1f6fc;
     font-family: system-ui, sans-serif;
     overflow: hidden;
   }
-  #wrap { display: flex; flex-direction: column; height: 100%; }
+  /* SDL reads the canvas's CSS size at startup and on window resize. The
+     loading screen must never take space from it or hide its parent. */
+  #wrap { height: 100%; }
   #canvas {
-    flex: 1 1 auto;
     display: block;
     width: 100%;
     height: 100%;
     border: 0;
     outline: none;
-    background: #0e1216;
   }
-  #status {
+  #splash {
     position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    font-size: 14px;
-    color: #8a94a0;
-    pointer-events: none;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    overflow: auto;
+    background: radial-gradient(ellipse at 50% 45%, #192635, #0b1017 68%);
   }
-  #hint {
-    position: fixed;
-    bottom: 8px;
-    left: 8px;
-    font-size: 12px;
-    color: #5c6570;
-    pointer-events: none;
+  #splash[hidden] { display: none; }
+  #loader { width: min(21rem, 82vw); padding: 1rem 0; }
+  h1 {
+    margin: 0 0 .36em;
+    font: 900 clamp(3rem, 17vw, 6rem)/1 "Arial Black", Arial, sans-serif;
+    letter-spacing: -.07em;
+    text-align: center;
+    transform: skewX(-14deg);
   }
+  h1::before {
+    content: "";
+    display: inline-block;
+    width: .115em;
+    height: .69em;
+    background: #ffcf45;
+    box-shadow: -.17em 0 #ffcf45, -.34em 0 #ffcf45;
+    margin: 0 .08em 0 .34em;
+  }
+  #track {
+    height: 4px;
+    background: #364452;
+    overflow: hidden;
+    transform: skewX(-14deg);
+    margin-bottom: .85rem;
+  }
+  #progress {
+    height: 100%;
+    background: #ffcf45;
+    transform-origin: left;
+    transition: transform .22s ease-out;
+  }
+  #progress.pending { animation: sweep 1.4s ease-in-out infinite; }
+  @keyframes sweep {
+    from { transform: translateX(-30%) scaleX(.3); }
+    to   { transform: translateX(100%) scaleX(.3); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #progress.pending { animation: none; transform: scaleX(.3); }
+    #progress { transition: none; }
+  }
+  #status, #retry {
+    font: 700 .75rem/1.5 system-ui, sans-serif;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+  }
+  #status { color: #cad7e4; }
+  #percent { float: right; color: #ffcf45; font-variant-numeric: tabular-nums; }
+  #retry {
+    margin-top: 1.4rem;
+    padding: .8rem 1.4rem;
+    border: 0;
+    color: #0b1017;
+    background: #ffcf45;
+    cursor: pointer;
+  }
+  #retry:hover, #retry:focus-visible { background: #ffe098; }
 </style>
 </head>
 <body>
 <div id="wrap">
-  <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <canvas id="canvas" aria-label="FPS" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
 </div>
-<div id="status">Loading…</div>
-<div id="hint">WASD move · Shift sprint · Ctrl crouch · 1-5 weapons · mouse look (click to lock) · click fire · right-click aim · R reload · Tab scores</div>
+<div id="splash">
+  <div id="loader">
+    <h1>FPS</h1>
+    <div id="track"><div id="progress" class="pending"></div></div>
+    <div id="status">
+      <span id="percent"></span>
+      <span id="phase" role="status">Loading game</span>
+    </div>
+    <button id="retry" hidden>Reload game</button>
+  </div>
+</div>
 <script type="text/javascript">
-  var statusEl = document.getElementById('status');
-  var Module = {
-    canvas: (function () {
-      var c = document.getElementById('canvas');
-      c.addEventListener('webglcontextlost', function (e) {
-        alert('WebGL context lost. Reload the page.');
-        e.preventDefault();
-      }, false);
-      return c;
-    })(),
-    setStatus: function (text) {
-      if (statusEl) { statusEl.textContent = text; statusEl.style.display = text ? 'block' : 'none'; }
-    },
-    print: function (text) { console.log(text); },
-    printErr: function (text) { console.error(text); },
-    onRuntimeInitialized: function () { Module.setStatus(''); },
-  };
-  Module.setStatus('Downloading…');
+  var Module = (function () {
+    var canvas = document.getElementById('canvas');
+    var splash = document.getElementById('splash');
+    var progress = document.getElementById('progress');
+    var phase = document.getElementById('phase');
+    var percent = document.getElementById('percent');
+    var retry = document.getElementById('retry');
+
+    function fail(message) {
+      if (!retry.hidden) return;
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      splash.hidden = false;
+      document.getElementById('track').hidden = true;
+      percent.textContent = '';
+      phase.textContent = message;
+      retry.hidden = false;
+      retry.focus();
+    }
+    retry.onclick = function () { location.reload(); };
+    canvas.addEventListener('webglcontextcreationerror', function () {
+      fail('Enable WebGL 2 in your browser to play');
+    });
+    canvas.addEventListener('webglcontextlost', function (event) {
+      event.preventDefault();
+      fail('Graphics rendering interrupted');
+    });
+    // A script or data download can fail before the runtime can call onAbort.
+    window.addEventListener('error', function (event) {
+      if (!splash.hidden && (event.target === window || event.target.tagName === 'SCRIPT')) {
+        fail('Could not load the game');
+      }
+    }, true);
+    window.addEventListener('unhandledrejection', function () {
+      if (!splash.hidden) fail('Could not load the game');
+    });
+
+    return {
+      canvas: canvas,
+      setStatus: function (text) {
+        if (!retry.hidden) return;
+        if (!text) {
+          splash.hidden = true;
+          return;
+        }
+        // Emscripten reports asset bytes as "(loaded/total)" when available.
+        var bytes = /\((\d+)\/(\d+)\)/.exec(text);
+        if (bytes && Number(bytes[2]) > 0) {
+          var fraction = Math.min(1, Number(bytes[1]) / Number(bytes[2]));
+          progress.className = '';
+          progress.style.transform = 'scaleX(' + fraction + ')';
+          percent.textContent = Math.floor(fraction * 100) + '%';
+          if (phase.textContent !== 'Downloading assets') phase.textContent = 'Downloading assets';
+        } else if (text.indexOf('Running') === 0) {
+          phase.textContent = 'Preparing arena';
+          percent.textContent = '';
+          progress.className = 'pending';
+          progress.style.transform = '';
+        }
+      },
+      print: function (text) { console.log(text); },
+      printErr: function (text) { console.error(text); },
+      onAbort: function () { fail('Game stopped unexpectedly'); },
+    };
+  })();
 </script>
 {{{ SCRIPT }}}
 </body>

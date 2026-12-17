@@ -88,8 +88,16 @@ struct NetHost::Impl {
         ++stats.packets_sent;
     }
 
+    bool client = false;
     ~Impl() {
         if (host != nullptr) {
+            // Returning to the lobby destroys the client immediately. There
+            // won't be another poll to send a queued graceful disconnect.
+            if (client) {
+                for (const auto& [id, peer] : peers) {
+                    enet_peer_disconnect_now(peer, 0);
+                }
+            }
             enet_host_destroy(host);
         }
     }
@@ -119,6 +127,7 @@ std::optional<NetHost> NetHost::create_server(std::uint16_t port, std::size_t ma
 std::optional<NetHost> NetHost::create_client() {
     ensure_enet_initialized();
     NetHost net;
+    net.impl_->client = true;
     net.impl_->host = enet_host_create(nullptr, 1, 2 /*channels*/, 0, 0);
     if (net.impl_->host == nullptr) {
         log::error("enet_host_create (client) failed");

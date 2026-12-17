@@ -26,13 +26,16 @@
 // Usage:
 //   node tools/web_smoke.mjs [--dir build/web/game] [--chrome /path/to/chrome]
 //                            [--zero-canvas] [--keep-open] [--verbose]
+//                            [--ui [--screenshots DIR]]
 //
 //   --zero-canvas  hold the canvas at zero height for the first few seconds,
 //                  recreating the startup race deliberately (CI runs both).
+//   --ui           exercise the menus and offline practice at 1280x720.
+//   --screenshots  save a PNG at each UI step in the given directory.
 
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { readFile, mkdtemp, rm, readdir } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, extname, resolve, normalize, sep } from 'node:path';
@@ -80,6 +83,8 @@ const has = (name) => args.includes(name);
 
 const VERBOSE = has('--verbose');
 const KEEP_OPEN = has('--keep-open');
+const UI = has('--ui');
+const SCREENSHOTS = flag('--screenshots');
 const ZERO_CANVAS = has('--zero-canvas');
 const ZERO_CANVAS_MS = 3_000;
 const ROOT = resolve(flag('--dir', 'build/web/game'));
@@ -362,7 +367,69 @@ async function checkArtifacts(root) {
     log(`artifacts: wasm v${version}, ${(head.length / 1e6).toFixed(1)} MB`);
 }
 
+// ImGui draws into WebGL, so there are no DOM buttons to select. Drive the
+// canvas at a fixed CSS size and confirm each transition in the running client.
+async function checkUi(cdp, sessionId, waitFor, read) {
+    const send = (method, params) => cdp.send(method, params, sessionId);
+    const click = async (x, y) => {
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+        for (const type of ['mousePressed', 'mouseReleased']) {
+            await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+        }
+    };
+    const escape = async () => {
+        for (const type of ['rawKeyDown', 'keyUp']) {
+            await send('Input.dispatchKeyEvent', {
+                type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27,
+            });
+        }
+    };
+    if (SCREENSHOTS) await mkdir(SCREENSHOTS, { recursive: true });
+    const expect = async (name, screen = name) => {
+        // A button may change state after drawing the previous screen. Wait
+        // for the new screen to render before the capture or next click.
+        let firstFrame;
+        const ready = await waitFor((v) => {
+            if (v?.ui !== screen) return false;
+            firstFrame ??= v.frames;
+            return v.frames >= firstFrame + 2;
+        }, 10_000);
+        if (SCREENSHOTS) {
+            const { data } = await send('Page.captureScreenshot', { format: 'png' });
+            const filename = ready ? `${name}.png` : `failed-${name}.png`;
+            await writeFile(join(SCREENSHOTS, filename), Buffer.from(data, 'base64'));
+        }
+        if (!ready) {
+            throw new Error(`UI step ${name}: expected ${screen}, saw ${(await read())?.ui}`);
+        }
+        log(`UI ${name}: ${ready.ui} at frame ${ready.frames}`);
+    };
+
+    await expect('lobby');
+    await click(381, 40);
+    await expect('settings');
+    await click(517, 40);
+    await expect('controls');
+    await click(258, 40);
+    await expect('play', 'lobby');
+    await click(232, 541);
+    await expect('practice');
+    await escape();
+    await expect('pause');
+    await click(232, 371);
+    await expect('resume', 'practice');
+    await escape();
+    await expect('paused-again', 'pause');
+    await click(232, 450);
+    await expect('confirm');
+    await click(232, 450);
+    await expect('return', 'lobby');
+}
+
 async function main() {
+    if (has('--screenshots') && (!UI || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
+        throw new Error('Use --ui --screenshots DIR to save UI captures');
+    }
     await checkArtifacts(ROOT);
 
     const { server, port } = await startFileServer(ROOT);
@@ -411,6 +478,11 @@ async function main() {
         await cdp.send('Runtime.enable', {}, sessionId);
         await cdp.send('Log.enable', {}, sessionId);
         await cdp.send('Page.enable', {}, sessionId);
+        if (UI) {
+            await cdp.send('Emulation.setDeviceMetricsOverride', {
+                width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
+            }, sessionId);
+        }
 
         // Regression test for the startup race, which a plain headless load
         // does not reproduce: with a fixed window size Chrome has laid the
@@ -534,6 +606,13 @@ async function main() {
                 failures.push(
                     `${fps.toFixed(2)} fps (need >= ${MIN_FPS}) -- this threshold is set low ` +
                     'enough that only a pathological regression trips it');
+            }
+            if (UI) {
+                try {
+                    await checkUi(cdp, sessionId, waitFor, read);
+                } catch (err) {
+                    failures.push(err.message);
+                }
             }
         }
 

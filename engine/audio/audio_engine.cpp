@@ -1,3 +1,11 @@
+#if defined(__EMSCRIPTEN__)
+// The WebAudio unlock handler runs on the first menu click. Its JS calls
+// Module._ma_device__on_notification_unlocked by name. In the pinned release
+// the definition lacks the C linkage used by the other WebAudio callbacks.
+struct ma_device;
+extern "C" void ma_device__on_notification_unlocked(ma_device*);
+#endif
+
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION

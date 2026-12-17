@@ -22,7 +22,7 @@ cat > "${stage}/README.txt" <<'EOF'
 FPS - engine + game prototype
 
 Server:  ./fps_server --port 7777
-Client:  ./fps_client            (menu: enter the server address and Connect)
+Client:  ./fps_client            (enter the server address and select Join Match)
 
 Run both from this directory (the game locates ./assets relative to the
 working directory).

@@ -1,0 +1,406 @@
+#include "game/client/match_panels.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <cfloat>
+#include <format>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "game/client/net_client.h"
+#include "game/client/streak_hud.h"
+#include "game/client/ui.h"
+#include "game/shared/player_color.h"
+
+namespace game {
+
+std::string match_player_name(const NetClient& net, std::uint8_t id) {
+    const auto it = net.players().find(id);
+    return it != net.players().end() ? it->second.name : "world";
+}
+
+glm::vec3 match_player_color(const NetClient& net, std::uint8_t id) {
+    if (net.match_mode() != MatchMode::Ffa) {
+        if (const auto it = net.players().find(id); it != net.players().end()) {
+            return team_color(it->second.team);
+        }
+    }
+    return player_color(id);
+}
+
+namespace {
+
+ImU32 fade(ImU32 color, float opacity) {
+    auto rgba = ImGui::ColorConvertU32ToFloat4(color);
+    rgba.w *= opacity;
+    return ImGui::ColorConvertFloat4ToU32(rgba);
+}
+
+// Colours match the bodies in the arena. Some are deliberately dark, so
+// pair them with a light edge and keep the actual name high contrast.
+void chip(ImDrawList* draw, ImVec2 center, float s, const glm::vec3& color, float alpha = 1.0f) {
+    const ImVec2 a{center.x - 4 * s, center.y - 6 * s};
+    const ImVec2 b{center.x + 4 * s, center.y + 6 * s};
+    draw->AddRectFilled(a, b, ImGui::ColorConvertFloat4ToU32({color.r, color.g, color.b, alpha}));
+    draw->AddRect(a, b, fade(ui::white, 0.35f * alpha));
+}
+
+// Widths vary substantially even within the 16-byte player name limit.
+void cell(ImDrawList* draw, ImVec2 pos, float width, float size, ImU32 color, std::string_view text,
+          bool right = false, bool bold = false) {
+    const float actual = ui::measure(size, text, bold).x;
+    if (actual > width) {
+        size *= width / actual;
+    }
+    ui::text(draw, pos, size, color, text, {right ? 1.0f : 0.0f, 0.5f}, bold);
+}
+
+using Row = std::pair<std::uint8_t, NetClient::Scores>;
+
+std::string_view mode_name(MatchMode mode) {
+    switch (mode) {
+        case MatchMode::Search:
+            return "SEARCH & DESTROY";
+        case MatchMode::Tdm:
+            return "TEAM DEATHMATCH";
+        case MatchMode::Ctf:
+            return "CAPTURE THE FLAG";
+        case MatchMode::Domination:
+            return "DOMINATION";
+        case MatchMode::Ffa:
+            return "FREE FOR ALL";
+    }
+    return {};
+}
+
+// Objective scores survive a player leaving. Only FFA uses individual kills.
+std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
+    if (net.match_phase() != MatchPhase::Ended) {
+        return "SCOREBOARD";
+    }
+    if (net.match_mode() == MatchMode::Ffa) {
+        if (rows.empty() || rows.front().second.kills == 0 ||
+            (rows.size() > 1 && rows[0].second.kills == rows[1].second.kills)) {
+            return "DRAW";
+        }
+        return std::format("{} wins", match_player_name(net, rows.front().first));
+    }
+    const auto a = net.team_score(Team::A);
+    const auto b = net.team_score(Team::B);
+    if (a == b) {
+        return "DRAW";
+    }
+    const Team winner = a > b ? Team::A : Team::B;
+    return std::format("TEAM {} WINS", team_name(winner));
+}
+
+void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net,
+                 const std::vector<Row>& rows) {
+    const bool ffa = net.match_mode() == MatchMode::Ffa;
+    const float x = origin.x;
+    const float right = x + width;
+    const float kills = right - 90 * s;
+    const float deaths = right - 14 * s;
+    float y = origin.y;
+    for (const Team team : {net.my_team(), other_team(net.my_team())}) {
+        const glm::vec3 rgb = team_color(team);
+        const ImU32 tint =
+            ffa ? ui::accent : ImGui::ColorConvertFloat4ToU32({rgb.r, rgb.g, rgb.b, 1});
+        draw->AddRectFilled({x, y}, {right, y + 38 * s}, fade(tint, 0.13f));
+        draw->AddRectFilled({x, y}, {x + 3 * s, y + 38 * s}, tint);
+        const float mid = y + 19 * s;
+        if (ffa) {
+            ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, "PLAYERS", {0, 0.5f}, true);
+        } else {
+            ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white,
+                     std::format("TEAM {}", team_name(team)), {0, 0.5f}, true);
+            ui::text(draw, {x + 105 * s, mid}, 26 * s, ui::white,
+                     std::to_string(net.team_score(team)), {0, 0.5f}, true);
+        }
+        ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
+        ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
+        y += 38 * s;
+        int rank = 0;
+        for (const auto& [id, score] : rows) {
+            const auto it = net.players().find(id);
+            const Team side = it == net.players().end() ? Team::A : it->second.team;
+            if (!ffa && side != team) {
+                continue;
+            }
+            const bool mine = id == net.my_id();
+            const float cy = y + 17 * s;
+            ++rank;
+            if (mine) {
+                draw->AddRectFilled({x, y}, {right, y + 34 * s}, fade(ui::accent, 0.15f));
+                draw->AddRectFilled({x, y}, {x + 3 * s, y + 34 * s}, ui::accent);
+                ui::text(draw, {kills - 64 * s, cy}, 14 * s, ui::accent, "YOU", {1, 0.5f}, true);
+            } else if (rank % 2 == 1) {
+                draw->AddRectFilled({x, y}, {right, y + 34 * s}, fade(ui::white, 0.045f));
+            }
+            ui::text(draw, {x + 20 * s, cy}, 14 * s, ui::muted, std::to_string(rank), {0.5f, 0.5f},
+                     true);
+            chip(draw, {x + 42 * s, cy}, s, match_player_color(net, id));
+            cell(draw, {x + 58 * s, cy}, width - (mine ? 252 : 210) * s, 18 * s,
+                 mine ? ui::accent : ui::white, match_player_name(net, id));
+            ui::text(draw, {kills, cy}, 20 * s, ui::white, std::to_string(score.kills), {1, 0.5f},
+                     true);
+            ui::text(draw, {deaths, cy}, 20 * s, ui::white, std::to_string(score.deaths), {1, 0.5f},
+                     true);
+            y += 34 * s;
+        }
+        if (ffa) {
+            break;
+        }
+        y += 12 * s;
+    }
+}
+
+void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net) {
+    const float x = origin.x;
+    const float right = x + width;
+    const float kills = right - 153 * s;
+    const float deaths = right - 84 * s;
+    const float matches = right - 12 * s;
+    const float mid = origin.y + 19 * s;
+    draw->AddRectFilled(origin, {right, mid + 19 * s}, fade(ui::white, 0.09f));
+    ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, "ALL-TIME", {0, 0.5f}, true);
+    ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
+    ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
+    ui::text(draw, {matches, mid}, 14 * s, ui::muted, "MATCHES", {1, 0.5f}, true);
+    float y = mid + 19 * s;
+    int rank = 0;
+    for (const auto& entry : net.leaderboard()) {
+        ++rank;
+        if (rank % 2 == 1) {
+            draw->AddRectFilled({x, y}, {right, y + 29 * s}, fade(ui::white, 0.035f));
+        }
+        const float cy = y + 14.5f * s;
+        ui::text(draw, {x + 20 * s, cy}, 14 * s, ui::muted, std::to_string(rank), {0.5f, 0.5f},
+                 true);
+        cell(draw, {x + 40 * s, cy}, width - 261 * s, 16 * s, ui::white, entry.name);
+        cell(draw, {kills, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.kills), true);
+        cell(draw, {deaths, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.deaths), true);
+        cell(draw, {matches, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.matches), true);
+        y += 29 * s;
+    }
+    cell(draw, {x + 12 * s, y + 19 * s}, width - 24 * s, 14 * s, ui::muted,
+         "Names are unverified. Anyone can use any name.");
+}
+
+void draw_scores(ImDrawList* draw, const NetClient& net) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const bool ended = net.match_phase() == MatchPhase::Ended;
+    const bool careers = !net.leaderboard().empty();
+    const bool stacked = careers && display.x < 920 * ui::scale() && display.x < display.y;
+    std::vector<Row> rows(net.scores().begin(), net.scores().end());
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](const Row& a, const Row& b) { return a.second.kills > b.second.kills; });
+
+    // All eight active players and ten optional career records have to fit
+    // without scrolling. In portrait windows put careers below the roster.
+    const float roster =
+        (net.match_mode() == MatchMode::Ffa ? 38 : 88) + static_cast<float>(rows.size()) * 34;
+    const float records = careers ? 76 + static_cast<float>(net.leaderboard().size()) * 29 : 0;
+    const float h = 120 + (stacked ? roster + 14 + records : std::max(roster, records));
+    const float w = !careers ? 612.0f : (stacked ? 478.0f : 920.0f);
+    const float s = std::min({ui::scale(), display.x / (w + 32), display.y / (h + 32)});
+    if (s <= 0.0f) {
+        return;
+    }
+    const float x = (display.x - w * s) * 0.5f;
+    const float y = (display.y - h * s) * 0.5f;
+    const float right = x + w * s;
+    draw->AddRectFilled({}, display, fade(ui::ink, 0.60f));
+    draw->AddRectFilled({x, y}, {right, y + h * s}, ui::panel);
+    draw->AddRect({x, y}, {right, y + h * s}, ui::line);
+    draw->AddRectFilled({x, y}, {right, y + 3 * s}, ui::accent);
+    ui::text(draw, {x + 22 * s, y + 26 * s}, 16 * s, ui::accent, mode_name(net.match_mode()),
+             {0, 0.5f}, true);
+    cell(draw, {x + 22 * s, y + 61 * s}, (w - 194) * s, 40 * s, ui::white, result_title(net, rows),
+         false, true);
+    const bool round_clock = !ended && net.match_mode() == MatchMode::Search;
+    const int seconds = round_clock ? (net.round().ticks + 59) / 60 : net.match_seconds();
+    ui::text(draw, {right - 22 * s, y + 26 * s}, 15 * s, ui::muted,
+             ended         ? "NEXT MATCH"
+             : round_clock ? "ROUND TIME"
+                           : "TIME LEFT",
+             {1, 0.5f}, true);
+    ui::text(draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
+             std::format("{:02}:{:02}", seconds / 60, seconds % 60), {1, 0.5f}, true);
+    const ImVec2 origin{x + 20 * s, y + 98 * s};
+    draw_roster(draw, origin, ((careers && !stacked) ? 440 : w - 40) * s, s, net, rows);
+    if (careers) {
+        const ImVec2 pos = stacked ? ImVec2{origin.x, origin.y + (roster + 14) * s}
+                                   : ImVec2{origin.x + 460 * s, origin.y};
+        draw_careers(draw, pos, (stacked ? w - 40 : 420) * s, s, net);
+    }
+}
+
+void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeedEntry>& feed) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float s = std::min(ui::scale(), display.x / 380);
+    const float right = display.x - 22 * s;
+    const float max_width = std::min(398 * s, display.x - 44 * s);
+    // Leave room for the objective strip at the top centre.
+    float y = (display.x < 1200 * s ? 122 : 20) * s;
+    for (const auto& entry : feed) {
+        const float alpha = std::clamp(entry.ttl, 0.0f, 1.0f);
+        const float cy = y + 15 * s;
+        const float size = 16 * s;
+        if (!entry.objective.empty()) {
+            const float w = std::min(max_width, ui::measure(size, entry.objective).x + 38 * s);
+            const float left = right - w;
+            draw->AddRectFilled({left, y}, {right, y + 30 * s}, fade(ui::panel, alpha));
+            draw->AddQuadFilled({left + 14 * s, cy - 6 * s}, {left + 20 * s, cy},
+                                {left + 14 * s, cy + 6 * s}, {left + 8 * s, cy},
+                                fade(ui::accent, alpha));
+            cell(draw, {left + 28 * s, cy}, w - 38 * s, size, fade(ui::white, alpha),
+                 entry.objective);
+        } else {
+            const auto tag = entry.headshot ? "HEADSHOT" : "killed";
+            const float gap = ui::measure(14 * s, tag, true).x + 20 * s;
+            const float space = (max_width - gap - 48 * s) * 0.5f;
+            const float killer = std::min(space, ui::measure(size, entry.killer_name).x);
+            const float victim = std::min(space, ui::measure(size, entry.victim_name).x);
+            const float left = right - killer - victim - gap - 48 * s;
+            const float second = left + 24 * s + killer + gap;
+            draw->AddRectFilled({left, y}, {right, y + 30 * s}, fade(ui::panel, alpha));
+            const auto name = [&](float x, std::uint8_t id, const std::string& text, float width) {
+                chip(draw, {x + 4 * s, cy}, s, match_player_color(net, id), alpha);
+                cell(draw, {x + 14 * s, cy}, width, size,
+                     fade(id == net.my_id() ? ui::accent : ui::white, alpha), text);
+            };
+            name(left + 10 * s, entry.killer, entry.killer_name, killer);
+            if (!draw_kill_source(entry.source, alpha, draw, {second - gap * 0.5f, cy}, 18 * s)) {
+                ui::text(draw, {second - gap * 0.5f, cy}, 14 * s,
+                         fade(entry.headshot ? ui::accent : ui::muted, alpha), tag, {0.5f, 0.5f},
+                         true);
+            }
+            name(second, entry.victim, entry.victim_name, victim);
+        }
+        y += 34 * s;
+    }
+}
+
+void draw_death(ImDrawList* draw, const NetClient& net) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float s = std::min(ui::scale(), display.x / 390);
+    const float x = display.x * 0.5f;
+    const float y = display.y * 0.68f;
+    const bool replay = !net.kill_cam().empty();
+    const float left = x - 180 * s;
+    const float right = x + 180 * s;
+    draw->AddRectFilled({left, y}, {right, y + (replay ? 93 : 58) * s}, ui::panel);
+    draw->AddRectFilled({left, y}, {right, y + 3 * s}, ui::danger);
+    ui::text(draw, {x, y + 30 * s}, 32 * s, ui::white, "ELIMINATED", {0.5f, 0.5f}, true);
+    if (replay) {
+        const auto id = net.kill_cam_killer();
+        const auto name = match_player_name(net, id);
+        const float width = std::min(212 * s, ui::measure(18 * s, name).x);
+        const float start = x - (width + 102 * s) * 0.5f;
+        const float mid = y + 68 * s;
+        ui::text(draw, {start, mid}, 16 * s, ui::muted, "KILL CAM", {0, 0.5f}, true);
+        chip(draw, {start + 88 * s, mid}, s, match_player_color(net, id));
+        cell(draw, {start + 102 * s, mid}, width, 18 * s, ui::white, name);
+    }
+}
+
+}  // namespace
+
+void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& feed,
+                       bool scores_open) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    if (display.x <= 0 || display.y <= 0) {
+        return;
+    }
+    auto* draw = ImGui::GetBackgroundDrawList();
+    if (scores_open) {
+        draw_scores(draw, net);
+    } else {
+        draw_feed(draw, net, feed);
+        if (!net.self_alive() && net.match_mode() != MatchMode::Search) {
+            draw_death(draw, net);
+        }
+    }
+}
+
+void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double time, bool& open,
+                     bool& focus_pending, std::span<char> input, bool scores_open) {
+    if (!open && (scores_open || log.empty())) {
+        return;
+    }
+    auto* draw = ImGui::GetBackgroundDrawList();
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float s = ui::scale();
+    const float x = 22 * s;
+    const float w = std::min(482 * s, display.x - 2 * x);
+    if (w < 100 * s) {
+        return;
+    }
+    float y =
+        display.y - (scores_open || !net.self_alive() ? 20 : (display.x < 656 * s ? 150 : 116)) * s;
+    if (open) {
+        y -= 72 * s;
+        ImGui::SetNextWindowPos({x, y});
+        ImGui::SetNextWindowSize({w, 72 * s});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {10 * s, 8 * s});
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8 * s, 7 * s});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::ink);
+        ImGui::Begin("##match_chat", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoMove);
+        ImGui::SetWindowFontScale(s);
+        if (focus_pending) {
+            ImGui::SetKeyboardFocusHere();
+            focus_pending = false;
+        }
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::InputTextWithHint("##message", "Message everyone", input.data(),
+                                     std::min(input.size(), kMaxChatLength + 1),
+                                     ImGuiInputTextFlags_EnterReturnsTrue)) {
+            net.send_chat(input.data());
+            input.front() = '\0';
+            open = false;
+        }
+        auto* panel = ImGui::GetWindowDrawList();
+        ui::text(panel, {x + 12 * s, y + 54 * s}, 15 * s, ui::accent, "ALL", {0, 0.5f}, true);
+        cell(panel, {x + w - 12 * s, y + 54 * s}, w - 70 * s, 14 * s, ui::muted,
+             "Enter to send    Esc to cancel", true);
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+        y -= 6 * s;
+    }
+    // Fit the newest messages first. Use the same font and wrap width for
+    // measurement and drawing, including long messages with no spaces.
+    constexpr double kVisibleSeconds = 8.0;
+    constexpr double kFadeSeconds = 1.5;
+    const float size = 17 * s;
+    const float wrap = w - 22 * s;
+    auto* font = ImGui::GetFont();
+    for (auto it = log.rbegin(); it != log.rend(); ++it) {
+        const double age = time - it->received;
+        const float alpha = open ? 1.0f
+                                 : static_cast<float>(std::clamp(
+                                       1.0 - (age - kVisibleSeconds) / kFadeSeconds, 0.0, 1.0));
+        if (alpha <= 0) {
+            break;
+        }
+        const std::string line = it->name + ": " + it->text;
+        const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, wrap, line.c_str());
+        const float h = extent.y + 10 * s;
+        y -= h;
+        if (y < (open ? 12 * s : display.y * 0.38f)) {
+            break;
+        }
+        draw->AddRectFilled({x, y}, {x + std::min(extent.x + 22 * s, w), y + h},
+                            fade(ui::panel, alpha));
+        draw->AddText(font, size, {x + 11 * s, y + 5 * s},
+                      fade(it->mine ? ui::accent : ui::white, alpha), line.c_str(), nullptr, wrap);
+        y -= 3 * s;
+    }
+}
+
+}  // namespace game

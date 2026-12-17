@@ -83,12 +83,18 @@ TEST_CASE("client connects, exchanges messages, and disconnects", "[transport]")
     }
     CHECK(got_pong);
 
-    // Graceful disconnect reaches the server.
-    client->disconnect(*server_peer);
+    SECTION("graceful disconnect") {
+        client->disconnect(*server_peer);
+    }
+    SECTION("return to lobby without another client poll") {
+        client.reset();
+    }
     bool server_saw_disconnect = false;
     for (int i = 0; i < 500 && !server_saw_disconnect; ++i) {
         events.clear();
-        client->poll(events);
+        if (client) {
+            client->poll(events);
+        }
         events.clear();
         server->poll(events);
         for (const auto& e : events) {

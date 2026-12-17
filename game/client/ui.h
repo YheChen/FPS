@@ -1,0 +1,26 @@
+#pragma once
+
+#include <imgui.h>
+
+#include <filesystem>
+#include <string_view>
+
+namespace game::ui {
+
+inline constexpr ImU32 accent = IM_COL32(255, 207, 69, 255);
+inline constexpr ImU32 ink = IM_COL32(11, 16, 23, 255);
+inline constexpr ImU32 panel = IM_COL32(11, 16, 23, 225);
+inline constexpr ImU32 white = IM_COL32(245, 248, 252, 255);
+inline constexpr ImU32 muted = IM_COL32(181, 194, 208, 255);
+inline constexpr ImU32 line = IM_COL32(228, 238, 255, 50);
+inline constexpr ImU32 danger = IM_COL32(255, 104, 92, 255);
+
+// Once per context, before the first frame.
+void configure(const std::filesystem::path& assets);
+float scale();
+ImVec2 measure(float size, std::string_view value, bool bold = false);
+// Align (0,0) anchors the upper left, (1,1) the lower right.
+void text(ImDrawList* draw, ImVec2 pos, float size, ImU32 color, std::string_view value,
+          ImVec2 align = {}, bool bold = false);
+
+}  // namespace game::ui

@@ -30,6 +30,8 @@ public:
 
     int width() const { return width_; }
     int height() const { return height_; }
+    // Borrowed OpenGL texture name for ImGui's renderer.
+    std::uint32_t id() const { return id_; }
 
 private:
     Texture2D() = default;

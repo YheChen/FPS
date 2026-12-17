@@ -395,7 +395,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 
 ```sh
 ./build/debug/game/fps_server --port 7777 --ws-port 7778 --bots 3
-./build/debug/game/fps_client                    # menu: Connect / Practice offline
+./build/debug/game/fps_client                    # Lobby with Join Match and Offline Practice
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
@@ -416,8 +416,10 @@ Useful client flags: `--connect HOST --port N --name X`, `--map`,
 
 In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
 right mouse to aim, `1`-`5` for weapons, `R` to reload, `Tab` for the
-scoreboard, `T` or `Enter` for chat, `Escape` to release the mouse, `F1` fly
-camera, `F3` physics debug draw.
+scoreboard, and `T` or `Enter` for chat. Press `Escape` to close chat or open
+the session menu. Practice and replays pause while the menu is open. Online
+matches continue. Use `F1` for the fly camera, `F2` for diagnostics and `F3`
+for physics debug drawing.
 
 **Browser client** (Emscripten + WebGL 2):
 

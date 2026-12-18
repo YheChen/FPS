@@ -58,11 +58,13 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     std::vector<std::optional<glm::vec3>> hills;
     std::array<std::optional<PickupSpawn>, kMaxPickups> pickups{};
     std::size_t pickup_count = 0;
+    bool has_kill_height = false;
     for (const auto& node : nodes) {
         const std::string_view name = node.name;
+        const bool is_kill_height = name == "kill_height";
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
             !name.starts_with("point_") && !name.starts_with("site_") &&
-            !name.starts_with("pickup_") && !name.starts_with("hill_")) {
+            !name.starts_with("pickup_") && !name.starts_with("hill_") && !is_kill_height) {
             continue;
         }
         const glm::vec3 position{node.transform[3]};
@@ -72,7 +74,14 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             return std::nullopt;
         }
 
-        if (name.starts_with("spawn_") || name.starts_with("hill_")) {
+        if (is_kill_height) {
+            if (has_kill_height) {
+                error = "duplicate marker: " + node.name;
+                return std::nullopt;
+            }
+            has_kill_height = true;
+            markers.objectives.kill_height = position.y;
+        } else if (name.starts_with("spawn_") || name.starts_with("hill_")) {
             const bool hill = name.starts_with("hill_");
             auto& positions = hill ? hills : spawns;
             const auto index = index_of(name.substr(hill ? 5u : 6u));

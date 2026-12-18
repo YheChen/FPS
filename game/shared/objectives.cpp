@@ -172,7 +172,8 @@ std::vector<ObjectiveEventMsg> Objectives::advance(const Contestants& players) {
                         break;
                     }
                 }
-                if (--flag.return_ticks == 0 || friendly != kNoPlayer || flag.position.y < -20.0f) {
+                if (--flag.return_ticks == 0 || friendly != kNoPlayer ||
+                    flag.position.y < layout.kill_height) {
                     flag = {FlagStatus::Home, kNoPlayer, layout.bases[i]};
                     events.push_back({ObjectiveKind::Returned, i, friendly, team});
                     continue;

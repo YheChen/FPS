@@ -1,0 +1,571 @@
+#!/usr/bin/env python3
+"""Build a self-contained, instanced arena and its tactical plan (standard library).
+
+Four metres per cell. The first row faces north (-Z), columns increase east.
+Rooms share their interior edges. Storeys are placed 4.2 m apart.
+"""
+import argparse
+import json
+import math
+import struct
+from pathlib import Path
+
+from gen_arena import GlbBuilder, box_geometry
+from kit_plan import write_plan
+
+ROOT = Path(__file__).resolve().parents[1]
+KIT = ROOT / "tools/kits/kenney-building-kit"
+CELL = 4
+RISE = 4.2
+# Each kit mesh keeps one surface and a tint on its original sRGB palette.
+# The accents distinguish service panels, window frames and the stair landings.
+PIECES = {
+    "floor": ("concrete", (.26, .31, .36)),
+    "wall": ("concrete", (1, .93, .81)),
+    "wall-window-square": ("concrete", (.69, .93, 1)),
+    "wall-doorway-square": ("concrete", (1, .65, .32)),
+    "wall-low": ("concrete", (.22, .47, .60)),
+    "roof-flat-center": ("concrete", (.83, .89, 1)),
+    "roof-flat-patch": ("metal", (.33, .49, .62)),
+    "stairs-closed": ("concrete", (.95, .72, .53)),
+    "plating-detailed-wide": ("metal", (.17, .51, .64)),
+    "column-wide": ("metal", (.09, .24, .33)),
+    "column-thin": ("metal", (1, .47, .12)),
+    "gutter-vertical": ("metal", (.44, .61, .65)),
+    "detail-pipe": ("metal", (1, .75, .36)),
+}
+# A dot is pavement. A room has a wall, doorway or window on each exposed
+# edge, as listed clockwise from north. Adjacent rooms open into one another.
+ROOMS = {"h": "####", "d": "D#D#", "e": "#D#D", "w": "#W#W",
+         "n": "W#W#", "a": "DDDD"}
+WALL = {"#": "wall", "W": "wall-window-square", "D": "wall-doorway-square"}
+# West/east is a quarter turn from north/south. Stairs rise toward the
+# adjacent +. A closed foundation (r) supports one accessible roof.
+STAIRS = {"v": (0, 1, 0), ">": (1, 0, 1), "^": (0, -1, 2), "<": (-1, 0, 3)}
+PROPS = {"p": ("column-wide", 0), "|": ("wall-low", 0), "-": ("wall-low", 1)}
+EDGES = ((0, -1), (1, 0), (0, 1), (-1, 0))
+
+BREAKWATER = """
+.................
+...|....-....|...
+...ndn..p..ndn...
+...ehe.....ehe...
+...ndn.....ndn...
+..p....rrr....p..
+.....>+rrr+<.....
+..p....rrr....p..
+...ndn.....ndn...
+...ehe.....ehe...
+...ndn..p..ndn...
+...|....-....|...
+.................
+"""
+# Two enclosed pavilions on the decks, with parallel crossings above
+# the ground route. Underscores make empty space visible in the layout.
+TWINSPAN_GROUND = """
+...................
+.....-.......-.....
+...|....p.p....|...
+......|.....|......
+...p.....-.....p...
+.......p...p.......
+...>+ndn.s.ndn+<...
+.....ehe...ehe.....
+...>+ndn.s.ndn+<...
+.......p...p.......
+...p.....-.....p...
+......|.....|......
+...|....p.p....|...
+.....-.......-.....
+...................
+"""
+TWINSPAN_DECK = """
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+_____..-...-.._____
+_____ede___ede_____
+_____..-...-.._____
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+"""
+
+# Loading dock A spans the north lane. The west catwalk and the stairs
+# from mid and east feed its three entrances. Site B is a ground-floor shed.
+DRYDOCK_GROUND = """
+...................
+......|......-.....
+...p.....s.s.s.....
+.....>+........+<..
+.........s.s.s.....
+......|.....+..p...
+...p.....p..^......
+.....p........p....
+.......|.....-.....
+...|......p....|...
+....ndn....ndn.....
+....ehe.p..ehe.....
+....ndn....ndn..p..
+.........|.........
+...................
+"""
+DRYDOCK_DECK = """
+___________________
+___________________
+_________.-...-____
+_______....ede.____
+_________.-...-____
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+"""
+
+MAPS = {
+    "drydock": {
+        "storeys": [DRYDOCK_GROUND, DRYDOCK_DECK],
+        "signs": {"site_a": "A", "site_b": "B"},
+        "spawns": [(x, .1, z) for x in (-32, 28) for z in (8, -8, 4, -4)],
+        "markers": {
+            "flag_a": (-20, 0, 0), "flag_b": (20, 0, 4),
+            "site_a": (12, RISE, -16), "site_b": (12, 0, 16),
+        },
+        "lighting": {"sun_direction": [-.55, -.77, .64], "sun_intensity": 1.68,
+                     "sun_color": [1, .9, .74], "ambient": [.29, .35, .42],
+                     "horizon_color": [.86, .9, .82], "zenith_color": [.04, .34, .53]},
+        "tints": {"wall": (.87, .94, .9), "wall-low": (.08, .29, .32),
+                  "column-thin": (1, .86, .43),
+                  "column-wide": (.11, .27, .28), "wall-doorway-square": (1, .58, .12),
+                  "plating-detailed-wide": (.11, .44, .46), "floor": (.30, .33, .31)},
+    },
+    "twinspan": {
+        "storeys": [TWINSPAN_GROUND, TWINSPAN_DECK],
+        "signs": {"point_0": "A", "point_2": "C"},
+        "spawns": [(x, .1, z) for x in (-32, 32) for z in (12, -12, 4, -4)],
+        "markers": {
+            "flag_a": (-32, 0, 0), "flag_b": (32, 0, 0),
+            "point_0": (-12, RISE, 0), "point_1": (0, 0, 0), "point_2": (12, RISE, 0),
+            "pickup_armor_0": (-12, 0, 0), "pickup_armor_1": (12, 0, 0),
+            "pickup_large_health_2": (0, RISE, -4), "pickup_large_health_3": (0, RISE, 4),
+            "pickup_ammo_4": (-16, 0, -16), "pickup_ammo_5": (16, 0, -16),
+            "pickup_small_health_6": (-16, 0, 16), "pickup_small_health_7": (16, 0, 16),
+        },
+        "lighting": {"sun_direction": [0, -.60, -.53], "sun_intensity": 1.6,
+                     "sun_color": [1, .80, .63], "ambient": [.25, .29, .46],
+                     "horizon_color": [.98, .64, .54], "zenith_color": [.10, .22, .54]},
+        "tints": {"wall": (.65, .81, .99), "wall-low": (.4, .21, .26),
+                  "column-thin": (1, .73, .44), "wall-doorway-square": (1, .36, .22),
+                  "stairs-closed": (.76, .87, 1), "floor": (.28, .33, .36)},
+    },
+    "breakwater": {
+        "storeys": [BREAKWATER],
+        "spawns": [(x, .1, z) for x in (-28, 28) for z in (16, -16, 4, -4)],
+        "markers": {
+            "flag_a": (-30, 0, 0), "flag_b": (30, 0, 0),
+            "point_0": (-16, 0, -12), "point_1": (0, RISE, 0), "point_2": (16, 0, 12),
+            "site_a": (12, 0, -20), "site_b": (12, 0, 20),
+            "pickup_armor_0": (-16, 0, 12), "pickup_armor_1": (16, 0, -12),
+            "pickup_small_health_2": (-8, 0, -8), "pickup_small_health_3": (8, 0, 8),
+            "pickup_large_health_4": (0, RISE, 4), "pickup_ammo_5": (0, RISE, -4),
+        },
+        "lighting": {"sun_direction": [.62, -.79, -.49], "sun_intensity": 1.52,
+                     "sun_color": [1, .85, .67], "ambient": [.26, .30, .39],
+                     "horizon_color": [.88, .81, .65], "zenith_color": [.026, .21, .63]},
+    }
+}
+
+
+def source_mesh(name):
+    """Read the kit's static root mesh. Ignore the optional window shutter child."""
+    data = (KIT / (name + ".glb")).read_bytes()
+    magic, version, size, length, kind = struct.unpack_from("<4sIII4s", data)
+    if (magic, version, size, kind) != (b"glTF", 2, len(data), b"JSON"):
+        raise ValueError(name)
+    gltf = json.loads(data[20:20 + length])
+    binary = data[28 + length:]
+    root = gltf["nodes"][0]
+    if root.keys() - {"mesh", "name", "children"}:
+        raise ValueError(f"{name}: expected the kit's identity root")
+    primitive, = gltf["meshes"][root["mesh"]]["primitives"]
+
+    def values(index):
+        a = gltf["accessors"][index]
+        view = gltf["bufferViews"][a["bufferView"]]
+        offset = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}[a["type"]]
+        item = struct.Struct("<" + str(width) + {5121: "B", 5123: "H", 5126: "f"}[a["componentType"]])
+        step = view.get("byteStride", item.size)
+        return [item.unpack_from(binary, offset + i * step) for i in range(a["count"])]
+
+    attrs = primitive["attributes"]
+    return (values(attrs["POSITION"]), values(attrs["NORMAL"]), values(attrs["TEXCOORD_0"]),
+            [v for v, in values(primitive["indices"])])
+
+
+def hull(faces):
+    """Invisible collision triangles, wound outward. No external mesh utility."""
+    positions, normals, indices = [], [], []
+    for face in faces:
+        a, b, c = face[:3]
+        u = [x - y for x, y in zip(b, a)]
+        v = [x - y for x, y in zip(c, a)]
+        n = [u[i - 2] * v[i - 1] - u[i - 1] * v[i - 2] for i in range(3)]
+        normal = tuple(x / math.hypot(*n) for x in n)
+        start = len(positions)
+        positions.extend(face)
+        normals.extend([normal] * len(face))
+        for i in range(2, len(face)):
+            indices.extend((start, start + i - 1, start + i))
+    return positions, normals, [(0, 0)] * len(positions), indices
+
+
+def ramp():
+    a, b, c, d = (-.5, 0, -.5), (.5, 0, -.5), (.5, 0, .5), (-.5, 0, .5)
+    e, f = (-.5, 1, .5), (.5, 1, .5)
+    return hull([(a, e, f, b), (a, b, c, d), (d, c, f, e), (a, d, e), (b, f, c)])
+
+
+def encode(gltf, binary):
+    doc = json.dumps(gltf, separators=(",", ":"), allow_nan=False).encode()
+    doc += b" " * (-len(doc) % 4)
+    binary = bytes(binary) + b"\0" * (-len(binary) % 4)
+    return (struct.pack("<4sIII4s", b"glTF", 2, 28 + len(doc) + len(binary), len(doc), b"JSON")
+            + doc + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+
+class Arena:
+    def __init__(self, layout):
+        self.tints = layout.get("tints", {})
+        self.signs = {layout["markers"][key]: letter
+                      for key, letter in layout.get("signs", {}).items()}
+        self.builder = GlbBuilder()
+        self.meshes, self.materials, self.nodes, self.lights = [], [], [], []
+        self.models = {}
+        self.atlas = self.builder.add_view((KIT / "Textures/colormap.png").read_bytes())
+
+    def model(self, name):
+        if name in self.models:
+            return self.models[name]
+        if name in PIECES:
+            vertices, normals, uv, indices = source_mesh(name)
+            surface, rgb = PIECES[name]
+            rgb = self.tints.get(name, rgb)
+        else:
+            # A closed ramp smooths the stairs. A downward-facing ceiling
+            # under a sealed roof blocks shots without creating a nav floor.
+            shapes = {"ramp": ramp, "box": lambda: box_geometry((1, 1, 1)),
+                      "ceiling": lambda: hull([[(-1, 0, -1), (1, 0, -1),
+                                                (1, 0, 1), (-1, 0, 1)]])}
+            shape, surface = name.split("_")
+            vertices, normals, uv, indices = shapes[shape]()
+            rgb = (1, 1, 1)
+
+        bounds = ([min(axis) for axis in zip(*vertices)], [max(axis) for axis in zip(*vertices)])
+
+        def attribute(data, width, limits=None):
+            packed = b"".join(struct.pack("<" + "f" * width, *item) for item in data)
+            view = self.builder.add_view(packed, 34962)
+            return self.builder.add_accessor(view, 5126, len(data), f"VEC{width}", limits)
+
+        attrs = {"POSITION": attribute(vertices, 3, bounds), "NORMAL": attribute(normals, 3),
+                 "TEXCOORD_0": attribute(uv, 2)}
+        packed = struct.pack("<" + str(len(indices)) + "H", *indices)
+        index = self.builder.add_accessor(self.builder.add_view(packed, 34963),
+                                          5123, len(indices), "SCALAR")
+        pbr = {"baseColorFactor": [*rgb, 1], "metallicFactor": 0, "roughnessFactor": .85}
+        if name in PIECES:
+            pbr["baseColorTexture"] = {"index": 0}
+        material = {"name": name, "extras": {"surface": surface}, "pbrMetallicRoughness": pbr}
+        if name == "detail-pipe":
+            material["emissiveFactor"] = [1, .54, .11]
+        self.materials.append(material)
+        mesh = len(self.meshes)
+        self.meshes.append({"name": name, "primitives": [{
+            "attributes": attrs, "indices": index, "material": len(self.materials) - 1}]})
+        self.models[name] = mesh, bounds
+        return mesh, bounds
+
+    def place(self, name, position, scale, turn=0, role=""):
+        mesh, bounds = self.model(name)
+        node = {"name": f"{role}{name}_{len(self.nodes)}", "mesh": mesh,
+                "translation": list(position), "scale": list(scale)}
+        if turn % 4:
+            theta = (turn % 4) * math.pi / 4
+            node["rotation"] = [0, math.sin(theta), 0, math.cos(theta)]
+        self.nodes.append(node)
+        return bounds
+
+    def decor(self, name, position, scale, turn=0):
+        self.place(name, position, scale, turn, "vis_")
+
+    def prop(self, name, origin, scale, turn):
+        low, high = self.place(name, origin, scale, turn, "vis_")
+        dx, dy, dz = [(a + b) * s / 2 for a, b, s in zip(low, high, scale)]
+        for _ in range(turn):
+            dx, dz = dz, -dx
+        center = [p + d for p, d in zip(origin, (dx, dy, dz))]
+        size = [(b - a) * s for a, b, s in zip(low, high, scale)]
+        self.place("box_" + PIECES[name][0], center, size, turn, "col_")
+
+    def facade(self, x, y, z, side, kind, outer=False):
+        dx, dz = EDGES[side]
+        turn = (side + 1) % 4
+        self.place(WALL[kind], (x, y, z), (2.4, 4 / 2.4, 2), turn)
+        self.decor("wall-low", (x, y + 3.91, z), (4.2, .30, 2.02), turn)
+        if kind == "#":
+            self.decor("plating-detailed-wide", (x, y + .03, z), (2.6, 1.02, 1.96), turn)
+        if kind == "D":
+            self.decor("detail-pipe", (x + dx * .25, y + 3.61, z + dz * .25), (.65, .6, .65))
+        if not outer:
+            self.decor("gutter-vertical", (x - dz * 1.8 + dx * .16, y, z + dx * 1.8 + dz * .16),
+                       (.86, 2, .86))
+
+    def room_label(self, x, y, z, side):
+        if not self.signs:
+            # Breakwater labels the north and south routes.
+            if side in (1, 3) and z != 0:
+                return "A" if z < 0 else "B"
+            return None
+        # Label the solid panels of the 3 x 3 bay centred on the objective.
+        for (cx, cy, cz), label in self.signs.items():
+            if y == cy and abs(x - cx) <= CELL and abs(z - cz) <= CELL:
+                return label
+        return None
+
+    def sign(self, x, y, z, side, letter):
+        """Service bay stencils made of the kit's amber post and steel panel."""
+        dx, dz = EDGES[side]
+        turn = (side + 1) % 4
+        x, z = x + dx * .19, z + dz * .19
+        self.decor("wall-low", (x, y + 1.22, z), (1, 1.95, 1.05), turn)
+        glyph = {"A": ("111", "101", "111", "101", "101"),
+                 "B": ("110", "101", "110", "101", "110"),
+                 "C": ("111", "100", "100", "100", "111")}[letter]
+        for r, row in enumerate(glyph):
+            for c, bit in enumerate(row):
+                if bit == "1":
+                    across = (c - 1) * .39
+                    pos = (x + dz * across + dx * .08, y + 2.94 - r * .35,
+                           z - dx * across + dz * .08)
+                    self.decor("column-thin", pos, (.35, .14, .95), turn)
+
+    def service_unit(self, x, y, z):
+        self.prop("column-wide", (x, y, z), (3.3, 1.1, 3.3), 0)
+        for side, (dx, dz) in enumerate(EDGES):
+            turn = (side + 1) % 4
+            px, pz = x + dx * .99, z + dz * .99
+            self.decor("plating-detailed-wide", (px, y + .34, pz), (1.4, 1.38, .9), turn)
+            for sign in (-1, 1):
+                self.decor("column-thin", (px + sign * dz * .83, y + .24, pz - sign * dx * .83),
+                           (.43, .92, .44))
+            self.decor("wall-low", (px + dx * .08, y + 1.85, pz + dz * .08),
+                       (1.1, .24, .7), turn)
+        self.decor("roof-flat-patch", (x, y + 2.64, z), (1.85, 2, 1.85))
+        self.decor("detail-pipe", (x, y + 2.72, z), (1, .5, 1))
+
+    def lamp(self, x, y, z):
+        for offset in (-1.9, 1.9):
+            self.decor("column-wide", (x + offset, y + .06, z), (1.1, .14, 16.8))
+            for k in (-4, -2, 0, 2, 4):
+                self.decor("detail-pipe", (x + offset, y, z + k), (.94, .6, 2.2))
+        self.decor("detail-pipe", (x, y, z), (1.35, 1, 1.35))
+        self.lamp_strip(x, y, z)
+
+    def lamp_strip(self, x, y, z):
+        light = {"type": "point", "color": [1, .64, .32], "intensity": 18, "range": 8}
+        self.nodes.append({"name": f"lamp_{len(self.lights)}", "translation": [x, y - .15, z],
+                           "extensions": {"KHR_lights_punctual": {"light": len(self.lights)}}})
+        self.lights.append(light)
+
+    def border(self, width, depth):
+        for side, (dx, dz) in enumerate(EDGES):
+            count = depth if dx else width
+            x, z = dx * width * 2, dz * depth * 2
+            self.place("box_concrete", (x, 6, z), (.42, 14, count * CELL + .4),
+                       (side + 1) % 4, "clip_")
+            for i in range(count):
+                offset = (i - (count - 1) / 2) * CELL
+                px, pz = x + dz * offset, z - dx * offset
+                self.facade(px, 0, pz, side, "#", True)
+                self.decor("column-thin", (px + dz * 2, 0, pz - dx * 2), (1.35, 1.92, 1.35))
+                # The distant industrial skyline is outside the sealed perimeter.
+                if i % 4 != 1:
+                    height = 5 + (i * 7 + side * 3) % 9
+                    sx, sz = px + dx * 7, pz + dz * 7
+                    self.decor("column-wide", (sx, 0, sz), (6, height / 2.4, 6))
+                    for deck in range(5, height, 3):
+                        self.decor("roof-flat-center", (sx, deck, sz), (2.4, 2.4, 2.4))
+                        self.decor("plating-detailed-wide", (sx - dx * 1.83, deck + .4,
+                                   sz - dz * 1.83), (2, 1.5, 1.7), (side + 1) % 4)
+                    self.decor("gutter-vertical", (sx, height, sz), (3, 1.7, 3))
+                    self.decor("detail-pipe", (sx, height + 3.3, sz), (2.2, .6, 2.2))
+
+    def storey(self, rows, level, above):
+        width, depth = len(rows[0]), len(rows)
+        y = RISE * level
+
+        def cell(c, r):
+            return rows[r][c] if 0 <= c < width and 0 <= r < depth else " "
+
+        landings = set()
+        for r, row in enumerate(rows):
+            for c, token in enumerate(row):
+                x = (c - (width - 1) / 2) * CELL
+                z = (r - (depth - 1) / 2) * CELL
+                if token == " ":
+                    continue
+                if token in STAIRS:
+                    dx, dz, turn = STAIRS[token]
+                    if cell(c + dx, r + dz) != "+" or (c + dx, r + dz) in landings:
+                        raise ValueError("Each staircase needs its own adjacent +")
+                    landings.add((c + dx, r + dz))
+                    origin = (x + dx * 2, y, z + dz * 2)
+                    self.decor("stairs-closed", origin, (4 / 1.3, RISE / 2.5, 2), turn)
+                    self.place("ramp_concrete", origin, (4, RISE, 8), turn, "col_")
+                    continue
+                if token == "+":
+                    continue
+                if token == "r":
+                    self.place("roof-flat-center", (x, y + 4, z), (2, 2, 2))
+                    for side, (dx, dz) in enumerate(EDGES):
+                        if cell(c + dx, r + dz) != "r":
+                            self.facade(x + 2 * dx, y, z + 2 * dz, side, "#")
+                    # Edge lighting marks the two open sides of the roof.
+                    for sign in (-1, 1):
+                        if cell(c, r + sign) != "r":
+                            self.decor("column-thin", (x, y + RISE - .015, z + sign * 1.84),
+                                       (9.7, .021, .64))
+                    if (r + c) % 2 == 0:
+                        self.decor("roof-flat-patch", (x, y + RISE, z), (1.8, .3, 1.8))
+                    continue
+
+                self.place("floor", (x, y - .2, z), (2, 2, 2))
+                # Shallow expansion joints and brass lane markers are visual only.
+                for side in (0, 1):
+                    self.decor("wall-low", (x - 1.98 * side, y, z - 1.98 * (1 - side)),
+                               (.36, .003, 2), 1 - side)
+                if level == 0 and token == "." and abs(z) in (0, 20):
+                    for sign in (-1, 1):
+                        self.decor("column-thin", (x, y - .012, z + sign * 1.45),
+                                   (7, .012, .35))
+                if token in ROOMS:
+                    stacked = above and above[r][c] != " "
+                    if not stacked:
+                        self.decor("roof-flat-center", (x, y + 4, z), (2, 2, 2))
+                        self.place("ceiling_concrete", (x, y + 4, z), (2, 1, 2), role="col_")
+                    for side, (dx, dz) in enumerate(EDGES):
+                        if cell(c + dx, r + dz) not in ROOMS:
+                            kind = ROOMS[token][side]
+                            self.facade(x + 2 * dx, y, z + 2 * dz, side, kind)
+                            if kind == "#":
+                                # Mechanical vents under the eaves on both sides of the wall.
+                                self.decor("plating-detailed-wide",
+                                           (x + dx * 1.84, y + 2.24, z + dz * 1.84),
+                                           (1.35, 1.1, 1.68), (side + 1) % 4)
+                                label = self.room_label(x, y, z, side)
+                                if label and not stacked:
+                                    self.sign(x + 2 * dx, y, z + 2 * dz, side, label)
+                            if kind == "D" and side in (0, 2):
+                                self.decor("roof-flat-center", (x + dx * 2.5, y + 3.74, z + dz * 2.5),
+                                           (1.68, 1.2, .74))
+                            if kind == "W":
+                                self.decor("column-thin", (x + dx * 2.18, y + .88, z + dz * 2.18),
+                                           (.44, .07, 3.27), (side + 1) % 4)
+                            if not stacked:
+                                self.place("box_concrete", (x + 2 * dx, y + 6, z + 2 * dz),
+                                           (.3, 4, 4), (side + 1) % 4, "clip_")
+                    if token == "h" and all(cell(c + dx, r + dz) in ROOMS for dx, dz in EDGES):
+                        self.lamp(x, y + 3.55, z)
+                        if stacked:
+                            continue
+                        for shift in (-2, 2):
+                            self.decor("column-wide", (x + shift, y + RISE, z), (4, .91, 3.5))
+                            self.decor("roof-flat-center", (x + shift, y + RISE + 2.15, z),
+                                       (1.51, 2, 1.31))
+                            for side, (dx, dz) in enumerate(EDGES):
+                                self.decor("plating-detailed-wide",
+                                           (x + shift + dx * 1.23, y + 4.65, z + dz * 1.06),
+                                           (2, 1.18, 1.02), (side + 1) % 4)
+                        self.decor("gutter-vertical", (x - 2, y + RISE + 2.35, z), (2, 1.3, 2))
+                        self.decor("detail-pipe", (x - 2, y + RISE + 4.9, z), (1.36, .53, 1.36))
+                    elif token == "d" and level > 0:
+                        self.decor("detail-pipe", (x, y + 3.6, z), (1, .8, 1))
+                        self.lamp_strip(x, y + 3.34, z)
+                elif token == "s":
+                    self.prop("column-wide", (x, y, z), (2, 4 / 2.4, 2), 0)
+                    self.decor("roof-flat-center", (x, y + 3.6, z), (1.08, 4, 1.08))
+                elif token in PROPS:
+                    piece, turn = PROPS[token]
+                    if token == "p":
+                        self.service_unit(x, y, z)
+                    else:
+                        self.prop(piece, (x, y, z), (5, 1.2, 1.65), turn)
+                elif token != ".":
+                    raise ValueError(f"Unknown cell {token!r}")
+        if len(landings) != sum(row.count("+") for row in rows):
+            raise ValueError("Unpaired + in layout")
+
+    def export(self, path, name, markers, lighting):
+        for label, position in markers.items():
+            self.nodes.append({"name": label, "translation": position})
+        scene = {"name": name, "nodes": list(range(len(self.nodes))),
+                 "extras": {"lighting": lighting}}
+        gltf = {
+            "asset": {"version": "2.0", "generator": "fps gen_kit_map.py"},
+            "scene": 0, "scenes": [scene], "nodes": self.nodes, "meshes": self.meshes,
+            "materials": self.materials, "textures": [{"source": 0}],
+            "images": [{"bufferView": self.atlas, "mimeType": "image/png"}],
+            "accessors": self.builder.accessors, "bufferViews": self.builder.views,
+            "buffers": [{"byteLength": len(self.builder.binary)}],
+        }
+        if self.lights:
+            gltf["extensionsUsed"] = ["KHR_lights_punctual"]
+            gltf["extensions"] = {"KHR_lights_punctual": {"lights": self.lights}}
+        data = encode(gltf, self.builder.binary)
+        if len(data) >= 4_000_000:
+            raise ValueError(f"{path.name} exceeds the map budget")
+        path.write_bytes(data)
+        print(f"{path.name}: {len(data)} bytes, {len(self.meshes)} meshes, "
+              f"{len(self.nodes)} nodes, {len(self.lights)} lamps")
+
+
+def generate(name):
+    layout = MAPS[name]
+    storeys = [text.strip("\n").replace("_", " ").splitlines() for text in layout["storeys"]]
+    width, depth = len(storeys[0][0]), len(storeys[0])
+    arena = Arena(layout)
+    arena.border(width, depth)
+    for level, rows in enumerate(storeys):
+        if len(rows) != depth or any(len(row) != width for row in rows):
+            raise ValueError(f"{name}: inconsistent storey sizes")
+        above = storeys[level + 1] if level + 1 < len(storeys) else None
+        arena.storey(rows, level, above)
+    markers = {f"spawn_{i}": pos for i, pos in enumerate(layout["spawns"])}
+    markers.update(layout["markers"], kill_height=(0, -6, 0))
+    # Begin in mid, then alternate ends. Drydock uses its two plant sites.
+    hills = ((markers["point_1"], markers["point_0"], markers["point_2"])
+             if "point_1" in markers else ((0, 0, 0), markers["site_a"], markers["site_b"]))
+    markers.update({f"hill_{i}": pos for i, pos in enumerate(hills)})
+    arena.export(ROOT / "assets/maps" / (name + ".glb"), name, markers, layout["lighting"])
+    write_plan(ROOT / "docs/screenshots" / (name + "-plan.png"), name, storeys, markers)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("map", nargs="?", choices=sorted(MAPS))
+    args = parser.parse_args()
+    for key in ([args.map] if args.map else sorted(MAPS)):
+        generate(key)

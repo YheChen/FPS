@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "game/client/weapon_controls.h"
 #include "game/shared/protocol.h"
 
 namespace {
@@ -12,6 +13,48 @@ namespace {
 using game::Action;
 using game::PadAction;
 using game::Settings;
+
+TEST_CASE("all eight weapons and the Search shop have distinct usable controls", "[settings]") {
+    using game::BuyItem;
+    const auto defaults = game::parse_settings("bind.smoke=6\nbind.flash=7");
+    CHECK(defaults == Settings{});
+    eng::InputState input;
+    for (std::size_t i = 0; i < game::kWeaponActions.size(); ++i) {
+        input.begin_frame();
+        input.apply_key(static_cast<eng::Key>(static_cast<std::size_t>(eng::Key::Num1) + i), true);
+        CHECK(defaults.pressed(input, game::kWeaponActions[i]));
+        const auto purchase = game::requested_purchase(defaults, input);
+        if (i == game::kPistolSlot)
+            CHECK(purchase == BuyItem::Pistol);
+        if (i == game::kLmgSlot)
+            CHECK(purchase == BuyItem::Lmg);
+        if (i == game::kRocketSlot)
+            CHECK(purchase == BuyItem::None);
+    }
+    input.begin_frame();
+    input.apply_key(eng::Key::Num9, true);
+    CHECK(game::requested_purchase(defaults, input) == BuyItem::Smoke);
+    input.begin_frame();
+    input.apply_key(eng::Key::Num0, true);
+    CHECK(game::requested_purchase(defaults, input) == BuyItem::Flash);
+    const auto custom = game::parse_settings("bind.smoke=P\nbind.flash=7");
+    input.begin_frame();
+    input.apply_key(eng::Key::P, true);
+    CHECK(game::requested_purchase(custom, input) == BuyItem::Smoke);
+    const auto remapped = game::parse_settings("bind.weapon6=9\nbind.smoke=6");
+    CHECK(game::parse_settings(game::serialize_settings(remapped)) == remapped);
+    CHECK_FALSE(remapped.conflict(Action::Weapon6));
+}
+
+TEST_CASE("weapon cycling wraps in both directions and skips unowned slots", "[settings]") {
+    CHECK(game::cycle_weapon(0, -1, 0xff) == game::kRocketSlot);
+    CHECK(game::cycle_weapon(game::kRocketSlot, 3, 0xff) == 2);
+    constexpr auto owned = (1u << game::kKnifeSlot) | (1u << game::kLmgSlot);
+    CHECK(game::cycle_weapon(game::kKnifeSlot, 1, owned) == game::kLmgSlot);
+    CHECK(game::cycle_weapon(game::kLmgSlot, -2, owned) == game::kLmgSlot);
+    CHECK(game::cycle_weapon(0, -1, owned) == game::kLmgSlot);
+    CHECK(game::cycle_weapon(0, 1, 0) == 0);
+}
 
 TEST_CASE("settings preserve every preference and binding across a save", "[settings]") {
     Settings s;

@@ -15,6 +15,7 @@
 #include <memory>
 
 #include "engine/net/client_transport.h"
+#include "game/client/rocket_view.h"
 #include "game/client/voice_chat.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
@@ -217,10 +218,14 @@ public:
     std::vector<GrenadeExplodedMsg> take_grenade_blasts() {
         return std::exchange(grenade_blasts_, {});
     }
+    const RocketViews& rockets() const { return rockets_; }
+    std::vector<RocketExplodedMsg> take_rocket_blasts() {
+        return std::exchange(rocket_blasts_, {});
+    }
     std::uint8_t self_grenades() const { return self_grenades_; }
     GrenadeKind self_tactical() const { return self_tactical_; }
     const std::vector<SmokeCloud>& smoke_clouds() const { return smoke_clouds_; }
-    void advance_flash(float dt);
+    void advance_effects(float dt);
     float flash_strength() const;
     bool self_cooking() const { return self_cooking_; }
     // Nobody's team but your own is known before their first snapshot, so this
@@ -315,6 +320,8 @@ private:
     Team my_team_ = Team::A;
     std::vector<GrenadeStateMsg::Live> grenades_;
     std::vector<GrenadeExplodedMsg> grenade_blasts_;
+    RocketViews rockets_;
+    std::vector<RocketExplodedMsg> rocket_blasts_;
     std::optional<glm::vec3> last_blast_;
     std::uint8_t self_grenades_ = 0;
     GrenadeKind self_tactical_ = GrenadeKind::Frag;

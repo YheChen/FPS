@@ -13,6 +13,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/nav.h"
 #include "game/shared/protocol.h"
+#include "game/shared/weapon.h"
 
 // Bot decision-making.
 //
@@ -54,13 +55,8 @@ struct BotConfig {
     float grenade_cook_chance = 0.5f;        // how often a throw is cooked AT ALL
     float grenade_cook_max_seconds = 1.1f;
 
-    // Which gun every bot carries. Not a difficulty knob -- it exists so an
-    // automated run can put a weapon other than the rifle in front of the
-    // camera. Bots were pinned to slot 0, so verifying anything about the
-    // smg, shotgun, sniper or knife in a real match meant editing a .cfg and
-    // remembering to revert it. Out-of-range clamps to 0 in update_loadout,
-    // the same as any other slot a command can carry.
-    std::uint8_t weapon_slot = 0;
+    // --bot-weapon pins a slot for automated runs. Otherwise choose by range.
+    std::optional<std::uint8_t> weapon_slot;
 
     // --- the three things that make a bot beatable -----------------------
     //
@@ -196,7 +192,10 @@ struct BotSenses {
     std::optional<glm::vec3> objective;
     BuyItem purchase = BuyItem::None;
     bool interact = false;
-    std::optional<std::uint8_t> equipped;
+    std::optional<std::uint8_t> equipped;  // Search locks bots to their actual purchases.
+    std::size_t weapon_count = kMaxWeapons;
+    std::uint8_t held_slot = kRifleSlot;
+    bool release_trigger = false;  // semi-automatic, held last tick
     bool use_reward = false;
     bool mark_strike = false;
     bool ready_to_slide = false;

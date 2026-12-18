@@ -24,6 +24,7 @@ void InputState::begin_frame() {
     pad_released_.fill(false);
     mouse_dx_ = 0.0f;
     mouse_dy_ = 0.0f;
+    mouse_wheel_ = 0;
 }
 
 void InputState::apply_key(Key key, bool down) {

@@ -3,7 +3,7 @@
 
 Pure stdlib (wave + math + random with fixed seed) so the sounds are
 reproducible anywhere. The feedback beeps are still deliberately simple
-synthesized placeholders; the four weapon reports are not, because a player
+synthesized placeholders; the weapon reports are not, because a player
 has to tell the guns apart blind and that is a property of the SET rather
 than of any one file -- see the table above rifle_fire(). The footsteps are
 not either, for the same reason and one more: they are the sound a player is
@@ -203,7 +203,7 @@ def soft_clip(track, drive):
 
 
 # --- weapon fire -----------------------------------------------------------
-# Four guns that must be told apart BLIND, in a fraction of a second, while
+# Guns that must be told apart BLIND, in a fraction of a second, while
 # other things are also making noise. What separates them is not "quality" but
 # their position on three measurable axes -- spectral tilt, crest factor and
 # duration -- and duration is not a free choice: a fire sound longer than
@@ -216,12 +216,15 @@ def soft_clip(track, drive):
 #   rifle    600    100.0 ms       115 ms   0.80   mid range, trade or break off
 #   shotgun   75    800.0 ms       240 ms   0.89   he is already on top of me
 #   sniper    45   1333.3 ms       252 ms   0.95   get behind something, now
+#   pistol   360    166.7 ms        83 ms   0.73   quick follow-up shot
+#   lmg      600    100.0 ms        90 ms   0.81   sustained fire down a lane
+#   rocket    60   1000.0 ms       410 ms   0.91   incoming projectile
 #
 # Peaks are the cross-weapon loudness knob and are ordered by per-shot threat.
 # Nothing reaches 1.0: the old shared fire.wav peaked at full scale with 24
 # samples pinned to the rail, so any two simultaneous shots clipped the mix.
 #
-# Measured on the rendered files (FFT band shares, % of total energy). No two
+# Measured on the original four files (FFT band shares, % of total energy). No two
 # weapons are close on BOTH duration and spectrum, which is what makes the set
 # work -- any one file heard alone is meaningless, the contrast is the product:
 #
@@ -413,6 +416,39 @@ def sniper_fire():
     return fade_out(normalize(soft_clip(shot, 1.9), 0.95), 0.020)
 
 
+def pistol_fire():
+    """A sharp pop followed by a bright, metallic slide return."""
+    rng = random.Random(0x9187)
+    snap = normalize(band_pass(noise_burst(0.030, 165, rng=rng), 1100, 6000), 0.85)
+    pop = sweep(0.040, 540, 200, decay=76, volume=0.3)
+    slide = delayed(normalize(resonant_noise(0.026, 3300, 6, 160, 1, rng), 0.23), 0.057)
+    shot = mix(snap, pop, slide)
+    return normalize(fade_out(attack_ramp(shot, 0.0003), 0.006), 0.73)
+
+
+def lmg_fire():
+    """A low, even hammer beat with a short rattle of belt links."""
+    rng = random.Random(0xB317)
+    thud = sweep(0.070, 205, 92, decay=38, volume=0.55)
+    crack = normalize(high_pass(noise_burst(0.010, 510, rng=rng), 1900), 0.65)
+    body = normalize(low_pass(noise_burst(0.090, 48, rng=rng), 1500, 420), 0.72)
+    links = delayed(normalize(scatter(resonant_noise(0.016, 2300, 4, 210, 1, rng),
+                                      5, 0.018, rng), 0.17), 0.041)
+    shot = soft_clip(mix(thud, crack, body, links), 1.4)
+    return normalize(fade_out(attack_ramp(shot, 0.0003), 0.008), 0.81)
+
+
+def rocket_fire():
+    """An ignition thump and a rush of exhaust. Impact has its own sound."""
+    rng = random.Random(0xF137)
+    thump = sweep(0.105, 180, 52, decay=24, volume=0.79)
+    ignition = normalize(low_pass(noise_burst(0.058, 75, rng=rng), 2600), 0.83)
+    exhaust = low_pass(white_noise(0.410, rng), 4900, 240)
+    rush = attack_ramp(decay_envelope(high_pass(exhaust, 170), 6.5), 0.034)
+    shot = mix(thump, ignition, normalize(rush, 0.59))
+    return normalize(fade_out(attack_ramp(shot, 0.0004), 0.045), 0.91)
+
+
 # --- footsteps -------------------------------------------------------------
 # The most-played sound in the game by a wide margin: one moving player emits
 # ~2.5 a second, eight of them emit twenty. Everything below follows from that
@@ -571,6 +607,9 @@ def main():
     write_wav(root / "fire_smg.wav", smg_fire())
     write_wav(root / "fire_shotgun.wav", shotgun_fire())
     write_wav(root / "fire_sniper.wav", sniper_fire())
+    write_wav(root / "fire_pistol.wav", pistol_fire())
+    write_wav(root / "fire_lmg.wav", lmg_fire())
+    write_wav(root / "fire_rocket.wav", rocket_fire())
 
     # Grenade blast. Own seed, and written here rather than at the end only
     # for readability: it draws nothing from the shared stream below, so its

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 
 #include <glm/glm.hpp>
 
@@ -162,7 +163,7 @@ inline void advance_round(RoundView& round, const Sites& sites, const Contestant
 struct Wallet {
     std::uint16_t money = 3000;
     std::uint8_t losses = 0;
-    std::uint8_t owned = 1u << 4;              // every new life starts with the knife
+    std::uint8_t owned = 1u << kKnifeSlot;     // every new life starts with the knife
     GrenadeKind tactical = GrenadeKind::Frag;  // Frag occupies its own slot, so this means empty.
 };
 
@@ -191,6 +192,10 @@ constexpr int price(BuyItem item) {
             return 1500;
         case BuyItem::Sniper:
             return 3600;
+        case BuyItem::Pistol:
+            return 200;
+        case BuyItem::Lmg:
+            return 2800;
         case BuyItem::Armor:
             return 650;
         case BuyItem::Grenade:
@@ -202,6 +207,27 @@ constexpr int price(BuyItem item) {
             return 0;
     }
     return 0;
+}
+
+// Purchase IDs also cover equipment and do not track slot order. The knife
+// comes free with every life and the launcher has no purchase ID.
+constexpr std::optional<std::uint8_t> purchase_slot(BuyItem item) {
+    switch (item) {
+        case BuyItem::Rifle:
+            return kRifleSlot;
+        case BuyItem::Smg:
+            return kSmgSlot;
+        case BuyItem::Shotgun:
+            return kShotgunSlot;
+        case BuyItem::Sniper:
+            return kSniperSlot;
+        case BuyItem::Pistol:
+            return kPistolSlot;
+        case BuyItem::Lmg:
+            return kLmgSlot;
+        default:
+            return std::nullopt;
+    }
 }
 
 // The server gates on Buy phase. Payment and inventory changes then succeed
@@ -227,10 +253,13 @@ inline bool buy(Wallet& wallet, BuyItem item, Health& health, std::uint8_t& gren
             return false;
         wallet.tactical = item == BuyItem::Smoke ? GrenadeKind::Smoke : GrenadeKind::Flash;
     } else {
-        // The four buyable weapons are numbered in arsenal order.
-        const auto slot = static_cast<std::uint8_t>(static_cast<int>(item) - 1);
-        const auto bit = static_cast<std::uint8_t>(1u << slot);
-        if (slot >= arsenal.size() || arsenal.at(slot).melee || (wallet.owned & bit) != 0) {
+        const auto slot = purchase_slot(item);
+        if (!slot || *slot >= arsenal.size() || arsenal.at(*slot).melee ||
+            arsenal.at(*slot).rocket) {
+            return false;
+        }
+        const auto bit = static_cast<std::uint8_t>(1u << *slot);
+        if ((wallet.owned & bit) != 0) {
             return false;
         }
         wallet.owned |= bit;

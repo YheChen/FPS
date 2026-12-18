@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 27, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 28, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,14 +30,14 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join | 21 B | id, name, team, bot (u8, 0 or 1) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 50 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 18 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + round B | full state for each included player |
+| 7  | Snapshot        | S→C | U | 20/s | 19 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + 29·rockets + round B | full state for each included player and live rocket |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
-| 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry) |
+| 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
-| 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 84 B | tactical inventory, weapon state, recoil, aim progress and latest processed weapon input |
+| 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 114 B | tactical inventory, eight weapon states, recoil, aim progress and latest processed weapon input |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 29·rows B, ≤ 10 rows | career kills/deaths/matches |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
@@ -60,6 +60,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 34 | RoomSettings    | C→S | R | between matches | 69 B | private room creator requests map, mode and bots |
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 75 B | code, recipient's ownership and settings |
 | 36 | ProfileProgress | S→C | R | join and match end | 7 B | player id, career XP and level-up flag |
+| 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -161,8 +162,8 @@ Carries the newest command plus the previous 2 (loss redundancy):
 | · yaw                | f32  | finite and \|yaw\| ≤ 8 rad — a wrapped angle plus slack; the reader rejects, it does not re-wrap |
 | · pitch              | f32  | finite and within ±89° (`kMaxPitch`) plus 0.01 rad of slack |
 | · buttons            | u16  | bits 0–13 in order are fwd, back, left, right, jump, fire, reload, sprint, crouch, aim, frag, streak, use, tactical. Bits 14–15 must be zero |
-| · weapon_slot        | u8   | desired weapon, < `kMaxWeapons` (5); sent as state every tick so a lost packet cannot drop a switch |
-| · purchase           | u8   | 0–8 as listed under Search & Destroy |
+| · weapon_slot        | u8   | desired weapon 0–7, sent as state every tick so a lost packet cannot drop a switch |
+| · purchase           | u8   | 0–10 as listed under Search & Destroy |
 
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
 connection on the packet that crosses it; the counter resets every 60 ticks.
@@ -212,6 +213,8 @@ The packet layouts and version are unchanged.
 | strikes                   | records | one 19-byte record per strike |
 | sentry_count              | u8   | 0–8 |
 | sentries                  | records | one 20-byte record per sentry |
+| rocket_count              | u8   | 0–16 |
+| rockets                   | records | one 29-byte record per live rocket |
 | round                     | varies | 27 B in Search & Destroy, 0 B otherwise |
 
 Protocol 15 (M60) adds the movement timers and sprint state to the server's
@@ -231,6 +234,34 @@ Each public strike or sentry record carries owner (u8, 0–7), position
 (3×f32), yaw (f32, ±3.15 radians) and ticks remaining (u16, 1–120 for a
 strike warning, 1–1800 for a sentry). A sentry also carries health (u8,
 1–100). Each owner can appear once in each list.
+
+### Weapon slots and rockets (M82, protocol 28)
+
+Slots 0–7 are rifle, SMG, shotgun, sniper, knife, pistol, LMG and rocket
+launcher in that order. Inputs, weapon corrections, fire events and
+highlights all use this numbering.
+
+The server sends a reliable `FireEvent` on launch. For slot 7 it carries
+exactly one ray with victim 255. Its endpoint is the position after one
+second of unobstructed flight, so `to - from` gives the launch velocity.
+Both this velocity and the velocity in each snapshot must have a magnitude
+of 30 m/s within 0.01 m/s for floating-point rounding.
+
+The shooter and input sequence identify a rocket across all three packets.
+A snapshot rejects duplicate pairs. Each rocket record and each reliable
+`RocketExploded` body starts with the same three fields.
+
+| Field | Type | Validation |
+|---|---|---|
+| shooter | u8 | player 0–7 |
+| input_sequence | u32 | launch command |
+| position | 3×f32 | finite, rocket centre in flight or at impact |
+| velocity, snapshots only | 3×f32 | finite, speed checked as above |
+| tick, RocketExploded only | u32 | server tick of detonation |
+
+The server resolves contact, splash damage and knockback. The usual player
+velocity and ground flag in the next snapshot carry the impulse through
+reconciliation, including the shooter's own rocket jump.
 
 ### Match modes and objectives (M59, protocol 14)
 
@@ -253,10 +284,11 @@ deathmatch, 2 capture the flag, 3 domination, 4 Search & Destroy. Other values a
 
 ### Search & Destroy (M64, protocol 19)
 
-Hold Use (bit 12) to plant or defuse. Protocol 22 and replay version 2
-store the purchase request in its own byte after the weapon slot. Codes
-are 0 none, 1 rifle, 2 SMG, 3 shotgun, 4 sniper, 5 armor, 6 frag, 7 smoke
-and 8 flash. The server checks the buy phase and funds, assigns the
+Hold Use (bit 12) to plant or defuse. Since protocol 22 and replay version 2
+the purchase request has occupied its own byte after the weapon slot. Codes
+are 0 none, 1 rifle, 2 SMG, 3 shotgun, 4 sniper, 5 armor, 6 frag, 7 smoke,
+8 flash, 9 pistol and 10 LMG. The launcher has no purchase code.
+The server checks the buy phase and funds, assigns the
 carrier and resolves all interactions.
 
 The server allows up to five missed ticks during a hold. The sixth stops
@@ -264,7 +296,7 @@ the interaction. A detonation reuses GrenadeExploded with thrower 255.
 The server sends no kill camera in Search. The client follows a living
 teammate using the ordinary snapshot history.
 
-Only Search snapshots carry these fields after the sentries.
+Only Search snapshots carry these fields after the rockets.
 
 | Field | Type | Validation |
 |---|---|---|
@@ -279,7 +311,7 @@ Only Search snapshots carry these fields after the sentries.
 | actor | u8 | 0–7 or 255 for none |
 | progress | u16 | 0–420 interaction ticks |
 | money | u16 | recipient's funds, 0–16000 |
-| owned | u8 | recipient's weapon mask, bits 0–4, other bits zero |
+| owned | u8 | recipient's weapon mask, bits 0–7 in slot order, all eight available in warmup |
 
 ## Versioning
 
@@ -350,17 +382,18 @@ survive, and truncation never splits a UTF-8 sequence.
 
 ## Shot prediction (M57): FireEvent and WeaponStatus, protocol 13
 
-The client runs the shared weapon tick (`update_loadout`) on every command it
-sends and draws its own shot — tracer, sparks, bang, kick, flash, the HUD's
-count — on the tick of the trigger instead of one round trip later. Two
-fields make that honest:
+The client runs the shared weapon tick (`update_loadout`) on every command
+it sends. It predicts the muzzle flash, sound, kick and ammunition count
+immediately. Hitscan tracers and sparks are predicted as well. Rocket
+flight starts on the first server confirmation, either a launch event or
+a snapshot.
 
 | Field | Type | Notes |
 |---|---|---|
 | **FireEvent** `input_sequence` | u32 | after `slot`. The shooter's command the server fired on. The shooter's client pairs the echo with its own prediction of that command (`ShotLedger`, tolerance ±3) and skips the visuals it already drew; an echo matching nothing is drawn in full. Also the pellet seed: `pellet_seed(input_sequence, shooter, pellet)` in `rng.h`, so predicted pellets fly where the server's do |
 | **WeaponStatus** `input_sequence` | u32 | after `cooking`. The newest input whose weapon tick the loadout below includes — not `last_processed_input`, because the grenade button sends a status before that tick has run |
 | `switch_remaining_seconds` | f32 | 0–60, else the message is rejected |
-| per weapon, `kMaxWeapons` (5) times: | | |
+| per weapon, `kMaxWeapons` (8) times | | |
 | · ammo | u8 | |
 | · cooldown_seconds | f32 | 0–60 |
 | · reload_remaining_seconds | f32 | 0–60 |
@@ -448,9 +481,9 @@ client can skip playback without changing the server's end timer.
 | hero, score, duration | u8, u32, u16 | hero must have a track, positive score, 1–480 ticks |
 | track count | u8 | 1–8 |
 | each track's id, name, team, sample count | u8, str, u8, u8 | unique id 0–7, 1–16 bytes, team 0 or 1, 1–160 samples |
-| each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, f32, f32, u8, u8 | strictly increasing ticks per track, yaw within ±π, pitch within ±π/2, snapshot flags, slot 0–4 |
+| each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, f32, f32, u8, u8 | strictly increasing ticks per track, yaw within ±π, pitch within ±π/2, snapshot flags, slot 0–7 |
 | event count | u8 | 0–64 |
-| each event's tick, actor, victim, weapon, from, to | u16, u8, u8, u8, 3×f32, 3×f32 | nondecreasing ticks, actor has a track, victim is a different tracked player or 255 for a tracer, slot 0–4 |
+| each event's tick, actor, victim, weapon, from, to | u16, u8, u8, u8, 3×f32, 3×f32 | nondecreasing ticks, actor has a track, victim is a different tracked player or 255 for a tracer, slot 0–7 |
 
 Every tick lies between zero and duration inclusive. Tracers and kills can
 share a tick. At maximum size, the clip uses 10 fixed bytes, 8 tracks of

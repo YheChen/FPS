@@ -435,9 +435,9 @@ struct Column {
         constexpr Action combat[]{Action::Fire,    Action::Aim,       Action::Reload,
                                   Action::Grenade, Action::Tactical,  Action::Use,
                                   Action::Streak,  Action::PushToTalk};
-        constexpr Action weapons[]{Action::Weapon1, Action::Weapon2, Action::Weapon3,
-                                   Action::Weapon4, Action::Weapon5, Action::Smoke,
-                                   Action::Flash};
+        constexpr Action weapons[]{
+            Action::Weapon1, Action::Weapon2, Action::Weapon3, Action::Weapon4, Action::Weapon5,
+            Action::Weapon6, Action::Weapon7, Action::Weapon8, Action::Smoke,   Action::Flash};
         const std::span<const Action> rows = section == 0   ? std::span<const Action>(player)
                                              : section == 1 ? std::span<const Action>(combat)
                                                             : std::span<const Action>(weapons);
@@ -445,12 +445,12 @@ struct Column {
              capture ? "Press a key or mouse button. Escape cancels."
                      : "Select an action to change its binding.",
              kMiddle);
-        float dy = 285;
+        float dy = 276;
         for (const Action action : rows) {
             const auto index = static_cast<std::size_t>(action);
-            binding_row(dy, 32, action, capture, prefs.conflict(action),
+            binding_row(dy, 30, action, capture, prefs.conflict(action),
                         binding_name(prefs.bindings[index]), "PRESS KEY");
-            dy += 33;
+            dy += 31;
         }
         if (button(608, "RESET BINDINGS", Icon::Back))
             prefs.bindings = Settings{}.bindings;

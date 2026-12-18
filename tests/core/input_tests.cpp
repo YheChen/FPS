@@ -72,6 +72,18 @@ TEST_CASE("mouse deltas accumulate within a frame and reset on begin_frame", "[i
     CHECK(input.mouse_dy() == 0.0f);
 }
 
+TEST_CASE("vertical wheel steps accumulate and clear independently of mouse motion", "[input]") {
+    InputState input;
+    input.apply_mouse_wheel(1);
+    input.apply_mouse_wheel(-3);
+    CHECK(input.mouse_wheel() == -2);
+    CHECK(input.mouse_dy() == 0.0f);
+    input.begin_frame();
+    CHECK(input.mouse_wheel() == 0);
+    input.apply_mouse_wheel(2);
+    CHECK(input.mouse_wheel() == 2);
+}
+
 TEST_CASE("mouse buttons track down state and pressed edge", "[input]") {
     InputState input;
     input.begin_frame();

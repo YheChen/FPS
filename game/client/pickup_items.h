@@ -53,7 +53,7 @@ inline void draw_armor(const NetClient& net) {
         return;
     }
     // Keep the strip clear of the weapon list on narrow displays.
-    const float y = display.y - (display.x < 656 * s ? 147.0f : 114.0f) * s;
+    const float y = display.y - (display.x < kStackSlotsBelow * s ? 147.0f : 114.0f) * s;
     auto* draw = ImGui::GetBackgroundDrawList();
     constexpr ImU32 blue = IM_COL32(113, 204, 255, 255);
     draw->AddRectFilled({22 * s, y}, {238 * s, y + 22 * s}, IM_COL32(11, 16, 23, 225));

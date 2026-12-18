@@ -295,6 +295,13 @@ bool Window::poll(InputState& input, ImGuiLayer* imgui) {
                 if (!touch_controls_ || event.motion.which != SDL_TOUCH_MOUSEID)
                     input.apply_mouse_delta(event.motion.xrel, event.motion.yrel);
                 break;
+            case SDL_EVENT_MOUSE_WHEEL:
+                if (!touch_controls_ || event.wheel.which != SDL_TOUCH_MOUSEID) {
+                    const auto steps = event.wheel.integer_y;
+                    input.apply_mouse_wheel(
+                        event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -steps : steps);
+                }
+                break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP:
                 if (touch_controls_ && event.button.which == SDL_TOUCH_MOUSEID)

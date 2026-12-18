@@ -343,6 +343,45 @@ TEST_CASE("purchases charge once, respect caps and cannot create a missing weapo
     CHECK(grenades == 0);
 }
 
+TEST_CASE("Search sells the pistol and LMG but never the launcher", "[search][weapon]") {
+    game::Wallet wallet;
+    game::Health health;
+    game::Arsenal arsenal;
+    arsenal.weapons.resize(game::kMaxWeapons);
+    arsenal.weapons[game::kKnifeSlot].melee = true;
+    arsenal.weapons[game::kRocketSlot].rocket = true;
+    std::uint8_t grenades = 0;
+    const auto buy = [&](game::BuyItem item) {
+        return game::buy(wallet, item, health, grenades, arsenal);
+    };
+    CHECK(wallet.owned == (1u << 4));
+    CHECK(game::price(game::BuyItem::Pistol) == 200);
+    CHECK(game::price(game::BuyItem::Lmg) == 2800);
+    CHECK(game::price(game::BuyItem::Lmg) > game::price(game::BuyItem::Rifle));
+    SECTION("exact balance buys both and repeat purchases cost nothing") {
+        REQUIRE(buy(game::BuyItem::Pistol));
+        CHECK(wallet.owned == ((1u << 4) | (1u << 5)));
+        CHECK_FALSE(buy(game::BuyItem::Pistol));
+        CHECK(wallet.money == 2800);
+        REQUIRE(buy(game::BuyItem::Lmg));
+        CHECK(wallet.owned == ((1u << 4) | (1u << 5) | (1u << 6)));
+        CHECK(wallet.money == 0);
+    }
+    SECTION("no purchase byte grants slot seven") {
+        for (int code = 0; code <= 255; ++code) {
+            wallet.money = 16000;
+            buy(static_cast<game::BuyItem>(code));
+            CHECK((wallet.owned & (1u << game::kRocketSlot)) == 0);
+        }
+    }
+    SECTION("a custom arsenal cannot sneak a launcher into a buyable slot") {
+        arsenal.weapons[game::kPistolSlot].rocket = true;
+        CHECK_FALSE(buy(game::BuyItem::Pistol));
+        CHECK(wallet.money == 3000);
+        CHECK(wallet.owned == (1u << 4));
+    }
+}
+
 TEST_CASE("round loss bonuses accumulate to a cap and reset after a win", "[search]") {
     game::Wallet wallet;
     for (int reward : {1400, 1900, 2400, 2900, 3400, 3400}) {

@@ -15,7 +15,8 @@ glm::vec3 impulse(const DeathImpact& hit, glm::vec3 chest) {
     const float length = glm::length(direction);
     if (length < 0.0001f)
         return {};
-    const bool explosion = hit.source == KillSource::Grenade || hit.source == KillSource::Airstrike;
+    const bool explosion = hit.source == KillSource::Grenade ||
+                           hit.source == KillSource::Airstrike || hit.source == KillSource::Rocket;
     return direction * ((explosion ? 190.0f : 105.0f) / length);
 }
 

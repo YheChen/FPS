@@ -3,9 +3,27 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "engine/physics/physics_world.h"
+#include "game/shared/player_movement.h"
+
 using Catch::Approx;
 
 namespace {
+
+TEST_CASE("a grenade bounces and slides off a wall within a single tick", "[grenade]") {
+    eng::PhysicsWorld world;
+    world.add_static_box({0, 0, -0.3f}, {1, 1, 0.1f});
+    world.optimize();
+    game::GrenadeState grenade;
+    grenade.velocity = {3, 0, -24};
+    game::step_grenade_flight(grenade, world);
+    CHECK(grenade.position.z > -0.2f);
+    CHECK(grenade.position.z < 0.0f);
+    CHECK(grenade.velocity.z == Approx(24 * game::kGrenadeRestitution));
+    CHECK(grenade.velocity.x == Approx(3 * game::kGrenadeFriction));
+    CHECK(grenade.velocity.y ==
+          Approx(-game::kGrenadeGravity * game::kTickSeconds * game::kGrenadeFriction));
+}
 
 TEST_CASE("blast damage falls off to nothing at the edge", "[grenade]") {
     // Full at the centre, zero at the radius, linear between. Linear and not

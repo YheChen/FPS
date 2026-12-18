@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "game/shared/input_command.h"
+#include "game/shared/weapon.h"
 #include "tests/game/boxes.h"
 
 namespace {
@@ -63,6 +64,16 @@ TEST_CASE("input command button helpers round-trip", "[movement]") {
     CHECK_FALSE(game::has_button(command, game::Button::Forward));
     game::set_button(command, game::Button::Jump, false);
     CHECK_FALSE(game::has_button(command, game::Button::Jump));
+}
+
+TEST_CASE("Carrying the LMG reduces top speed by ten percent", "[movement][weapon]") {
+    TestArena arena;
+    auto command = command_with(kForward);
+    command.weapon_slot = game::kLmgSlot;
+    const auto state =
+        simulate(arena, std::vector<game::InputCommand>(90, command), {0.0f, 0.1f, 0.0f});
+    CHECK(std::hypot(state.velocity.x, state.velocity.z) ==
+          Approx(game::kMove.max_speed * 0.9f).margin(0.01f));
 }
 
 TEST_CASE("horizontal speed is capped at max_speed", "[movement]") {

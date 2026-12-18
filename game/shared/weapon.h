@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -11,12 +12,24 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/input_command.h"
 
-// Data-driven hitscan weapons: config parsed from key=value text assets, plus
+// Data-driven weapons: config parsed from key=value text assets, plus
 // a deterministic tick-based state machine shared by client (prediction /
 // offline) and the authoritative server.
 namespace game {
 
-inline constexpr std::size_t kMaxWeapons = 5;
+// Wire slots, input keys and Search ownership bits all follow this order.
+inline constexpr std::array kWeaponNames{"rifle", "smg",    "shotgun", "sniper",
+                                         "knife", "pistol", "lmg",     "rocket"};
+inline constexpr std::size_t kMaxWeapons = kWeaponNames.size();
+static_assert(kMaxWeapons <= 8, "Search ownership is one byte");
+inline constexpr std::uint8_t kRifleSlot = 0;
+inline constexpr std::uint8_t kSmgSlot = 1;
+inline constexpr std::uint8_t kShotgunSlot = 2;
+inline constexpr std::uint8_t kSniperSlot = 3;
+inline constexpr std::uint8_t kKnifeSlot = 4;
+inline constexpr std::uint8_t kPistolSlot = 5;
+inline constexpr std::uint8_t kLmgSlot = 6;
+inline constexpr std::uint8_t kRocketSlot = 7;
 
 struct WeaponConfig {
     std::string name = "rifle";
@@ -70,6 +83,8 @@ struct WeaponConfig {
     // stats, because "magazine_size = 999999" would still dry-fire, still
     // auto-reload, and still put a round counter on the HUD.
     bool melee = false;
+    // Dispatch one server-simulated projectile instead of tracing pellets.
+    bool rocket = false;
     // Fire sound, as a bare filename under assets/sounds/. Purely cosmetic:
     // the client reads it, the server never does. It lives here rather than
     // in a client-side slot->file table because the arsenal is already

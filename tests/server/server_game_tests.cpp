@@ -29,8 +29,10 @@
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
+#include "game/shared/replay.h"
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
 #include "game/shared/weapon.h"
@@ -2673,8 +2675,8 @@ void play_objective_arena(const std::string& name, game::MatchMode mode,
     const auto root = eng::find_assets_root();
     REQUIRE(root);
     game::Arsenal arsenal;
-    for (const std::string weapon : {"rifle", "smg", "shotgun", "sniper", "knife"}) {
-        const auto text = eng::read_text_file(*root / "weapons" / (weapon + ".cfg"));
+    for (const auto& weapon : game::kWeaponNames) {
+        const auto text = eng::read_text_file(*root / "weapons" / (std::string(weapon) + ".cfg"));
         REQUIRE(text);
         const auto config = game::parse_weapon_config(*text);
         REQUIRE(config);
@@ -3106,8 +3108,8 @@ namespace {
 game::Arsenal search_arsenal() {
     auto arsenal = lethal_arsenal();
     arsenal.weapons.resize(game::kMaxWeapons);
-    arsenal.weapons.back().melee = true;
-    arsenal.weapons.back().range = 1.5f;
+    arsenal.weapons[game::kKnifeSlot].melee = true;
+    arsenal.weapons[game::kKnifeSlot].range = 1.5f;
     return arsenal;
 }
 
@@ -3592,4 +3594,109 @@ TEST_CASE("Only the returning profile receives earned XP and a level up", "[serv
     CHECK(store.find("same")->matches == 1);
     CHECK(store.size() == 2);
     CHECK_FALSE(h.game.leaderboard_json().contains(profile));
+}
+
+TEST_CASE("An authoritative rocket has flight time and explodes on a player", "[server][rocket]") {
+    auto arsenal = search_arsenal();
+    auto& launcher = arsenal.weapons[game::kRocketSlot];
+    launcher.rocket = true;
+    launcher.magazine_size = 1;
+    Harness h(test::floor(30), default_spawns(), std::move(arsenal));
+    auto duel = set_up_duel(h);
+    duel.hold_still.weapon_slot = game::kRocketSlot;
+    duel.fire.weapon_slot = game::kRocketSlot;
+    h.drive(1, duel.hold_still, 60);
+    h.net.clear();
+    h.drive_tick(1, duel.fire);
+    CHECK(h.net.count_to(1, MsgType::FireEvent) == 1);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    h.drive(1, duel.hold_still, 4);
+    const auto snapshots = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snapshots.empty());
+    REQUIRE(snapshots.front().rockets.size() == 1);
+    CHECK(snapshots.front().rockets.front().shooter == 0);
+    h.drive(1, duel.hold_still, 20);
+    const auto explosions =
+        decode_to(h.net.sent, 1, MsgType::RocketExploded, game::read_rocket_exploded);
+    REQUIRE(explosions.size() == 1);
+    CHECK(explosions.front().input_sequence == snapshots.front().rockets.front().input_sequence);
+    const auto kills = decode_to(h.net.sent, 1, MsgType::PlayerDied, game::read_player_died);
+    REQUIRE(kills.size() == 1);
+    CHECK(kills.front().source == game::KillSource::Rocket);
+    CHECK(kills.front().killer == 0);
+    CHECK(kills.front().victim == 1);
+}
+
+TEST_CASE("A rocket jump records the impulse and reproduces every authoritative snapshot",
+          "[server][rocket][replay]") {
+    auto arsenal = search_arsenal();
+    auto& launcher = arsenal.weapons[game::kRocketSlot];
+    launcher.rocket = true;
+    launcher.magazine_size = 1;
+    Harness h(flat_floor(40), default_spawns(), std::move(arsenal));
+    TempDir dir;
+    const auto path = dir.file("jump.fpsr");
+    h.game.start_recording(path);
+    REQUIRE(h.join(1, "jumper") == 0);
+    game::InputCommand command;
+    command.pitch = -1.55f;
+    command.weapon_slot = game::kRocketSlot;
+    h.drive(1, command, 90);
+    game::set_button(command, game::Button::Fire, true);
+    h.drive_tick(1, command);
+    game::set_button(command, game::Button::Fire, false);
+    h.drive(1, command, 80);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    const auto snapshots = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE(snapshots.size() == 57);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, flat_floor(40));
+    world.optimize();
+    game::PlayerState state;
+    state.position = replay->players.front().spawn;
+    eng::CharacterController controller(world, state.position);
+    std::size_t frame_index = 0;
+    int launches = 0;
+    for (const auto& frame : replay->frames) {
+        REQUIRE(frame.commands.size() == 1);
+        const auto& entry = frame.commands.front();
+        game::advance_player(state, entry.command, game::kTickSeconds, controller, world);
+        game::apply_impulse(state, entry.impulse);
+        if (entry.impulse.y > game::kMove.jump_speed)
+            ++launches;
+        if (frame.tick % game::kSnapshotDivisor != 0)
+            continue;
+        const auto& snapshot = snapshots.at(frame_index++);
+        CAPTURE(frame.tick);
+        REQUIRE(snapshot.players.size() == 1);
+        CHECK(snapshot.players.front().position == state.position);
+        CHECK(snapshot.players.front().velocity == state.velocity);
+    }
+    CHECK(launches == 1);
+    CHECK(snapshots.back().players.front().health == 50);
+}
+
+TEST_CASE("Search purchases equip the pistol and LMG but reject a launcher switch",
+          "[server][search]") {
+    SearchDuel d({{-8, 0.1f, 0}, {8, 0.1f, 0}});
+    game::InputCommand command;
+    game::set_buy_item(command, game::BuyItem::Pistol);
+    d.h.drive_tick(1, command);
+    d.h.tick(2);
+    CHECK(d.latest().money == 2800);
+    CHECK(d.latest().owned == 48);
+    game::set_buy_item(command, game::BuyItem::Lmg);
+    d.h.drive_tick(1, command);
+    d.h.tick(2);
+    CHECK(d.latest().owned == 112);
+    CHECK(d.latest().money == 0);
+    command = {};
+    command.weapon_slot = game::kRocketSlot;
+    d.h.drive(1, command, 3);
+    CHECK((d.latest().owned & 128u) == 0);
+    const auto status = decode_to(d.h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(status.empty());
+    CHECK(status.back().slot == game::kLmgSlot);
 }

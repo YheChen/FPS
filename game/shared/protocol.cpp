@@ -179,6 +179,36 @@ bool valid_player_or_none(std::uint8_t id) {
     return id < kMaxPlayers || id == kNoPlayer;
 }
 
+bool valid_rocket_velocity(glm::vec3 velocity) {
+    // Allow for rounding when recovering a launch velocity from two points.
+    return std::abs(glm::length(velocity) - kRocketSpeed) <= 0.01f;
+}
+
+bool read_rockets(eng::ByteReader& r, std::vector<RocketView>& rockets) {
+    const auto count = r.u8();
+    if (!count || *count > kMaxRockets) {
+        return false;
+    }
+    rockets.reserve(*count);
+    for (std::uint8_t i = 0; i < *count; ++i) {
+        const auto shooter = r.u8();
+        const auto sequence = r.u32();
+        const auto position = read_position(r);
+        const auto velocity = read_position(r);
+        if (!shooter || *shooter >= kMaxPlayers || !sequence || !position || !velocity ||
+            !valid_rocket_velocity(*velocity)) {
+            return false;
+        }
+        for (const auto& previous : rockets) {
+            if (previous.shooter == *shooter && previous.input_sequence == *sequence) {
+                return false;
+            }
+        }
+        rockets.push_back({*shooter, *sequence, *position, *velocity});
+    }
+    return true;
+}
+
 void write_round(eng::ByteWriter& w, const Snapshot& m) {
     const auto& round = m.round;
     w.u8(static_cast<std::uint8_t>(round.phase));
@@ -219,7 +249,7 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
     const auto owned = r.u8();
     if (!carrier || !valid_player_or_none(*carrier) || !bomb || !site ||
         (*site > 1 && *site != kNoPlayer) || !actor || !valid_player_or_none(*actor) || !progress ||
-        *progress > 420 || !money || *money > 16000 || !owned || *owned > 31) {
+        *progress > 420 || !money || *money > 16000 || !owned) {
         return false;
     }
     m.round = {static_cast<RoundPhase>(*phase),
@@ -255,7 +285,7 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
     const auto weapon_slot = r.u8();
     const auto purchase = r.u8();
     if (!yaw || !pitch || !buttons || *buttons > kButtonMask || !weapon_slot || !purchase ||
-        *purchase > static_cast<std::uint8_t>(BuyItem::Flash)) {
+        *purchase > static_cast<std::uint8_t>(BuyItem::Lmg)) {
         return std::nullopt;
     }
     if (*yaw < -8.0f || *yaw > 8.0f || *pitch < -kMaxPitch - 0.01f || *pitch > kMaxPitch + 0.01f) {
@@ -400,6 +430,15 @@ void write(eng::ByteWriter& w, const Snapshot& m) {
     w.u16(m.uav_ticks);
     write_deployments(w, m.strikes);
     write_deployments(w, m.sentries);
+    const auto rocket_count = std::min(m.rockets.size(), kMaxRockets);
+    w.u8(static_cast<std::uint8_t>(rocket_count));
+    for (std::size_t i = 0; i < rocket_count; ++i) {
+        const auto& rocket = m.rockets[i];
+        w.u8(rocket.shooter);
+        w.u32(rocket.input_sequence);
+        write_position(w, rocket.position);
+        write_position(w, rocket.velocity);
+    }
     if (m.objectives.mode == MatchMode::Search) {
         write_round(w, m);
     }
@@ -639,6 +678,14 @@ void write(eng::ByteWriter& w, const GrenadeExplodedMsg& m) {
     w.u8(m.thrower);
     write_position(w, m.position);
     w.u8(static_cast<std::uint8_t>(m.kind));
+    w.u32(m.tick);
+}
+
+void write(eng::ByteWriter& w, const RocketExplodedMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::RocketExploded));
+    w.u8(m.shooter);
+    w.u32(m.input_sequence);
+    write_position(w, m.position);
     w.u32(m.tick);
 }
 
@@ -943,7 +990,8 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
     const auto rewards = r.u8();
     const auto uav = r.u16();
     if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 ||
-        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries)) {
+        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries) ||
+        !read_rockets(r, m.rockets)) {
         return std::nullopt;
     }
     m.streak = *streak;
@@ -998,6 +1046,10 @@ std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r) {
         }
         m.rays.push_back(FireRay{{*tx, *ty, *tz}, *hit});
     }
+    if (m.slot == kRocketSlot && (m.rays.size() != 1 || m.rays[0].hit_player != kNoPlayer ||
+                                  !valid_rocket_velocity(m.rays[0].to - m.from))) {
+        return std::nullopt;
+    }
     if (!r.finished()) {
         return std::nullopt;
     }
@@ -1034,7 +1086,7 @@ std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r) {
     const auto killer = r.u8();
     const auto source = r.u8();
     if (!victim || *victim >= kMaxPlayers || !killer || !valid_player_or_none(*killer) || !source ||
-        *source > static_cast<std::uint8_t>(KillSource::Sentry) || !r.finished()) {
+        *source > static_cast<std::uint8_t>(KillSource::Rocket) || !r.finished()) {
         return std::nullopt;
     }
     return PlayerDiedMsg{*victim, *killer, static_cast<KillSource>(*source)};
@@ -1392,6 +1444,17 @@ std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r) {
         return std::nullopt;
     }
     return GrenadeExplodedMsg{*id, *thrower, *position, *kind, *tick};
+}
+
+std::optional<RocketExplodedMsg> read_rocket_exploded(eng::ByteReader& r) {
+    const auto shooter = r.u8();
+    const auto sequence = r.u32();
+    const auto position = read_position(r);
+    const auto tick = r.u32();
+    if (!shooter || *shooter >= kMaxPlayers || !sequence || !position || !tick || !r.finished()) {
+        return std::nullopt;
+    }
+    return RocketExplodedMsg{*shooter, *sequence, *position, *tick};
 }
 
 std::optional<FlashedMsg> read_flashed(eng::ByteReader& r) {

@@ -13,6 +13,7 @@
 
 #include "engine/core/sha1.h"
 #include "game/shared/replay.h"
+#include "game/shared/weapon.h"
 
 namespace {
 
@@ -331,6 +332,31 @@ TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]")
     CHECK(m->commands[0].yaw == Catch::Approx(0.5f));
 }
 
+TEST_CASE("inputs and owner corrections support all eight weapon slots", "[protocol][weapon]") {
+    game::InputPacket packet;
+    packet.newest_sequence = 1;
+    auto& command = packet.commands.emplace_back();
+    game::WeaponStatusMsg status;
+    for (std::uint8_t slot = 0; slot < game::kMaxWeapons; ++slot) {
+        command.weapon_slot = slot;
+        const auto input =
+            decode(encode(packet), game::MessageType::Input, game::read_input_packet);
+        REQUIRE(input);
+        CHECK(input->commands.front().weapon_slot == slot);
+        status.slot = slot;
+        const auto bytes = encode(status);
+        CHECK(bytes.size() == 114);
+        const auto correction =
+            decode(bytes, game::MessageType::WeaponStatus, game::read_weapon_status);
+        REQUIRE(correction);
+        CHECK(correction->slot == slot);
+    }
+    command.weapon_slot = game::kMaxWeapons;
+    status.slot = game::kMaxWeapons;
+    CHECK_FALSE(decode(encode(packet), game::MessageType::Input, game::read_input_packet));
+    CHECK_FALSE(decode(encode(status), game::MessageType::WeaponStatus, game::read_weapon_status));
+}
+
 TEST_CASE("streak input round-trips while reserved buttons are rejected", "[protocol][streak]") {
     game::InputPacket packet;
     packet.newest_sequence = 1;
@@ -361,7 +387,7 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
     const auto actions = command.buttons;
     for (const auto item :
          {Item::Rifle, Item::Smg, Item::Shotgun, Item::Sniper, Item::Armor, Item::Grenade,
-          Item::Smoke, Item::Flash, Item::None, static_cast<Item>(9)}) {
+          Item::Smoke, Item::Flash, Item::Pistol, Item::Lmg, Item::None, static_cast<Item>(11)}) {
         game::set_buy_item(command, item);
         const auto decoded =
             decode(encode(packet), game::MessageType::Input, game::read_input_packet);
@@ -370,7 +396,7 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
         recorder.add_player(0, "alice", {});
         recorder.record(1, 0, command);
         const auto replay = game::decode_replay(game::encode_replay(recorder.replay()));
-        if (item == static_cast<Item>(9)) {
+        if (item == static_cast<Item>(11)) {
             CHECK_FALSE(decoded);
             CHECK_FALSE(replay);
             continue;
@@ -403,7 +429,7 @@ TEST_CASE("search snapshots append public round state and private funds only in 
                       6,
                       419};
     snapshot.money = 16000;
-    snapshot.owned = 31;
+    snapshot.owned = 255;
     const auto normal = encode(snapshot);
     const auto plain = decode(normal, game::MessageType::Snapshot, game::read_snapshot);
     REQUIRE(plain);
@@ -424,7 +450,7 @@ TEST_CASE("search snapshots append public round state and private funds only in 
     CHECK(packet->round.actor == 6);
     CHECK(packet->round.progress == 419);
     CHECK(packet->money == 16000);
-    CHECK(packet->owned == 31);
+    CHECK(packet->owned == 255);
     check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
     snapshot.round.phase = game::RoundPhase::Result;
     snapshot.round.reason = game::RoundReason::Detonated;
@@ -500,9 +526,6 @@ TEST_CASE("search snapshots validate phase-specific timers and round fields",
     }
     SECTION("money") {
         snapshot.money = 16001;
-    }
-    SECTION("ownership") {
-        snapshot.owned = 32;
     }
     CHECK_FALSE(read());
 }
@@ -592,8 +615,8 @@ TEST_CASE("streak snapshots reject invalid deployments and timers", "[protocol][
         snapshot.sentries[0].health = 101;
     }
     auto bytes = encode(snapshot);
-    // The two deployment counts terminate an otherwise empty TDM snapshot.
-    const auto strike_count_offset = encode(game::Snapshot{}).size() - 2;
+    // An empty TDM snapshot ends with strike, sentry and rocket counts.
+    const auto strike_count_offset = encode(game::Snapshot{}).size() - 3;
     SECTION("excess strike count") {
         bytes.at(strike_count_offset) = 9;
     }
@@ -605,7 +628,8 @@ TEST_CASE("streak snapshots reject invalid deployments and timers", "[protocol][
 
 TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
     using Source = game::KillSource;
-    for (const auto source : {Source::Weapon, Source::Grenade, Source::Airstrike, Source::Sentry}) {
+    for (const auto source :
+         {Source::Weapon, Source::Grenade, Source::Airstrike, Source::Sentry, Source::Rocket}) {
         const game::PlayerDiedMsg event{2, 6, source};
         const auto packet =
             decode(encode(event), game::MessageType::PlayerDied, game::read_player_died);
@@ -615,8 +639,99 @@ TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
         CHECK(packet->victim == 2);
         check_framing(event, game::MessageType::PlayerDied, game::read_player_died);
     }
-    const game::PlayerDiedMsg invalid{2, 6, static_cast<Source>(4)};
+    const game::PlayerDiedMsg invalid{2, 6, static_cast<Source>(5)};
     CHECK_FALSE(decode(encode(invalid), game::MessageType::PlayerDied, game::read_player_died));
+}
+
+TEST_CASE("a rocket launch carries one velocity and no immediate hit", "[protocol][rocket]") {
+    game::FireEventMsg launch{
+        7, game::kRocketSlot, 0x12345678u, {1, 2, 3}, {{{1, 2, -27}, game::kNoPlayer}}};
+    const auto read = [&] {
+        return decode(encode(launch), game::MessageType::FireEvent, game::read_fire_event);
+    };
+    const auto event = read();
+    REQUIRE(event);
+    CHECK(event->input_sequence == launch.input_sequence);
+    REQUIRE(event->rays.size() == 1);
+    CHECK(event->rays.front().to == launch.rays.front().to);
+    check_framing(launch, game::MessageType::FireEvent, game::read_fire_event);
+    SECTION("already hit a player") {
+        launch.rays.front().hit_player = 2;
+    }
+    SECTION("invalid speed") {
+        launch.rays.front().to.z = -28;
+    }
+    SECTION("extra ray") {
+        launch.rays.push_back(launch.rays.front());
+    }
+    SECTION("unknown weapon") {
+        launch.slot = game::kMaxWeapons;
+    }
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("snapshots carry two distinct rockets from each shooter", "[protocol][rocket]") {
+    game::Snapshot snapshot;
+    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+        snapshot.rockets.push_back({id, 17, {1, 2, 3}, {0, 0, -30}});
+        snapshot.rockets.push_back({id, 234, {4, 5, 6}, {18, 24, 0}});
+    }
+    const auto bytes = encode(snapshot);
+    CHECK(bytes.size() == 19 + game::kMaxRockets * 29);
+    const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(packet);
+    REQUIRE(packet->rockets.size() == game::kMaxRockets);
+    const auto& last = packet->rockets.back();
+    CHECK(last.shooter == 7);
+    CHECK(last.input_sequence == 234);
+    CHECK(last.position == snapshot.rockets.back().position);
+    CHECK(last.velocity == snapshot.rockets.back().velocity);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    auto excess = bytes;
+    ++excess.at(18);
+    excess.insert(excess.end(), bytes.begin() + 19, bytes.begin() + 48);
+    ++excess.at(bytes.size() + 1);  // keep the extra identity distinct
+    CHECK_FALSE(decode(excess, game::MessageType::Snapshot, game::read_snapshot));
+}
+
+TEST_CASE("snapshots reject malformed live rockets", "[protocol][rocket]") {
+    game::Snapshot snapshot;
+    snapshot.rockets.push_back({2, 4, {5, 6, 7}, {0, 0, 30}});
+    SECTION("duplicate shooter and sequence") {
+        snapshot.rockets.push_back(snapshot.rockets.front());
+    }
+    SECTION("unknown shooter") {
+        snapshot.rockets.front().shooter = game::kMaxPlayers;
+    }
+    SECTION("invalid position") {
+        snapshot.rockets.front().position.x = std::numeric_limits<float>::quiet_NaN();
+    }
+    SECTION("invalid direction") {
+        snapshot.rockets.front().velocity.y = std::numeric_limits<float>::infinity();
+    }
+    SECTION("impossible speed") {
+        snapshot.rockets.front().velocity.z = 0;
+    }
+    CHECK_FALSE(decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot));
+}
+
+TEST_CASE("reliable rocket impacts identify the launch, position and tick", "[protocol][rocket]") {
+    constexpr auto type = game::MessageType::RocketExploded;
+    game::RocketExplodedMsg event{7, 0x12345678u, {5.5f, 1, -2}, 0x87654321u};
+    const auto read = [&] { return decode(encode(event), type, game::read_rocket_exploded); };
+    const auto decoded = read();
+    REQUIRE(decoded);
+    CHECK(encode(event).size() == 22);
+    CHECK(decoded->shooter == 7);
+    CHECK(decoded->input_sequence == event.input_sequence);
+    CHECK(decoded->position == event.position);
+    CHECK(decoded->tick == event.tick);
+    check_framing(event, type, game::read_rocket_exploded);
+    event.shooter = game::kMaxPlayers;
+    CHECK_FALSE(read());
+    event.shooter = 0;
+    event.position.z = std::numeric_limits<float>::infinity();
+    CHECK_FALSE(read());
 }
 
 TEST_CASE("snapshot round-trips", "[protocol]") {
@@ -675,7 +790,7 @@ TEST_CASE("snapshot pickup lists cover every supported map size", "[protocol][pi
         CAPTURE(count);
         snapshot.pickup_ticks.assign(count, 0x0123);
         const auto bytes = encode(snapshot);
-        REQUIRE(bytes.size() == 18 + 2 * count);
+        REQUIRE(bytes.size() == 19 + 2 * count);
         CHECK(bytes[11] == count);
         if (count > 0) {
             CHECK(bytes[12] == 0x23);
@@ -1422,7 +1537,7 @@ TEST_CASE("highlight readers reject invalid cameras, references and timing",
     });
     rejects([](auto& m) { m.tracks[0].samples[0].pitch = 2.0f; });
     rejects([](auto& m) { m.tracks[0].samples[0].yaw = std::numeric_limits<float>::quiet_NaN(); });
-    rejects([](auto& m) { m.tracks[0].samples[0].slot = 5; });
+    rejects([](auto& m) { m.tracks[0].samples[0].slot = game::kMaxWeapons; });
     rejects([](auto& m) { m.tracks[0].samples[0].flags = 0x80; });
     rejects([](auto& m) { m.events[1].tick = 2; });
     rejects([](auto& m) { m.events[1].tick = 13; });
@@ -1430,7 +1545,7 @@ TEST_CASE("highlight readers reject invalid cameras, references and timing",
     rejects([](auto& m) { m.events[0].actor = game::kNoPlayer; });
     rejects([](auto& m) { m.events[1].victim = 2; });
     rejects([](auto& m) { m.events[1].victim = 0; });
-    rejects([](auto& m) { m.events[1].slot = 5; });
+    rejects([](auto& m) { m.events[1].slot = game::kMaxWeapons; });
     rejects([](auto& m) { m.events[0].to.z = std::numeric_limits<float>::quiet_NaN(); });
 }
 

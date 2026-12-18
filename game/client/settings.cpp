@@ -54,8 +54,11 @@ constexpr ActionInfo<Binding> kActions[] = {
     {"weapon3", "Shotgun", Key::Num3},
     {"weapon4", "Sniper", Key::Num4},
     {"weapon5", "Knife", Key::Num5},
-    {"smoke", "Buy smoke", Key::Num6},
-    {"flash", "Buy flash", Key::Num7},
+    {"weapon6", "Pistol", Key::Num6},
+    {"weapon7", "LMG", Key::Num7},
+    {"weapon8", "Rocket launcher", Key::Num8},
+    {"smoke", "Buy smoke", Key::Num9},
+    {"flash", "Buy flash", Key::Num0},
     {"push_to_talk", "Push to talk", Key::V},
 };
 static_assert(std::size(kActions) == kActionCount);
@@ -347,14 +350,27 @@ std::optional<PadAction> Settings::conflict(PadAction action) const {
 
 Settings parse_settings(std::string_view text) {
     Settings settings;
+    bool legacy = true;
     while (!text.empty()) {
         const auto nl = text.find('\n');
         auto line = text.substr(0, nl);
         text = nl == std::string_view::npos ? std::string_view{} : text.substr(nl + 1);
         if (line.ends_with('\r'))
             line.remove_suffix(1);
+        if (line.starts_with("bind.weapon6="))
+            legacy = false;
         if (const auto eq = line.find('='); eq != std::string_view::npos)
             read_field(settings, line.substr(0, eq), line.substr(eq + 1));
+    }
+    // Older saves wrote all bindings, including the two tactical defaults
+    // now used for the pistol and LMG. Keep any custom tactical bindings.
+    if (legacy) {
+        auto& smoke = settings.bindings[static_cast<std::size_t>(Action::Smoke)];
+        auto& flash = settings.bindings[static_cast<std::size_t>(Action::Flash)];
+        if (smoke == Binding{Key::Num6})
+            smoke = Key::Num9;
+        if (flash == Binding{Key::Num7})
+            flash = Key::Num0;
     }
     return settings;
 }

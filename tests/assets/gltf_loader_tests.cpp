@@ -119,7 +119,7 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
     const auto assets_root = eng::find_assets_root();
     REQUIRE(assets_root.has_value());
 
-    for (const char* name : {"rifle", "smg", "shotgun", "sniper", "knife"}) {
+    for (const auto& name : game::kWeaponNames) {
         CAPTURE(name);
         const auto config_text =
             eng::read_text_file(*assets_root / "weapons" / (std::string(name) + ".cfg"));

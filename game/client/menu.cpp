@@ -133,6 +133,21 @@ struct Column {
         return clicked;
     }
 
+    // Paired actions share a row so the 720p layout also fits a phone.
+    bool half_button(float dy, bool right, const char* label) const {
+        const float dx = right ? 206.0f : 0.0f;
+        ImGui::SetCursorScreenPos(at(dx, dy - 23));
+        const bool clicked =
+            ImGui::InvisibleButton(label, {198 * s, 46 * s}, ImGuiButtonFlags_EnableNav);
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        if (hot)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        draw->AddRectFilled(at(dx, dy - 23), at(dx + 198, dy + 23), hot ? kHover : kField, 2 * s);
+        draw->AddRect(at(dx, dy - 23), at(dx + 198, dy + 23), hot ? muted : line, 2 * s);
+        text(draw, at(dx + 99, dy), 20 * s, hot ? accent : white, label, kCenter, true);
+        return clicked;
+    }
+
     void field(float dy, const char* id, const char* hint, Icon glyph, std::span<char> buf,
                ImGuiInputTextFlags flags = 0) const {
         text(draw, at(0, dy - 17), 16 * s, muted, id, kMiddle, true);
@@ -267,8 +282,12 @@ struct Column {
                      std::size_t min_bots) const {
         const auto map = std::find(maps.begin(), maps.end(), setup.map);
         const auto index = map == maps.end() ? 0u : static_cast<std::size_t>(map - maps.begin());
-        setup.map = maps[choice(238, "Map", std::filesystem::path(setup.map).stem().string(), index,
-                                maps.size())];
+        const bool custom = setup.map.starts_with(kCustomMapPrefix);
+        const auto selected = choice(
+            238, "Map", custom ? "Editor map" : std::filesystem::path(setup.map).stem().string(),
+            custom ? maps.size() : index, maps.size() + (custom ? 1u : 0u));
+        if (selected < maps.size())
+            setup.map = maps[selected];
         const auto mode = static_cast<std::size_t>(setup.mode);
         setup.mode =
             static_cast<MatchMode>(choice(296, "Mode", kModes[mode].menu, mode, kModes.size()));
@@ -768,7 +787,11 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (body.button(371, "CANCEL", Icon::Back, true)) {
             reset();
         }
-        if (body.button(450, lobby ? "QUIT GAME" : "RETURN TO LOBBY", Icon::Power)) {
+        if (body.button(450,
+                        lobby            ? "QUIT GAME"
+                        : status.testing ? "RETURN TO EDITOR"
+                                         : "RETURN TO LOBBY",
+                        Icon::Power)) {
             action = lobby ? MenuAction::Quit : MenuAction::Leave;
         }
     } else if (page_ == Page::Controls && status.touch) {
@@ -823,8 +846,10 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             page_ = Page::Bots;
             action = MenuAction::CancelRetry;
         }
-        if (body.button(583, "OFFLINE PRACTICE", Icon::Practice, false, 48))
+        if (body.half_button(583, false, "OFFLINE PRACTICE"))
             action = MenuAction::Practice;
+        if (body.half_button(583, true, "MAP EDITOR"))
+            action = MenuAction::Edit;
         if (!status.message.empty() && status.attempts == 0) {
             const auto pos = body.at(0, 614);
             draw->AddText(ImGui::GetFont(), 17 * s, pos, danger, status.message.data(),
@@ -853,27 +878,32 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             const bool pending = feedback_ == Feedback::Pending;
             ImGui::BeginDisabled(pending);
             body.match_setup(draft_, maps_, 0);
-            if (!pending && !same_settings(draft_, room_.settings))
+            if (feedback_ == Feedback::Applied && !same_settings(draft_, room_.settings))
                 feedback_ = Feedback::Ready;
-            if (body.button(476, pending ? "SAVING..." : "APPLY SETTINGS", Icon::Server, false,
-                            46)) {
+            if (body.half_button(476, true, "SEND EDITOR MAP"))
+                action = MenuAction::UploadMap;
+            if (body.half_button(476, false, pending ? "SAVING..." : "APPLY SETTINGS")) {
                 feedback_ = Feedback::Pending;
                 action = MenuAction::ApplySettings;
             }
             ImGui::EndDisabled();
-            const bool rejected = feedback_ == Feedback::Rejected;
+            const bool rejected = feedback_ == Feedback::Rejected || feedback_ == Feedback::Invalid;
             text(draw, body.at(0, 516), 17 * s, rejected ? danger : muted,
-                 rejected ? "Settings declined. Check the map and free seats."
+                 feedback_ == Feedback::Invalid ? "Check editor validation and supported modes."
+                 : rejected                     ? "Settings declined. Check the map and free seats."
                  : feedback_ == Feedback::Applied ? "Settings applied."
                  : pending                        ? "Waiting for the server..."
                  : !same_settings(draft_, room_.settings)
                      ? "Apply changes before resuming."
-                     : "Only maps enabled on this server can be used.",
+                     : "Send the current editor draft or choose an arena.",
                  kMiddle);
         } else {
             const auto& current = room_.settings;
             text(draw, body.at(0, 285), 26 * s, white,
-                 std::format("{}   /   {}", std::filesystem::path(current.map).stem().string(),
+                 std::format("{}   /   {}",
+                             current.map.starts_with(kCustomMapPrefix)
+                                 ? "Editor map"
+                                 : std::filesystem::path(current.map).stem().string(),
                              mode_display(current.mode).menu),
                  kMiddle, true);
             text(draw, body.at(0, 327), 20 * s, muted,
@@ -902,7 +932,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (body.button(371, "RESUME", Icon::Play, true)) {
             action = MenuAction::Resume;
         }
-        if (body.button(450, "RETURN TO LOBBY", Icon::Back)) {
+        if (body.button(450, status.testing ? "RETURN TO EDITOR" : "RETURN TO LOBBY", Icon::Back)) {
             page_ = Page::Confirm;
         }
     }

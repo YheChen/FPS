@@ -56,7 +56,11 @@ private:
         std::optional<std::uint32_t> owner;
         RoomSettingsMsg settings;
         std::optional<std::uint32_t> changed_at;
+        MapTransfer upload;
+        std::optional<std::uint32_t> validated_at;
+        std::string custom_json;  // Only the active map, including for late joiners.
 
+        void send_map(std::uint32_t peer, eng::IServerTransport& net) const;
         void send_info(std::uint32_t peer, eng::IServerTransport& net) const;
     };
 

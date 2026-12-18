@@ -13,6 +13,7 @@ namespace game {
 
 struct ClientArgs {
     std::optional<double> run_seconds;
+    bool editor = false;
     int bots = 0;
     MatchMode bot_mode = MatchMode::Tdm;
     std::optional<std::string> connect_host;  // online mode when set

@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 34, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 35, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -64,6 +64,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
 | 40 | Ping | S→**sender's team** | R | once per resolved ping | 16 B | sender, callout, target kind and fixed world position |
+| 41 | MapChunk | C↔S | R | 1–8 per custom map transfer | 8201 B | total file size, offset and JSON bytes |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -182,6 +183,37 @@ An accepted settings change restarts the match. Each member receives a new
 can change. The tick and input sequence numbers continue across the reset.
 If the server declines a creator's request, it sends that player the current
 `RoomInfo` without a reset.
+
+### MapChunk (M92, protocol 35, reliable)
+
+| Field | Type | Validation |
+|-------|------|------------|
+| total | u32 | 1–65536 bytes in the complete JSON file |
+| offset | u16 | multiple of 8192, strictly less than total |
+| length | u16 | exactly `min(8192, total - offset)` |
+| data | bytes | exactly length bytes of the file, without a terminator |
+
+Only a private room's creator can upload, during warmup or after a match.
+Offset zero starts a new transfer. Subsequent chunks must keep the same
+total and follow the previous chunk without gaps or overlaps. Each room
+buffers at most one pending upload. Chunks stay below the WebSocket frame
+limit even with headers.
+
+The creator follows the chunks with `RoomSettings`. Its map identifier is
+`maps/custom-<digest>.json`, where the digest is the 40 lowercase hex
+digits of SHA-1 over the exact file bytes. The identifier never selects a
+file on disk. The server checks the complete length and digest, parses and
+validates the map, and checks the requested mode against the declared modes
+before replacing the match. Validation attempts are limited to one per
+second, including failures. A rejected request leaves the current map
+intact. The owner can reuse its identifier for settings changes without
+uploading again.
+
+The server sends the active file to each room member on the same reliable
+channel before `ServerWelcome`, including on a late join or reconnect.
+Clients verify the welcome's identifier and validate the map before use.
+Switching to a built-in map or closing the room discards the custom file.
+Public rooms never accept or distribute these chunks.
 
 ### InputCommand (C→S, unreliable, 60/s)
 

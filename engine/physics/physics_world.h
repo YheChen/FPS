@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include "engine/rendering/mesh_data.h"
 
@@ -65,6 +66,8 @@ public:
                          std::uint32_t material = 0, bool player_clip = false,
                          std::uint32_t tread = 0);
     void add_static_box(const glm::vec3& center, const glm::vec3& half_extents);
+    void add_static_box(const glm::vec3& center, const glm::vec3& half_extents,
+                        const glm::quat& rotation, std::uint32_t material, std::uint32_t tread = 0);
 
     // Call once after all static geometry is added (broadphase rebuild).
     void optimize();

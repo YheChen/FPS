@@ -13,6 +13,7 @@ struct GltfModel;
 
 namespace game {
 
+struct BoxMap;
 struct Arsenal;
 struct MapMarkers;
 
@@ -27,7 +28,8 @@ public:
                                                  const eng::GltfModel& arena,
                                                  const MapMarkers& markers, const Arsenal& arsenal,
                                                  MatchMode mode, int bots, BotSkill skill,
-                                                 std::string& error);
+                                                 std::string& error,
+                                                 std::shared_ptr<const BoxMap> custom = {});
     bool active() const { return state_ != nullptr; }
     void stop();
 

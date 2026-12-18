@@ -75,8 +75,8 @@ ARENA01_BOXES = [
     ("pillar_se", "mat_pillar", (8, 1.5, 8), (2, 3, 2), None),
     ("pillar_sw", "mat_pillar", (-8, 1.5, 8), (2, 3, 2), None),
     ("platform_center", "mat_platform", (0, 0.75, 0), (6, 1.5, 6), None),
-    ("ramp_east", "mat_platform", (4.8, 0.65, 0), (4.2, 0.3, 3), -16),
-    ("ramp_west", "mat_platform", (-4.8, 0.65, 0), (4.2, 0.3, 3), 16),
+    ("ramp_east", "mat_ramp", (4.8, 0.65, 0), (4.2, 0.3, 3), -16),
+    ("ramp_west", "mat_ramp", (-4.8, 0.65, 0), (4.2, 0.3, 3), 16),
     ("cover_n", "mat_pillar", (0, 0.6, -13), (5, 1.2, 1.2), None),
     ("cover_s", "mat_pillar", (0, 0.6, 13), (5, 1.2, 1.2), None),
 ]
@@ -130,10 +130,10 @@ ARENA02_BOXES = [
     # Same geometry as arena01's ramps, which are known to be climbable: the
     # top surface lands ~0.13 m under the platform lip, well inside step
     # height. Sign of the rotation is what decides which end is the high one.
-    ("ramp_east_n", "mat_platform", (12, 0.65, -6), (4.2, 0.3, 3), 16),
-    ("ramp_east_s", "mat_platform", (12, 0.65, 6), (4.2, 0.3, 3), 16),
-    ("ramp_west_n", "mat_platform", (-12, 0.65, -6), (4.2, 0.3, 3), -16),
-    ("ramp_west_s", "mat_platform", (-12, 0.65, 6), (4.2, 0.3, 3), -16),
+    ("ramp_east_n", "mat_ramp", (12, 0.65, -6), (4.2, 0.3, 3), 16),
+    ("ramp_east_s", "mat_ramp", (12, 0.65, 6), (4.2, 0.3, 3), 16),
+    ("ramp_west_n", "mat_ramp", (-12, 0.65, -6), (4.2, 0.3, 3), -16),
+    ("ramp_west_s", "mat_ramp", (-12, 0.65, 6), (4.2, 0.3, 3), -16),
     ("pillar_n", "mat_pillar", (0, 1.5, -12), (2, 3, 2), None),
     ("pillar_s", "mat_pillar", (0, 1.5, 12), (2, 3, 2), None),
     ("cover_centre", "mat_pillar", (0, 0.6, 0), (3, 1.2, 3), None),
@@ -182,7 +182,7 @@ ARENA03_BOXES = [
 for side, x in (("west", -1), ("east", 1)):
     ARENA03_BOXES.extend([
         (f"wall_{side}", "mat_wall", (30.5*x, 3, 0), (1, 6, 38), None),
-        (f"ramp_{side}", "mat_platform", (4.8*x, 0.65, 0), (4.2, 0.3, 3), -16*x),
+        (f"ramp_{side}", "mat_ramp", (4.8*x, 0.65, 0), (4.2, 0.3, 3), -16*x),
         # Two doorways flank a screen. A runner can break sight with the
         # middle lane before committing to the last stretch back to base.
         (f"screen_{side}", "mat_pillar", (20*x, 2, 0), (1, 4, 4), None),
@@ -630,7 +630,7 @@ def build_glb(texture_dir: Path, map_name: str):
         # Metal ramps share the deck textures but have their own surface tag.
         deck = next(m for m in materials if m["name"] == "mat_platform")
         deck["extras"]["tread"] = "wood"
-        if any(name.startswith("ramp_") for name, *_ in boxes):
+        if any(material == "mat_ramp" for _, material, *_ in boxes):
             materials.append({**deck, "name": "mat_ramp", "extras": {"surface": "metal"}})
     for sign in ("mat_launch", "mat_entry", "mat_exit"):
         if not any(box[1] == sign for box in boxes):
@@ -675,8 +675,6 @@ def build_glb(texture_dir: Path, map_name: str):
     # mesh wherever the finish and UV layout match, regardless of position.
     meshes, nodes, shared = [], [], {}
     for name, material, translation, scale, rotation in boxes:
-        if name.startswith("ramp_"):
-            material = "mat_ramp"
         pbr = materials[material_index[material]]["pbrMetallicRoughness"]
         uv_scale = scale if "baseColorTexture" in pbr else (1, 1, 1)
         key = (material, uv_scale) if map_name == "showcase" else name
@@ -738,26 +736,55 @@ def build_glb(texture_dir: Path, map_name: str):
     return bytes(out)
 
 
+def export_json(map_name: str):
+    """The same authoring coordinates as the GLB, including ramp angles."""
+    boxes, spawns, markers, yaws = LAYOUTS[map_name]
+    positions = [(f"spawn_{i}", p) for i, p in enumerate(spawns)] + markers
+    names = {name for name, _ in positions}
+    modes = ["tdm", "ffa", "gungame", "killconfirmed", "survival"]
+    for mode, required in (("ctf", {"flag_a", "flag_b"}),
+                           ("domination", {"point_0", "point_1", "point_2"}),
+                           ("search", {"site_a", "site_b"}),
+                           ("hardpoint", {"hill_0", "hill_1"})):
+        if required <= names:
+            modes.append(mode)
+    layout = {
+        "name": map_name, "author": "FPS", "modes": modes,
+        "boxes": [{"name": name, "material": material, "center": center, "size": size,
+                   "rotation": [0, -yaws.get(name, 0), angle or 0]}
+                  for name, material, center, size, angle in boxes],
+        "markers": [{"name": name, "position": p, "yaw": yaws.get(name, 0)}
+                    for name, p in positions],
+    }
+    return (json.dumps(layout, allow_nan=False, separators=(",", ":")) + "\n").encode()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", choices=sorted(LAYOUTS), help="one layout (default: all)")
     parser.add_argument("--out", type=Path, help="output path; requires --map")
+    parser.add_argument("--json", action="store_true", help="export editor JSON for box arenas")
     args = parser.parse_args()
+    if args.json and args.map == "showcase":
+        parser.error("showcase uses non-editor materials and collision roles")
     if args.out and not args.map:
         parser.error("--out names a single file, so it needs --map")
 
     root = Path(__file__).resolve().parent.parent
     texture_dir = root / "assets" / "textures"
     missing = [f for m in MATERIALS for f in m[1:3] if not (texture_dir / f).exists()]
-    if missing:
+    if missing and not args.json:
         print(f"textures missing ({', '.join(missing)}); run tools/gen_textures.py first",
               file=sys.stderr)
         return 1
 
     for name in ([args.map] if args.map else sorted(LAYOUTS)):
-        out_path = args.out or root / "assets" / "maps" / f"{name}.glb"
+        if args.json and name == "showcase":
+            continue
+        extension = "json" if args.json else "glb"
+        out_path = args.out or root / "assets" / "maps" / f"{name}.{extension}"
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(build_glb(texture_dir, name))
+        out_path.write_bytes(export_json(name) if args.json else build_glb(texture_dir, name))
         print(f"wrote {out_path} ({out_path.stat().st_size} bytes)")
     return 0
 

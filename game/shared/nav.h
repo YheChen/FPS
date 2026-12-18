@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -89,6 +90,11 @@ public:
     }
     bool in_bounds(NavCell cell) const { return cell.layer < layer_count(cell.x, cell.y); }
     bool walkable(NavCell cell) const { return in_bounds(cell) && walkable_[index_of(cell)] != 0; }
+    // A blocked cell can still have a floor. Map validation distinguishes
+    // a wall's clearance band from an exposed drop into empty space.
+    bool has_floor(NavCell cell) const {
+        return in_bounds(cell) && std::isfinite(floor_height(cell));
+    }
     float floor_height(NavCell cell) const { return floor_[index_of(cell)]; }
     // Zero denotes an obstacle. Each connected patch has its own region.
     std::uint32_t region(NavCell cell) const {

@@ -64,11 +64,13 @@ inline constexpr float kMatchRestartSeconds = 20.0f;
 // Two arenas of collision meshes is a few MB. Loading them all at startup
 // costs that memory once; loading on rotation would cost a stall in the
 // middle of a match handover, on the tick everyone is being respawned.
+struct BoxMap;
 struct MapGeometry {
     std::string name;  // asset path, e.g. "maps/arena02.glb"
     MapMeshes meshes;
     MapMarkers markers;
     MatchMode mode = MatchMode::Tdm;
+    std::shared_ptr<const BoxMap> custom = {};
 };
 
 class ServerGame {

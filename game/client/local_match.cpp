@@ -12,6 +12,7 @@
 #include "engine/net/loopback.h"
 #include "engine/net/transport.h"
 #include "game/server/server_game.h"
+#include "game/shared/box_map.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
@@ -37,7 +38,8 @@ LocalMatch::~LocalMatch() = default;
 
 std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     const std::string& path, const eng::GltfModel& arena, const MapMarkers& markers,
-    const Arsenal& arsenal, MatchMode mode, int bots, BotSkill skill, std::string& error) {
+    const Arsenal& arsenal, MatchMode mode, int bots, BotSkill skill, std::string& error,
+    std::shared_ptr<const BoxMap> custom) {
     stop();
     error.clear();
     const bool survival = mode == MatchMode::Survival;
@@ -63,9 +65,10 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     // the client just loaded. ServerGame owns the result after construction.
     MapGeometry map;
     map.name = path;
+    map.custom = std::move(custom);
     map.mode = mode;
     map.markers = markers;
-    map.meshes = map_meshes(arena);
+    map.meshes = map.custom ? box_meshes(*map.custom) : map_meshes(arena);
 
     auto pair = eng::make_loopback();
     auto state = std::make_unique<State>(map, arsenal, std::move(pair.server));

@@ -11,7 +11,9 @@
 #include <utility>
 
 #include "engine/assets/paths.h"
-#include "game/shared/surface.h"
+#include "engine/assets/surface.h"
+#include "game/client/box_scene.h"
+#include "game/shared/map_geometry.h"
 
 namespace {
 
@@ -118,6 +120,23 @@ TEST_CASE("box map flood detects a single gap even between grid samples", "[box_
 
 TEST_CASE("box maps reject exposed drops, low walls and unwalkable spawns", "[box_map]") {
     auto map = courtyard();
+    SECTION("a canopy cannot hide a gap underneath") {
+        map.boxes.push_back({"canopy", "mat_platform", {0, 3, 0}, {22, 0.25f, 22}});
+        CHECK(game::validate_box_map(map).empty());
+        map.boxes.erase(map.boxes.begin() + 4);
+        CHECK(problem(map, "Open edge"));
+    }
+    SECTION("teleporters can link two floors in the same column") {
+        map.boxes.push_back({"loft", "mat_platform", {4, 2.875f, 0}, {6, 0.25f, 6}});
+        map.markers[1].position.y = 3.1f;
+        CHECK(problem(map, "spawn_1"));
+        map.markers.push_back({"teleport_0_in", {4, 0, -1}});
+        map.markers.push_back({"teleport_0_out", {4, 3, -1}});
+        CHECK(problem(map, "spawn_1"));
+        map.markers.push_back({"teleport_1_in", {4, 3, 1}});
+        map.markers.push_back({"teleport_1_out", {4, 0, 1}});
+        CHECK(game::validate_box_map(map).empty());
+    }
     SECTION("step over a short wall") {
         map.boxes.back().size.y = 1;
         map.boxes.back().center.y = 0.5f;
@@ -189,7 +208,7 @@ TEST_CASE("thin boxes keep their orientation and surface in both geometry paths"
     map.boxes.push_back({"plate", "mat_launch", {2, 3, 4}, {4, 0.05f, 2}, {21, -46, 12}});
     const auto meshes = game::box_meshes(map);
     REQUIRE(meshes.size() == 1);
-    const auto transform = meshes[0].second;
+    const auto transform = meshes[0].transform;
     const glm::vec3 normal = glm::normalize(glm::vec3{transform[1]});
     const glm::vec3 point{transform * glm::vec4{0.48f, 0.5f, -0.48f, 1}};
     eng::PhysicsWorld world;
@@ -198,7 +217,7 @@ TEST_CASE("thin boxes keep their orientation and surface in both geometry paths"
     REQUIRE(hit);
     CHECK(glm::distance(point, hit->position) < 1e-4f);
     CHECK(glm::distance(normal, hit->normal) < 1e-4f);
-    CHECK(static_cast<game::Surface>(hit->material) == game::Surface::Metal);
+    CHECK(static_cast<eng::Surface>(hit->material) == eng::Surface::Metal);
 }
 
 TEST_CASE("arena01 JSON and GLB collision agree across a ray grid", "[box_map][assets]") {
@@ -207,17 +226,23 @@ TEST_CASE("arena01 JSON and GLB collision agree across a ray grid", "[box_map][a
     const auto glb = eng::load_gltf(*root / "maps" / "arena01.glb", false);
     REQUIRE(glb);
     eng::PhysicsWorld original;
-    for (const auto& node : glb->nodes) {
-        if (node.mesh < 0)
-            continue;
-        for (const auto& primitive : glb->meshes[static_cast<std::size_t>(node.mesh)].primitives)
-            original.add_static_mesh(primitive.mesh, node.transform,
-                                     game::surface_tag(*glb, node, primitive));
-    }
-    original.optimize();
+    game::add_map_collision(original, game::map_meshes(*glb));
+    auto map = exported("arena01.json");
     eng::PhysicsWorld boxes;
-    game::add_box_collision(boxes, exported("arena01.json"));
-    boxes.optimize();
+    // Editor labels cannot change collision roles or surface tags.
+    map.boxes.front().name = "vis_floor";
+    for (auto& box : map.boxes) {
+        if (box.material == "mat_ramp")
+            box.name = "renamed";
+    }
+    game::add_box_collision(boxes, map);
+    const auto scene = game::map_meshes(game::box_scene(map, *glb));
+    const auto meshes = game::box_meshes(map);
+    REQUIRE(scene.size() == meshes.size());
+    for (std::size_t i = 0; i < scene.size(); ++i) {
+        CHECK(scene[i].surface == meshes[i].surface);
+        CHECK(scene[i].tread == meshes[i].tread);
+    }
     REQUIRE(boxes.body_count() == original.body_count());
     // Offset from face seams and include the empty margin outside the walls.
     for (int i = -44; i < 44; ++i) {
@@ -233,6 +258,7 @@ TEST_CASE("arena01 JSON and GLB collision agree across a ray grid", "[box_map][a
                 REQUIRE(std::abs(a->distance - b->distance) < 1e-4f);
                 REQUIRE(glm::distance(a->normal, b->normal) < 1e-4f);
                 REQUIRE(a->material == b->material);
+                REQUIRE(a->tread == b->tread);
             }
         }
     }

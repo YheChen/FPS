@@ -16,7 +16,7 @@ namespace game {
 inline glm::vec3 box_swatch(std::string_view name) {
     if (name == "mat_floor")
         return {0.42f, 0.48f, 0.51f};
-    if (name == "mat_platform")
+    if (name == "mat_platform" || name == "mat_ramp")
         return {0.56f, 0.30f, 0.13f};
     if (name == "mat_pillar")
         return {0.09f, 0.19f, 0.43f};
@@ -38,7 +38,8 @@ inline eng::GltfModel box_scene(const BoxMap& map, const eng::GltfModel& palette
     model.nodes = box_marker_nodes(map);
     for (const auto& box : map.boxes) {
         auto& node = model.nodes.emplace_back();
-        node.name = box.name;
+        // Editor labels must never become marker or collision prefixes.
+        node.name = "box_" + box.name;
         node.mesh = static_cast<int>(model.meshes.size());
         node.transform = box_transform(box);
         auto& mesh = model.meshes.emplace_back();

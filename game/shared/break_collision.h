@@ -9,6 +9,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include "engine/assets/surface.h"
 #include "engine/physics/physics_world.h"
 #include "game/shared/breakables.h"
 
@@ -32,9 +33,11 @@ public:
         broken_ = 0;
         for (std::size_t i = 0; i < count_; ++i) {
             const auto& piece = pieces[i];
-            boxes_[i] = world.add_static_box(piece.center, piece.size * 0.5f,
-                                             glm::quat{1.0f, 0.0f, 0.0f, 0.0f},
-                                             kBreakMaterial + static_cast<std::uint32_t>(i));
+            const auto tread =
+                piece.kind == BreakKind::Crate ? eng::Surface::Wood : eng::Surface::Glass;
+            boxes_[i] = world.add_static_box(
+                piece.center, piece.size * 0.5f, glm::quat{1.0f, 0.0f, 0.0f, 0.0f},
+                kBreakMaterial + static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(tread));
         }
     }
 

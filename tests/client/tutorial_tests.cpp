@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/client/tutorial_range.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/weapon.h"
 #include "tests/game/arena_markers.h"
 
@@ -34,9 +35,7 @@ TEST_CASE("tutorial movement reaches the marked ledge on arena01", "[tutorial][m
     REQUIRE(arena);
     CHECK(arena->second.sites[1] == game::kTutorialSite);
     eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : arena->first)
-        world.add_static_mesh(mesh, transform);
-    world.optimize();
+    game::add_map_collision(world, arena->first);
     eng::CharacterController controller{world, game::kTutorialStart};
     Tutorial tutorial;
     TutorialTick tick;

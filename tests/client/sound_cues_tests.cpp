@@ -43,7 +43,7 @@ TEST_CASE("Surface changes the sample but never extends hearing range", "[audio]
     event.stepped = true;
     event.variant = 2;
     event.gain = 0.45f;
-    const auto clip = game::footfall_clip(game::Surface::Metal, event);
+    const auto clip = game::footfall_clip(game::FootfallBank::Metal, event);
     CHECK(std::string_view(clip.file) == "step_metal3.wav");
     CHECK(clip.gain == event.gain);
     CHECK(game::footfall_range(event, {6, 0, 0}, true, false) == Catch::Approx(10.0f));
@@ -51,7 +51,7 @@ TEST_CASE("Surface changes the sample but never extends hearing range", "[audio]
     event.stepped = false;
     event.landed = true;
     event.land_gain = 1.0f;
-    CHECK(std::string_view(game::footfall_clip(game::Surface::Wood, event).file) ==
+    CHECK(std::string_view(game::footfall_clip(game::FootfallBank::Wood, event).file) ==
           "land_wood.wav");
     CHECK(game::footfall_range(event, {}, false, false) == 60.0f);
     CHECK(game::footfall_range(event, {}, false, true) == game::kLightStepRange);

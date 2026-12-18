@@ -26,7 +26,7 @@
 // Usage:
 //   node tools/web_smoke.mjs [--dir build/web/game] [--chrome /path/to/chrome]
 //                            [--zero-canvas] [--keep-open] [--verbose]
-//                            [--ui [--screenshots DIR]]
+//                            [--ui [--screenshots DIR]] [--map maps/NAME.glb]
 //
 //   --zero-canvas  hold the canvas at zero height for the first few seconds,
 //                  recreating the startup race deliberately (CI runs both).
@@ -95,6 +95,11 @@ const PWA = has('--pwa');
 const MEASURE = PWA || has('--measure');
 const DELAY_MS = Number(flag('--delay-ms', has('--delay-ms') ? NaN : 0));
 const UI = has('--ui') || PWA;
+// Optional practice-map benchmark. Keep the published page and regular CI run untouched.
+const MAP = flag('--map');
+if (has('--map') && !/^maps\/[a-zA-Z0-9_-]+\.glb$/.test(MAP)) {
+    throw new Error('Expected --map maps/NAME.glb');
+}
 const SCREENSHOTS = flag('--screenshots');
 const ZERO_CANVAS = has('--zero-canvas');
 const ZERO_CANVAS_MS = 3_000;
@@ -144,7 +149,16 @@ function startFileServer(root) {
             return;
         }
         try {
-            const body = site.overrides.get(rel) ?? await readFile(path);
+            let body = site.overrides.get(rel) ?? await readFile(path);
+            // Keep the worker's unmodified, integrity-checked HTML at its
+            // original URL. Only the benchmark navigation gets custom argv.
+            if (MAP && rel === PAGE && new URL(req.url, 'http://localhost').searchParams.has('benchmark')) {
+                // Set argv before the generated Emscripten loader consumes Module.
+                const argv = ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300'];
+                body = Buffer.from(body.toString().replace(
+                    /<script\b[^>]*src=["']?fps_client\.js[^>]*>/i,
+                    (tag) => `<script>Module.arguments = ${JSON.stringify(argv)}</script>${tag}`));
+            }
             if (DELAY_MS) await sleep(DELAY_MS);
             // Model a revalidating static host. Count actual HTTP body bytes,
             // including worker fetches that page resource timing cannot see.
@@ -305,7 +319,7 @@ class Cdp {
 // Reaches into the module the same way a human would in the console.
 const READ_SMOKE = `(() => {
   try {
-    return (typeof Module !== 'undefined' && Module.fpsSmoke) ? Module.fpsSmoke : null;
+    return (typeof Module !== 'undefined' && Module.fpsSmoke) ? { ...Module.fpsSmoke, draws: window.webglDraws } : null;
   } catch (e) { return null; }
 })()`;
 
@@ -593,8 +607,23 @@ async function main() {
             if (!['off', 'low', 'high'].includes(quality)) throw new Error('Invalid --quality');
             page.searchParams.set('quality', quality);
         }
+        if (MAP) page.searchParams.set('benchmark', '1');
         const url = page.href;
-
+        if (MAP) {
+            await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+                source: `
+                    window.webglDraws = 0;
+                    const gl = WebGL2RenderingContext.prototype;
+                    for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced',
+                                        'drawArraysInstanced', 'drawRangeElements']) {
+                        const draw = gl[name];
+                        gl[name] = function (...args) {
+                            ++window.webglDraws;
+                            return draw.apply(this, args);
+                        };
+                    }`,
+            }, sessionId);
+        }
         const read = async () => {
             const { result } = await cdp.send(
                 'Runtime.evaluate', { expression: READ_SMOKE, returnByValue: true }, sessionId);
@@ -622,8 +651,8 @@ async function main() {
         };
 
         if (MEASURE) {
-            if (bots || ZERO_CANVAS || has('--ui')) {
-                throw new Error('Run --measure or --pwa separately from --bots, --zero-canvas and --ui');
+            if (MAP || bots || ZERO_CANVAS || has('--ui')) {
+                throw new Error('Run --measure or --pwa separately from --map, --bots, --zero-canvas and --ui');
             }
             const failures = [];
             try {
@@ -705,7 +734,16 @@ async function main() {
             const dSeconds = after.seconds - before.seconds;
             const fps = dSeconds > 0 ? dFrames / dSeconds : 0;
             log(`fps:     ${fps.toFixed(1)} (${dFrames} frames in ${dSeconds.toFixed(1)}s)`);
-            if (fps > 0) log(`mean frame time: ${(1000 / fps).toFixed(2)} ms`);
+            if (MAP) {
+                if ((!bots && after.ui !== 'practice') ||
+                    !consoleLines.some((line) => line.text.includes(`Map: ${MAP}`)) ||
+                    !(after.draws > before.draws && dFrames > 0)) {
+                    throw new Error(`No measured draws for ${MAP}`);
+                }
+                const draws = (after.draws - before.draws) / dFrames;
+                log(`${MAP}  ${draws.toFixed(1)} draws/frame, ${(1000 / fps).toFixed(2)} ms/frame`);
+            }
+            if (!MAP && fps > 0) log(`mean frame time: ${(1000 / fps).toFixed(2)} ms`);
             if (fps < MIN_FPS) {
                 failures.push(
                     `${fps.toFixed(2)} fps (need >= ${MIN_FPS}) -- this threshold is set low ` +

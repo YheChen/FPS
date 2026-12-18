@@ -318,8 +318,8 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     const auto goal = senses.objective || !investigate ? senses.objective : senses.heard;
     const glm::vec3 destination =
         senses.has_waypoint ? senses.waypoint : goal.value_or(senses.position);
-    const bool holding =
-        goal && horizontal_distance(senses.position, *goal) <= senses.objective_radius;
+    const bool holding = goal && std::abs(goal->y - senses.position.y) < kMove.stand_height &&
+                         horizontal_distance(senses.position, *goal) <= senses.objective_radius;
 
     // A route with nothing to shoot at is walked facing where it goes. The
     // timer is topped up so the idle heading change below never fires over
@@ -618,6 +618,30 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     return command;
 }
 
+std::optional<glm::vec3> pursuit_goal(BotState& state, const BotSenses& senses,
+                                      const BotConfig& config) {
+    if (!senses.has_target) {
+        state.last_seen_id = kNoPlayer;
+        return senses.objective ? senses.objective : senses.heard;
+    }
+    if (senses.target_visible) {
+        state.last_seen_id = senses.target_id;
+        state.last_seen_position = senses.target_position;
+    } else if (senses.target_id != state.last_seen_id ||
+               glm::distance(senses.position, state.last_seen_position) <=
+                   config.route_waypoint_radius) {
+        state.last_seen_id = kNoPlayer;
+    }
+    if (senses.objective) {
+        return senses.objective;
+    }
+    if (senses.heard && !senses.target_visible)
+        return senses.heard;
+    // The server only supplies a visible target or a recent sighting.
+    // Never query a hidden player's current position here.
+    return state.last_seen_id == kNoPlayer ? senses.target_position : state.last_seen_position;
+}
+
 std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const glm::vec3& position,
                                   const std::optional<glm::vec3>& chase, const BotConfig& config,
                                   float dt, std::uint32_t seed,
@@ -645,11 +669,10 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
     };
 
     if (chase) {
-        // On the timer, when the route was a roam, or when the target has
-        // moved well away from where this route was going. Not on every tick
-        // the target moves: a sprinting target moves a cell a tick, and a
-        // route to where it was a moment ago still rounds the same corner.
+        // Stacked destinations can have identical X/Z. A storey has at
+        // least standing clearance, so an ordinary jump keeps the route.
         const bool stale = route.roaming || route.repath_timer <= 0.0f ||
+                           std::abs(chase->y - route.goal.y) >= kMove.stand_height ||
                            horizontal_distance(*chase, route.goal) > 3.0f;
         if (stale) {
             plan(*chase, /*roaming=*/false);
@@ -690,7 +713,8 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
             route.entering_link = true;
             break;
         }
-        if (horizontal_distance(position, point) > config.route_waypoint_radius) {
+        if (std::abs(position.y - point.y) >= kMove.stand_height ||
+            horizontal_distance(position, point) > config.route_waypoint_radius) {
             break;
         }
         ++route.next;

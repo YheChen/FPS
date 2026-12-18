@@ -11,6 +11,7 @@
 #include "engine/assets/paths.h"
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
+#include "engine/rendering/mesh_data.h"
 
 namespace {
 
@@ -83,6 +84,49 @@ TEST_CASE("ragdolls follow the killing impulse and stay invisible to map queries
     world.remove_ragdoll(*second);
     CHECK_FALSE(world.ragdoll_active(*second));
     CHECK(world.ragdoll_active(*first));
+}
+
+TEST_CASE("a player clip supports characters while rays and ragdolls reach the floor below",
+          "[physics][ragdoll][clip]") {
+    eng::PhysicsWorld world;
+    const auto cube = eng::MeshData::unit_cube();
+    const auto raised = glm::translate(glm::mat4{1.0f}, {0, 0.9f, 0});
+    const auto ground = glm::translate(glm::mat4{1.0f}, {0, -0.5f, 0});
+    world.add_static_mesh(cube, glm::scale(raised, {10, 0.2f, 10}), 17, true);
+    world.add_static_mesh(cube, glm::scale(ground, {10, 1, 10}), 42);
+    world.optimize();
+
+    // Stay clear of the diagonal shared by the two triangles of each face.
+    const glm::vec3 start{0.3f, 2, 0};
+    const glm::vec3 down{0, -1, 0};
+    CHECK_FALSE(world.raycast(start, down, 1.5f));
+    CHECK(world.crossings(start, down, 1.5f).empty());
+    const auto hit = world.raycast(start, down, 4);
+    REQUIRE(hit);
+    CHECK(hit->material == 42);
+    CHECK(std::abs(hit->distance - 2.0f) < 0.001f);
+    const auto faces = world.crossings(start, down, 4);
+    REQUIRE(faces.size() == 2);
+    CHECK(faces.front().material == 42);
+    CHECK(faces.back().material == 42);
+
+    eng::CharacterController controller(world, start);
+    CHECK_FALSE(controller.standing_path_clear(world, start, start + down * 1.5f));
+    for (int i = 0; i < 30; ++i) {
+        controller.set_velocity(down * 3.0f);
+        controller.update(world, 1.0f / 60.0f, down * 20.0f);
+    }
+    controller.refresh_ground(world);
+    CHECK(controller.on_ground());
+    CHECK(std::abs(controller.position().y - 1.0f) < 0.05f);
+
+    const auto id = world.add_ragdoll(dropped_character(0.35f));
+    REQUIRE(id);
+    for (int i = 0; i < 180; ++i)
+        world.step(1.0f / 60.0f);
+    const float hip_height = world.ragdoll_pose(*id).front()[3].y;
+    CHECK(hip_height > 0.0f);
+    CHECK(hip_height < 0.5f);
 }
 
 TEST_CASE("invalid bones fail before allocating any ragdoll slots", "[physics][ragdoll]") {

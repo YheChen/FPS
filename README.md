@@ -26,6 +26,17 @@ server, the build and the deployment pipeline are the project.
   state (positions, health, weapons, hits, deaths, scores, team assignment,
   match timer), consumes one validated input per player per tick, broadcasts
   20 Hz snapshots. Clients never send positions or hit claims.
+- **Map surfaces** — walk past trim, shoot through invisible player barriers
+  and punch through glass more easily than concrete. Metal gets metal decals.
+- **Detailed arenas** — static batches and view culling, cutout fences,
+  transparent glass, glowing signs and up to eight nearby lamps.
+- **[Breakwater](docs/maps.md#breakwater)** — cross the rooftop or flank
+  through four service buildings. All eight modes support bots.
+- **Multi-floor bot routes** — bots follow stairways, distinguish a bridge
+  from the corridor below it and remember the floor of a last sighting.
+- **[Twinspan](docs/maps.md#twinspan) and [Drydock](docs/maps.md#drydock)**
+  — carry the flag under two bridges, fight over upstairs control rooms
+  or plant on a loading platform above the defenders' route.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -430,7 +441,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            740 Catch2 test cases (737 with client off) + a shell test suite
+tests/            786 Catch2 test cases (783 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -479,6 +490,27 @@ Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
 Search & Destroy requires `site_a` and `site_b`. Hardpoint needs 2–16
 consecutive markers from `hill_0`. Each shipped arena has three hills.
+
+`--map` reads `vis_` (decoration), `col_` (invisible solids), `clip_` (player
+barriers), material `extras.surface` and the optional `kill_height` marker.
+No controls changed. See [map authoring](docs/maps.md).
+
+Preview the rooftop with `fps_client --map maps/showcase.glb --run-seconds 30`.
+Use `node tools/web_smoke.mjs --map maps/showcase.glb` to measure the web
+build. The controls and protocol remain unchanged.
+
+Use `--map maps/breakwater.glb` on both binaries. For offline native
+screenshots, `--screenshot-marker spawn_0` selects a spawn or objective by
+name. Combine it with `--screenshot`, `--fixed-yaw` and `--run-seconds`.
+Playing uses the existing controls.
+
+The existing `--bots N` flag uses layered routes automatically. No new
+controls or map metadata are required.
+
+For a local objective rotation, start the server with
+`--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
+Use `--map maps/twinspan.glb` to start the client on the first map.
+Movement, flag pickup, planting and defusing use the existing controls.
 
 Choose **Play vs Bots** in the lobby, including during a failed connection.
 For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
@@ -654,8 +686,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**740 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 737, omitting just the three Opus codec tests. Coverage includes
+**786 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 783, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -740,9 +772,15 @@ the code most:
 - **A transport interface instead of a transport.** ENet, WebSocket and
   WebRTC differ enough to matter (UDP vs TCP vs SCTP, and who can even open
   them), and the game layer knows about none of them.
-- **Generated assets over committed binaries.** Every map, texture, sound and
-  model has a script that produces it, so an asset change is a reviewable diff
-  rather than an opaque blob.
+- **Generated maps.** Layouts live in Python. The kit generator reads a
+  small, versioned set of CC0 source meshes under `tools/kits/`. Only the
+  finished map goes into the web asset bundle.
+
+## Credits
+
+Breakwater, Twinspan and Drydock use [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
+by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
+The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
 
@@ -793,12 +831,29 @@ console logs and ban file because they can contain IP addresses.
 Quick Play favours the busiest public room with a free slot. The first
 public room owns replay recording. Private rooms have no career stats.
 
+Twinspan mirrors the two bases and splits Domination across two levels.
+Drydock gives Search defenders a shorter opening route to both sites.
+Both arenas support FFA, TDM and CTF.
+
+Bot navigation supports stacked floors with standing clearance. Stair
+links obey the controller's step limit. Bots still need a walking route.
+
+Breakwater is the first kit-built arena. Its enclosed warehouses and
+open roof keep a single navigable surface at each position.
+
+Maps choose the sun, sky and ambient light. The rooftop showcase stays
+outside the match rotation. Local lamps do not cast shadows.
+
+Static map collision, penetration and fall deaths come from the arena GLB.
+All four original arenas retain their dimensions and penetration distances.
+
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
 This personal project supports sixteen players per room and eight match modes across
-four arenas. Three arenas have eight pickups each. The Search yard uses the
-buy phase. New maps can define objectives and up to 16 pickups without a
+seven arenas. The first three arenas and Twinspan have eight pickups each,
+and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
+for supplies. New maps can define objectives and up to 16 pickups without a
 C++ change. The server owns warmup, voting, tactical equipment and
 visibility. Public lobby data excludes positions and network addresses.
 The server relays voice without recording or decoding it.

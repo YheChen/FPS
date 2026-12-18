@@ -5,9 +5,12 @@
 
 #include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
+#include "engine/assets/surface.h"
 #include "game/shared/health.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/penetration.h"
 #include "game/shared/pickups.h"
 #include "tests/game/arena_markers.h"
@@ -296,10 +299,10 @@ TEST_CASE("ray_lateral_offset measures distance from the axis, not along it", "[
 
 TEST_CASE("map rays report the surface material at entry and exit", "[hitscan][physics]") {
     eng::PhysicsWorld world;
-    const auto [panel, front] = test::box({0, 1, -2}, {2, 2, 0.3f});
-    const auto [wall, back] = test::box({0, 1, -4}, {2, 2, 1});
-    world.add_static_mesh(panel, front, 42);
-    world.add_static_mesh(wall, back);
+    const auto panel = test::box({0, 1, -2}, {2, 2, 0.3f});
+    const auto wall = test::box({0, 1, -4}, {2, 2, 1});
+    world.add_static_mesh(panel.mesh, panel.transform, 42);
+    world.add_static_mesh(wall.mesh, wall.transform);
     world.optimize();
 
     // Aim away from triangle seams so each face contributes a single hit.
@@ -322,9 +325,8 @@ TEST_CASE("a shot loses damage after each exit and stops at its surface limit",
           "[hitscan][penetration]") {
     eng::PhysicsWorld world;
     for (int i = 1; i <= 3; ++i) {
-        const auto [mesh, transform] =
-            test::box({0, 1, -2.0f * static_cast<float>(i)}, {2, 2, 0.3f});
-        world.add_static_mesh(mesh, transform);
+        const auto wall = test::box({0, 1, -2.0f * static_cast<float>(i)}, {2, 2, 0.3f});
+        world.add_static_mesh(wall.mesh, wall.transform);
     }
     world.optimize();
     game::WeaponConfig gun;
@@ -359,4 +361,46 @@ TEST_CASE("penetration spends one thickness budget across separate solids",
     CHECK(trace.distance == Approx(5.2f).margin(0.01f));
     config.name = "grenade";
     CHECK(game::trace_shot(world, {0, 0, 0}, {0, 0, -1}, config).count == 0);
+}
+
+TEST_CASE("each surface scales the thickness a rifle can penetrate", "[hitscan][penetration]") {
+    using eng::Surface;
+    constexpr std::pair<Surface, float> costs[]{{Surface::Default, 1.0f},   {Surface::Metal, 1.0f},
+                                                {Surface::Concrete, 12.0f}, {Surface::Brick, 8.0f},
+                                                {Surface::Wood, 0.6f},      {Surface::Glass, 0.2f},
+                                                {Surface::Dirt, 2.0f}};
+    const game::WeaponConfig rifle;
+    for (const auto& [surface, cost] : costs) {
+        CAPTURE(surface);
+        const auto shoot = [&](float thickness) {
+            eng::PhysicsWorld world;
+            std::array cover{test::box({0, 1, -5}, {2, 2, thickness})};
+            cover[0].surface = surface;
+            game::add_map_collision(world, cover);
+            return game::trace_shot(world, {0.3f, 1, 0}, {0, 0, -1}, rifle);
+        };
+        const float limit = 1.3f / cost;
+        const auto thin = shoot(limit * 0.95f);
+        REQUIRE(thin.count == 1);
+        CHECK(thin.distance == rifle.range);
+        CHECK(thin.exits[0] == Approx(5.0f + limit * 0.95f * 0.5f).margin(0.001f));
+        const auto thick = shoot(limit * 1.05f);
+        CHECK(thick.count == 0);
+        CHECK(thick.distance == Approx(5.0f - limit * 1.05f * 0.5f).margin(0.001f));
+    }
+}
+
+TEST_CASE("a sniper spends its remaining budget on the next material", "[hitscan][penetration]") {
+    eng::PhysicsWorld world;
+    std::array cover{test::box({0, 1, -2}, {2, 2, 0.2f}), test::box({0, 1, -4}, {2, 2, 0.6f})};
+    cover[0].surface = eng::Surface::Concrete;
+    cover[1].surface = eng::Surface::Glass;
+    game::add_map_collision(world, cover);
+    game::WeaponConfig sniper;
+    sniper.name = "sniper";
+    const auto shot = game::trace_shot(world, {0.3f, 1, 0}, {0, 0, -1}, sniper);
+    // 0.2 m of concrete spends 2.4 of 2.5. The glass needs another 0.12.
+    CHECK(shot.count == 1);
+    CHECK(shot.multiplier(2.2f) == Approx(0.7f));
+    CHECK(shot.distance == Approx(3.7f).margin(0.001f));
 }

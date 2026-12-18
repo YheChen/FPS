@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <fstream>
@@ -106,6 +107,47 @@ TEST_CASE("Breakwater has markers for every match mode and its own kill height",
         CAPTURE(mode);
         CHECK_FALSE(game::marker_error(markers, mode));
     }
+}
+
+TEST_CASE("Twinspan mirrors the two teams' spawns, flags and control points",
+          "[markers][assets][arena][ctf][dom]") {
+    const auto arena = test::load_arena("twinspan.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    using enum game::MatchMode;
+    for (const auto mode : {Ffa, Tdm, Ctf, Domination}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+    CHECK(game::marker_error(markers, Search));
+    const auto mirror = [](glm::vec3 p) { return glm::vec3{-p.x, p.y, p.z}; };
+    const auto& [west, east] = markers.objectives.bases;
+    CHECK(west.x < 0.0f);
+    CHECK(mirror(west) == east);
+    const auto& points = markers.objectives.points;
+    CHECK(mirror(points[0]) == points[2]);
+    CHECK(points[1].x == 0.0f);
+    for (const auto& spawn : markers.spawns) {
+        CAPTURE(spawn.x, spawn.z);
+        CHECK(spawn.x != 0.0f);
+        CHECK(std::ranges::find(markers.spawns, mirror(spawn)) != markers.spawns.end());
+    }
+}
+
+TEST_CASE("Drydock has two bomb sites and flag bases for the Search side swap",
+          "[markers][assets][arena][ctf][search]") {
+    const auto arena = test::load_arena("drydock.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    using enum game::MatchMode;
+    for (const auto mode : {Ffa, Tdm, Ctf, Search}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+    CHECK(game::marker_error(markers, Domination));
+    CHECK(markers.objectives.bases[0].x < 0.0f);
+    CHECK(markers.objectives.bases[1].x > 0.0f);
+    CHECK(markers.sites[0] != markers.sites[1]);
 }
 
 eng::GltfNode marker(std::string name, glm::vec3 position = {}) {

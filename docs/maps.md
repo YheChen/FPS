@@ -78,11 +78,16 @@ the optional range and passes through walls. Only the sun casts shadows.
 Edit the text blocks and marker coordinates in `tools/gen_kit_map.py`.
 Run `python3 tools/gen_kit_map.py` to write the maps and plans together.
 Rows run from north to south and columns from west to east. Each cell is
-4 m across. The centre of the grid is (0, 0) in XZ.
+4 m across. The centre of the grid is (0, 0) in XZ. Add another block of
+the same size for each storey, spaced 4.2 m vertically. Leave both cells
+over a stair empty. A floor above a room replaces its roof and clips.
+Use `signs` to label the walls around a marker on the same floor.
 
 | Cell | Geometry |
 | --- | --- |
-| `.`, space | Pavement or an empty cell |
+| `.` | Pavement or an upper deck |
+| `_`, space | Empty cell |
+| `s` | Support column under a deck |
 | `h` | Room with solid exposed walls |
 | `d`, `e`, `a` | Room with doors on exposed north/south, east/west or all sides |
 | `n`, `w` | Room with windows on exposed north/south or east/west sides |
@@ -141,3 +146,65 @@ times and retained bytes. The fixture compares representative spawn, pickup
 and objective paths against the single-floor builder. Grid budgets on the
 local release build are 20 ms elapsed, 8 MiB peak heap and 4 MiB retained
 per arena. Measure the builder alone, after loading the GLB.
+
+## Twinspan
+
+The bases and four staircases mirror across the middle of the yard.
+Two bridges link the control rooms above the warehouses. Take the stairs
+to reach A or C, or run the flags under the bridges past B. The outer
+lanes offer long sightlines. Health sits on the bridges, armour below.
+Twinspan supports CTF, Domination, TDM and FFA.
+
+![Plan of Twinspan](screenshots/twinspan-plan.png)
+
+These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in radians.
+
+| Marker | Yaw | Pitch | Native view |
+| --- | ---: | ---: | --- |
+| `spawn_0` | 0.93 | -0.045 | [Open](screenshots/twinspan/spawn_0.webp) |
+| `spawn_1` | 2.18 | -0.045 | [Open](screenshots/twinspan/spawn_1.webp) |
+| `spawn_2` | 1.47 | -0.045 | [Open](screenshots/twinspan/spawn_2.webp) |
+| `spawn_3` | 1.68 | -0.045 | [Open](screenshots/twinspan/spawn_3.webp) |
+| `spawn_4` | -0.93 | -0.045 | [Open](screenshots/twinspan/spawn_4.webp) |
+| `spawn_5` | -2.18 | -0.045 | [Open](screenshots/twinspan/spawn_5.webp) |
+| `spawn_6` | -1.47 | -0.045 | [Open](screenshots/twinspan/spawn_6.webp) |
+| `spawn_7` | -1.68 | -0.045 | [Open](screenshots/twinspan/spawn_7.webp) |
+| `flag_a` | 1.3 | -0.045 | [Open](screenshots/twinspan/flag_a.webp) |
+| `flag_b` | -1.83 | -0.045 | [Open](screenshots/twinspan/flag_b.webp) |
+| `point_0` | 1.32 | -0.045 | [Open](screenshots/twinspan/point_0.webp) |
+| `point_1` | 1.14 | -0.045 | [Open](screenshots/twinspan/point_1.webp) |
+| `point_2` | -1.74 | -0.045 | [Open](screenshots/twinspan/point_2.webp) |
+
+## Drydock
+
+Site A is on the north loading platform, 4.2 m above a through route.
+Reach it by the west catwalk, the east stairs or the stairs from mid.
+Site B is inside the southeast warehouse on the ground floor. Attackers
+start west of the sites in both halves. Drydock supports Search, CTF,
+TDM and FFA. Its flags define the Search spawn sides. It has no pickups.
+
+To check the opening race, run
+`build/debug/tests/engine_tests "every Drydock defender*"`. It measures
+the horizontal distance along a route from every spawn to each site and
+divides by sustained sprint speed (9.3 m/s). The test compares the
+slowest defender with the fastest attacker. These estimates exclude
+acceleration, player interference and gunfights.
+
+![Plan of Drydock](screenshots/drydock-plan.png)
+
+These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in radians.
+
+| Marker | Yaw | Pitch | Native view |
+| --- | ---: | ---: | --- |
+| `spawn_0` | 1.22 | -0.045 | [Open](screenshots/drydock/spawn_0.webp) |
+| `spawn_1` | 1.16 | -0.045 | [Open](screenshots/drydock/spawn_1.webp) |
+| `spawn_2` | 2.19 | -0.045 | [Open](screenshots/drydock/spawn_2.webp) |
+| `spawn_3` | 1.82 | -0.045 | [Open](screenshots/drydock/spawn_3.webp) |
+| `spawn_4` | -2.14 | -0.045 | [Open](screenshots/drydock/spawn_4.webp) |
+| `spawn_5` | -0.85 | -0.045 | [Open](screenshots/drydock/spawn_5.webp) |
+| `spawn_6` | -1.39 | -0.045 | [Open](screenshots/drydock/spawn_6.webp) |
+| `spawn_7` | -1.05 | -0.045 | [Open](screenshots/drydock/spawn_7.webp) |
+| `flag_a` | 1.05 | -0.045 | [Open](screenshots/drydock/flag_a.webp) |
+| `flag_b` | -2.37 | -0.045 | [Open](screenshots/drydock/flag_b.webp) |
+| `site_a` | -1.43 | -0.045 | [Open](screenshots/drydock/site_a.webp) |
+| `site_b` | 0.78 | -0.045 | [Open](screenshots/drydock/site_b.webp) |

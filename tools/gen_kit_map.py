@@ -60,7 +60,116 @@ BREAKWATER = """
 ...|....-....|...
 .................
 """
+# Two enclosed pavilions on the decks, with parallel crossings above
+# the ground route. Underscores make empty space visible in the layout.
+TWINSPAN_GROUND = """
+...................
+.....-.......-.....
+...|....p.p....|...
+......|.....|......
+...p.....-.....p...
+.......p...p.......
+...>+ndn.s.ndn+<...
+.....ehe...ehe.....
+...>+ndn.s.ndn+<...
+.......p...p.......
+...p.....-.....p...
+......|.....|......
+...|....p.p....|...
+.....-.......-.....
+...................
+"""
+TWINSPAN_DECK = """
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+_____..-...-.._____
+_____ede___ede_____
+_____..-...-.._____
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+"""
+
+# Loading dock A spans the north lane. The west catwalk and the stairs
+# from mid and east feed its three entrances. Site B is a ground-floor shed.
+DRYDOCK_GROUND = """
+...................
+......|......-.....
+...p.....s.s.s.....
+.....>+........+<..
+.........s.s.s.....
+......|.....+..p...
+...p.....p..^......
+.....p........p....
+.......|.....-.....
+...|......p....|...
+....ndn....ndn.....
+....ehe.p..ehe.....
+....ndn....ndn..p..
+.........|.........
+...................
+"""
+DRYDOCK_DECK = """
+___________________
+___________________
+_________.-...-____
+_______....ede.____
+_________.-...-____
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+___________________
+"""
+
 MAPS = {
+    "drydock": {
+        "storeys": [DRYDOCK_GROUND, DRYDOCK_DECK],
+        "signs": {"site_a": "A", "site_b": "B"},
+        "spawns": [(x, .1, z) for x in (-32, 28) for z in (8, -8, 4, -4)],
+        "markers": {
+            "flag_a": (-20, 0, 0), "flag_b": (20, 0, 4),
+            "site_a": (12, RISE, -16), "site_b": (12, 0, 16),
+        },
+        "lighting": {"sun_direction": [-.55, -.77, .64], "sun_intensity": 1.68,
+                     "sun_color": [1, .9, .74], "ambient": [.29, .35, .42],
+                     "horizon_color": [.86, .9, .82], "zenith_color": [.04, .34, .53]},
+        "tints": {"wall": (.87, .94, .9), "wall-low": (.08, .29, .32),
+                  "column-thin": (1, .86, .43),
+                  "column-wide": (.11, .27, .28), "wall-doorway-square": (1, .58, .12),
+                  "plating-detailed-wide": (.11, .44, .46), "floor": (.30, .33, .31)},
+    },
+    "twinspan": {
+        "storeys": [TWINSPAN_GROUND, TWINSPAN_DECK],
+        "signs": {"point_0": "A", "point_2": "C"},
+        "spawns": [(x, .1, z) for x in (-32, 32) for z in (12, -12, 4, -4)],
+        "markers": {
+            "flag_a": (-32, 0, 0), "flag_b": (32, 0, 0),
+            "point_0": (-12, RISE, 0), "point_1": (0, 0, 0), "point_2": (12, RISE, 0),
+            "pickup_armor_0": (-12, 0, 0), "pickup_armor_1": (12, 0, 0),
+            "pickup_large_health_2": (0, RISE, -4), "pickup_large_health_3": (0, RISE, 4),
+            "pickup_ammo_4": (-16, 0, -16), "pickup_ammo_5": (16, 0, -16),
+            "pickup_small_health_6": (-16, 0, 16), "pickup_small_health_7": (16, 0, 16),
+        },
+        "lighting": {"sun_direction": [0, -.60, -.53], "sun_intensity": 1.6,
+                     "sun_color": [1, .80, .63], "ambient": [.25, .29, .46],
+                     "horizon_color": [.98, .64, .54], "zenith_color": [.10, .22, .54]},
+        "tints": {"wall": (.65, .81, .99), "wall-low": (.4, .21, .26),
+                  "column-thin": (1, .73, .44), "wall-doorway-square": (1, .36, .22),
+                  "stairs-closed": (.76, .87, 1), "floor": (.28, .33, .36)},
+    },
     "breakwater": {
         "storeys": [BREAKWATER],
         "spawns": [(x, .1, z) for x in (-28, 28) for z in (16, -16, 4, -4)],
@@ -138,7 +247,10 @@ def encode(gltf, binary):
 
 
 class Arena:
-    def __init__(self):
+    def __init__(self, layout):
+        self.tints = layout.get("tints", {})
+        self.signs = {layout["markers"][key]: letter
+                      for key, letter in layout.get("signs", {}).items()}
         self.builder = GlbBuilder()
         self.meshes, self.materials, self.nodes, self.lights = [], [], [], []
         self.models = {}
@@ -150,6 +262,7 @@ class Arena:
         if name in PIECES:
             vertices, normals, uv, indices = source_mesh(name)
             surface, rgb = PIECES[name]
+            rgb = self.tints.get(name, rgb)
         else:
             # A closed ramp smooths the stairs. A downward-facing ceiling
             # under a sealed roof blocks shots without creating a nav floor.
@@ -220,6 +333,18 @@ class Arena:
             self.decor("gutter-vertical", (x - dz * 1.8 + dx * .16, y, z + dx * 1.8 + dz * .16),
                        (.86, 2, .86))
 
+    def room_label(self, x, y, z, side):
+        if not self.signs:
+            # Breakwater labels the north and south routes.
+            if side in (1, 3) and z != 0:
+                return "A" if z < 0 else "B"
+            return None
+        # Label the solid panels of the 3 x 3 bay centred on the objective.
+        for (cx, cy, cz), label in self.signs.items():
+            if y == cy and abs(x - cx) <= CELL and abs(z - cz) <= CELL:
+                return label
+        return None
+
     def sign(self, x, y, z, side, letter):
         """Service bay stencils made of the kit's amber post and steel panel."""
         dx, dz = EDGES[side]
@@ -227,7 +352,8 @@ class Arena:
         x, z = x + dx * .19, z + dz * .19
         self.decor("wall-low", (x, y + 1.22, z), (1, 1.95, 1.05), turn)
         glyph = {"A": ("111", "101", "111", "101", "101"),
-                 "B": ("110", "101", "110", "101", "110")}[letter]
+                 "B": ("110", "101", "110", "101", "110"),
+                 "C": ("111", "100", "100", "100", "111")}[letter]
         for r, row in enumerate(glyph):
             for c, bit in enumerate(row):
                 if bit == "1":
@@ -256,6 +382,9 @@ class Arena:
             for k in (-4, -2, 0, 2, 4):
                 self.decor("detail-pipe", (x + offset, y, z + k), (.94, .6, 2.2))
         self.decor("detail-pipe", (x, y, z), (1.35, 1, 1.35))
+        self.lamp_strip(x, y, z)
+
+    def lamp_strip(self, x, y, z):
         light = {"type": "point", "color": [1, .64, .32], "intensity": 18, "range": 8}
         self.nodes.append({"name": f"lamp_{len(self.lights)}", "translation": [x, y - .15, z],
                            "extensions": {"KHR_lights_punctual": {"light": len(self.lights)}}})
@@ -284,7 +413,7 @@ class Arena:
                     self.decor("gutter-vertical", (sx, height, sz), (3, 1.7, 3))
                     self.decor("detail-pipe", (sx, height + 3.3, sz), (2.2, .6, 2.2))
 
-    def storey(self, rows, level):
+    def storey(self, rows, level, above):
         width, depth = len(rows[0]), len(rows)
         y = RISE * level
 
@@ -333,8 +462,10 @@ class Arena:
                         self.decor("column-thin", (x, y - .012, z + sign * 1.45),
                                    (7, .012, .35))
                 if token in ROOMS:
-                    self.decor("roof-flat-center", (x, y + 4, z), (2, 2, 2))
-                    self.place("ceiling_concrete", (x, y + 4, z), (2, 1, 2), role="col_")
+                    stacked = above and above[r][c] != " "
+                    if not stacked:
+                        self.decor("roof-flat-center", (x, y + 4, z), (2, 2, 2))
+                        self.place("ceiling_concrete", (x, y + 4, z), (2, 1, 2), role="col_")
                     for side, (dx, dz) in enumerate(EDGES):
                         if cell(c + dx, r + dz) not in ROOMS:
                             kind = ROOMS[token][side]
@@ -344,19 +475,22 @@ class Arena:
                                 self.decor("plating-detailed-wide",
                                            (x + dx * 1.84, y + 2.24, z + dz * 1.84),
                                            (1.35, 1.1, 1.68), (side + 1) % 4)
-                                if side in (1, 3) and z != 0:
-                                    self.sign(x + 2 * dx, y, z + 2 * dz, side,
-                                              "A" if z < 0 else "B")
+                                label = self.room_label(x, y, z, side)
+                                if label and not stacked:
+                                    self.sign(x + 2 * dx, y, z + 2 * dz, side, label)
                             if kind == "D" and side in (0, 2):
                                 self.decor("roof-flat-center", (x + dx * 2.5, y + 3.74, z + dz * 2.5),
                                            (1.68, 1.2, .74))
                             if kind == "W":
                                 self.decor("column-thin", (x + dx * 2.18, y + .88, z + dz * 2.18),
                                            (.44, .07, 3.27), (side + 1) % 4)
-                            self.place("box_concrete", (x + 2 * dx, y + 6, z + 2 * dz),
-                                       (.3, 4, 4), (side + 1) % 4, "clip_")
+                            if not stacked:
+                                self.place("box_concrete", (x + 2 * dx, y + 6, z + 2 * dz),
+                                           (.3, 4, 4), (side + 1) % 4, "clip_")
                     if token == "h" and all(cell(c + dx, r + dz) in ROOMS for dx, dz in EDGES):
                         self.lamp(x, y + 3.55, z)
+                        if stacked:
+                            continue
                         for shift in (-2, 2):
                             self.decor("column-wide", (x + shift, y + RISE, z), (4, .91, 3.5))
                             self.decor("roof-flat-center", (x + shift, y + RISE + 2.15, z),
@@ -367,6 +501,12 @@ class Arena:
                                            (2, 1.18, 1.02), (side + 1) % 4)
                         self.decor("gutter-vertical", (x - 2, y + RISE + 2.35, z), (2, 1.3, 2))
                         self.decor("detail-pipe", (x - 2, y + RISE + 4.9, z), (1.36, .53, 1.36))
+                    elif token == "d" and level > 0:
+                        self.decor("detail-pipe", (x, y + 3.6, z), (1, .8, 1))
+                        self.lamp_strip(x, y + 3.34, z)
+                elif token == "s":
+                    self.prop("column-wide", (x, y, z), (2, 4 / 2.4, 2), 0)
+                    self.decor("roof-flat-center", (x, y + 3.6, z), (1.08, 4, 1.08))
                 elif token in PROPS:
                     piece, turn = PROPS[token]
                     if token == "p":
@@ -404,14 +544,15 @@ class Arena:
 
 def generate(name):
     layout = MAPS[name]
-    storeys = [text.strip("\n").splitlines() for text in layout["storeys"]]
+    storeys = [text.strip("\n").replace("_", " ").splitlines() for text in layout["storeys"]]
     width, depth = len(storeys[0][0]), len(storeys[0])
-    arena = Arena()
+    arena = Arena(layout)
     arena.border(width, depth)
     for level, rows in enumerate(storeys):
         if len(rows) != depth or any(len(row) != width for row in rows):
             raise ValueError(f"{name}: inconsistent storey sizes")
-        arena.storey(rows, level)
+        above = storeys[level + 1] if level + 1 < len(storeys) else None
+        arena.storey(rows, level, above)
     markers = {f"spawn_{i}": pos for i, pos in enumerate(layout["spawns"])}
     markers.update(layout["markers"], kill_height=(0, -6, 0))
     arena.export(ROOT / "assets/maps" / (name + ".glb"), name, markers, layout["lighting"])

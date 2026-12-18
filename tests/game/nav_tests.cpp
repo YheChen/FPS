@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -371,8 +372,8 @@ TEST_CASE("triangle_intersects_box", "[nav]") {
                                               {0.0f, 0.0f, 3.2f}, center, half));
 }
 
-constexpr const char* kArenas[] = {"arena01.glb", "arena02.glb", "arena03.glb", "arena04.glb",
-                                   "breakwater.glb"};
+constexpr const char* kArenas[] = {"arena01.glb",    "arena02.glb",  "arena03.glb", "arena04.glb",
+                                   "breakwater.glb", "twinspan.glb", "drydock.glb"};
 
 TEST_CASE("every shipped spawn has a floor and room for a standing player",
           "[nav][assets][arena][movement]") {
@@ -437,9 +438,91 @@ void require_enclosed_arena(const std::string& name, glm::vec2 half_extent) {
     }
 }
 
-TEST_CASE("Breakwater keeps walkable cells behind a continuous perimeter of player clips",
+TEST_CASE("kit maps keep walkable cells behind a continuous perimeter of player clips",
           "[nav][assets][arena][movement]") {
     require_enclosed_arena("breakwater.glb", {34.0f, 26.0f});
+    require_enclosed_arena("twinspan.glb", {38.0f, 30.0f});
+    require_enclosed_arena("drydock.glb", {38.0f, 30.0f});
+}
+
+TEST_CASE("both storeys are reachable where they overlap on Twinspan and Drydock",
+          "[nav][assets][arena]") {
+    for (const std::string name : {"twinspan.glb", "drydock.glb"}) {
+        INFO(name);
+        const auto arena = test::load_arena(name);
+        REQUIRE(arena);
+        const auto& [meshes, markers] = *arena;
+        REQUIRE_FALSE(markers.spawns.empty());
+        const auto grid = game::build_nav_grid(meshes);
+        const auto spawn = grid.cell_of(markers.spawns.front());
+        REQUIRE(spawn);
+        const auto region = grid.region(*spawn);
+        REQUIRE(region != 0);
+
+        // Count only columns with two floors in the spawn region. A roof or
+        // a prop with a flat top but no stairs doesn't count.
+        std::size_t overlap = 0;
+        for (const auto index : grid.region_cells(region)) {
+            const auto p = grid.center_of(grid.cell_at_index(index));
+            if (name == "twinspan.glb") {
+                // Mirror every reachable surface, including the ramps.
+                INFO("cell " << p.x << ", " << p.y << ", " << p.z);
+                const auto opposite = grid.cell_of({-p.x, p.y, p.z});
+                REQUIRE(opposite);
+                REQUIRE(grid.region(*opposite) == region);
+                REQUIRE(grid.floor_height(*opposite) == Approx(p.y).margin(0.01f));
+            }
+            if (std::abs(p.y - 4.2f) > 0.01f)
+                continue;
+            const auto below = grid.cell_of({p.x, 0.0f, p.z});
+            if (below && grid.region(*below) == region &&
+                std::abs(grid.floor_height(*below)) < 0.01f)
+                ++overlap;
+        }
+        std::cout << name << " walkable on both storeys in " << overlap << " columns\n";
+        CHECK(overlap > 0);
+    }
+}
+
+TEST_CASE("every Drydock defender can beat the fastest attacker to either bomb site",
+          "[nav][assets][arena][search]") {
+    const auto arena = test::load_arena("drydock.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    REQUIRE(markers.flags_present.all());
+    REQUIRE(markers.sites_present.all());
+    const auto grid = game::build_nav_grid(meshes);
+    const auto& bases = markers.objectives.bases;
+    for (std::size_t i = 0; i < markers.sites.size(); ++i) {
+        const char site = i == 0 ? 'A' : 'B';
+        CAPTURE(site);
+        std::vector<float> attack;
+        std::vector<float> defence;
+        for (const auto& spawn : markers.spawns) {
+            CAPTURE(spawn.x, spawn.z);
+            // ServerGame::pick_spawn uses the nearer base. Attackers keep
+            // flag_a after the side swap. A tie would allow either side.
+            const float a = glm::distance(spawn, bases[0]);
+            const float b = glm::distance(spawn, bases[1]);
+            REQUIRE(a != b);
+            const auto path = game::find_path(grid, spawn, markers.sites[i]);
+            REQUIRE_FALSE(path.empty());
+            (a < b ? attack : defence).push_back(route_length(spawn, path));
+        }
+        REQUIRE(attack.size() == 4);
+        REQUIRE(defence.size() == 4);
+        // Sustained sprint on the horizontal legs of the bot's nav route.
+        const auto report = [&](const char* side, const std::vector<float>& distances) {
+            constexpr float speed = game::kMove.max_speed * game::kMove.sprint_multiplier;
+            const auto range = std::ranges::minmax(distances);
+            std::cout << "Drydock " << site << ' ' << side << ": " << range.min << '-' << range.max
+                      << " m, " << range.min / speed << '-' << range.max / speed << " s\n";
+            return range;
+        };
+        const auto attackers = report("attackers", attack);
+        const auto defenders = report("defenders", defence);
+        CHECK(defenders.max < attackers.min);
+    }
 }
 
 TEST_CASE("every spawn can reach every objective on the shipped arenas",

@@ -335,6 +335,7 @@ def build_glb(texture_dir: Path, map_name: str):
     materials = [
         {
             "name": name,
+            "extras": {"surface": "metal" if name == "mat_pillar" else "default"},
             "pbrMetallicRoughness": {
                 "baseColorFactor": color,
                 "baseColorTexture": {"index": i * 2},

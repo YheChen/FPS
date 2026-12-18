@@ -46,7 +46,7 @@ and goals that keep players coming back.
 | [x] | [M75 — Live server status and a leaderboard](#m75--live-server-status-and-a-leaderboard-on-the-landing-page) | M | — |
 | [x] | [M76 — Touch controls for phones](#m76--touch-controls-for-phones) | L | M73 |
 | [x] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
-| [ ] | [M104 — Maps say what is solid](#m104--maps-say-what-is-solid) | L | — |
+| [x] | [M104 — Maps say what is solid](#m104--maps-say-what-is-solid) | L | — |
 | [ ] | [M105 — Detailed maps draw fast and set their own light](#m105--detailed-maps-draw-fast-and-set-their-own-light) | L | — |
 | [ ] | [M106 — The first real map, built from a CC0 kit](#m106--the-first-real-map-built-from-a-cc0-kit) | XL | M104, M105 |
 | [ ] | [M107 — Bots on every floor](#m107--bots-on-every-floor) | L | — |

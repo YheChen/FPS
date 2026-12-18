@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "engine/assets/surface.h"
 #include "engine/rendering/mesh_data.h"
 
 // Minimal glTF 2.0 import (via cgltf), headless-safe: produces CPU data
@@ -47,6 +48,7 @@ struct GltfMaterial {
     float metallic = 0.0f;
     float roughness = 1.0f;
     glm::vec3 emissive{0.0f};
+    Surface surface = Surface::Default;  // extras.surface, independent of the PBR factors
 };
 
 struct GltfPrimitive {

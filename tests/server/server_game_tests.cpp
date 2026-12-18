@@ -127,11 +127,11 @@ game::Arsenal test_arsenal() {
 // The map, built in memory. game/server/main.cpp walks a loaded .glb and
 // collects collision meshes and markers. Give the boxes explicit fixtures
 // so the tests exercise the same rules without loading a file.
-std::vector<std::pair<eng::MeshData, glm::mat4>> flat_floor(float half_extent) {
+game::MapMeshes flat_floor(float half_extent) {
     const glm::mat4 transform =
         glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, -0.5f, 0.0f}) *
         glm::scale(glm::mat4{1.0f}, glm::vec3{half_extent * 2.0f, 1.0f, half_extent * 2.0f});
-    std::vector<std::pair<eng::MeshData, glm::mat4>> meshes;
+    game::MapMeshes meshes;
     meshes.emplace_back(eng::MeshData::unit_cube(), transform);
     return meshes;
 }
@@ -993,6 +993,23 @@ TEST_CASE("a dead player respawns after kRespawnSeconds", "[server]") {
         decode_to(h.net.sent, duel.victim_peer, MsgType::WeaponStatus, game::read_weapon_status);
     REQUIRE_FALSE(weapon.empty());
     CHECK(weapon.back().ammo == 30);
+}
+
+TEST_CASE("the arena chooses the height of a world death", "[server][map]") {
+    auto map = box_map(flat_floor(8.0f), default_spawns());
+    SECTION("a rising hazard kills players even on solid ground") {
+        map.markers.objectives.kill_height = 0.8f;
+        Harness h{map};
+        REQUIRE(h.join(1, "faller"));
+        h.tick(30);
+        CHECK(h.net.count(MsgType::PlayerDied) == 1);
+    }
+    SECTION("without a marker the same spawn is safe") {
+        Harness h{map};
+        REQUIRE(h.join(1, "faller"));
+        h.tick(30);
+        CHECK(h.net.count(MsgType::PlayerDied) == 0);
+    }
 }
 
 TEST_CASE("falling out of the world is a death with no killer", "[server]") {

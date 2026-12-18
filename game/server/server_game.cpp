@@ -75,8 +75,7 @@ NavParams nav_params() {
     return params;
 }
 
-NavGrid build_nav(const std::vector<std::pair<eng::MeshData, glm::mat4>>& meshes,
-                  std::string_view map_name) {
+NavGrid build_nav(const MapMeshes& meshes, std::string_view map_name) {
     NavGrid grid = build_nav_grid(meshes, nav_params());
     eng::log::info("Nav grid for '{}': {}x{} cells, {} walkable", map_name, grid.width(),
                    grid.depth(), grid.walkable_count());
@@ -92,10 +91,7 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup)
       warmup_enabled_(warmup),
       phase_(warmup ? MatchPhase::Warmup : MatchPhase::Playing) {
     require_markers(map_name_, markers_, map.mode);
-    for (const auto& [mesh, transform] : map.meshes) {
-        world_.add_static_mesh(mesh, transform);
-    }
-    world_.optimize();
+    game::add_map_collision(world_, map.meshes);
     nav_ = build_nav(map.meshes, map_name_);
     objectives_.reset(map.mode, markers_.objectives);
     pickup_ticks_.resize(markers_.pickups.size());
@@ -758,7 +754,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
 
         // Fell out of the world: counts as an environment death.
-        if (phase_ != MatchPhase::Ended && player.state.position.y < -20.0f) {
+        if (phase_ != MatchPhase::Ended &&
+            player.state.position.y < markers_.objectives.kill_height) {
             kill_player(id, kNoPlayer, net);
             continue;
         }
@@ -2063,10 +2060,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     // every body of the old one in one step; adding to the existing world
     // would stack two arenas on top of each other.
     world_ = eng::PhysicsWorld{};
-    for (const auto& [mesh, transform] : next.meshes) {
-        world_.add_static_mesh(mesh, transform);
-    }
-    world_.optimize();
+    game::add_map_collision(world_, next.meshes);
     nav_ = rotation_nav_[rotation_index_];
 
     markers_ = next.markers;

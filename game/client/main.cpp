@@ -1,4 +1,5 @@
 #include "engine/rendering/gl.h"
+#include "game/shared/map_geometry.h"
 
 #include <imgui.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -1900,6 +1901,8 @@ int main(int argc, char** argv) {
         }
         scene = eng::Scene{};
         for (const eng::GltfNode& node : arena->nodes) {
+            if (!game::map_node_role(node.name).visible)
+                continue;
             const eng::EntityId id = scene.create(node.name);
             eng::Entity* entity = scene.get(id);
             entity->transform = eng::Transform::from_matrix(node.transform);
@@ -1911,7 +1914,7 @@ int main(int argc, char** argv) {
         // little so a player standing on the tallest platform still casts.
         eng::Bounds scene_bounds;
         for (const eng::GltfNode& node : arena->nodes) {
-            if (node.mesh < 0) {
+            if (node.mesh < 0 || !game::map_node_role(node.name).visible) {
                 continue;
             }
             for (const eng::GltfPrimitive& primitive :
@@ -1933,17 +1936,7 @@ int main(int argc, char** argv) {
         self_animation = {};
         remote_animations.clear();
         world = eng::PhysicsWorld{};
-        for (const eng::GltfNode& node : arena->nodes) {
-            if (node.mesh < 0) {
-                continue;
-            }
-            for (const eng::GltfPrimitive& primitive :
-                 arena->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                world.add_static_mesh(primitive.mesh, node.transform,
-                                      game::impact_material(*arena, primitive));
-            }
-        }
-        world.optimize();
+        game::add_map_collision(world, game::map_meshes(*arena));
         eng::log::info("Physics: {} static bodies", world.body_count());
 
         spawn = arena_markers.spawns.front();
@@ -3008,7 +3001,7 @@ int main(int argc, char** argv) {
             }
 
             // Fell out of the world -> count a death and respawn.
-            if (player.position.y < -20.0f) {
+            if (player.position.y < arena_markers.objectives.kill_height) {
                 player = {};
                 player.position = spawn;
                 ++deaths;

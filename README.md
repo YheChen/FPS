@@ -62,6 +62,10 @@ server, the build and the deployment pipeline are the project.
 - **Hardpoint** — control the hill alone for one point per second.
   The next hill appears ten seconds before each one-minute rotation.
   The first team to 150 points wins.
+- **Bot tactics** — bots investigate shots within 40 m and footsteps
+  within earshot. They take cover to reload, fall back to health pickups,
+  and use different lanes. A teammate escorts the flag carrier. Search
+  defenders split up and regroup on sightings of the bomb.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -425,7 +429,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            725 Catch2 test cases (722 with client off) + a shell test suite
+tests/            738 Catch2 test cases (735 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -546,6 +550,10 @@ The server also accepts `kc` for `killconfirmed` and `hp` for `hardpoint`.
 Press Tab for standings. A tag pickup or ten scoring seconds in Hardpoint
 earns one objective award. Gun Game pays ordinary kill XP.
 
+Try `--bots 6 --bot-skill normal --mode ctf --map maps/arena03.glb`.
+Leave `--bot-weapon` unset to let bots choose among their guns by range.
+Crouching and Light Step reduce how far away a bot hears footsteps.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -648,8 +656,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**725 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 722, omitting just the three Opus codec tests. Coverage includes
+**738 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 735, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -745,6 +753,10 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Bots share player movement, gear limits and weapon rules. Their decision
+memory tracks heard and last-seen locations for a few seconds. Seats get
+a repeatable aggressive or careful style, independent of difficulty.
 
 Gun Game runs until a knife kill. Kill Confirmed and Hardpoint also
 end at the five-minute time limit. Their scoreboards show collected

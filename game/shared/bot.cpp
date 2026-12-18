@@ -3,11 +3,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <numbers>
 
 #include "game/shared/grenade.h"
-#include "game/shared/player_class.h"
 #include "game/shared/rng.h"
 #include "game/shared/weapon.h"
 
@@ -28,37 +28,54 @@ float horizontal_distance(const glm::vec3& a, const glm::vec3& b) {
     return glm::length(glm::vec2{a.x - b.x, a.z - b.z});
 }
 
-// A short flight gives the rocket a chance against a moving target. Leave
-// room for a closing enemy and prefer hitscan again across an open lane.
-std::uint8_t preferred_weapon(float distance) {
-    if (distance < 4.0f)
-        return kShotgunSlot;
-    if (distance < 7.0f)
-        return kSmgSlot;
-    if (distance < 11.0f)
-        return kRocketSlot;
-    if (distance < 20.0f)
-        return kRifleSlot;
-    if (distance < 30.0f)
-        return kLmgSlot;
-    return kSniperSlot;
-}
-
-// Most of the range bands name weapons this class cannot carry. Fall back
-// to the primary, including when an enemy closes on a raised launcher.
-std::uint8_t available_weapon(const BotSenses& senses, std::uint8_t requested) {
+std::uint8_t available_weapon(const BotSenses& senses,
+                              std::initializer_list<std::uint8_t> preferences) {
     const auto available = [&](std::uint8_t slot) {
         return slot < senses.weapon_count && owns_weapon(senses.owned, slot);
     };
-    if (available(requested))
-        return requested;
-    for (const auto slot : kPrimarySlots) {
+    for (const auto slot : preferences) {
         if (available(slot))
             return slot;
     }
-    if (available(kPistolSlot))
-        return kPistolSlot;
     return available(kKnifeSlot) ? kKnifeSlot : senses.held_slot;
+}
+
+// Rank what the bot can actually carry. Even a class with only one primary
+// can draw its pistol when caught close with a sniper or far with a shotgun.
+// Keep rockets in the short flight band with room for a closing enemy.
+std::uint8_t preferred_weapon(const BotSenses& senses, float distance) {
+    if (distance < 4.0f)
+        return available_weapon(
+            senses, {kShotgunSlot, kSmgSlot, kRifleSlot, kLmgSlot, kPistolSlot, kSniperSlot});
+    if (distance < 7.0f)
+        return available_weapon(
+            senses, {kSmgSlot, kShotgunSlot, kRifleSlot, kLmgSlot, kPistolSlot, kSniperSlot});
+    if (distance < 11.0f)
+        return available_weapon(senses, {kRocketSlot, kRifleSlot, kSmgSlot, kShotgunSlot, kLmgSlot,
+                                         kPistolSlot, kSniperSlot});
+    if (distance < 20.0f)
+        return available_weapon(
+            senses, {kRifleSlot, kSmgSlot, kLmgSlot, kSniperSlot, kPistolSlot, kShotgunSlot});
+    if (distance < 30.0f)
+        return available_weapon(
+            senses, {kLmgSlot, kRifleSlot, kSniperSlot, kSmgSlot, kPistolSlot, kShotgunSlot});
+    return available_weapon(
+        senses, {kSniperSlot, kLmgSlot, kRifleSlot, kSmgSlot, kPistolSlot, kShotgunSlot});
+}
+
+// Apply the same personality to different guns without backing away from
+// a good shotgun shot or sprinting into a fight with a scoped rifle.
+float combat_range_scale(std::uint8_t slot) {
+    switch (slot) {
+        case kShotgunSlot:
+            return 0.3f;
+        case kSmgSlot:
+            return 0.7f;
+        case kSniperSlot:
+            return 1.5f;
+        default:
+            return 1.0f;
+    }
 }
 
 // Presses the movement buttons that carry the bot toward `direction` (a
@@ -187,6 +204,16 @@ BotConfig bot_config_for(BotSkill skill) {
     return config;
 }
 
+BotConfig bot_personality(const BotConfig& config, std::uint8_t id) {
+    // A separate salt keeps the choice independent of the class hash.
+    const bool aggressive = unit_random(id, 0x243f6a88u) < 0.5f;
+    const float scale = aggressive ? 0.85f : 1.15f;
+    BotConfig result = config;
+    result.preferred_range *= scale;
+    result.engage_range *= scale;
+    return result;
+}
+
 const char* bot_skill_name(BotSkill skill) {
     switch (skill) {
         case BotSkill::Easy:
@@ -244,12 +271,14 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     state.aim_time += dt;
 
     InputCommand command;
-    command.weapon_slot = available_weapon(
-        senses, senses.equipped.value_or(config.weapon_slot.value_or(senses.held_slot)));
+    const auto requested = senses.equipped.value_or(config.weapon_slot.value_or(senses.held_slot));
+    command.weapon_slot = available_weapon(senses, {requested, kRifleSlot, kSmgSlot, kShotgunSlot,
+                                                    kSniperSlot, kLmgSlot, kPistolSlot});
     if (senses.blind_ticks > 0) {
         // Drop lock immediately. Once sight returns the usual reaction
         // delay applies even if the old target never moved.
         state.target_seen_seconds = 0.0f;
+        state.heard_seconds = 0.0f;
         state.bursting = false;
         state.burst_timer = 0.0f;
         state.grenade_hold_seconds = -1.0f;
@@ -276,20 +305,23 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
 
     const float distance =
         senses.has_target ? glm::length(senses.target_position - senses.position) : 0.0f;
-    const bool engaging = senses.has_target && distance <= config.sight_range &&
+    const bool listening = senses.heard && !senses.target_visible;
+    state.heard_seconds = listening ? state.heard_seconds + dt : 0.0f;
+    const bool investigate = listening && state.heard_seconds >= config.reaction_seconds;
+    const bool engaging = !listening && senses.has_target && distance <= config.sight_range &&
                           (!senses.objective || senses.target_visible);
     // Finish the last half-cell to the actual flag even after the route
     // runs out. Without a grid the same rule steers straight at it.
+    const auto goal = senses.objective || !investigate ? senses.objective : senses.heard;
     const glm::vec3 destination =
-        senses.has_waypoint ? senses.waypoint : senses.objective.value_or(senses.position);
-    const bool holding = senses.objective &&
-                         std::abs(senses.objective->y - senses.position.y) < kMove.stand_height &&
-                         horizontal_distance(senses.position, *senses.objective) <= 0.5f;
+        senses.has_waypoint ? senses.waypoint : goal.value_or(senses.position);
+    const bool holding = goal && std::abs(goal->y - senses.position.y) < kMove.stand_height &&
+                         horizontal_distance(senses.position, *goal) <= 0.5f;
 
     // A route with nothing to shoot at is walked facing where it goes. The
     // timer is topped up so the idle heading change below never fires over
     // it: a bot does not glance at a random wall mid-route.
-    if (!engaging && !holding && (senses.has_waypoint || senses.objective)) {
+    if (!engaging && !listening && !holding && (senses.has_waypoint || senses.objective)) {
         state.wander_yaw = yaw_towards(senses.position, destination);
         state.wander_timer = config.wander_seconds;
     }
@@ -299,7 +331,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     // it. Held rather than reset while a known target is merely occluded, so
     // ducking behind a pillar for a moment does not buy a fresh reaction
     // delay every time.
-    if (!senses.has_target) {
+    if (!senses.has_target || listening) {
         state.target_seen_seconds = 0.0f;
     } else if (senses.target_visible) {
         state.target_seen_seconds += dt;
@@ -309,9 +341,9 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     if (engaging && senses.target_visible && reacted && !senses.equipped && !config.weapon_slot) {
         // Keep the current gun for one extra metre on either side of its
         // band. Strafing across a threshold must not restart the raise timer.
-        if (preferred_weapon(distance - 1.0f) != senses.held_slot &&
-            preferred_weapon(distance + 1.0f) != senses.held_slot) {
-            command.weapon_slot = available_weapon(senses, preferred_weapon(distance));
+        if (preferred_weapon(senses, distance - 1.0f) != senses.held_slot &&
+            preferred_weapon(senses, distance + 1.0f) != senses.held_slot) {
+            command.weapon_slot = preferred_weapon(senses, distance);
         }
     }
     const bool launcher = command.weapon_slot == kRocketSlot;
@@ -324,7 +356,13 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     // aim no longer sits exactly on the target by construction.
     float true_yaw = state.wander_yaw;
     float true_pitch = 0.0f;
-    if (engaging) {
+    if (listening) {
+        // Look toward the sound even while rounding a corner or carrying
+        // a flag. Turning runs through the normal speed limit below.
+        true_yaw = investigate && horizontal_distance(senses.position, *senses.heard) > 0.5f
+                       ? yaw_towards(senses.position, *senses.heard)
+                       : state.aim_yaw;
+    } else if (engaging) {
         true_yaw = yaw_towards(senses.position, senses.target_position);
         // A rocket that misses low still explodes beside the target.
         const glm::vec3 aim_point =
@@ -380,16 +418,22 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
 
     // An objective takes precedence over circle-strafing. The gaze, trigger
     // and grenade decisions still follow the enemy throughout the approach.
-    const bool fighting =
-        senses.has_target && senses.target_visible && distance <= config.engage_range;
+    const float range_scale = combat_range_scale(command.weapon_slot);
+    const float engage_range = config.engage_range * range_scale;
+    const float preferred_range = config.preferred_range * range_scale;
+    const bool fighting = senses.has_target && senses.target_visible && distance <= engage_range;
     const glm::vec2 to_waypoint{destination.x - senses.position.x,
                                 destination.z - senses.position.z};
     const bool following = glm::dot(to_waypoint, to_waypoint) > 1e-6f;
-    if (senses.objective) {
+    if (goal) {
         if (following && !holding) {
             press_toward(command, glm::normalize(to_waypoint), command.yaw);
             set_button(command, Button::Sprint, has_button(command, Button::Forward));
         }
+    } else if (listening) {
+        // Keep walking straight until the sound registers, even if the
+        // server already found a route to it.
+        set_button(command, Button::Forward, true);
     } else if (fighting && knife_only) {
         // The final Gun Game rung needs to close on its target, even
         // when a rifle would already be backing away.
@@ -403,7 +447,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     } else if (fighting) {
         // Circle-strafe, backing off to hold a working range.
         set_button(command, state.strafe_sign > 0.0f ? Button::Right : Button::Left, true);
-        if (distance < config.preferred_range) {
+        if (distance < preferred_range) {
             set_button(command, Button::Back, true);
         }
         if (senses.on_ground && unit_random(seed, 0x9e3779b9u) < config.jump_chance) {
@@ -429,10 +473,10 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         // No route -- off the grid, or none exists -- so the pursuit this
         // shipped with: strafe, close, hold.
         set_button(command, state.strafe_sign > 0.0f ? Button::Right : Button::Left, true);
-        if (distance > config.engage_range) {
+        if (distance > engage_range) {
             set_button(command, Button::Forward, true);
             set_button(command, Button::Sprint, true);
-        } else if (distance < config.preferred_range) {
+        } else if (distance < preferred_range) {
             set_button(command, Button::Back, true);
         }
         if (senses.on_ground && unit_random(seed, 0x9e3779b9u) < config.jump_chance) {
@@ -463,7 +507,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
 
     // Only commit to a slide on a long, straight chase. Stay upright to
     // negotiate the last corner or hold a point.
-    if (!senses.objective && senses.on_ground && !fighting && senses.has_target &&
+    if (!senses.objective && !listening && senses.on_ground && !fighting && senses.has_target &&
         senses.forward_clearance > 6.0f && glm::length(to_waypoint) > 6.0f &&
         has_button(command, Button::Sprint) && !has_button(command, Button::Jump) &&
         (senses.sliding || senses.ready_to_slide)) {
@@ -564,7 +608,7 @@ std::optional<glm::vec3> pursuit_goal(BotState& state, const BotSenses& senses,
                                       const BotConfig& config) {
     if (!senses.has_target) {
         state.last_seen_id = kNoPlayer;
-        return senses.objective;
+        return senses.objective ? senses.objective : senses.heard;
     }
     if (senses.target_visible) {
         state.last_seen_id = senses.target_id;
@@ -577,14 +621,17 @@ std::optional<glm::vec3> pursuit_goal(BotState& state, const BotSenses& senses,
     if (senses.objective) {
         return senses.objective;
     }
-    // Before first sight and after checking the last sighting, resume the
-    // usual pursuit of the nearest enemy, even if they are behind cover.
+    if (senses.heard && !senses.target_visible)
+        return senses.heard;
+    // The server only supplies a visible target or a recent sighting.
+    // Never query a hidden player's current position here.
     return state.last_seen_id == kNoPlayer ? senses.target_position : state.last_seen_position;
 }
 
 std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const glm::vec3& position,
                                   const std::optional<glm::vec3>& chase, const BotConfig& config,
-                                  float dt, std::uint32_t seed) {
+                                  float dt, std::uint32_t seed,
+                                  std::span<const glm::vec3> teammates) {
     BotRoute& route = state.route;
     if (grid.empty()) {
         route = BotRoute{};
@@ -596,7 +643,7 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
     // second, and a clock that restarted with each plan would never reach
     // the limit. Only progress resets it.
     const auto plan = [&](const glm::vec3& goal, bool roaming) {
-        route.points = find_path(grid, position, goal);
+        route.points = find_path(grid, position, goal, teammates);
         route.next = 0;
         route.goal = goal;
         route.roaming = roaming;

@@ -3,6 +3,7 @@
 add_library(game_shared STATIC
     shared/bot.cpp
     shared/bot.h
+    shared/bot_tactics.h
     shared/footsteps.cpp
     shared/footsteps.h
     shared/health.h
@@ -59,6 +60,7 @@ fps_enable_sanitizers(game_shared)
 add_library(game_server STATIC
     server/server_game.cpp
     server/server_modes.cpp
+    server/server_bots.cpp
     server/server_profiles.cpp
     server/server_rockets.cpp
     server/server_game.h

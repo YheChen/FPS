@@ -3963,3 +3963,96 @@ TEST_CASE("Hardpoint credits the last second to occupants before rotation", "[se
     CHECK(frames.back().objectives.hill_index == 1);
     CHECK(frames.back().objectives.objective_counts[0] == 60);
 }
+
+TEST_CASE("a CTF bot has an escort in range for most of the return", "[server][bot][tactics]") {
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Ctf;
+    map.markers.spawns = {{-16, 0.1f, 4}, {16, 0.1f, 0},  {-16, 0.1f, -4},
+                          {16, 0.1f, 2},  {-16, 0.1f, 6}, {16, 0.1f, -4}};
+    map.markers.pickups.clear();
+    auto guns = test_arsenal();
+    for (auto& gun : guns.weapons)
+        gun.damage = 0;
+    Harness h(map, std::move(guns));
+    auto config = game::bot_config_for(game::BotSkill::Normal);
+    config.grenade_chance_per_second = 0;
+    h.game.set_bot_config(config);
+    REQUIRE(h.join(1, "one") == 0);
+    REQUIRE(h.game.add_bot("left"));
+    REQUIRE(h.join(2, "two") == 2);
+    REQUIRE(h.game.add_bot("right"));
+    REQUIRE(h.join(3, "three") == 4);
+    REQUIRE(h.join(4, "observer") == 5);
+    h.tick(60 * 25);
+    int carrying = 0;
+    int escorted = 0;
+    for (const auto& snapshot : decode_to(h.net.sent, 4, MsgType::Snapshot, game::read_snapshot)) {
+        const auto& flag = snapshot.objectives.flags[0];
+        if (flag.carrier != 1 && flag.carrier != 3)
+            continue;
+        ++carrying;
+        const int teammate = flag.carrier == 1 ? 3 : 1;
+        for (const auto& p : snapshot.players)
+            if (p.player_id == teammate && glm::distance(p.position, flag.position) < 6.0f)
+                ++escorted;
+    }
+    CAPTURE(carrying, escorted);
+    REQUIRE(carrying >= 60);
+    CHECK(escorted * 2 > carrying);
+}
+
+TEST_CASE("an exposed bot reloads behind the nearby wall and peeks out", "[server][bot][tactics]") {
+    auto meshes = test::floor(12);
+    meshes.push_back(test::box({2, 2, -2}, {2, 4, 0.5f}));
+    auto guns = test_arsenal();
+    auto& rifle = guns.weapons[0];
+    rifle.damage = 0;
+    rifle.magazine_size = 1;
+    rifle.reload_seconds = 2.5f;
+    Harness h(std::move(meshes), {{0, 0.1f, 0}, {0, 0.1f, -8}}, std::move(guns));
+    auto config = game::bot_config_for(game::BotSkill::Deadly);
+    config.weapon_slot = 0;
+    config.jump_chance = 0;
+    config.grenade_chance_per_second = 0;
+    h.game.set_bot_config(config);
+    REQUIRE(h.game.add_bot("reload"));
+    REQUIRE(h.join(1, "enemy") == 1);
+    h.tick(90);
+    CHECK(h.net.count(MsgType::FireEvent) == 1);
+    const auto sheltered = h.observed(1, 0);
+    // The hearing filter may still replicate the bot while it is hidden.
+    if (sheltered) {
+        CAPTURE(sheltered->position.x, sheltered->position.z);
+        const float x = sheltered->position.x * 6.0f / (8.0f + sheltered->position.z);
+        CHECK(x >= 1.0f);
+        CHECK(x <= 3.0f);
+    }
+    h.tick(160);
+    CHECK(h.net.count(MsgType::FireEvent) >= 2);
+}
+
+TEST_CASE("a critically hurt bot out of sight reaches the nearest health pickup",
+          "[server][bot][tactics]") {
+    auto map = box_map(test::floor(20), {{0, 0.1f, 0}, {0, 0.1f, -8}, {4, 0.1f, 0}, {1, 0.1f, -6}});
+    map.markers.pickups = {{game::PickupKind::Armor, {1, 0, -8}, 600},
+                           {game::PickupKind::LargeHealth, {-6, 0, -8}, 600}};
+    auto guns = test_arsenal();
+    guns.weapons[0].damage = 80;
+    Harness h(map, std::move(guns));
+    REQUIRE(h.join(1, "hit") == 0);
+    REQUIRE(h.game.add_bot("wounded"));
+    REQUIRE(h.join(2, "other") == 2);
+    REQUIRE(h.join(3, "ally") == 3);
+    h.drive_tick(1, aim_at({0, 0.1f, 0}, {0, 0.1f, -8}, true));
+    h.net.queue_disconnect(1);
+    h.net.queue_disconnect(2);
+    h.pump();
+    h.tick(3);
+    const auto before = h.observed(3, 1);
+    REQUIRE(before);
+    REQUIRE(before->health < 35);
+    h.tick(140);
+    const auto after = h.observed(3, 1);
+    REQUIRE(after);
+    CHECK(after->health == before->health + 50);
+}

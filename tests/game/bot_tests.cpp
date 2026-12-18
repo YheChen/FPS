@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <numbers>
 #include <optional>
 #include <string_view>
@@ -174,6 +175,58 @@ TEST_CASE("a bot does not react to a target instantly", "[bot]") {
     CHECK(firing > 0);
 }
 
+TEST_CASE("gunfire behind a bot starts a bounded turn within its reaction time", "[bot][hearing]") {
+    game::BotSenses senses;
+    senses.heard = glm::vec3{0.0f, 0.0f, 12.0f};
+    senses.has_grenade = true;
+    for (const auto skill : {game::BotSkill::Easy, game::BotSkill::Normal, game::BotSkill::Hard,
+                             game::BotSkill::Deadly}) {
+        CAPTURE(game::bot_skill_name(skill));
+        const auto config = game::bot_config_for(skill);
+        const int deadline =
+            std::max(1, static_cast<int>(std::ceil(config.reaction_seconds / kDt)));
+        game::BotState state;
+        auto command = run(state, senses, config, deadline);
+        CHECK(std::abs(command.yaw) > 0.0f);
+        CHECK(std::abs(command.yaw) <= config.turn_speed * kDt + 1e-5f);
+        CHECK(game::has_button(command, game::Button::Back));
+        command = run(state, senses, config, 140 - deadline);
+        CHECK(std::abs(command.yaw) == Approx(kPi));
+        CHECK(game::has_button(command, game::Button::Forward));
+        CHECK_FALSE(game::has_button(command, game::Button::Fire));
+        CHECK_FALSE(game::has_button(command, game::Button::Grenade));
+        CHECK(state.target_seen_seconds == 0.0f);
+    }
+}
+
+TEST_CASE("a sound guides the gaze while the feet follow the route or objective",
+          "[bot][hearing]") {
+    const auto config = game::bot_config_for(game::BotSkill::Deadly);
+    game::BotState state;
+    auto senses = looking_at_enemy(15.0f);
+    senses.target_visible = false;  // the last sighting was straight ahead
+    senses.heard = glm::vec3{10.0f, 0.0f, 0.0f};
+    senses.has_waypoint = true;
+    senses.waypoint = {0.0f, 0.0f, -5.0f};
+    const auto around_corner = run(state, senses, config, 30);
+    CHECK(around_corner.yaw == Approx(kPi * 0.5f));
+    CHECK(game::has_button(around_corner, game::Button::Left));
+    CHECK_FALSE(game::has_button(around_corner, game::Button::Fire));
+
+    senses.has_waypoint = false;
+    senses.objective = glm::vec3{0.0f, 0.0f, 6.0f};
+    const auto to_flag = run(state, senses, config, 1);
+    CHECK(to_flag.yaw == Approx(kPi * 0.5f));
+    CHECK(game::has_button(to_flag, game::Button::Right));
+
+    senses.target_visible = true;
+    const auto fight = run(state, senses, config, 30);
+    CHECK(fight.yaw == Approx(0.0f).margin(1e-4f));
+    CHECK(game::has_button(fight, game::Button::Fire));
+    CHECK(game::has_button(fight, game::Button::Back));
+    CHECK(state.heard_seconds == 0.0f);
+}
+
 // The bug this guards: aim used to converge on the target and stay there
 // exactly, so `turn_speed` bounded how fast a bot got on target and NOTHING
 // bounded how well it held. Steady-state error was zero -- an opponent that
@@ -256,6 +309,29 @@ TEST_CASE("the bot skill ladder is monotonic", "[bot]") {
     CHECK(game::bot_skill_from_name("deadly") == game::BotSkill::Deadly);
     CHECK_FALSE(game::bot_skill_from_name("nonsense").has_value());
     CHECK(std::string_view{game::bot_skill_name(game::BotSkill::Hard)} == "hard");
+}
+
+TEST_CASE("bot personalities vary fighting distance by id without changing skill", "[bot]") {
+    const auto base = game::bot_config_for(game::BotSkill::Hard);
+    bool saw_aggressive = false;
+    bool saw_careful = false;
+    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+        const auto config = game::bot_personality(base, id);
+        const auto again = game::bot_personality(base, id);
+        CHECK(config.preferred_range == again.preferred_range);
+        CHECK(config.engage_range == again.engage_range);
+        CHECK(config.reaction_seconds == base.reaction_seconds);
+        CHECK(config.aim_error_radians == base.aim_error_radians);
+        const bool aggressive = config.preferred_range < base.preferred_range;
+        CHECK((config.engage_range < base.engage_range) == aggressive);
+        game::BotState state;
+        const auto command = run(state, looking_at_enemy(base.engage_range), config, 1);
+        CHECK(game::has_button(command, game::Button::Forward) == aggressive);
+        saw_aggressive = saw_aggressive || aggressive;
+        saw_careful = saw_careful || config.preferred_range > base.preferred_range;
+    }
+    CHECK(saw_aggressive);
+    CHECK(saw_careful);
 }
 
 TEST_CASE("a bot does not shoot through cover", "[bot]") {
@@ -534,6 +610,35 @@ TEST_CASE("bots choose by range and finish raising the chosen weapon", "[bot][we
     CHECK(run(state, senses, config, 1).weapon_slot == game::kRifleSlot);
     senses.equipped = game::kSmgSlot;
     CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
+}
+
+TEST_CASE("bots rank owned guns by range and fight at the chosen gun's distance", "[bot][weapon]") {
+    const auto config = game::bot_config_for(game::BotSkill::Deadly);
+    game::BotState state;
+    auto senses = looking_at_enemy(5.0f);
+    senses.owned = (1u << game::kRifleSlot) | (1u << game::kShotgunSlot) |
+                   (1u << game::kSniperSlot) | (1u << game::kKnifeSlot);
+    // No SMG. The shotgun is the best close-range purchase we have.
+    const auto close = run(state, senses, config, 1);
+    CHECK(close.weapon_slot == game::kShotgunSlot);
+    CHECK_FALSE(game::has_button(close, game::Button::Back));
+    senses.held_slot = close.weapon_slot;
+    senses.target_position.z = -7.5f;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kShotgunSlot);
+    senses.target_position.z = -12.0f;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kRifleSlot);
+    senses.target_position.z = -35.0f;
+    const auto far = run(state, senses, config, 1);
+    CHECK(far.weapon_slot == game::kSniperSlot);
+    CHECK_FALSE(game::has_button(far, game::Button::Forward));
+
+    // A single-primary class can still switch at the wrong end of its range.
+    senses.owned = game::class_weapons({game::kShotgunSlot, game::kPistolSlot});
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kPistolSlot);
+    senses.owned = game::class_weapons({game::kSniperSlot, game::kPistolSlot});
+    senses.held_slot = game::kSniperSlot;
+    senses.target_position.z = -5.0f;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kPistolSlot);
 }
 
 TEST_CASE("bots select only owned weapons and put the launcher away at close range",
@@ -878,6 +983,14 @@ TEST_CASE("a pursuit remembers which floor an enemy was last seen on", "[bot][ro
         const auto seen = senses.target_position;
         senses.target_position = upstairs;
         CHECK(game::pursuit_goal(state, senses, config) == seen);
+    }
+    SECTION("a sound on a different floor takes priority over a hidden target") {
+        senses.heard = glm::vec3{4.0f, 0.0f, 0.0f};
+        CHECK(game::pursuit_goal(state, senses, config) == senses.heard);
+        senses.has_target = false;
+        CHECK(game::pursuit_goal(state, senses, config) == senses.heard);
+        senses.objective = upstairs;
+        CHECK(game::pursuit_goal(state, senses, config) == upstairs);
     }
     SECTION("different enemies never inherit the sighting") {
         senses.target_id = 4;

@@ -2155,3 +2155,40 @@ native Hardpoint screenshot and Chrome smoke checks passed.
 
 - Gun Game has no time limit or streak rewards.
 - Hill order is fixed by the map. No random shuffle or overtime.
+
+## M85 — fight bots that hear footsteps, take cover and escort the flag ✅
+
+The server samples actual strides and shots and remembers the point
+of each sound for up to 2.5 seconds. Bots can lose sight of an enemy.
+When hurt, reloading or outnumbered, they check nearby walkable cover,
+then peek back out. Below 35 health a bot outside combat heads to an
+available medical pickup or a teammate. Paths cost more near friendly
+routes. CTF assigns one escort and up to two recovery runners, while
+Search defenders share bomb sightings for five seconds. A hash of the
+bot ID varies fighting distance by 15% within each difficulty.
+
+**What went wrong.** Selecting the nearest enemy before checking visibility
+let an unseen opponent hide a visible one from the bot's decision code.
+The server now tests visibility first. A sighting saves a point and
+expires, so it cannot track an opponent through a wall.
+
+**Map integration.** Route penalties apply on the teammate's floor.
+Escorts stay with flag carriers instead of leaving to seek supplies.
+Search keeps a guard per site and redirects reserves on a nearby bomb
+sighting. Injured bots regroup because Search disables health pickups.
+The combined client build passed all 738 tests.
+
+**Measured results.** All 689 headless and 692 client-enabled tests passed.
+A live six-bot CTF server on arena03 sustained 60.0 ticks/s. In a
+separate TDM comparison on arena01, Deadly beat Normal 10–0 both before
+and after, with no draws. Total kills went from 1,867–191 to 1,751–51. Six bots used the shipped guns and classes for
+each full match with no observer or warmup. Seeds 1–10 salted only the
+navigation and decision hashes. Deadly played A on odd seeds and B on
+even seeds. Win counts establish the skill order but cannot distinguish
+improvements when one side wins every match.
+
+**Not done, deliberately**
+
+- No changes to aim accuracy or reaction time presets.
+- The mixed-skill benchmark used a temporary harness. Live rooms still
+  use a single difficulty setting.

@@ -58,7 +58,7 @@ and goals that keep players coming back.
 | [x] | [M82 — Pistol, machine gun and rocket launcher](#m82--new-weapons-a-pistol-a-light-machine-gun-and-a-rocket-launcher) | L | — |
 | [x] | [M83 — Loadouts and perks](#m83--loadouts-and-perks) | L | M68, M82 |
 | [x] | [M84 — Gun Game, Kill Confirmed and Hardpoint](#m84--three-new-modes-gun-game-kill-confirmed-and-hardpoint) | L | M65 |
-| [ ] | [M85 — Bots that fight like people](#m85--bots-that-fight-like-people) | L | — |
+| [x] | [M85 — Bots that fight like people](#m85--bots-that-fight-like-people) | L | — |
 | [ ] | [M86 — Pings and quick callouts](#m86--pings-and-quick-callouts) | M | — |
 | [ ] | [M87 — 16-player matches](#m87--16-player-matches-with-compact-snapshots) | L | M66 |
 | [ ] | [M88 — Ambient occlusion, soft shadows and fog](#m88--graphics-ambient-occlusion-soft-shadows-and-fog) | L | M73 |

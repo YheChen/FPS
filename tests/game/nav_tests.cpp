@@ -104,6 +104,103 @@ TEST_CASE("a flat floor is walkable wherever a cell centre is on it", "[nav]") {
     CHECK(path.back().y == Approx(0.0f).margin(1e-4f));
 }
 
+TEST_CASE("teammates can share a goal without following the same line across open floor",
+          "[nav][bot]") {
+    const auto grid = game::build_nav_grid(floor(10.0f));
+    const glm::vec3 from{-7.75f, 0.0f, 0.25f};
+    const glm::vec3 to{7.25f, 0.0f, 0.25f};
+    REQUIRE(game::find_path(grid, from, to).size() == 1);
+
+    std::vector<glm::vec3> samples;
+    for (float x = from.x; x <= to.x; x += 1.0f) {
+        samples.emplace_back(x, 0.0f, from.z);
+    }
+    const auto path = game::find_path(grid, from, to, samples);
+    REQUIRE_FALSE(path.empty());
+    require_legs_walkable(grid, from, path);
+    CHECK(path.back() == to);
+    // A* splitting the routes is only useful if string pulling keeps them split.
+    CHECK(std::any_of(path.begin(), path.end(),
+                      [&](const glm::vec3& p) { return std::abs(p.z - from.z) > 1.25f; }));
+    std::reverse(samples.begin(), samples.end());
+    CHECK(game::find_path(grid, from, to, samples) == path);
+
+    SECTION("routes share a lane when teammates are on different storeys") {
+        auto meshes = floor(10.0f);
+        meshes.push_back(box({0.0f, 2.75f, 0.0f}, {20.0f, 0.5f, 20.0f}));
+        const auto stacked = game::build_nav_grid(meshes);
+        const glm::vec3 up{0.0f, 3.0f, 0.0f};
+        const auto above = game::find_path(stacked, from + up, to + up);
+        REQUIRE(above.size() == 1);
+        CHECK(game::find_path(stacked, from + up, to + up, samples) == above);
+        // Reversing the example puts the route on the lower layer. It must
+        // still split when a teammate is on that same layer.
+        CHECK(game::find_path(stacked, from, to, samples) == path);
+        for (auto& point : samples)
+            point += up;
+        CHECK(game::find_path(stacked, from, to, samples).size() == 1);
+        CHECK(game::find_path(stacked, from + up, to + up, samples).size() > 1);
+    }
+}
+
+TEST_CASE("a teammate in one lane sends the next bot round the other side of the wall",
+          "[nav][bot]") {
+    Meshes meshes = floor(12.0f);
+    meshes.push_back(box({0.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 8.0f}));
+    const auto grid = game::build_nav_grid(meshes);
+    const glm::vec3 from{-7.75f, 0.0f, 0.25f};
+    const glm::vec3 to{7.25f, 0.0f, 0.25f};
+    const auto lead = game::find_path(grid, from, to);
+    REQUIRE(lead.size() > 1);
+    CHECK(lead.front().z > 4.0f);
+    const auto flank = game::find_path(grid, from, to, lead);
+    REQUIRE(flank.size() > 1);
+    require_legs_walkable(grid, from, flank);
+    CHECK(flank.front().z < -4.0f);
+    CHECK(flank.back() == to);
+}
+
+TEST_CASE("cover is a short walk to a chest position hidden from the shooter's eye", "[nav][bot]") {
+    Meshes meshes = floor(12.0f);
+    meshes.push_back(box({2.0f, 2.0f, -2.0f}, {2.0f, 4.0f, 0.5f}));
+    const auto grid = game::build_nav_grid(meshes);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    const auto blocked = [&](glm::vec3 eye, glm::vec3 chest) {
+        return world.raycast(eye, glm::normalize(chest - eye), glm::distance(eye, chest))
+            .has_value();
+    };
+    const glm::vec3 threat{0.0f, 1.62f, -8.0f};
+    const glm::vec3 position{0.0f};
+    const glm::vec3 chest_offset{0.0f, 1.1f, 0.0f};
+    REQUIRE_FALSE(blocked(threat, position + chest_offset));
+    const auto cover = game::find_cover(grid, position, threat, blocked);
+    REQUIRE(cover);
+    CHECK(blocked(threat, *cover + chest_offset));
+    CHECK(horizontal(position, *cover) <= 6.0f);
+    require_legs_walkable(grid, position, {*cover});
+}
+
+TEST_CASE("cover search skips unreachable hiding places and stops on open ground", "[nav][bot]") {
+    const glm::vec3 position{-2.0f, 0.0f, 0.0f};
+    const glm::vec3 threat{-6.0f, 1.62f, 0.0f};
+    Meshes meshes = floor(12.0f);
+    meshes.push_back(box({0.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 24.0f}));
+    const auto grid = game::build_nav_grid(meshes);
+    CHECK_FALSE(game::find_cover(grid, position, threat,
+                                 [](glm::vec3, glm::vec3 chest) { return chest.x > 0.5f; }));
+    int rays = 0;
+    const auto exposed = [&](glm::vec3, glm::vec3) {
+        ++rays;
+        return false;
+    };
+    CHECK_FALSE(game::find_cover({}, position, threat, exposed));
+    CHECK(rays == 0);
+    CHECK_FALSE(game::find_cover(game::build_nav_grid(floor(20.0f)), position, threat, exposed));
+    CHECK(rays > 0);
+    CHECK(rays <= 48);
+}
+
 TEST_CASE("a wall is not walkable, nor is the agent's radius around it", "[nav]") {
     Meshes meshes = floor(10.0f);
     meshes.push_back(box({0.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 10.0f}));  // faces at x = +-0.5

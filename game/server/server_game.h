@@ -18,6 +18,7 @@
 #include "engine/physics/physics_world.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
+#include "game/shared/bot_tactics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
 #include "game/shared/highlight.h"
@@ -157,6 +158,8 @@ private:
         // come from decide() instead of the network.
         bool is_bot = false;
         BotState bot_state;
+        BotMemory memory;
+        float stride = 0.0f;
         PlayerState state;
         std::unique_ptr<eng::CharacterController> controller;
         float view_yaw = 0.0f;
@@ -274,7 +277,13 @@ private:
     void handle_input(Player& player, eng::ByteReader& reader, eng::IServerTransport& net);
     // Gathers what a bot can perceive. Lives here, not in decide(), so the
     // decision layer stays a pure function with no world access.
-    BotSenses sense_for_bot(std::uint8_t bot_id) const;
+    BotSenses sense_for_bot(std::uint8_t bot_id, const BotConfig& config);
+    void bot_noise(std::uint8_t source, float radius);
+    void bot_step(std::uint8_t source, glm::vec3 from);
+    std::vector<glm::vec3> teammate_paths(std::uint8_t id) const;
+    bool bomb_spotted_ = false;
+    glm::vec3 spotted_bomb_{0.0f};
+    std::uint32_t spotted_at_ = 0;
     void drop_player(std::uint8_t player_id, eng::IServerTransport& net);
     std::optional<std::uint8_t> find_player_by_peer(std::uint32_t peer) const;
     std::uint8_t viewpoint(std::uint8_t recipient) const;

@@ -247,6 +247,9 @@ jobs:
     concurrency:
       group: deploy-web
       cancel-in-progress: false
+    # A protocol bump waits up to 40 minutes for the server to go first
+    # (tools/publish_gate.sh). Anything longer is a hung job.
+    timeout-minutes: 60
     steps:
       # The `secrets` context is not available in a job-level `if`, so the
       # gate has to be a step. An unconfigured repository (a fork, or this one
@@ -284,6 +287,36 @@ jobs:
           name: web-client
           path: dist
 
+      # Can this job actually publish? Asked before anything below can let
+      # the server go first, because a release locks players out until the
+      # client lands: on 2026-12-16 the token had expired with the server
+      # already on the new protocol, and the client went out by hand.
+      #
+      # Never fails the job. It only decides whether a protocol bump may be
+      # released; a routine publish goes ahead either way and the deploy
+      # step reports a bad token itself. So a wrong answer here can hold a
+      # release but never break an ordinary deploy.
+      - name: Can this job publish to Vercel?
+        id: credentials
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          team=""
+          case "$VERCEL_ORG_ID" in team_*) team="?teamId=$VERCEL_ORG_ID" ;; esac
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 \
+                   -H "Authorization: Bearer $VERCEL_TOKEN" \
+                   "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID$team" || true)
+          if [ "$status" = "200" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "the Vercel credentials reach the project"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Vercel answered HTTP ${status:-nothing} for the project; VERCEL_TOKEN looks invalid. A protocol bump will not be released until it is replaced."
+          fi
+
       # The other half of the autodeploy protocol guard, pointing the other
       # way. That one refuses to ship a SERVER the published client cannot
       # talk to; nothing refused to ship a CLIENT the live server cannot talk
@@ -301,81 +334,26 @@ jobs:
       # whether a laptop at the end of a home connection is reachable from a
       # GitHub runner would fail far more often, and for reasons that have
       # nothing to do with whether the client is safe to publish.
+      #
+      # And when it did move, the gate RELEASES it, server first: it moves
+      # `client-live` to this commit so the host's timer deploys the server,
+      # then waits for the server to answer before publishing. Released by
+      # hand until December 2026, when ~50 pushes in a row went red on a hold
+      # nobody released. tools/publish_gate.sh has the whole story; its
+      # decision table is tests/deploy/publish_gate_test.sh.
       - name: Can the live server talk to this client?
         id: protocol
         if: steps.gate.outputs.ready == 'true'
-        run: |
-          built=$(grep -oE 'kProtocolVersion = [0-9]+' game/shared/protocol.h | grep -oE '[0-9]+')
-          [ -n "$built" ] || { echo "::error::could not read kProtocolVersion"; exit 1; }
-
-          # What the currently-published client speaks. `client-live` is not
-          # fetched by a default checkout, and its absence is meaningful -- no
-          # client has ever been published -- so failing to get it is not an
-          # error here.
-          git fetch --depth=1 origin +refs/tags/client-live:refs/tags/client-live 2>/dev/null || true
-          published=$(git show client-live:game/shared/protocol.h 2>/dev/null \
-                      | grep -oE 'kProtocolVersion = [0-9]+' | grep -oE '[0-9]+' || true)
-          echo "built protocol: $built | published: ${published:-<none>}"
-
-          # wss://host[:port] -> host, port, and whether to wrap in TLS.
-          url="$FPS_WEB_SERVER_URL"
-          scheme=${url%%://*}
-          hostport=${url#*://}; hostport=${hostport%%/*}
-          host=${hostport%%:*}; port=${hostport##*:}
-          if [ "$port" = "$host" ]; then
-            if [ "$scheme" = "wss" ]; then port=443; else port=80; fi
-          fi
-          if [ "$scheme" = "wss" ]; then tls=--tls; else tls=--no-tls; fi
-
-          # `|| probe=$?` rather than checking $? afterwards: this step runs
-          # under bash -e, where a non-zero exit IS the answer we want and
-          # would otherwise kill the step before we could read it.
-          echo "probing $scheme://$host:$port with protocol $built"
-          probe=0
-          python3 tools/ws_smoke.py "$host" "$port" "$tls" --protocol "$built" || probe=$?
-
-          if [ "$probe" -eq 0 ]; then
-            echo "the live server speaks protocol $built"
-            exit 0
-          fi
-
-          # 3 means the server answered and speaks something else; anything
-          # else means no answer at all. Only the first is evidence.
-          if [ "$probe" -eq 3 ]; then
-            detail="the live server is up and does NOT speak protocol $built"
-          else
-            detail="the live server could not be reached (ws_smoke exit $probe)"
-          fi
-
-          if [ "$built" = "${published:-$built}" ]; then
-            echo "::warning::$detail, but this client's protocol ($built) is unchanged since the published one, so publishing it cannot make anything worse."
-            exit 0
-          fi
-
-          {
-            echo "### Client deploy held"
-            echo
-            echo "This client speaks protocol \`$built\`, the published one speaks \`${published:-none}\`, and $detail."
-            echo
-            echo "A protocol bump is a deliberate two-step, **server first**:"
-            echo
-            echo '1. On the server host: `tools/server_autodeploy.sh --force`'
-            echo '2. Re-run this job. The probe passes and the client publishes.'
-            echo
-            echo "Both guards refuse until one is told to go first. That is the hold working:"
-            echo "the game stays up on the old protocol, on both sides, until you break the tie."
-            echo "Between step 1 and step 2 players get \`ServerReject(VersionMismatch)\`; the"
-            echo "client waits that out and offers a reload rather than erroring."
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::error::$detail; deploy the server first (see the job summary)"
-          exit 1
+        env:
+          FPS_CAN_RELEASE: ${{ steps.credentials.outputs.ok }}
+        run: tools/publish_gate.sh
 
       # Pinned like every other dependency. `--yes` skips the interactive
       # project prompt; ORG/PROJECT ids in the environment are what tell the
       # CLI which project this is, with no `vercel link` and no committed
       # `.vercel/` directory.
       - name: Deploy to Vercel
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.protocol.outputs.publish == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -393,7 +371,7 @@ jobs:
       # Retried because a CDN propagates; failed outright after five minutes,
       # because by then it is not propagation.
       - name: Verify the live site serves this exact build
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.protocol.outputs.publish == 'true'
         run: |
           set -uo pipefail
           expected=$(sha256sum dist/fps_client.wasm | cut -d' ' -f1)
@@ -451,10 +429,20 @@ jobs:
       # genuinely useful from a browser console -- but it is no longer what
       # anything depends on.
       - name: Mark this commit as the live client
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.protocol.outputs.publish == 'true'
         run: |
           git tag -f client-live "$GITHUB_SHA"
           git push -f origin refs/tags/client-live
+          # Published, so a release this job made is now simply true.
+          rm -f "$RUNNER_TEMP/client-live-restore"
+
+      # If this job moved `client-live` to release the server and then did
+      # not publish -- the deploy failed, the verify failed, the job was
+      # cancelled or timed out -- the tag must not keep claiming a client
+      # that is not live, or the host will deploy servers against it.
+      - name: Put client-live back if this job released and did not publish
+        if: always() && steps.gate.outputs.ready == 'true'
+        run: tools/publish_gate.sh restore
 
   # Proves the deploy instructions, which are the one build nobody runs by
   # accident: a headless box that installs a toolchain and nothing else, then
@@ -533,10 +521,13 @@ jobs:
       # game down -- twice on 2026-08-09 -- and both times the bug was in its
       # decision table, which no build could have caught. The test stubs
       # `docker` and uses a temp repository as "GitHub", so it needs neither.
-      - name: The autodeploy decision table
+      # publish_gate.sh is the other half: it moves the tag the host reads,
+      # which is how a protocol bump releases the server first.
+      - name: The deploy decision tables
         run: |
           shellcheck tools/*.sh tests/deploy/*.sh
           tests/deploy/autodeploy_test.sh
+          tests/deploy/publish_gate_test.sh
 
       - name: Build the server image
         run: docker build -f deploy/Dockerfile -t fps-server:ci .

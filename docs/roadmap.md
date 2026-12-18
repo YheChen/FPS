@@ -13,8 +13,10 @@ checks CI runs, protocol and determinism rules, and the docs to update.
    ```
 
 2. When the pull request's CI is green on every job, review and merge it.
-3. If it bumped the protocol, deploy the server first, then re-run the web
-   deploy ([docs/deploy.md](deploy.md#a-protocol-bump-is-a-deliberate-two-step)).
+3. If it bumped the protocol, the deploy releases itself, server first, and
+   players get about a minute of "Server is updating". If `deploy-web` ends
+   red anyway, its summary says why
+   ([docs/deploy.md](deploy.md#a-protocol-bump-releases-itself-server-first)).
 4. Move to the next one, in table order. That isn't number order: M104–M108
    come right after M77. The table says what each milestone needs, so you can
    skip or reorder.

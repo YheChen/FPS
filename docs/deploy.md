@@ -917,40 +917,60 @@ and both look like failure to a caller that only checks for zero.
 | This client vs the published one | Probe | What happens |
 |---|---|---|
 | Unchanged (almost every commit) | any | **Publish.** A warning if the probe failed — an identical protocol cannot make anything worse. |
-| Changed | speaks it (0) | **Publish.** The server already moved; this is step 2 below. |
-| Changed | mismatch (3) or unreachable (1) | **Refuse.** |
+| Changed | speaks it (0) | **Publish.** The server already moved. |
+| Changed | unreachable (1) | **Hold.** There is no server to release. |
+| Changed | mismatch (3) | **Release, server first**, below. |
 
 The gate is only *enforced* on a protocol change. Blocking every routine
 client deploy on whether a laptop at the end of a home connection is reachable
 from a GitHub runner would fail far more often, and for reasons that have
 nothing to do with whether the client is safe to publish.
 
-### A protocol bump is a deliberate two-step
+### A protocol bump releases itself, server first
 
-With both guards in place a protocol bump **holds** — the server will not go
-first, the client will not go first, and neither will move until you say so.
-That is not a deadlock; it is the game staying up on the old protocol, on both
-sides, while nothing ships. Everything else deploys normally in the meantime.
+With both guards in place a protocol bump **holds**: the server will not
+deploy ahead of the published client, and the client will not publish ahead
+of the live server. Until December 2026 the hold was released by hand, and
+once merges were landing many times a day nobody did: main went red on about
+fifty pushes in a row while the game sat on protocol 19 and main reached 42.
 
-Break the tie **server first**:
+So `deploy-web` releases it (`tools/publish_gate.sh`). When its client speaks
+a new protocol and the live server answers with the old one:
+
+1. It checks that it can publish at all (the Vercel credentials reach the
+   project) and that its commit is still the head of main. A newer head at a
+   *different* protocol supersedes it: it stands down, and that run releases
+   instead. A newer head at the same protocol does not.
+2. It moves `client-live` to its commit. The host's guard compares main's
+   protocol with that tag's, so its next timer run (every ten minutes)
+   deploys the server.
+3. It asks the server every 20 seconds, for up to 25 minutes, and publishes
+   the moment the server speaks the new protocol.
+4. If the server never moves, it puts the tag back and keeps asking for 15
+   more minutes, longer than a server deploy takes, because the host may have
+   read the tag just before it went back and still be building. Then it fails
+   with the hold back in place. A last step puts the tag back if the job
+   released and then failed to publish for any other reason.
+
+`client-live` therefore means "the client the live server must speak to":
+the published one, or for the minutes of a release, the one about to be.
+
+**There is still an outage window.** Players on the old client get
+`ServerReject(VersionMismatch)` from the moment the new server comes up until
+the new client is published. That is now about a minute, not however long it
+takes someone to notice, and the client waits it out: "Server is updating —
+retrying…" with a countdown, and on the web build a **Reload for the updated
+client** button.
+
+**By hand**, when the host was down or the release gave up: get the host
+answering again, then on it
 
 ```bash
-# 1. On the server host, once you have decided:
 ~/GitHub/FPS/tools/server_autodeploy.sh --force
 ```
 
-Then re-run the `deploy-web` job (Actions → the run → *Re-run failed jobs*).
-Its probe now succeeds, and the client publishes.
-
-Server first because the operator is already at the keyboard on the host and
-can trigger the client immediately; client first would leave the fix waiting
-on a ten-minute timer. Between the two steps **there is an outage window** —
-the live client cannot join the new server, and no ordering avoids that, since
-there is no in-protocol compatibility to fall back on. What the client does
-with that window is the other half of this: a `ServerReject(VersionMismatch)`
-puts it in "Server is updating — retrying…" with a countdown, and on the web
-build a **Reload for the updated client** button, rather than a dead end that
-says the server refused it.
+and re-run the `deploy-web` job (Actions → the run → *Re-run failed jobs*).
+GitHub will not re-run a workflow older than 30 days; push to main instead.
 
 ## 6. End-to-end check
 

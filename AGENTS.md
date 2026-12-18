@@ -143,11 +143,12 @@ Each of these has broken main before:
 
 - Merging to main deploys. CI publishes the web client to Vercel, and the
   home server redeploys itself from main.
-- A protocol bump holds both halves on purpose. The client will not publish
-  until the live server speaks the new protocol, and the server will not
-  deploy ahead of the published client. The maintainer releases the hold by
-  deploying the server first
-  ([docs/deploy.md](docs/deploy.md#a-protocol-bump-is-a-deliberate-two-step)).
-- Never edit the deploy guards to make the hold go away. Put
-  "Protocol NN → MM: deploy the server first" in the pull request description
-  instead.
+- A protocol bump holds both halves on purpose, then releases itself server
+  first: `deploy-web` moves the `client-live` tag so the home server
+  deploys, waits for it to answer, then publishes the client. Players get
+  about a minute of "Server is updating"
+  ([docs/deploy.md](docs/deploy.md#a-protocol-bump-releases-itself-server-first)).
+- Never edit the deploy guards (`tools/server_autodeploy.sh`,
+  `tools/publish_gate.sh`, the `deploy-web` job) to get a deploy through. Put
+  "Protocol NN → MM" in the pull request description so the maintainer
+  expects the release.

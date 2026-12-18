@@ -143,11 +143,10 @@ Each of these has broken main before:
 
 - Merging to main deploys. CI publishes the web client to Vercel, and the
   home server redeploys itself from main.
-- A protocol bump holds both halves on purpose. The client will not publish
-  until the live server speaks the new protocol, and the server will not
-  deploy ahead of the published client. The maintainer releases the hold by
-  deploying the server first
-  ([docs/deploy.md](docs/deploy.md#a-protocol-bump-is-a-deliberate-two-step)).
-- Never edit the deploy guards to make the hold go away. Put
-  "Protocol NN → MM: deploy the server first" in the pull request description
-  instead.
+- A protocol bump requires all checks, a staged client and a verified
+  server-first switch. The T14 checks the waiting main deployment. CI moves
+  `client-live` only after it verifies the public site
+  ([docs/deploy.md](docs/deploy.md#a-protocol-bump-releases-itself-server-first)).
+- Never bypass the deploy guards to get a deploy through. Put
+  "Protocol NN → MM" in the pull request description so the maintainer
+  knows the release will interrupt matches.

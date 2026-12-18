@@ -1,0 +1,69 @@
+name: Desktop TLS
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-tls:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build and headless display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential openssl libssl-dev xvfb xauth libgl1-mesa-dri \
+            libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxss-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libdrm-dev libgbm-dev
+          # Extract only the executable. Installing the package would start a system service.
+          cd "$RUNNER_TEMP"
+          apt-get download caddy
+          dpkg-deb -x caddy_*.deb local-caddy
+          echo "$RUNNER_TEMP/local-caddy/usr/bin" >> "$GITHUB_PATH"
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install caddy openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+
+      # Let this isolated test build read the fixture's SSL_CERT_FILE.
+      # The normal macOS app uses SecTrust. Verification is mandatory in both.
+      - name: Build the desktop client, game server and transport probe
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DFPS_WARNINGS_AS_ERRORS=ON \
+            -DFPS_BUILD_TESTS=ON -DFPS_BUILD_CLIENT=ON -DCURL_CA_FALLBACK=ON
+          cmake --build build --config Release --parallel 4 --target fps_client fps_server tls_probe
+
+      - name: Verify local Caddy TLS, native transport and captured traffic
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a python3 tests/net/caddy_smoke.py --build build --desktop
+          else
+            python3 tests/net/caddy_smoke.py --build build --desktop
+          fi
+
+      # Only a manual run on the upstream main branch may contact the public game.
+      # A protocol mismatch is evidence of reachability only in this guest check.
+      - name: Check the public server as an anonymous spectator
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'YheChen/FPS' && github.ref == 'refs/heads/main'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a python3 tests/net/caddy_smoke.py --build build --live --desktop
+          else
+            python3 tests/net/caddy_smoke.py --build build --live --desktop
+          fi

@@ -7,6 +7,10 @@
 - Git (dependencies are fetched at configure time via `FetchContent`)
 - Internet access on first configure (Catch2 download)
 
+- Native client builds use OpenSSL 3 on Linux (`libssl-dev` on Ubuntu)
+  and macOS (`brew install openssl@3`), or Windows Schannel. CMake
+  verifies a pinned libcurl download. Browser and server-only builds skip it.
+
 ## Standard workflow (presets)
 
 ```sh
@@ -23,6 +27,25 @@ Other presets:
 | `release` | Optimized build, assertions disabled |
 | `asan`    | Debug + AddressSanitizer + UBSan     |
 | `web`     | WebAssembly client (Emscripten)      |
+
+## Desktop transport checks
+
+On macOS and Linux install Python 3 and the OpenSSL command line tool for
+the local certificate test. Run `ctest --preset debug -R 'WebSocket|tls_loopback'`.
+For an end-to-end test install Caddy and run
+`python3 tests/net/caddy_smoke.py --build build/debug`. The fixture
+uses temporary keys and a synthetic profile. It checks both sides of
+the proxy in memory. No system trust settings change. On Linux use
+`xvfb-run -a python3 tests/net/caddy_smoke.py --build build/debug --desktop`
+to launch the game too. On macOS the dedicated smoke workflow sets
+`-DCURL_CA_FALLBACK=ON` in a separate build so that OpenSSL can read a
+temporary `SSL_CERT_FILE` for this test. The packaged Mac client uses
+SecTrust. All tests require valid hostnames and certificate chains.
+The separate `--live` option sends a guest
+spectator hello to the public service. An explicit version rejection
+proves reachability only. A welcome requires a matching server protocol.
+With `--live --desktop`, a successful guest handshake also launches the
+desktop client as an anonymous spectator in public room 1.
 
 ## Web (WebAssembly) client
 

@@ -31,6 +31,7 @@ add_executable(engine_tests
     client/cosmetic_picker_tests.cpp
     client/moderation_state_tests.cpp
     client/library_state_tests.cpp
+    client/server_address_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp
     core/input_tests.cpp
@@ -130,6 +131,24 @@ endif()
 if(FPS_BUILD_CLIENT)
     target_sources(engine_tests PRIVATE client/voice_codec_tests.cpp)
     target_link_libraries(engine_tests PRIVATE game_voice_codec)
+    if(NOT EMSCRIPTEN)
+        target_sources(engine_tests PRIVATE net/native_websocket_tests.cpp)
+        target_link_libraries(engine_tests PRIVATE desktop_transport)
+        add_executable(tls_probe net/tls_probe.cpp)
+        target_link_libraries(tls_probe PRIVATE fps::game_shared desktop_transport)
+        fps_set_warnings(tls_probe)
+        fps_enable_sanitizers(tls_probe)
+        if(UNIX)
+            find_package(Python3 COMPONENTS Interpreter)
+            find_program(FPS_OPENSSL_TOOL openssl HINTS
+                /opt/homebrew/opt/openssl@3/bin /usr/local/opt/openssl@3/bin)
+            if(Python3_Interpreter_FOUND AND FPS_OPENSSL_TOOL)
+                add_test(NAME tls_loopback COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/net/tls_loopback.py"
+                    "$<TARGET_FILE:tls_probe>" "${FPS_OPENSSL_TOOL}")
+            endif()
+        endif()
+    endif()
 endif()
 target_link_libraries(engine_tests PRIVATE Catch2::Catch2WithMain fps::game_client_core)
 fps_set_warnings(engine_tests)

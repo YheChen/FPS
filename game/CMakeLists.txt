@@ -165,6 +165,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/weapon_controls.h
         client/settings.cpp
         client/settings.h
+        client/server_address.cpp
+        client/server_address.h
         client/stick.h
         client/tutorial.cpp
         client/tutorial.h
@@ -181,6 +183,9 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/voice_jitter.h
     )
     add_library(fps::game_client_core ALIAS game_client_core)
+    if(NOT EMSCRIPTEN AND FPS_WEB_SERVER_URL MATCHES "^wss://")
+        target_compile_definitions(game_client_core PRIVATE FPS_WEB_SERVER_URL="${FPS_WEB_SERVER_URL}")
+    endif()
     target_link_libraries(game_client_core PUBLIC fps::game_shared PRIVATE fps_json)
     if(WIN32)
         target_link_libraries(game_client_core PRIVATE bcrypt)
@@ -276,6 +281,9 @@ add_executable(fps_client
 )
 target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core
     fps::game_server stb game_voice_codec)
+if(NOT EMSCRIPTEN)
+    target_link_libraries(fps_client PRIVATE desktop_transport)
+endif()
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
 if(FPS_CLIENT_URL AND NOT EMSCRIPTEN)

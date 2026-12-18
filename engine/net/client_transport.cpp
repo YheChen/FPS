@@ -10,6 +10,9 @@
 #include <string>
 #else
 #include "engine/net/transport.h"
+#if defined(FPS_NATIVE_WEBSOCKET)
+#include "engine/net/native_websocket.h"
+#endif
 #endif
 
 namespace eng {
@@ -139,7 +142,7 @@ std::unique_ptr<IClientTransport> make_client_transport(const std::string& host,
     return transport;
 }
 
-#else  // native: ENet
+#else  // native: ENet or WebSocket
 
 // Wraps the ENet NetHost as a single-server client transport.
 class EnetClientTransport final : public IClientTransport {
@@ -177,6 +180,12 @@ private:
 
 std::unique_ptr<IClientTransport> make_client_transport(const std::string& host,
                                                         std::uint16_t port) {
+#if defined(FPS_NATIVE_WEBSOCKET)
+    if (host.starts_with("wss://") || host.starts_with("ws://"))
+        return make_native_websocket(host);
+#endif
+    if (host.contains("://"))
+        return nullptr;
     return EnetClientTransport::create(host, port);
 }
 

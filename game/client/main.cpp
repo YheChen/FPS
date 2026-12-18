@@ -1881,6 +1881,10 @@ int main(int argc, char** argv) {
             menu_error = "Check the server address and try again.";
             return false;
         }
+#if !defined(__EMSCRIPTEN__)
+        if (!reconnect.host.starts_with("wss://"))
+            eng::log::warn("Unencrypted connection. Use wss:// for online play.");
+#endif
         reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
         spectator = {};
         reconnect.hello.player_class = settings.spawn_class(args.weapon);
@@ -1948,7 +1952,17 @@ int main(int argc, char** argv) {
         reconnect.hello.spectator = args.watch.has_value();
         reconnect.hello.watch_room = args.watch_room;
         if (connect()) {
+#if defined(__EMSCRIPTEN__)
             std::snprintf(menu_ip, sizeof(menu_ip), "%s", reconnect.host.c_str());
+#else
+            // Keep an explicit LAN port when returning to the lobby. A WS
+            // URL already contains its own authority, including IPv6 brackets.
+            auto destination = reconnect.host;
+            if (!destination.contains("://") && reconnect.port != 7777)
+                destination += std::format(":{}", reconnect.port);
+            if (destination.size() < sizeof(menu_ip))
+                std::snprintf(menu_ip, sizeof(menu_ip), "%s", destination.c_str());
+#endif
             mode = Mode::Online;
             if (args.net_sim.enabled()) {
                 eng::log::warn("Network simulation active: {} ms +{} ms jitter, {:.1f}% loss",
@@ -2686,6 +2700,12 @@ int main(int argc, char** argv) {
                                       reconnect.hello.room);
                     } else {
                         menu_error = "Disconnected from server.";
+#if !defined(__EMSCRIPTEN__)
+                        if (net->server_map().empty() && reconnect.host.starts_with("wss://"))
+                            menu_error =
+                                "Could not establish a secure connection. Check the server address "
+                                "and certificate.";
+#endif
                     }
                 }
                 leave_session();

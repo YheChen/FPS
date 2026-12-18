@@ -288,8 +288,10 @@ and slow down. Only kinds 2–5 carry a reason other than 3. A removal notice
 precedes disconnect. An active ban on a new connection sends the notice
 before the ordinary banned rejection.
 
-Desktop ENet connections currently send profile secrets and moderation
-traffic in clear text. Use a trusted connection for administration.
+Desktop and browser WSS connections verify TLS before ClientHello.
+They use the same binary messages through Caddy. ENet and plain WS send
+profile secrets and moderation traffic in clear text. Use a trusted
+server over WSS for remote administration.
 
 ### Shared map library (M122, protocol 47, reliable)
 

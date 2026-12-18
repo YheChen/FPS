@@ -1866,3 +1866,40 @@ confirmed a flag capture, a point capture and a plant within three minutes.
 
 - No changes to the live rotation. Publish the client before enabling a new map.
 - No moving doors, editor palette or stacked walkable floors.
+
+## M107 — chase opponents upstairs and fight below bridges with bots ✅
+
+The grid stores a contiguous range of floors per XZ column. Pairing
+tops with their undersides and checking standing space prevents a path
+inside a solid. Flood fill, A* and path straightening follow a surface
+within step height at each crossing. Layer numbers are local to a column.
+
+Bots retain the height of objectives, pickups and a last sighting. A
+controller-driven test walks up twelve steps to collect health directly
+overhead and returns to the floor below. Bridge and corridor routes join
+only at the ends.
+
+**What went wrong.** Using 3D distance alone to discard waypoints changed
+the arrival radius on slopes. The Breakwater flag test caught it.
+Checking vertical separation independently preserves the old horizontal
+tolerance and keeps goals on another floor active.
+
+**Measured results.** All 576 headless and 579 client-enabled tests passed.
+Every waypoint in 760 M106 routes matched exactly in separate optimized
+comparisons with floating-point contraction on and off. CI checks 15 stable
+examples across the five existing arenas. A live 40-second CTF game on
+Breakwater with six bots and two connected clients recorded a capture.
+The native screenshot and WebAssembly Chrome smoke passed.
+
+On this arm64 Mac, arena04 was largest at 198 × 262 columns with 48,396
+walkable cells. Nine AppleClang -O3 runs with contraction off took 8.31 ms
+median and 10.35 ms maximum to build it, within the 20 ms target. Counting
+live heap requests during the builder gave 4,963,092 bytes peak (8 MiB
+budget, excluding allocator overhead and stack). The grid retained 2,102,184
+bytes including the object (4 MiB limit). Measurements exclude GLB loading.
+
+**Not done, deliberately**
+
+- No ladders, gap jumps or drops beyond step height.
+- Timing is reported separately from correctness. The retained memory cap
+  is checked in CI.

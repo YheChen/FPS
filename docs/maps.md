@@ -126,3 +126,18 @@ These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in ra
 | `point_2` | -0.24 | -0.045 | [Open](screenshots/breakwater/point_2.webp) |
 | `site_a` | -1.89 | -0.045 | [Open](screenshots/breakwater/site_a.webp) |
 | `site_b` | -1.25 | -0.045 | [Open](screenshots/breakwater/site_b.webp) |
+
+## Layered navigation
+
+Put markers at foot height on the intended floor. The server samples
+collision triangles at 0.5 m intervals, keeps each surface with standing
+clearance and checks the space a capsule needs. Neighbours must be within
+0.4 m of rise or fall. For an upper walkway, provide stairs or a smooth
+collision ramp, including a landing at both ends. A marker directly above a
+bot still needs a route to its own floor.
+
+Run `build/debug/tests/engine_tests '[nav][regression]'` for grid build
+times and retained bytes. The fixture compares representative spawn, pickup
+and objective paths against the single-floor builder. Grid budgets on the
+local release build are 20 ms elapsed, 8 MiB peak heap and 4 MiB retained
+per arena. Measure the builder alone, after loading the GLB.

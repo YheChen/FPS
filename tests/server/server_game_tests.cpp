@@ -27,6 +27,9 @@
 #include "engine/rendering/mesh_data.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
+#include "game/shared/break_collision.h"
+#include "game/shared/break_damage.h"
+#include "game/shared/breakables.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
@@ -3549,6 +3552,94 @@ struct SearchDuel {
 };
 
 }  // namespace
+
+TEST_CASE("A shattering pane and four-hit crate change cover for everyone",
+          "[server][breakables]") {
+    auto map = box_map(flat_floor(40), default_spawns());
+    map.markers.breakables = {{game::BreakKind::Glass, {2, 1.5f, 0}, {0.1f, 3, 3}},
+                              {game::BreakKind::Crate, {5, 1.5f, 0}, {2, 3, 3}}};
+    Harness h(map);
+    const auto duel = set_up_duel(h);
+    h.net.clear();
+    for (int shot = 1; shot <= 5; ++shot) {
+        REQUIRE(h.drive_until(1, duel.fire, MsgType::FireEvent, 10) > 0);
+        CHECK(h.game.broken() == (shot == 5 ? 3u : 1u));
+        CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+        h.net.clear();
+    }
+    h.drive(1, duel.hold_still, 6);
+    for (auto peer : {1u, 2u}) {
+        auto frames = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        CHECK(frames.back().broken == 3);
+    }
+    h.drive_tick(1, duel.fire);
+    CHECK(h.net.count(MsgType::PlayerDamaged) > 0);
+}
+
+TEST_CASE("An explosion removes its first crate but that crate shields the next one",
+          "[server][breakables]") {
+    const std::vector<game::Breakable> cover = {{game::BreakKind::Crate, {1, 1, 0}, {2, 2, 2}},
+                                                {game::BreakKind::Crate, {3, 1, 0}, {2, 2, 2}}};
+    eng::PhysicsWorld world;
+    game::BreakCollision collision;
+    collision.install(world, cover);
+    game::BreakState state;
+    REQUIRE(game::blast_cover(state, cover, world, {-0.05f, 1, 0}, 4, 100, 0.05f));
+    CHECK(state.broken == 1);
+    CHECK(state.health[1] == 100.0f);
+    collision.apply(world, state.broken);
+    CHECK_FALSE(game::blast_cover(state, cover, world, {-0.05f, 1, 0}, 4, 100, 0.05f));
+    CHECK(state.health[1] < 100.0f);
+}
+
+TEST_CASE("A replay repeats Search cover loss and restoration on their exact ticks",
+          "[server][replay][breakables]") {
+    auto map = box_map(flat_floor(25), {{-8, 0.1f, 0}, {8, 0.1f, 0}});
+    map.mode = game::MatchMode::Search;
+    map.markers.breakables = {{game::BreakKind::Glass, {0, 1.5f, 0}, {0.1f, 3, 3}}};
+    Harness h(map, search_arsenal());
+    TempDir dir;
+    const auto path = dir.file("cover.replay");
+    h.game.start_recording(path);
+    REQUIRE(h.join(1, "alpha") == 0);
+    REQUIRE(h.join(2, "bravo") == 1);
+    game::InputCommand buy;
+    game::set_buy_item(buy, game::BuyItem::Rifle);
+    h.drive_tick(1, buy);
+    h.tick(605);
+    const auto first = h.observed(1, 0);
+    const auto second = h.observed(2, 1);
+    REQUIRE(first);
+    REQUIRE(second);
+    const auto aim = aim_at(first->position, second->position, true);
+    h.net.clear();
+    REQUIRE(h.drive_until(1, aim, MsgType::FireEvent, 10) > 0);
+    const auto shattered = h.game.current_tick();
+    REQUIRE(h.game.broken() == 1);
+    REQUIRE(h.drive_until(1, aim, MsgType::PlayerDied, 45) > 0);
+    for (int i = 0; i < 300 && h.game.broken(); ++i)
+        h.tick();
+    REQUIRE(h.game.broken() == 0);
+    const auto restored = h.game.current_tick();
+    REQUIRE(h.game.write_replay());
+    auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    REQUIRE(std::any_of(replay->events.begin(), replay->events.end(), [&](const auto& event) {
+        return event.control == game::ReplayControl::BreakCover && event.tick == shattered &&
+               event.event.peer == 1;
+    }));
+    REQUIRE(std::any_of(replay->events.begin(), replay->events.end(), [&](const auto& event) {
+        return event.control == game::ReplayControl::RestoreCover && event.tick == restored;
+    }));
+    game::MatchReplay cursor(map, *replay);
+    while (!cursor.finished()) {
+        cursor.step();
+        REQUIRE(cursor.game().broken() ==
+                (cursor.tick() >= shattered && cursor.tick() < restored ? 1u : 0u));
+    }
+    CHECK(cursor.checksum() == replay->checksum);
+}
 
 TEST_CASE("a late Search observer shares the living teammate's fog of war",
           "[server][visibility][search]") {

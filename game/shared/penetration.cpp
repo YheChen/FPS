@@ -5,6 +5,8 @@
 
 #include "engine/assets/surface.h"
 
+#include "game/shared/break_collision.h"
+
 namespace game {
 namespace {
 struct MaterialBudget {
@@ -64,6 +66,8 @@ ShotTrace trace_shot(const eng::PhysicsWorld& world, glm::vec3 origin, glm::vec3
     result.retention = budget.retention;
     if (budget.surfaces == 0) {
         if (const auto wall = world.raycast(origin, direction, weapon.range)) {
+            if (auto id = break_index(wall->material))
+                result.pieces[result.piece_count++] = {*id, wall->distance};
             result.distance = wall->distance;
             result.normal = wall->normal;
         }
@@ -78,6 +82,8 @@ ShotTrace trace_shot(const eng::PhysicsWorld& world, glm::vec3 origin, glm::vec3
         if (i > 0 && hits[i - 1].body == entry.body &&
             std::abs(hits[i - 1].distance - entry.distance) < 0.0001f)
             continue;
+        if (auto id = break_index(entry.material))
+            result.pieces[result.piece_count++] = {*id, entry.distance};
         std::size_t j = i + 1;
         while (j < hits.size() &&
                (hits[j].body != entry.body || glm::dot(hits[j].normal, direction) <= 0.0f))

@@ -1,4 +1,5 @@
 #include "game/shared/replay.h"
+#include "game/shared/breakables.h"
 
 #include <algorithm>
 #include <array>
@@ -215,9 +216,14 @@ bool valid_event(const ReplayEvent& entry) {
         (event.type != eng::NetEvent::Type::Message || event.data.empty() ||
          event.data.front() != static_cast<std::uint8_t>(MessageType::ClientHello)))
         return false;
-    if (entry.control != ReplayControl::None)
-        return entry.control >= ReplayControl::PauseA && entry.control <= ReplayControl::Resume &&
-               entry.add_bot.empty() && !event.peer && event.data.empty();
+    if (entry.control != ReplayControl::None) {
+        if (!entry.add_bot.empty() || !event.data.empty())
+            return false;
+        if (entry.control == ReplayControl::BreakCover)
+            return event.peer > 0 && event.peer <= kMaxBreakables;
+        return entry.control >= ReplayControl::PauseA &&
+               entry.control <= ReplayControl::RestoreCover && !event.peer;
+    }
     if (!entry.add_bot.empty())
         return plain_text(entry.add_bot, kMaxNameLength) && event.data.empty() &&
                (entry.add_bot == "-" ? event.peer < kMaxPlayers : event.peer == 0);
@@ -289,7 +295,8 @@ bool valid_controls(const Replay& replay) {
             if (!start)
                 return false;
             start.reset();
-        } else if (event.control != ReplayControl::None) {
+        } else if (event.control == ReplayControl::PauseA ||
+                   event.control == ReplayControl::PauseB) {
             if (start)
                 return false;
             start = event.tick;

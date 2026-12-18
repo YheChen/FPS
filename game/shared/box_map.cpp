@@ -100,10 +100,13 @@ std::optional<BoxMap> read_box_map(std::string_view json, std::string& error) {
     items = yyjson_arr_iter_with(markers);
     while (auto* item = yyjson_arr_iter_next(&items)) {
         auto& marker = result.markers.emplace_back();
-        if (yyjson_obj_size(item) != 3 || !label(item, "name", marker.name) ||
-            !vector3(item, "position", marker.position) ||
+        if (!label(item, "name", marker.name) || !vector3(item, "position", marker.position) ||
             !number(yyjson_obj_get(item, "yaw"), marker.yaw))
             return fail("Invalid marker " + std::to_string(result.markers.size()));
+        const bool piece = breakable_marker(marker.name);
+        if (yyjson_obj_size(item) != (piece ? 4u : 3u) ||
+            (piece && !vector3(item, "size", marker.size)))
+            return fail("Invalid marker dimensions on " + marker.name);
     }
     return result;
 }
@@ -139,6 +142,8 @@ std::string write_box_map(const BoxMap& map) {
         put(item, "name", marker.name);
         vector3(d, item, "position", marker.position);
         yyjson_mut_obj_add_float(d, item, "yaw", marker.yaw);
+        if (breakable_marker(marker.name))
+            vector3(d, item, "size", marker.size);
     }
     std::size_t size = 0;
     std::unique_ptr<char, decltype(&std::free)> out(yyjson_mut_write(d, 0, &size), std::free);

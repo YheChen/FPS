@@ -7,6 +7,7 @@
 #include <queue>
 
 #include "engine/core/log.h"
+#include "game/shared/breakables.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/rng.h"
 #include "game/shared/traversal.h"
@@ -84,6 +85,15 @@ float height_at(const Triangle& t, float x, float z) {
     return t.a.y - (t.normal.x * (x - t.a.x) + t.normal.z * (z - t.a.z)) / t.normal.y;
 }
 
+void cell_range(float lo, float hi, float origin, float cell, int limit, int& first, int& last) {
+    const auto index = [&](float x) {
+        return static_cast<int>(
+            std::clamp((x - origin) / cell, 0.0f, static_cast<float>(limit - 1)));
+    };
+    first = index(lo);
+    last = index(hi);
+}
+
 float horizontal_distance(const glm::vec3& a, const glm::vec3& b) {
     return glm::length(glm::vec2{a.x - b.x, a.z - b.z});
 }
@@ -137,8 +147,9 @@ bool triangle_intersects_box(const glm::vec3& a, const glm::vec3& b, const glm::
 std::size_t NavGrid::storage_bytes() const {
     const auto bytes = [](const auto& v) { return v.capacity() * sizeof(v.front()); };
     std::size_t memory = sizeof(*this) + bytes(offsets_) + bytes(columns_) + bytes(floor_) +
-                         bytes(walkable_) + bytes(region_) + bytes(walkable_cells_) +
-                         bytes(region_cells_) + bytes(links_) + bytes(trigger_) +
+                         bytes(walkable_) + bytes(permanent_walkable_) + bytes(region_) +
+                         bytes(walkable_cells_) + bytes(region_cells_) + bytes(traversal_.pads) +
+                         bytes(traversal_.teleporters) + bytes(links_) + bytes(trigger_) +
                          bytes(link_lower_bound_);
     for (const auto& cells : region_cells_)
         memory += bytes(cells);
@@ -148,21 +159,22 @@ std::size_t NavGrid::storage_bytes() const {
 std::optional<NavCell> NavGrid::cell_of(const glm::vec3& position) const {
     if (empty())
         return std::nullopt;
-    const float x = std::floor((position.x - origin_.x) / cell_size_);
-    const float z = std::floor((position.z - origin_.y) / cell_size_);
+    const float x = std::floor((position.x - origin_.x) / params_.cell_size);
+    const float z = std::floor((position.z - origin_.y) / params_.cell_size);
     if (!(x >= 0 && z >= 0 && x < static_cast<float>(width_) && z < static_cast<float>(depth_)))
         return std::nullopt;
     NavCell cell{static_cast<int>(x), static_cast<int>(z)};
     const auto layers = layer_count(cell.x, cell.y);
     // The centre of a sloping cell can lie a fraction above the feet.
-    while (cell.layer + 1 < layers && floor_height(cell) > position.y + step_height_)
+    while (cell.layer + 1 < layers && floor_height(cell) > position.y + params_.step_height)
         ++cell.layer;
     return cell;
 }
 
 glm::vec3 NavGrid::center_of(NavCell cell) const {
-    return {origin_.x + (static_cast<float>(cell.x) + 0.5f) * cell_size_, floor_[index_of(cell)],
-            origin_.y + (static_cast<float>(cell.y) + 0.5f) * cell_size_};
+    return {origin_.x + (static_cast<float>(cell.x) + 0.5f) * params_.cell_size,
+            floor_[index_of(cell)],
+            origin_.y + (static_cast<float>(cell.y) + 0.5f) * params_.cell_size};
 }
 
 bool NavGrid::can_step(NavCell from, NavCell to) const {
@@ -171,7 +183,7 @@ bool NavGrid::can_step(NavCell from, NavCell to) const {
     const int dx = to.x - from.x;
     const int dz = to.y - from.y;
     if ((dx == 0 && dz == 0) || std::abs(dx) > 1 || std::abs(dz) > 1 ||
-        std::abs(floor_height(to) - floor_height(from)) > step_height_)
+        std::abs(floor_height(to) - floor_height(from)) > params_.step_height)
         return false;
     // Each side of a diagonal must support the agent on this level too.
     return dx == 0 || dz == 0 ||
@@ -190,8 +202,7 @@ std::optional<NavCell> NavGrid::neighbour(NavCell from, glm::ivec2 offset) const
 
 NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params) {
     NavGrid grid;
-    grid.cell_size_ = params.cell_size;
-    grid.step_height_ = params.step_height;
+    grid.params_ = params;
 
     const std::vector<Triangle> triangles = world_triangles(meshes);
     if (triangles.empty() || params.cell_size <= 0.0f || params.step_height < 0.0f ||
@@ -235,11 +246,6 @@ NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params)
     std::vector<std::vector<Hit>> hits(count);
     std::size_t hit_count = 0;
     const float min_normal_y = std::cos(glm::radians(params.max_slope_degrees));
-    const auto cell_range = [&](float lo, float hi, float origin, int limit, int& first,
-                                int& last) {
-        first = std::clamp(static_cast<int>(std::floor((lo - origin) / cell)), 0, limit - 1);
-        last = std::clamp(static_cast<int>(std::floor((hi - origin) / cell)), 0, limit - 1);
-    };
     for (const Triangle& t : triangles) {
         if (std::abs(t.normal.y) < 1e-6f) {
             continue;
@@ -248,8 +254,8 @@ NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params)
         int x1 = 0;
         int z0 = 0;
         int z1 = 0;
-        cell_range(t.min.x, t.max.x, grid.origin_.x, grid.width_, x0, x1);
-        cell_range(t.min.z, t.max.z, grid.origin_.y, grid.depth_, z0, z1);
+        cell_range(t.min.x, t.max.x, grid.origin_.x, cell, grid.width_, x0, x1);
+        cell_range(t.min.z, t.max.z, grid.origin_.y, cell, grid.depth_, z0, z1);
         for (int z = z0; z <= z1; ++z) {
             for (int x = x0; x <= x1; ++x) {
                 const float cx = grid.origin_.x + (static_cast<float>(x) + 0.5f) * cell;
@@ -322,9 +328,9 @@ NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params)
         int z0 = 0;
         int z1 = 0;
         cell_range(t.min.x - params.agent_radius, t.max.x + params.agent_radius, grid.origin_.x,
-                   grid.width_, x0, x1);
+                   cell, grid.width_, x0, x1);
         cell_range(t.min.z - params.agent_radius, t.max.z + params.agent_radius, grid.origin_.y,
-                   grid.depth_, z0, z1);
+                   cell, grid.depth_, z0, z1);
         for (int z = z0; z <= z1; ++z) {
             for (int x = x0; x <= x1; ++x) {
                 const auto column = static_cast<std::size_t>(z * grid.width_ + x);
@@ -353,42 +359,87 @@ NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params)
     for (std::size_t i = 0; i < grid.slot_count(); ++i) {
         const bool walkable = grid.floor_[i] != -kInfinity && grid.walkable_[i] != 2;
         grid.walkable_[i] = walkable ? 1 : 0;
-        if (walkable) {
-            grid.walkable_cells_.push_back(i);
+    }
+    grid.rebuild_regions();
+    return grid;
+}
+
+void NavGrid::block_breakables(std::span<const Breakable> pieces, std::uint64_t broken) {
+    if (walkable_.empty() || (pieces.empty() && permanent_walkable_.empty()))
+        return;
+
+    // Start with the permanent map each time. Overlapping clearance bands
+    // stay blocked until every piece covering a cell has gone.
+    if (permanent_walkable_.empty())
+        permanent_walkable_ = walkable_;
+    else
+        walkable_ = permanent_walkable_;
+    for (std::size_t i = 0; i < std::min(pieces.size(), kMaxBreakables); ++i) {
+        if (broken & (std::uint64_t{1} << i))
+            continue;
+        const auto& piece = pieces[i];
+        const glm::vec3 half =
+            0.5f * piece.size + glm::vec3{params_.agent_radius, 0.0f, params_.agent_radius};
+        const glm::vec3 lo = piece.center - half;
+        const glm::vec3 hi = piece.center + half;
+        int x0, x1, z0, z1;
+        cell_range(lo.x, hi.x, origin_.x, params_.cell_size, width_, x0, x1);
+        cell_range(lo.z, hi.z, origin_.y, params_.cell_size, depth_, z0, z1);
+        for (int z = z0; z <= z1; ++z) {
+            for (int x = x0; x <= x1; ++x) {
+                const auto layers = layer_count(x, z);
+                for (std::size_t layer = 0; layer < layers; ++layer) {
+                    const NavCell cell{x, z, layer};
+                    const auto p = center_of(cell);
+                    if (p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z &&
+                        p.y + params_.agent_height > lo.y && p.y + params_.step_height < hi.y)
+                        walkable_[index_of(cell)] = 0;
+                }
+            }
         }
     }
+    rebuild_regions();
+    rebuild_links();
+}
 
-    // Pass three: regions, by flood fill over the step relation. A gallery
-    // and the floor below it share one because there is a ramp between them;
-    // a wall top, metres above anything beside it, is a region of its own.
-    grid.region_.assign(grid.slot_count(), 0);
+// Flood fill over walking steps before adding directed traversal links.
+// Opening one doorway can join regions far beyond the affected cells.
+void NavGrid::rebuild_regions() {
+    links_.clear();
+    walkable_cells_.clear();
+    for (std::size_t i = 0; i < walkable_.size(); ++i) {
+        if (walkable_[i])
+            walkable_cells_.push_back(i);
+    }
+    region_cells_.clear();
+    region_.assign(walkable_.size(), 0);
     std::vector<std::size_t> frontier;
     constexpr glm::ivec2 kNeighbours[8] = {{1, 0}, {-1, 0}, {0, 1},  {0, -1},
                                            {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-    for (const std::size_t seed : grid.walkable_cells_) {
-        if (grid.region_[seed] != 0) {
+    for (const std::size_t seed : walkable_cells_) {
+        if (region_[seed] != 0) {
             continue;
         }
-        const auto region = static_cast<std::uint32_t>(grid.region_cells_.size() + 1);
-        grid.region_cells_.emplace_back();
-        grid.region_[seed] = region;
+        const auto region_id = static_cast<std::uint32_t>(region_cells_.size() + 1);
+        region_cells_.emplace_back();
+        region_[seed] = region_id;
         frontier.assign(1, seed);
         while (!frontier.empty()) {
             const std::size_t index = frontier.back();
             frontier.pop_back();
-            grid.region_cells_.back().push_back(index);
-            const NavCell current = grid.cell_at_index(index);
+            const NavCell current = cell_at_index(index);
             for (const glm::ivec2& offset : kNeighbours) {
-                const auto next = grid.neighbour(current, offset);
-                if (next && grid.region_[grid.index_of(*next)] == 0) {
-                    grid.region_[grid.index_of(*next)] = region;
-                    frontier.push_back(grid.index_of(*next));
+                const auto next = neighbour(current, offset);
+                if (next && region_[index_of(*next)] == 0) {
+                    region_[index_of(*next)] = region_id;
+                    frontier.push_back(index_of(*next));
                 }
             }
         }
-        std::sort(grid.region_cells_.back().begin(), grid.region_cells_.back().end());
     }
-    return grid;
+    // Keep each region in index order without sorting again on every break.
+    for (const auto index : walkable_cells_)
+        region_cells_[region_[index] - 1].push_back(index);
 }
 
 std::span<const std::size_t> NavGrid::region_cells(std::uint32_t region) const {
@@ -455,25 +506,39 @@ std::optional<NavCell> nearest_walkable(const NavGrid& grid, const glm::vec3& po
 }
 
 void add_traversal_links(NavGrid& grid, const Traversal& traversal) {
-    grid.links_.clear();
-    grid.trigger_.clear();
-    grid.link_lower_bound_.clear();
-    if (grid.empty() || (traversal.pads.empty() && traversal.teleporters.empty())) {
+    grid.traversal_ = traversal;
+    grid.rebuild_links();
+}
+
+void NavGrid::rebuild_links() {
+    links_.clear();
+    trigger_.clear();
+    link_lower_bound_.clear();
+    if (empty() || (traversal_.pads.empty() && traversal_.teleporters.empty())) {
         return;
     }
-    grid.trigger_.assign(grid.slot_count(), 0);
-    grid.link_lower_bound_.assign(grid.slot_count(), kInfinity);
+    trigger_.assign(slot_count(), 0);
+    link_lower_bound_.assign(slot_count(), kInfinity);
+    // The trigger and landing are fixed points. Snapping either one off
+    // an intact pane to a nearby walkable cell would still send a bot into it.
+    const auto blocked = [&](glm::vec3 point) {
+        const auto cell = cell_of(point);
+        return !permanent_walkable_.empty() && cell && permanent_walkable_[index_of(*cell)] &&
+               !walkable(*cell);
+    };
     const auto add = [&](glm::vec3 entry, glm::vec3 exit, bool pad, float cost) {
-        const auto landing = nearest_walkable(grid, exit);
-        if (!landing || glm::distance(grid.center_of(*landing), exit) > kTraversalRadius) {
+        if (blocked(entry) || blocked(exit))
+            return;
+        const auto landing = nearest_walkable(*this, exit);
+        if (!landing || glm::distance(center_of(*landing), exit) > kTraversalRadius) {
             return;
         }
-        const std::size_t id = grid.links_.size() + 1;
+        const std::size_t id = links_.size() + 1;
         bool used = false;
-        for (const std::size_t index : grid.walkable_cells()) {
-            const glm::vec3 point = grid.center_of(grid.cell_at_index(index));
-            if (grid.trigger_[index] == 0 && in_traversal_trigger(point, entry, pad)) {
-                grid.trigger_[index] = id;
+        for (const std::size_t index : walkable_cells()) {
+            const glm::vec3 point = center_of(cell_at_index(index));
+            if (trigger_[index] == 0 && in_traversal_trigger(point, entry, pad)) {
+                trigger_[index] = id;
                 used = true;
             }
             // Every route using a link must walk at least as far as its
@@ -481,18 +546,17 @@ void add_traversal_links(NavGrid& grid, const Traversal& traversal) {
             // height changes and the entire trip after the first exit.
             const float approach =
                 std::max(0.0f, horizontal_distance(point, entry) - kTraversalRadius);
-            grid.link_lower_bound_[index] =
-                std::min(grid.link_lower_bound_[index], approach + cost);
+            link_lower_bound_[index] = std::min(link_lower_bound_[index], approach + cost);
         }
         if (used) {
-            grid.links_.push_back({entry, exit, *landing, cost});
+            links_.push_back({entry, exit, *landing, cost});
         }
     };
     // Same precedence as advance_player for overlapping triggers.
-    for (const JumpPad& pad : traversal.pads) {
+    for (const JumpPad& pad : traversal_.pads) {
         add(pad.position, pad.target, true, pad.flight_seconds * kMove.max_speed);
     }
-    for (const Teleporter& gate : traversal.teleporters) {
+    for (const Teleporter& gate : traversal_.teleporters) {
         add(gate.entry, gate.exit, false, 0.0f);
     }
 }
@@ -515,7 +579,7 @@ bool NavGrid::is_link(glm::vec3 from, glm::vec3 to) const {
 float NavGrid::estimate_cost(NavCell from, NavCell goal) const {
     const float dx = static_cast<float>(std::abs(from.x - goal.x));
     const float dz = static_cast<float>(std::abs(from.y - goal.y));
-    const float walk = (std::max(dx, dz) + (kSqrt2 - 1.0f) * std::min(dx, dz)) * cell_size_;
+    const float walk = (std::max(dx, dz) + (kSqrt2 - 1.0f) * std::min(dx, dz)) * params_.cell_size;
     return has_links() ? std::min(walk, link_lower_bound_[index_of(from)]) : walk;
 }
 

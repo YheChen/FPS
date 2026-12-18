@@ -6,10 +6,12 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <glm/glm.hpp>
 
+#include "game/shared/breakables.h"
 #include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
 
@@ -36,8 +38,17 @@ struct PickupSpawn {
     std::uint16_t respawn_ticks;
 };
 
-// World-space feet positions. A marker at the origin is valid, so track
-// presence explicitly. A map can support a subset of the match modes.
+constexpr bool breakable_marker(std::string_view name) {
+    return name.starts_with("glass_") || name.starts_with("crate_");
+}
+
+// Only numbered names are reserved on meshes. Shipped maps also have
+// permanent meshes named e.g. crate_a:metal.
+bool numbered_breakable(std::string_view name);
+
+// World-space feet positions except for breakables, which use box centres.
+// A marker at the origin is valid, so track presence explicitly. A map can
+// support a subset of the match modes.
 struct MapMarkers {
     std::vector<glm::vec3> spawns;
     ObjectiveLayout objectives;
@@ -47,6 +58,7 @@ struct MapMarkers {
     std::bitset<2> sites_present;
     std::vector<PickupSpawn> pickups;  // global numeric suffix = snapshot slot
     Traversal traversal;
+    std::vector<Breakable> breakables;  // Glass and crates share snapshot bit indices.
 };
 
 // Parse once per map. Reject malformed marker nodes independently of the

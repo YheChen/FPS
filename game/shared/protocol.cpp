@@ -757,11 +757,14 @@ constexpr std::uint8_t kStrikes = 1u << 3;
 constexpr std::uint8_t kSentries = 1u << 4;
 constexpr std::uint8_t kRockets = 1u << 5;
 constexpr std::uint8_t kRound = 1u << 6;
+constexpr std::uint8_t kBroken = 1u << 7;
 constexpr std::uint8_t kAllSections =
-    kObjectives | kPickups | kInventory | kStrikes | kSentries | kRockets | kRound;
+    kObjectives | kPickups | kInventory | kStrikes | kSentries | kRockets | kRound | kBroken;
 
 std::uint8_t changed_sections(const Snapshot& m, const Snapshot& old) {
     std::uint8_t mask = 0;
+    if (m.broken != old.broken)
+        mask |= kBroken;
     if (m.objectives != old.objectives) {
         mask |= kObjectives;
     }
@@ -1003,6 +1006,10 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
     if (baseline) {
         w.u16(changed);
         w.u8(sections);
+    }
+    if (sections & kBroken) {
+        w.u32(static_cast<std::uint32_t>(m.broken));
+        w.u32(static_cast<std::uint32_t>(m.broken >> 32));
     }
     for (std::size_t id = 0; id < current.size(); ++id) {
         if (changed & bit(id)) {
@@ -1721,7 +1728,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         const auto players = r.u16();
         const auto mask = r.u8();
         if (*base_tick >= *tick || base == history.end() || !index_players(*base, old) ||
-            !players || (*players & ~*present) || !mask || (*mask & ~kAllSections) ||
+            !players || (*players & ~*present) || !mask ||
             ((*mask & kRound) && base->objectives.mode != MatchMode::Search &&
              base->objectives.mode != MatchMode::Survival)) {
             return std::nullopt;
@@ -1730,6 +1737,13 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         sections = *mask;
         m = *base;
         m.players.clear();
+    }
+    if (sections & kBroken) {
+        const auto low = r.u32();
+        const auto high = r.u32();
+        if (!low || !high)
+            return std::nullopt;
+        m.broken = *low | (static_cast<std::uint64_t>(*high) << 32);
     }
     m.server_tick = *tick;
     m.last_processed_input = *last_input;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -12,6 +13,7 @@
 #include "engine/core/log.h"
 #include "engine/core/sha1.h"
 #include "game/shared/box_map.h"
+#include "game/shared/break_damage.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/penetration.h"
@@ -93,11 +95,13 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup)
     require_markers(map_name_, markers_, map.mode);
     if (map.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons)
         throw std::invalid_argument("Gun Game needs the complete arsenal");
+    cover_collision_.install(world_, markers_.breakables);
     if (map.custom)
         add_box_collision(world_, *map.custom);
     else
         game::add_map_collision(world_, map.meshes);
     nav_ = build_nav(map.meshes, map_name_, markers_.traversal);
+    nav_.block_breakables(markers_.breakables, 0);
     objectives_.reset(map.mode, markers_.objectives);
     pickup_ticks_.resize(markers_.pickups.size());
     if (arsenal_.empty()) {
@@ -1123,6 +1127,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
     if (watchable_) {
         Snapshot all;
         all.server_tick = tick_;
+        all.broken = cover_.broken;
         all.objectives = objectives_.state;
         all.pickup_ticks = pickup_ticks_;
         all.round = round_;
@@ -1195,6 +1200,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         }
         Snapshot snapshot;
         snapshot.server_tick = tick_;
+        snapshot.broken = cover_.broken;
         snapshot.last_processed_input = slot->last_processed_input;
         snapshot.players.reserve(kMaxPlayers);
         int enemies = 0;
@@ -1622,6 +1628,44 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
         if (amount > 0 && blast_visible(world_, grenade.position, target))
             damage_sentry(id, amount);
     }
+    explode_cover(grenade.position, kGrenadeBlastRadius, kGrenadeDamage, kGrenadeRadius);
+}
+
+void ServerGame::sync_cover(std::uint64_t previous) {
+    if (previous == cover_.broken)
+        return;
+    cover_collision_.apply(world_, cover_.broken);
+    nav_.block_breakables(markers_.breakables, cover_.broken);
+    for (auto& player : players_)
+        if (player && player->is_bot)
+            player->bot_state.route = {};
+    if (!recording_)
+        return;
+    if (!cover_.broken) {
+        record_event({tick_, {}, {}, ReplayControl::RestoreCover});
+        return;
+    }
+    auto changed = cover_.broken & ~previous;
+    while (changed) {
+        // Reserve peer zero for restores. Piece numbers on disk are 1..64.
+        const auto index = static_cast<std::uint32_t>(std::countr_zero(changed));
+        ReplayEvent event{tick_, {}, {}, ReplayControl::BreakCover};
+        event.event.peer = index + 1;
+        record_event(std::move(event));
+        changed &= changed - 1;
+    }
+}
+
+void ServerGame::restore_cover() {
+    const auto previous = cover_.broken;
+    cover_ = {};
+    sync_cover(previous);
+}
+
+void ServerGame::explode_cover(glm::vec3 origin, float radius, float damage, float contact_radius) {
+    const auto previous = cover_.broken;
+    if (blast_cover(cover_, markers_.breakables, world_, origin, radius, damage, contact_radius))
+        sync_cover(previous);
 }
 
 void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
@@ -1726,6 +1770,9 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
         }
         if (turret != kNoPlayer)
             damage_sentry(turret, damage_at_distance(weapon, hit_t) * trace.multiplier(hit_t));
+        const auto previous = cover_.broken;
+        if (damage_cover(cover_, markers_.breakables, trace, weapon, hit_t))
+            sync_cover(previous);
         const glm::vec3 impact = eye + dir * hit_t;
         event.rays.push_back(FireRay{impact, hit_id});
         if (hit_id != kNoPlayer) {
@@ -2053,6 +2100,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
         // Reuse the overtime pair numbers before the byte wraps. Scores
         // count every win independently and control when the match ends.
         const auto next = round_.number == 254 ? 13 : round_.number + 1;
+        restore_cover();
         start_round(round_, static_cast<std::uint8_t>(next));
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (players_[id])
@@ -2072,6 +2120,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
     }
     if (round_.phase == RoundPhase::Result) {
         if (round_.reason == RoundReason::Detonated) {
+            explode_cover(round_.bomb, kGrenadeBlastRadius, kGrenadeDamage);
             broadcast_reliable(
                 encode(GrenadeExplodedMsg{next_grenade_id_++, kNoPlayer, round_.bomb}), net);
         }
@@ -2314,11 +2363,13 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     // every body of the old one in one step; adding to the existing world
     // would stack two arenas on top of each other.
     world_ = eng::PhysicsWorld{};
+    cover_collision_.install(world_, next.markers.breakables);
     if (next.custom)
         add_box_collision(world_, *next.custom);
     else
         game::add_map_collision(world_, next.meshes);
     nav_ = rotation_nav_[rotation_index_];
+    nav_.block_breakables(next.markers.breakables, 0);
 
     markers_ = next.markers;
     map_name_ = next.name;
@@ -2355,6 +2406,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
 
 void ServerGame::restart_match(eng::IServerTransport& net) {
     held_ = {};
+    restore_cover();
     highlight_.clear();
     highlight_kill_ = false;
     const bool rotate = phase_ == MatchPhase::Ended;

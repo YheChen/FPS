@@ -10,6 +10,8 @@
 #include <utility>
 
 #include "game/shared/box_map.h"
+#include "game/shared/breakables.h"
+#include "game/shared/map_markers.h"
 
 namespace game {
 
@@ -27,14 +29,18 @@ struct MapDraft {
     }
 };
 
-// Each pickup type shares one numbering sequence. Use the first available slot.
+// Pickups share a sequence, as do glass and crates. Fill the first gap.
 inline std::optional<std::string> next_marker(const BoxMap& map, std::string_view pattern) {
     for (std::size_t i = 0; i <= map.markers.size(); ++i) {
+        if (breakable_marker(pattern) && i >= kMaxBreakables)
+            return std::nullopt;
         auto name = std::string(pattern);
         const auto pos = name.find("{}");
         if (pos != std::string::npos)
             name.replace(pos, 2, std::to_string(i));
         const auto used = [&](const BoxMarker& marker) {
+            if (breakable_marker(name))
+                return breakable_marker(marker.name) && marker.name.substr(6) == name.substr(6);
             if (name.starts_with("pickup_"))
                 return marker.name.starts_with("pickup_") &&
                        marker.name.ends_with("_" + std::to_string(i));

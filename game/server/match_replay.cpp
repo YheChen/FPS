@@ -51,7 +51,18 @@ void MatchReplay::restart() {
 void MatchReplay::pump() {
     while (next_ < replay_.events.size() && replay_.events[next_].tick == tick()) {
         const auto& input = replay_.events[next_++];
-        if (input.control == ReplayControl::Resume) {
+        if (input.control == ReplayControl::BreakCover) {
+            // The full simulation normally did this on the triggering shot.
+            // Reapplying the recorded boundary is idempotent.
+            const auto id = static_cast<std::size_t>(input.event.peer - 1);
+            auto& g = *game_;
+            const auto previous = g.broken();
+            if (id < g.markers_.breakables.size() &&
+                g.cover_.damage(id, g.markers_.breakables[id].kind, 100.0f))
+                g.sync_cover(previous);
+        } else if (input.control == ReplayControl::RestoreCover) {
+            game_->restore_cover();
+        } else if (input.control == ReplayControl::Resume) {
             game_->resume_match();
         } else if (input.control != ReplayControl::None) {
             game_->begin_pause(input.control == ReplayControl::PauseA ? Team::A : Team::B);

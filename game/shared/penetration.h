@@ -18,6 +18,13 @@ struct ShotTrace {
     std::array<float, 2> exits{};
     std::size_t count = 0;
     float retention = 1.0f;
+    // At most two surfaces can be penetrated, then one stops the ray.
+    struct CoverHit {
+        std::size_t id;
+        float distance;
+    };
+    std::array<CoverHit, 3> pieces{};
+    std::size_t piece_count = 0;
     float multiplier(float hit_distance) const;
 };
 

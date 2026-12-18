@@ -15,6 +15,7 @@
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
+#include "game/shared/breakables.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -144,6 +145,89 @@ TEST_CASE("teammates can share a goal without following the same line across ope
         CHECK(game::find_path(stacked, from, to, samples).size() == 1);
         CHECK(game::find_path(stacked, from + up, to + up, samples).size() > 1);
     }
+}
+
+TEST_CASE("a bot replans through a broken pane and around restored cover",
+          "[nav][bot][breakables]") {
+    auto grid = game::build_nav_grid(floor(8.0f));
+    const auto open_count = grid.walkable_count();
+    const game::Breakable pieces[] = {
+        {game::BreakKind::Glass, {0, 1, 0}, {0.08f, 2, 8}},
+        {game::BreakKind::Crate, {0, 0.5f, 4.5f}, {1, 1, 1}},
+    };
+    const glm::vec3 from{-5.75f, 0, 0.25f};
+    const glm::vec3 goal{5.25f, 0, 0.25f};
+    const auto beside = grid.cell_of({-0.25f, 0, 0.25f});
+    REQUIRE(beside);
+    game::BotState bot;
+    const auto replan = [&](std::uint64_t broken) {
+        grid.block_breakables(pieces, broken);
+        bot.route = {};
+        REQUIRE(game::navigate(bot, grid, from, goal, {}, game::kTickSeconds, 1));
+        require_legs_walkable(grid, from, bot.route.points);
+        return bot.route.points;
+    };
+    const auto detour = replan(0);
+    CHECK(detour.size() > 1);
+    CHECK_FALSE(grid.walkable(*beside));
+    CHECK(replan(1).size() == 1);
+    CHECK(grid.walkable(*beside));
+    CHECK(grid.walkable_count() < open_count);
+    CHECK(replan(3).size() == 1);
+    CHECK(grid.walkable_count() == open_count);
+    CHECK(replan(0) == detour);
+}
+
+TEST_CASE("a break joins walking regions and unblocks a teleporter landing",
+          "[nav][bot][breakables][traversal]") {
+    auto meshes = floor(8.0f);
+    meshes.push_back(box({0, 2.75f, 0}, {16, 0.5f, 16}));
+    auto grid = game::build_nav_grid(meshes);
+    const auto lower = grid.cell_of({3, 0, 0});
+    const auto upper = grid.cell_of({3, 3, 0});
+    REQUIRE(lower);
+    REQUIRE(upper);
+    REQUIRE(lower->layer != upper->layer);
+    const glm::vec3 from{-5.75f, 0, 0.25f};
+    const glm::vec3 goal{5.25f, 0, 0.25f};
+    const auto start = grid.cell_of(from);
+    const auto end = grid.cell_of(goal);
+    REQUIRE(start);
+    REQUIRE(end);
+    const game::Breakable pieces[] = {
+        {game::BreakKind::Glass, {0, 1, 0}, {0.08f, 2, 16}},
+        // Within a trigger radius of walkable floor, but the exact landing is blocked.
+        {game::BreakKind::Glass, {3, 1, 0}, {0.08f, 2, 2}},
+        // The crate directly above the landing blocks only the upper deck.
+        {game::BreakKind::Crate, {3, 3.5f, 0}, {1, 1, 1}},
+    };
+    game::Traversal traversal;
+    traversal.teleporters.push_back({{-4, 0, 0}, {3, 0, 0}});
+    game::add_traversal_links(grid, traversal);
+    grid.block_breakables(pieces, 0);
+    CHECK(grid.region(*start) != grid.region(*end));
+    CHECK_FALSE(grid.has_links());
+    CHECK(game::find_path(grid, from, goal).empty());
+    CHECK_FALSE(grid.walkable(*lower));
+    CHECK_FALSE(grid.walkable(*upper));
+    grid.block_breakables(pieces, 4);
+    CHECK_FALSE(grid.has_links());
+    CHECK_FALSE(grid.walkable(*lower));
+    CHECK(grid.walkable(*upper));
+    grid.block_breakables(pieces, 2);
+    CHECK(grid.walkable(*lower));
+    CHECK_FALSE(grid.walkable(*upper));
+    CHECK(grid.region(*start) != grid.region(*end));
+    CHECK(grid.has_links());
+    const auto path = game::find_path(grid, from, goal);
+    REQUIRE(path.size() == 3);
+    CHECK(grid.is_link(path[0], path[1]));
+    grid.block_breakables(pieces, 7);
+    CHECK(grid.walkable(*lower));
+    CHECK(grid.walkable(*upper));
+    CHECK(grid.region(*start) == grid.region(*end));
+    grid.block_breakables(pieces, 0);
+    CHECK(game::find_path(grid, from, goal).empty());
 }
 
 TEST_CASE("a bot walks away from its goal to take a faster teleporter", "[nav][bot][traversal]") {

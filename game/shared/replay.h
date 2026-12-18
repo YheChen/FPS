@@ -19,8 +19,8 @@
 
 namespace game {
 
-// Version 7 records team decisions without storing profile ratings.
-inline constexpr std::uint16_t kReplayVersion = 7;
+// Version 8 records destruction and restore ticks alongside the inputs.
+inline constexpr std::uint16_t kReplayVersion = 8;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;
@@ -40,7 +40,14 @@ struct ReplayPlayer {
     std::string alias{};
 };
 
-enum class ReplayControl : std::uint8_t { None, PauseA = 4, PauseB = 5, Resume = 6 };
+enum class ReplayControl : std::uint8_t {
+    None,
+    PauseA = 4,
+    PauseB = 5,
+    Resume = 6,
+    BreakCover = 7,
+    RestoreCover = 8
+};
 
 struct ReplayEvent {
     std::uint32_t tick = 0;  // Last completed tick. Preserve arrival order within a tick.

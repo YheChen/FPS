@@ -58,7 +58,7 @@ bool marker_name(std::string_view name) {
         if (name.starts_with(prefix))
             return true;
     }
-    return false;
+    return breakable_marker(name);
 }
 
 bool finite(glm::vec3 v) {
@@ -152,6 +152,11 @@ std::optional<glm::vec3> open_edge(const NavGrid& grid, const BoxMap& map) {
 void check_routes(const BoxMap& map, const MapMarkers& markers, std::vector<std::string>& errors) {
     auto grid = build_nav_grid(box_meshes(map));
     add_traversal_links(grid, markers.traversal);
+    // The map must remain enclosed with all cover gone and the objectives
+    // must be reachable at match start with every piece intact.
+    if (const auto gap = open_edge(grid, map))
+        errors.push_back("Map is not enclosed. Open edge" + location(*gap));
+    grid.block_breakables(markers.breakables, 0);
     // M58 has already flood-filled each connected walking region. Join
     // regions only in the direction of an actual pad or teleporter.
     using Region = std::uint32_t;
@@ -195,12 +200,12 @@ void check_routes(const BoxMap& map, const MapMarkers& markers, std::vector<std:
     const auto outward = flood(false);
     const auto back = flood(true);
     for (const auto& marker : map.markers) {
+        if (breakable_marker(marker.name))
+            continue;
         const Region r = region(marker.position);
         if (!r || !outward[r] || (marker.name.starts_with("spawn_") && !back[r]))
             errors.push_back("Unreachable " + marker.name + location(marker.position));
     }
-    if (const auto gap = open_edge(grid, map))
-        errors.push_back("Map is not enclosed. Open edge" + location(*gap));
 }
 
 }  // namespace
@@ -239,8 +244,11 @@ std::vector<eng::GltfNode> box_marker_nodes(const BoxMap& map) {
         node.name = marker.name;
         node.translation = marker.position;
         node.rotation = glm::angleAxis(glm::radians(-marker.yaw), glm::vec3{0, 1, 0});
-        node.transform =
-            glm::translate(glm::mat4{1}, node.translation) * glm::mat4_cast(node.rotation);
+        if (breakable_marker(marker.name))
+            node.scale = marker.size;
+        node.transform = glm::scale(
+            glm::translate(glm::mat4{1}, node.translation) * glm::mat4_cast(node.rotation),
+            node.scale);
     }
     return nodes;
 }
@@ -283,6 +291,8 @@ std::vector<std::string> validate_box_map(const BoxMap& map, MapMarkers* markers
     for (const auto& box : map.boxes) {
         if (!valid_label(box.name))
             errors.emplace_back("Enter a box name (1-48 bytes)");
+        if (numbered_breakable(box.name))
+            errors.push_back("Breakable name reserved for a marker: " + box.name);
         if (!valid_box_material(box.material))
             errors.push_back("Unknown material on " + box.name);
         if (!finite(box.rotation) || !finite(box.size) ||
@@ -295,7 +305,10 @@ std::vector<std::string> validate_box_map(const BoxMap& map, MapMarkers* markers
     for (const auto& marker : map.markers) {
         if (!valid_label(marker.name) || !marker_name(marker.name) || !std::isfinite(marker.yaw))
             errors.push_back("Invalid marker: " + marker.name);
-        include(marker.position, glm::vec3{0}, marker.name);
+        const bool piece = breakable_marker(marker.name);
+        if (piece && marker.yaw != 0.0f)
+            errors.push_back("Breakable must have zero yaw: " + marker.name);
+        include(marker.position, piece ? 0.5f * marker.size : glm::vec3{0}, marker.name);
     }
     if (high.x - low.x > 200.0001f || high.z - low.z > 200.0001f)
         errors.emplace_back("Map footprint exceeds 200 x 200 m");

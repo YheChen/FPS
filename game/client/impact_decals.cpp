@@ -7,6 +7,7 @@
 
 #include "engine/assets/surface.h"
 #include "engine/physics/physics_world.h"
+#include "game/shared/break_collision.h"
 
 namespace game {
 void ImpactDecals::update(float dt) {
@@ -33,6 +34,9 @@ void ImpactDecals::shot(const eng::PhysicsWorld& world, glm::vec3 from, glm::vec
     const float reach = hit_player ? distance : distance + 0.001f;
     float last = -1.0f;
     for (const auto& surface : world.crossings(from, direction, reach)) {
+        // Decals have world coordinates and would float after the piece breaks.
+        if (break_index(surface.material))
+            continue;
         if (surface.distance - last < 0.0001f)
             continue;  // both triangles on a seam
         last = surface.distance;
@@ -43,7 +47,8 @@ void ImpactDecals::shot(const eng::PhysicsWorld& world, glm::vec3 from, glm::vec
     }
 
     if (hit_player) {
-        if (const auto wall = world.raycast(to, direction, 2.0f)) {
+        if (const auto wall = world.raycast(to, direction, 2.0f);
+            wall && !break_index(wall->material)) {
             stamp(eng::DecalKind::Blood, wall->position, wall->normal, 0.68f);
         }
     }
@@ -53,7 +58,8 @@ void ImpactDecals::blast(const eng::PhysicsWorld& world, glm::vec3 position) {
     // Airstrikes arrive as five ordinary frag events. Lift the origin just
     // enough to catch a detonation whose centre sits on the ground.
     constexpr glm::vec3 down{0.0f, -1.0f, 0.0f};
-    if (const auto ground = world.raycast(position - down * 0.05f, down, 80.0f)) {
+    if (const auto ground = world.raycast(position - down * 0.05f, down, 80.0f);
+        ground && !break_index(ground->material)) {
         stamp(eng::DecalKind::Scorch, ground->position, ground->normal, 2.8f);
     }
 }

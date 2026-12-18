@@ -16,7 +16,8 @@ Conventions: meters, +Y up, -Z forward (glTF standard). Floor top at y = 0.
 Every layout must be fully enclosed by walls.
 
 Each layout supplies boxes for collision and named, empty nodes for gameplay.
-The translation of each marker is a world position at the player's feet.
+Marker translations are world positions at the player's feet except for
+breakables, whose translations give the centre of the piece.
 
 * `spawn_N` gives a player spawn, numbered from zero. Keep the first eight
   starts in order and space all sixteen at least two metres apart.
@@ -31,6 +32,8 @@ The translation of each marker is a world position at the player's feet.
 * `jumppad_N` launches toward `jumppad_N_target`. The pair
   `teleport_N_in` and `teleport_N_out` defines a one-way shortcut. The exit
   looks down local -Z. Number each kind from zero without gaps.
+* `glass_N` and `crate_N` share indices 0 to 63 without gaps. Scale gives
+  the full dimensions of an axis-aligned box. Never emit a static mesh for it.
 
 Usage:
     python3 tools/gen_arena.py                    # regenerate every map
@@ -289,6 +292,17 @@ ARENA04_MARKERS = [
     ("hill_1", (-34, 0, -4)),
     ("hill_2", (34, 0, -4)),
 ]
+
+# Glass extends the divider at the end of the attackers' approach. Each
+# outer route has a crate in the gap between the warehouse and the stack.
+BREAKABLES = {
+    "arena04": [
+        ("glass_0", (-5.5, 1.5, 39), (3, 3, 0.1)),
+        ("glass_1", (5.5, 1.5, 39), (3, 3, 0.1)),
+        ("crate_2", (-32, 1, 10), (2, 2, 2)),
+        ("crate_3", (32, 1, 10), (2, 2, 2)),
+    ],
+}
 
 
 def showcase():
@@ -694,6 +708,8 @@ def build_glb(texture_dir: Path, map_name: str):
         nodes.append({"name": f"spawn_{i}", "translation": list(position)})
     for name, position in markers:
         nodes.append({"name": name, "translation": list(position)})
+    for name, center, size in BREAKABLES.get(map_name, ()):
+        nodes.append({"name": name, "translation": center, "scale": size})
     for node in nodes:
         name = node["name"]
         if name in yaws:
@@ -756,6 +772,8 @@ def export_json(map_name: str):
         "markers": [{"name": name, "position": p, "yaw": yaws.get(name, 0)}
                     for name, p in positions],
     }
+    for name, center, size in BREAKABLES.get(map_name, ()):
+        layout["markers"].append({"name": name, "position": center, "yaw": 0, "size": size})
     return (json.dumps(layout, allow_nan=False, separators=(",", ":")) + "\n").encode()
 
 

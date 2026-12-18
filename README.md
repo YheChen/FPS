@@ -101,6 +101,9 @@ server, the build and the deployment pipeline are the project.
 - **Installable browser client** — launch fullscreen and return to the
   practice range or a bot match offline. Arenas download separately.
   Get an update prompt in the lobby when a new build is ready.
+- **Breakable cover** — one bullet shatters a pane. Crates have 100 HP.
+  Blast damage can open a lane too. Try Arena04 or place your own pieces
+  in the editor. Cover returns each match and each Search round.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -167,7 +170,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 43 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 38.
+  Currently protocol 39.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -464,7 +467,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            911 Catch2 test cases (908 with client off) + a shell test suite
+tests/            927 Catch2 test cases (924 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -488,7 +491,10 @@ document contains `name`, `author`, a list of `modes`, `boxes` and `markers`.
 A box has a name, a material from the built-in palette, a center and full
 size in metres and three rotation angles in degrees (Z, then X, then Y
 applied to local coordinates). Each marker has a name, position and yaw
-in degrees around −Y. See [arena01.json](assets/maps/arena01.json).
+in degrees around −Y. For glass_N and crate_N use zero yaw and include a
+three-component `size` in metres. Number both kinds together from 0 without
+gaps, up to 63. In GLB maps use an empty node scaled to the full box size.
+See [arena04.json](assets/maps/arena04.json).
 The editor uses yyjson 0.12.0, pinned in the dependency build.
 
 ## Building and running
@@ -688,6 +694,10 @@ Choose Practice or Play with Bots offline. Choose **Update ready — reload**
 in the lobby to switch versions. A protocol mismatch offers a fresh reload
 that fetches the full client again.
 
+In the editor choose **+ MARKER**, then glass or crate. Adjust its center
+and size, or swap X/Z to turn a pane. Try `--map maps/arena04.glb` and
+use `--auto-walk --auto-fire` to log prediction corrections at breaks.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -791,8 +801,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**911 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 908, omitting just the three Opus codec tests. Coverage includes
+**927 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 924, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -867,7 +877,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 7 preserves team assignments, pauses and overtime.** A fresh server consumes the
+- **Replay version 8 preserves cover changes, teams, pauses and overtime.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -889,6 +899,9 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Breakable glass and crates are removable axis-aligned boxes. Each map can
+have up to 64 pieces. Permanent walls stay intact.
 
 Installation and offline caching require HTTPS or localhost and browser
 storage. The first visit must finish caching. Arena01 is the offline

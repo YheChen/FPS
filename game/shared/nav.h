@@ -13,6 +13,7 @@
 
 #include "engine/rendering/mesh_data.h"
 #include "game/shared/map_geometry.h"
+#include "game/shared/traversal.h"
 
 // Navigation (M58): a walkability grid built from the map's collision
 // triangles, and A* over it.
@@ -56,7 +57,7 @@ struct NavCell {
     bool operator==(const NavCell&) const = default;
 };
 
-struct Traversal;
+struct Breakable;
 
 // Every cell covered by the same trigger leads to the same landing.
 struct NavLink {
@@ -75,7 +76,7 @@ public:
 
     int width() const { return width_; }
     int depth() const { return depth_; }
-    float cell_size() const { return cell_size_; }
+    float cell_size() const { return params_.cell_size; }
     std::size_t walkable_count() const { return walkable_cells_.size(); }
     bool empty() const { return walkable_cells_.empty(); }
 
@@ -110,6 +111,10 @@ public:
     // surface within a step can be a neighbour in this direction.
     std::optional<NavCell> neighbour(NavCell from, glm::ivec2 offset) const;
 
+    // Intact cover blocks standing room on the affected storeys.
+    // Reapply the complete mask on map load and whenever it changes.
+    void block_breakables(std::span<const Breakable> pieces, std::uint64_t broken);
+
     // A trigger replaces the ordinary outgoing steps on its footprint.
     bool has_links() const { return !links_.empty(); }
     const NavLink* link_from(NavCell cell) const;
@@ -131,10 +136,11 @@ public:
 private:
     friend NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params);
     friend void add_traversal_links(NavGrid& grid, const Traversal& traversal);
+    void rebuild_regions();
+    void rebuild_links();
 
     glm::vec2 origin_{0.0f};  // world X/Z of the corner of cell (0, 0)
-    float cell_size_ = 0.5f;
-    float step_height_ = 0.4f;
+    NavParams params_;
     int width_ = 0;
     int depth_ = 0;
     // Contiguous ranges keep single-storey storage proportional to the map
@@ -143,10 +149,12 @@ private:
     std::vector<std::uint32_t> columns_;
     std::vector<float> floor_;
     std::vector<std::uint8_t> walkable_;
+    std::vector<std::uint8_t> permanent_walkable_;
     std::vector<std::uint32_t> region_;
     std::vector<std::size_t> walkable_cells_;
     // region_cells_[r] is the cells of region r + 1 (region 0 is "none").
     std::vector<std::vector<std::size_t>> region_cells_;
+    Traversal traversal_;
     std::vector<NavLink> links_;
     // Only allocated on maps with traversal. Zero means no trigger.
     std::vector<std::size_t> trigger_;

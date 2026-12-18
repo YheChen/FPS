@@ -16,6 +16,7 @@
 #include "game/client/mode_display.h"
 #include "game/client/profile_ui.h"
 #include "game/client/ui.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/map_share.h"
 
 #if defined(__EMSCRIPTEN__)
@@ -48,7 +49,7 @@ EM_JS(int, fps_read_map, (int slot, char* out, int capacity), {
 
 namespace game {
 namespace {
-constexpr std::array<std::string_view, 17> marker_names{"spawn_{}",
+constexpr std::array<std::string_view, 19> marker_names{"spawn_{}",
                                                         "flag_a",
                                                         "flag_b",
                                                         "point_0",
@@ -64,7 +65,9 @@ constexpr std::array<std::string_view, 17> marker_names{"spawn_{}",
                                                         "jumppad_{}",
                                                         "jumppad_{}_target",
                                                         "teleport_{}_in",
-                                                        "teleport_{}_out"};
+                                                        "teleport_{}_out",
+                                                        "glass_{}",
+                                                        "crate_{}"};
 
 bool store_map(int slot, const std::string& json) {
 #if defined(__EMSCRIPTEN__)
@@ -245,9 +248,12 @@ void MapEditor::viewport() {
             hover = i;
         }
         const bool active = draft.point() == &marker;
-        const auto color = active                              ? ui::accent
-                           : marker.name.starts_with("spawn_") ? IM_COL32(87, 220, 255, 255)
-                                                               : IM_COL32(255, 153, 113, 255);
+        const auto color = active ? ui::accent
+                           : marker.name.starts_with("spawn_") || marker.name.starts_with("glass_")
+                               ? IM_COL32(87, 220, 255, 255)
+                               : IM_COL32(255, 153, 113, 255);
+        if (breakable_marker(marker.name))
+            outline({{}, {}, marker.position, marker.size}, color);
         canvas->AddCircleFilled(p, 7, ui::ink);
         canvas->AddCircleFilled(p, 5, color);
         if (active || (over && distance < 16)) {
@@ -274,18 +280,28 @@ void MapEditor::viewport() {
                 tool_ = Tool::Select;
             }
         } else {
-            const auto clip = vp * glm::vec4(p, 1);
+            const auto pattern = marker_names[marker_type_];
+            auto center = p;
+            glm::vec3 size_hint{1};
+            if (breakable_marker(pattern)) {
+                size_hint = pattern.starts_with("glass_") ? glm::vec3{3, 3, 0.1f} : glm::vec3{2};
+                center.y += size_hint.y * 0.5f;
+                outline({{}, {}, center, size_hint}, ui::accent);
+            }
+            const auto clip = vp * glm::vec4(center, 1);
             if (clip.w > camera.near_plane)
                 canvas->AddCircle(screen(clip), 10, ui::accent, 0, 3);
             if (click && scene.markers.size() < kMaxBoxMarkers) {
-                if (auto name = next_marker(scene, marker_names[marker_type_])) {
+                if (auto name = next_marker(scene, pattern)) {
                     history_.edit();
                     draft.marker = true;
                     draft.index = scene.markers.size();
-                    scene.markers.push_back({*name, p});
+                    scene.markers.push_back({*name, center, 0, size_hint});
                     tool_ = Tool::Select;
                 } else {
-                    status_ = "That marker already exists. Select it to move it.";
+                    status_ = breakable_marker(pattern)
+                                  ? "All 64 glass and crate slots are in use."
+                                  : "That marker already exists. Select it to move it.";
                 }
             }
         }
@@ -445,12 +461,26 @@ void MapEditor::inspector() {
         vector_field("Degrees", box->rotation, 1, -360, 360);
     } else if (auto* point = draft.point()) {
         text_field("Name", point->name, history_);
-        vector_field("Position", point->position, grid_, -128, 128);
-        auto yaw = point->yaw;
-        if (ImGui::DragFloat("Facing", &yaw, 1, -360, 360, "%.1f", ImGuiSliderFlags_AlwaysClamp) &&
-            std::isfinite(yaw)) {
-            history_.edit(ImGui::GetItemID());
-            point->yaw = yaw;
+        if (breakable_marker(point->name)) {
+            vector_field("Center", point->position, grid_, -128, 128);
+            vector_field("Size", point->size, 0.05f, 0.05f, 200);
+            if (ImGui::Button("Swap X and Z")) {
+                history_.edit();
+                std::swap(point->size.x, point->size.z);
+            }
+            if (point->yaw != 0 && ImGui::Button("Reset facing to zero")) {
+                history_.edit();
+                point->yaw = 0;
+            }
+        } else {
+            vector_field("Position", point->position, grid_, -128, 128);
+            auto yaw = point->yaw;
+            if (ImGui::DragFloat("Facing", &yaw, 1, -360, 360, "%.1f",
+                                 ImGuiSliderFlags_AlwaysClamp) &&
+                std::isfinite(yaw)) {
+                history_.edit(ImGui::GetItemID());
+                point->yaw = yaw;
+            }
         }
     }
     ImGui::TextDisabled("X   /   Y   /   Z      Ctrl + click to type");

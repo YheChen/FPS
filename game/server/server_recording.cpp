@@ -173,6 +173,8 @@ void ServerGame::finish_replay_tick() {
     const auto scalar = [&](float value) { mix(std::bit_cast<std::uint32_t>(value)); };
     const auto state = match_state();
     mix(tick_);
+    mix(static_cast<std::uint32_t>(cover_.broken));
+    mix(static_cast<std::uint32_t>(cover_.broken >> 32));
     mix(state.score_a);
     mix(state.score_b);
     mix(static_cast<std::uint32_t>(state.phase));

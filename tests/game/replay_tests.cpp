@@ -105,6 +105,26 @@ game::Replay small_replay() {
     return replay;
 }
 
+TEST_CASE("Replay cover events are bounded and separate from pause controls",
+          "[replay][breakables]") {
+    auto replay = empty_replay();
+    replay.end_tick = 101;
+    replay.events = {{1, {}, {}, game::ReplayControl::BreakCover},
+                     {100, {}, {}, game::ReplayControl::RestoreCover}};
+    auto& slot = replay.events.front().event.peer;
+    CHECK(game::encode_replay(replay).empty());
+    slot = 65;
+    CHECK(game::encode_replay(replay).empty());
+    slot = 64;
+    auto bytes = game::encode_replay(replay);
+    auto copy = game::decode_replay(bytes);
+    REQUIRE(copy);
+    REQUIRE(copy->events.size() == 2);
+    CHECK(copy->events.front().event.peer == 64);
+    CHECK(copy->events.back().control == game::ReplayControl::RestoreCover);
+    bytes.at(bytes.size() - 7) = 1;
+    CHECK_FALSE(game::decode_replay(bytes));
+}
 TEST_CASE("timeouts preserve order, duration and overtime settings in replays",
           "[replay][competitive]") {
     auto replay = empty_replay();

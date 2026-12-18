@@ -16,7 +16,8 @@ namespace game {
 std::uint8_t SpectatorView::update(const std::map<std::uint8_t, NetPlayer>& players,
                                    double render_tick, const eng::PhysicsWorld& world,
                                    const eng::InputState& input, double dt, bool controls_enabled,
-                                   bool mouse_captured, eng::Camera& camera) {
+                                   bool mouse_captured, eng::Camera& camera,
+                                   const MoveConfig& movement) {
     using eng::Key;
     const auto available = [&](std::uint8_t id) {
         const auto it = players.find(id);
@@ -64,7 +65,7 @@ std::uint8_t SpectatorView::update(const std::map<std::uint8_t, NetPlayer>& play
     if ((!free_ || !was_free) && selected_ != kNoPlayer) {
         const auto pose = players.at(selected_).history.sample(render_tick);
         const float height =
-            (pose->flags & kFlagCrouching) ? kMove.crouch_eye_height : kMove.eye_height;
+            (pose->flags & kFlagCrouching) ? movement.crouch_eye_height : movement.eye_height;
         camera.position = pose->position + glm::vec3{0, height, 0};
         camera.yaw = pose->yaw;
         camera.pitch = pose->pitch;

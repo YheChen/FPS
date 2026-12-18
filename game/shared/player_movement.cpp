@@ -4,9 +4,22 @@
 #include <cmath>
 #include <optional>
 
+#include "game/shared/house_rules.h"
 #include "game/shared/weapon.h"
 
 namespace game {
+
+MoveConfig move_config(const HouseRules& rules) {
+    MoveConfig movement;
+    movement.gravity *= rules.gravity_scale;
+    movement.max_speed *= rules.speed_scale;
+    movement.max_air_speed *= rules.speed_scale;
+    movement.max_slide_speed *= rules.speed_scale;
+    // Jump height is proportional to the square of the takeoff speed.
+    // Gravity remains independent so a low-gravity match also raises the apex.
+    movement.jump_speed *= std::sqrt(rules.jump_scale);
+    return movement;
+}
 
 namespace {
 
@@ -238,7 +251,7 @@ TraversalEvent advance_player(PlayerState& state, const InputCommand& command, f
     if (tech.slide_ticks > 0) {
         --tech.slide_ticks;
         slide(horizontal, state.position, dt, config, world);
-        speed_limit = 15.0f * carry;
+        speed_limit = config.max_slide_speed * carry;
     } else {
         if (!airborne) {
             horizontal *= std::max(0.0f, 1.0f - config.friction * dt);

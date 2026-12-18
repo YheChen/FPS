@@ -23,8 +23,10 @@ namespace game {
 
 class Prediction {
 public:
-    Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const Traversal& traversal = {});
+    Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const Traversal& traversal = {},
+               const MoveConfig& movement = kMove);
 
+    const MoveConfig& movement() const { return movement_; }
     const PlayerState& state() const { return state_; }
     const PlayerState& previous_state() const { return previous_state_; }
 
@@ -63,6 +65,7 @@ private:
     eng::PhysicsWorld* world_;
     eng::CharacterController controller_;
     Traversal traversal_;
+    MoveConfig movement_;
     PlayerState state_{};
     PlayerState previous_state_{};
     std::deque<InputCommand> pending_;

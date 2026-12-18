@@ -37,7 +37,7 @@ SurvivalEnemy survival_enemy(std::uint16_t wave, std::uint16_t index) {
 }
 
 bool safe_survival_spawn(const eng::PhysicsWorld& world, glm::vec3 position,
-                         std::span<const glm::vec3> humans) {
+                         std::span<const glm::vec3> humans, const MoveConfig& movement) {
     // Test the whole team's distance before spending any rays.
     for (const auto& human : humans) {
         if (glm::distance(human, position) < 15.0f)
@@ -50,12 +50,12 @@ bool safe_survival_spawn(const eng::PhysicsWorld& world, glm::vec3 position,
         const auto side = glm::vec3{delta.z, 0, -delta.x};
         constexpr float radius = eng::CharacterConfig{}.radius;
         const auto shoulder = side * (radius / std::max(0.001f, glm::length(side)));
-        const auto chest = position + glm::vec3{0, 0.7f * kMove.stand_height, 0};
-        const auto head = position + glm::vec3{0, 0.93f * kMove.stand_height, 0};
-        const auto waist = position + glm::vec3{0, 0.48f * kMove.stand_height, 0};
-        const auto feet = position + glm::vec3{0, 0.05f * kMove.stand_height, 0};
+        const auto chest = position + glm::vec3{0, 0.7f * movement.stand_height, 0};
+        const auto head = position + glm::vec3{0, 0.93f * movement.stand_height, 0};
+        const auto waist = position + glm::vec3{0, 0.48f * movement.stand_height, 0};
+        const auto feet = position + glm::vec3{0, 0.05f * movement.stand_height, 0};
         const std::array targets{head, chest, waist, feet, chest + shoulder, chest - shoulder};
-        for (const auto height : std::array{kMove.eye_height, kMove.crouch_eye_height}) {
+        for (const auto height : std::array{movement.eye_height, movement.crouch_eye_height}) {
             const auto eye = human + glm::vec3{0, height, 0};
             for (const auto& target : targets) {
                 const auto ray = target - eye;
@@ -71,7 +71,8 @@ bool safe_survival_spawn(const eng::PhysicsWorld& world, glm::vec3 position,
 std::optional<glm::vec3> survival_spawn(const eng::PhysicsWorld& world, const NavGrid& nav,
                                         std::span<const glm::vec3> markers,
                                         std::span<const glm::vec3> humans,
-                                        std::span<const glm::vec3> enemies, std::uint32_t seed) {
+                                        std::span<const glm::vec3> enemies, std::uint32_t seed,
+                                        const MoveConfig& movement) {
     if (humans.empty())
         return std::nullopt;
     const auto available = [&](glm::vec3 position) {
@@ -79,7 +80,7 @@ std::optional<glm::vec3> survival_spawn(const eng::PhysicsWorld& world, const Na
             if (glm::distance(position, enemy) < 1.0f)
                 return false;
         }
-        return safe_survival_spawn(world, position, humans);
+        return safe_survival_spawn(world, position, humans, movement);
     };
     const std::size_t roll = hash_u32(seed);
     const auto start = markers.empty() ? 0 : roll % markers.size();

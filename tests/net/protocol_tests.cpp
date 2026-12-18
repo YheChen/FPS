@@ -499,6 +499,108 @@ TEST_CASE("private room settings and per-recipient room info round-trip", "[prot
     }
 }
 
+TEST_CASE("house rules arrive in room setup and the welcome for every player and spectator",
+          "[protocol][rooms][rules]") {
+    using Type = game::MessageType;
+    const game::HouseRules rules{90,   8, 0.5f, 1.5f,  1.25f, 0.75f,
+                                 2.0f, 8, true, false, false, true};
+    game::RoomSettingsMsg request{"maps/arena01.glb", game::MatchMode::Ffa};
+    request.rules = rules;
+    const game::RoomInfoMsg info{"ABCD", false, request};
+    check_framing(request, Type::RoomSettings, game::read_room_settings);
+    check_framing(info, Type::RoomInfo, game::read_room_info);
+    const auto settings = decode(encode(request), Type::RoomSettings, game::read_room_settings);
+    const auto reply = decode(encode(info), Type::RoomInfo, game::read_room_info);
+    REQUIRE(settings);
+    REQUIRE(reply);
+    CHECK(settings->rules == rules);
+    CHECK(reply->settings.rules == rules);
+
+    for (const auto id : {std::uint8_t{3}, game::kNoPlayer}) {
+        game::ServerWelcome welcome;
+        welcome.map = request.map;
+        welcome.mode = request.mode;
+        welcome.player_id = id;
+        welcome.rules = rules;
+        const auto joined = decode(encode(welcome), Type::ServerWelcome, game::read_server_welcome);
+        REQUIRE(joined);
+        CHECK(joined->rules == rules);
+        CHECK(joined->mode == request.mode);
+        for (std::size_t i = 1; i <= 4; ++i) {
+            auto bytes = encode(welcome);
+            bytes.at(bytes.size() - i) = 2;
+            CHECK_FALSE(decode(bytes, Type::ServerWelcome, game::read_server_welcome));
+        }
+    }
+}
+
+TEST_CASE("invalid house rules are refused both before and after setup",
+          "[protocol][rooms][rules]") {
+    using Type = game::MessageType;
+    const auto rejects = [](game::HouseRules rules, game::MatchMode mode = game::MatchMode::Tdm) {
+        game::RoomSettingsMsg request{"maps/arena01.glb", mode};
+        request.rules = rules;
+        game::ServerWelcome welcome;
+        welcome.map = request.map;
+        welcome.rules = rules;
+        welcome.mode = mode;
+        CHECK_FALSE(decode(encode(request), Type::RoomSettings, game::read_room_settings));
+        CHECK_FALSE(decode(encode(welcome), Type::ServerWelcome, game::read_server_welcome));
+        CHECK_FALSE(decode(encode(game::RoomInfoMsg{"ABCD", true, request}), Type::RoomInfo,
+                           game::read_room_info));
+    };
+    rejects({.time_limit = 9});
+    rejects({.time_limit = 1801});
+    rejects({.score_limit = 1001});
+    rejects({.score_limit = 16}, game::MatchMode::Duel);
+    rejects({.gravity_scale = std::numeric_limits<float>::quiet_NaN()});
+    rejects({.jump_scale = std::numeric_limits<float>::infinity()});
+    rejects({.speed_scale = 0.0f});
+    rejects({.health_scale = 1.6f});
+    rejects({.damage_scale = -1.0f});
+    rejects({.weapons = 0});
+    rejects({.weapons = 1}, game::MatchMode::Infected);
+}
+
+TEST_CASE("snapshot and weapon validation honor only the announced house rules",
+          "[protocol][rules]") {
+    using Type = game::MessageType;
+    const game::HouseRules rules{.health_scale = 1.5f, .weapons = 8, .grenades = false};
+    game::Snapshot snapshot;
+    snapshot.server_tick = 1;
+    snapshot.players.emplace_back().health = 150;
+    snapshot.owned = 8;
+    const auto read = [&](const game::HouseRules& config) {
+        eng::ByteWriter writer;
+        game::write_snapshot(writer, snapshot, 0, nullptr);
+        eng::ByteReader reader{writer.data()};
+        REQUIRE(game::read_message_type(reader) == Type::Snapshot);
+        return game::read_snapshot_delta(reader, {}, 0, config);
+    };
+    CHECK_FALSE(read({}));
+    REQUIRE(read(rules));
+    snapshot.players.front().health = 151;
+    CHECK_FALSE(read(rules));
+    snapshot.players.front().health = 100;
+    snapshot.owned = 9;
+    CHECK_FALSE(read(rules));
+
+    game::WeaponStatusMsg status;
+    status.slot = game::kSniperSlot;
+    status.owned = 8;
+    status.quickdraw = true;
+    const auto decode_status = [&](eng::ByteReader& r) {
+        return game::read_weapon_status_for_rules(r, rules);
+    };
+    CHECK_FALSE(decode(encode(status), Type::WeaponStatus, game::read_weapon_status));
+    CHECK(decode(encode(status), Type::WeaponStatus, decode_status));
+    status.grenades = 1;
+    CHECK_FALSE(decode(encode(status), Type::WeaponStatus, decode_status));
+    status.grenades = 0;
+    status.owned = 9;
+    CHECK_FALSE(decode(encode(status), Type::WeaponStatus, decode_status));
+}
+
 TEST_CASE("room requests and replies enforce the same settings bounds", "[protocol][rooms]") {
     constexpr auto settings_type = game::MessageType::RoomSettings;
     constexpr auto info_type = game::MessageType::RoomInfo;
@@ -511,7 +613,7 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     CHECK(decoded->best_of == 0);
     CHECK_FALSE(decoded->overtime);
     CHECK_FALSE(decoded->pauses);
-    CHECK(settings_bytes.size() == 74);
+    CHECK(settings_bytes.size() == 103);
     for (const auto length : std::array<std::uint8_t, 3>{1, 3, 5}) {
         const game::RoomSettingsMsg series{valid.map, game::MatchMode::Tdm, 0, 1, true, false,
                                            length};
@@ -541,7 +643,7 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
             decode(encode(game::RoomInfoMsg{code, false, valid}), info_type, game::read_room_info));
     }
     const auto info_bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
-    CHECK(info_bytes.size() == 80);
+    CHECK(info_bytes.size() == 109);
     // All five trailing fields reject 2, including best_of between the flags.
     for (std::size_t offset = 1; offset <= 5; ++offset) {
         auto request = settings_bytes;

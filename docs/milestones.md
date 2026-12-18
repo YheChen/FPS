@@ -3246,3 +3246,50 @@ byte for byte and replayed to checksum `22008792`.
   fresh and private codes expire.
 - The protocol deployment guard stays in place. The first upgrade from an
   old server still needs scheduling because that binary cannot drain.
+
+## M119 — Custom games with house rules ✅
+
+**Shipped.** Hosts can change private matches during warmup or between
+games. Play vs Bots has the same controls. Start with standard, low
+gravity, hardcore, one shot one kill or snipers only, then adjust
+individual limits, movement, damage, equipment and HUD settings.
+
+**Design.** Protocol 44 carries a validated 29-byte rule set in settings,
+room info and each welcome. Rebuilding the same map still sends a fresh
+welcome. The server, client predictor, bots, visibility and traversal use
+the same movement configuration. Jump speed scales with the square root
+of the height setting. Jump pads recalculate the arc to hit their original
+target. Replay version 10 stores the rules before simulation begins.
+
+The server applies weapon restrictions to spawns, class changes and
+purchases. Headshots only checks each pellet before accumulating damage.
+Public rooms keep their original rules. A delayed spectator receives the
+mode from the same frame as the map, even if the live room has rotated.
+
+**What went wrong.** A pad test first checked the landing after the player
+had slid along the floor. It now measures first contact. A splash hit
+could also raise accuracy while dealing zero damage in headshots only.
+Rockets still propel players, but only scoring hits affect accuracy.
+
+**Measured results.** Two native players joined a private room with a separate host for
+eight 21-second runs, alternating settings in both orders. Each setting
+had 1,120 samples per player during steady movement, excluding initial
+spawn and the warmup reset. The local player had zero corrections. At
+150 ms artificial latency, 13 low-gravity samples and 3 standard samples
+needed correction. Each coincided with an uneven input acknowledgement.
+At a regular three inputs per snapshot both had zero error. A controlled
+server test delayed real snapshots by nine ticks through a jump. Both
+the standard run and the half-gravity, 1.5× speed run reconciled all
+57 snapshots without correction.
+
+The server-only suite passed 1,058 cases and the client build passed
+1,061. Chrome sent the low-gravity preset and a custom configuration.
+The resulting room info and new welcome both matched every requested
+field. The web smoke test and native screenshot passed.
+
+**Not done, deliberately**
+
+- No public overrides, scripts, shared presets or house-rules ratings.
+- Modes with their own clocks keep them. Party modes and Gun Game
+  retain their required weapons. Headshots only excludes unwinnable
+  launcher rounds.

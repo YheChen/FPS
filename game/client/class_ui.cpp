@@ -12,6 +12,8 @@
 #include "game/client/settings_store.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/shared/player_class.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 
@@ -60,9 +62,15 @@ void update_class_picker(NetClient& net, Settings& settings, const eng::InputSta
     if (!can_choose_class(net) || !(touch_change || settings.pressed(input, Action::NextClass) ||
                                     settings.pressed(input, PadAction::NextClass)))
         return;
-    settings.selected_class = (settings.selected_class + 1) % settings.classes.size();
-    net.choose_class(settings.spawn_class());
-    save_settings(settings);
+    for (std::size_t i = 1; i < settings.classes.size(); ++i) {
+        const auto next = (settings.selected_class + i) % settings.classes.size();
+        if (allowed_primary(settings.classes[next], net.rules())) {
+            settings.selected_class = next;
+            net.choose_class(settings.spawn_class());
+            save_settings(settings);
+            return;
+        }
+    }
 }
 
 void draw_class_picker(const NetClient& net, const Settings& settings, bool touch, bool gamepad) {
@@ -82,23 +90,36 @@ void draw_class_picker(const NetClient& net, const Settings& settings, bool touc
     auto* draw = ImGui::GetBackgroundDrawList();
     draw->AddRectFilled(at(-174, 0), at(174, 55), ui::panel);
     draw->AddRectFilled(at(-174, 0), at(-170, 55), ui::accent);
+    const auto preset = settings.spawn_class();
+    const auto& rules = net.rules();
+    const bool allowed = allowed_primary(preset, rules);
     ui::text(draw, at(-158, 15), 17 * s, ui::accent,
-             std::format("NEXT SPAWN   /   CLASS {}", settings.selected_class + 1), {0, 0.5f},
-             true);
+             allowed ? std::format("NEXT SPAWN   /   CLASS {}", settings.selected_class + 1)
+                     : "HOUSE LOADOUT",
+             {0, 0.5f}, true);
     const auto key =
         gamepad
             ? binding_name(settings.pad_bindings[static_cast<std::size_t>(PadAction::NextClass)])
             : binding_name(settings.bindings[static_cast<std::size_t>(Action::NextClass)]);
-    ui::text(draw, at(160, 15), 15 * s, ui::muted,
-             touch ? "TAP LIGHTNING" : std::format("[{}]  CHANGE", key), {1, 0.5f}, true);
-    const auto preset = settings.spawn_class();
-    const auto detail =
-        search && !warmup
-            ? std::format("{}   /   Buy gear next round", perk_name(preset.perk))
-            : std::format("{}  /  {}  /  {}  /  {}", action_name(kWeaponActions[preset.primary]),
-                          action_name(kWeaponActions[preset.secondary]),
-                          preset.tactical == GrenadeKind::Smoke ? "Smoke" : "Flash",
-                          perk_name(preset.perk));
+    const bool can_cycle = std::any_of(
+        settings.classes.begin(), settings.classes.end(),
+        [&](const auto& choice) { return choice != preset && allowed_primary(choice, rules); });
+    if (can_cycle)
+        ui::text(draw, at(160, 15), 15 * s, ui::muted,
+                 touch ? "TAP LIGHTNING" : std::format("[{}]  CHANGE", key), {1, 0.5f}, true);
+    std::string detail;
+    if (!allowed) {
+        detail = "House rules replace your primary weapon.";
+    } else if (search && !warmup) {
+        detail = std::format("{}   /   Buy gear next round", perk_name(preset.perk));
+    } else {
+        detail = action_name(kWeaponActions[preset.primary]);
+        if (owns_weapon(rules.weapons, preset.secondary))
+            detail += std::format("  /  {}", action_name(kWeaponActions[preset.secondary]));
+        if (rules.grenades)
+            detail += preset.tactical == GrenadeKind::Smoke ? "  /  Smoke" : "  /  Flash";
+        detail += std::format("  /  {}", perk_name(preset.perk));
+    }
     const float width = ui::measure(18 * s, detail, true).x;
     const float size = 18 * s * std::min(1.0f, 318 * s / width);
     ui::text(draw, at(-158, 37), size, ui::white, detail, {0, 0.5f}, true);

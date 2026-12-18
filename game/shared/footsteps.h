@@ -4,6 +4,8 @@
 
 #include <glm/glm.hpp>
 
+#include "game/shared/move_config.h"
+
 // Footsteps and landings: when a figure's foot hits the floor, and how loud.
 //
 // Steps are fired from DISTANCE TRAVELLED, never from a timer. A timer is a
@@ -87,7 +89,8 @@ inline constexpr FootstepConfig kFootsteps{};
 
 // Metres at which nominal step gain falls to that of a crouched player
 // ten metres away. The caller checks that the player is on the ground.
-float footstep_hearing_range(float speed, bool crouching, bool light_step = false);
+float footstep_hearing_range(float speed, bool crouching, bool light_step = false,
+                             const MoveConfig& movement = kMove);
 
 // Landings can be audible even with zero horizontal velocity.
 float landing_hearing_range(float gain, bool light_step = false);
@@ -122,6 +125,7 @@ struct FootstepEvent {
 // through the same path and neither can drift.
 FootstepEvent update_footsteps(FootstepState& state, const glm::vec3& position,
                                const glm::vec3& velocity, bool on_ground, bool crouching,
-                               const FootstepConfig& config = kFootsteps);
+                               const FootstepConfig& config = kFootsteps,
+                               const MoveConfig& movement = kMove);
 
 }  // namespace game

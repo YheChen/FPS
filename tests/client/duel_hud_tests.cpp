@@ -2,6 +2,7 @@
 
 #include "game/client/duel_hud.h"
 #include "game/client/mode_display.h"
+#include "game/shared/house_presets.h"
 
 using game::RoundPhase;
 using game::RoundReason;
@@ -12,6 +13,10 @@ TEST_CASE("The duel HUD names the round's weapon and the target", "[duel][hud]")
     game::start_duel_round(round, 2);
     CHECK(game::duel_ui::weapon_round(1) == "PISTOL ROUND");
     CHECK(game::duel_ui::round_line(round) == "ROUND 2   /   RIFLE ROUND   /   FIRST TO 7");
+    auto rules = game::house_preset(game::HousePreset::Snipers);
+    rules.score_limit = 3;
+    CHECK(game::duel_ui::round_line(round, rules) == "ROUND 2   /   SNIPER ROUND   /   FIRST TO 3");
+    CHECK(game::duel_ui::banner(round, Team::A, true, rules).title == "SNIPER ROUND");
     CHECK(game::mode_display(game::MatchMode::Duel).menu == "1v1 Duel");
 }
 

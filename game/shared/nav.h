@@ -13,6 +13,7 @@
 
 #include "engine/rendering/mesh_data.h"
 #include "game/shared/map_geometry.h"
+#include "game/shared/move_config.h"
 #include "game/shared/traversal.h"
 
 // Navigation (M58): a walkability grid built from the map's collision
@@ -44,6 +45,7 @@ struct NavParams {
     // never between two walkable cells anyway. Bots take ramps.
     float step_height = 0.4f;
     float max_slope_degrees = 50.0f;
+    float walk_speed = kMove.max_speed;  // convert jump pad flight times to path costs
 };
 
 struct NavCell {

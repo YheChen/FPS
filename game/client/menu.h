@@ -98,13 +98,15 @@ private:
         TutorialComplete
     };
     enum class Feedback { Ready, Pending, Applied, Rejected, Invalid };
-    enum class RoomTab { Setup, Rules, Team };
+    enum class RoomTab { Setup, Rules, House, Team };
     Page page_ = Page::Play;
     RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};
     // Allow an extra character so pasting an overlong code fails validation.
     std::array<char, kRoomCodeLength + 2> code_{};
     RoomInfoMsg room_;
     RoomTab room_tab_ = RoomTab::Setup;
+    std::size_t bots_tab_ = 0;
+    std::size_t house_tab_ = 0;
     std::size_t veto_choice_ = 0;
     RoomSettingsMsg draft_;
     std::string invite_;

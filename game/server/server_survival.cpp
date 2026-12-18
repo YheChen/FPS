@@ -74,7 +74,7 @@ bool ServerGame::send_invader(eng::IServerTransport& net) {
     if (slot == kNoPlayer || allies.empty())
         return false;
     const auto spawn = survival_spawn(world_, nav_, markers_.spawns, allies, enemies,
-                                      hash_combine(survival_.wave, tick_));
+                                      hash_combine(survival_.wave, tick_), move_);
     if (!spawn)
         return false;
     auto enemy = survival_enemy(survival_.wave, spawned_);
@@ -96,7 +96,8 @@ bool ServerGame::send_invader(eng::IServerTransport& net) {
     p.state.position = *spawn;
     p.controller = std::make_unique<eng::CharacterController>(world_, *spawn);
     set_spawn_loadout(p, slot);
-    p.loadout.slot = enemy.weapon;
+    if (owns_weapon(p.loadout.owned, enemy.weapon))
+        p.loadout.slot = enemy.weapon;
     p.grenades = 0;
     p.wallet.tactical = GrenadeKind::Frag;
     players_[slot] = std::move(p);
@@ -114,7 +115,8 @@ void ServerGame::revive(std::uint8_t id, eng::IServerTransport& net) {
     p.down = {};
     p.alive = true;
     p.health = {};
-    p.health.current = 50.0f;
+    p.health.max *= rules_.health_scale;
+    p.health.current = p.health.max * 0.5f;
     p.assists = {};
     p.history = {};
     p.trail.clear();

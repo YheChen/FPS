@@ -6,6 +6,7 @@
 
 #include "engine/physics/physics_world.h"
 #include "game/shared/grenade.h"
+#include "game/shared/move_config.h"
 #include "game/shared/protocol.h"
 
 namespace game {
@@ -27,6 +28,7 @@ constexpr bool recently_visible(std::uint32_t tick, std::optional<std::uint32_t>
 }
 
 bool should_replicate(const VisibilityQuery& q, const eng::PhysicsWorld& world,
-                      std::span<const SmokeCloud> smoke, std::uint32_t& rays);
+                      std::span<const SmokeCloud> smoke, std::uint32_t& rays,
+                      const MoveConfig& movement = kMove);
 
 }  // namespace game

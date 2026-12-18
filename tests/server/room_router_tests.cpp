@@ -19,6 +19,7 @@
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
@@ -404,6 +405,39 @@ TEST_CASE("Each room admits sixteen spectators independently of its player slots
         CHECK(h.last(peer, Type::ServerWelcome, game::read_server_welcome).player_id ==
               game::kNoPlayer);
     CHECK(h.router.player_count() == game::kMaxPlayers + 1);
+}
+
+TEST_CASE("A late spectator joins the delayed mode and map after a public rotation",
+          "[server][rooms][spectators][house]") {
+    game::Arsenal arsenal;
+    arsenal.weapons.resize(game::kMaxWeapons);
+    Rooms h{std::move(arsenal), Mode::Oitc};
+    auto rotation = maps(Mode::Oitc);
+    rotation.back().mode = Mode::Tdm;
+    auto& live = h.router.first();
+    live.set_map_rotation(std::move(rotation));
+    h.join(1, "one");
+    h.join(2, "two");
+    h.tick(1800);
+    REQUIRE(live.phase() == Phase::Playing);
+    h.leave(2);  // One contender remains, ending One in the Chamber.
+    h.tick(1);
+    REQUIRE(live.phase() == Phase::Ended);
+    h.tick(live.intermission_ticks());
+    REQUIRE(live.mode() == Mode::Tdm);
+    REQUIRE(live.map_name() == "maps/second.glb");
+
+    h.net.clear();
+    h.watch(3);
+    h.tick(1);
+    const auto welcome = h.last(3, Type::ServerWelcome, game::read_server_welcome);
+    CHECK(welcome.map == "maps/main.glb");
+    CHECK(welcome.mode == Mode::Oitc);
+    CHECK(h.last(3, Type::MatchState, game::read_match_state).mode == welcome.mode);
+    CHECK(h.net.count_to(3, Type::MapChange) == 0);
+    h.tick(1803);  // Broadcast delay plus one snapshot interval.
+    CHECK(h.last(3, Type::MapChange, game::read_map_change).map == live.map_name());
+    CHECK(h.last(3, Type::MatchState, game::read_match_state).mode == live.mode());
 }
 
 TEST_CASE("Watch links select a public room by stable id and never expose private rooms",
@@ -815,6 +849,55 @@ TEST_CASE("A settings change re-welcomes the room and preserves input and snapsh
     CHECK(snapshot.last_processed_input == 91);
     h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm});  // rate limited
     CHECK(h.net.count(Type::ServerWelcome) == 0);
+}
+
+TEST_CASE("Private house rules reach players and spectators before play and stay out of Quick Play",
+          "[server][rooms][house]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.watch(3, {"watcher", code});
+    h.join(4, "public");
+    h.tick(3);
+    h.net.clear();
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm};
+    settings.rules.gravity_scale = 0.5f;
+    settings.rules.speed_scale = 1.5f;
+    settings.rules.time_limit = 12;
+    settings.rules.hardcore = true;
+    h.send(2, settings);
+    h.send(4, settings);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    h.send(1, settings);
+    h.tick(1);
+    for (const auto peer : {1u, 2u, 3u}) {
+        const auto welcome = h.last(peer, Type::ServerWelcome, game::read_server_welcome);
+        CHECK(welcome.rules == settings.rules);
+        CHECK(welcome.mode == settings.mode);
+    }
+    CHECK(h.net.count_to(4, Type::ServerWelcome) == 0);
+    CHECK(h.last(2, Type::RoomInfo, game::read_room_info).settings.rules == settings.rules);
+    CHECK(h.router.first().rules() == game::HouseRules{});
+    h.tick(600);
+    REQUIRE(h.phase(1) == Phase::Playing);
+    h.net.clear();
+    auto changed = settings;
+    changed.spectators = false;
+    changed.rules.time_limit = 10;
+    h.send(1, changed);
+    CHECK(h.net.disconnected.empty());
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.rules == settings.rules);
+    h.join(5, "late", code);
+    h.watch(6, {"late watcher", code});
+    h.join(7, "also public");
+    h.tick(1);
+    for (const auto peer : {5u, 6u})
+        CHECK(h.last(peer, Type::ServerWelcome, game::read_server_welcome).rules == settings.rules);
+    CHECK(h.last(7, Type::ServerWelcome, game::read_server_welcome).rules == game::HouseRules{});
+    h.tick(720);
+    CHECK(h.phase(1) == Phase::Ended);
+    CHECK(h.stats.size() == 0);
 }
 
 TEST_CASE("Settings freeze for a live match and reopen at the results screen", "[server][rooms]") {

@@ -19,6 +19,7 @@
 #include "game/shared/health.h"
 #include "game/shared/input_command.h"
 #include "game/shared/map_markers.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/search.h"
@@ -27,8 +28,8 @@ namespace game {
 
 // Follow the lowest living ally slot. The remote pose is sampled at the
 // same tick as the rest of the scene. Return the body the renderer must hide.
-inline std::uint8_t spectate_teammate(const NetClient& net, double render_tick,
-                                      eng::Camera& camera) {
+inline std::uint8_t spectate_teammate(const NetClient& net, double render_tick, eng::Camera& camera,
+                                      const MoveConfig& movement) {
     if (!net.uses_team_camera() || net.self_alive()) {
         return kNoPlayer;
     }
@@ -41,7 +42,7 @@ inline std::uint8_t spectate_teammate(const NetClient& net, double render_tick,
             continue;
         }
         const float height =
-            (pose->flags & kFlagCrouching) ? kMove.crouch_eye_height : kMove.eye_height;
+            (pose->flags & kFlagCrouching) ? movement.crouch_eye_height : movement.eye_height;
         camera.position = pose->position + glm::vec3{0.0f, height, 0.0f};
         camera.yaw = pose->yaw;
         camera.pitch = pose->pitch;
@@ -105,7 +106,8 @@ inline void draw_shop(const NetClient& net, const Settings& settings, const Shop
         const bool owned = owns_item(net, option.item);
         const bool full = (option.item == BuyItem::Smoke || option.item == BuyItem::Flash) &&
                           net.self_tactical() != GrenadeKind::Frag;
-        const bool available = !owned && !full && net.money() >= cost;
+        const bool allowed = allowed_purchase(option.item, net.rules());
+        const bool available = allowed && !owned && !full && net.money() >= cost;
         const auto tint = available ? kGold : kDim;
         const bool focused = gamepad && option.item == kShopOptions[controls.selected].item;
         if (focused)
@@ -118,9 +120,10 @@ inline void draw_shop(const NetClient& net, const Settings& settings, const Shop
         p.text(-121, y, 15, kPanel, key);
         p.text(-64, y, 17, available ? IM_COL32_WHITE : kDim, option.label, 0);
         p.text(160, y, 17, owned ? kBlue : tint,
-               owned  ? "OWNED"
-               : full ? "SLOT FULL"
-                      : std::format("${}", cost),
+               !allowed ? "DISABLED"
+               : owned  ? "OWNED"
+               : full   ? "SLOT FULL"
+                        : std::format("${}", cost),
                1);
         y += ShopControls::kRowHeight;
     }
@@ -223,11 +226,15 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
              std::format("A  {}", net.team_score(Team::A)), 0);
     bar.text(164, 20, 20, ui::colourblind ? IM_COL32(117, 174, 255, 255) : kBlue,
              std::format("{}  B", net.team_score(Team::B)), 1);
-    const bool overtime = net.room_settings().overtime;
+    const auto goal =
+        net.rules().score_limit ? net.rules().score_limit : default_score_limit(MatchMode::Search);
+    const bool overtime = net.room_settings().overtime && goal > 1;
+    const int regulation = 2 * (goal - 1);
+    const int extra = round.number - regulation;
     const auto phase =
-        overtime && round.number > 12
-            ? std::format("OT {}   {}/2", (round.number - 11) / 2, (round.number - 13) % 2 + 1)
-            : std::format("ROUND {}/{}", round.number, overtime ? 12 : 13);
+        overtime && extra > 0
+            ? std::format("OT {}   {}/2", (extra + 1) / 2, (extra - 1) % 2 + 1)
+            : std::format("ROUND {}/{}", round.number, regulation + (overtime ? 0 : 1));
     bar.text(0, 20, 19, IM_COL32_WHITE,
              std::format("{}   {:02}:{:02}", phase, seconds / 60, seconds % 60));
     bar.text(0, 49, 15, kDim,

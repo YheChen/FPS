@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -27,7 +28,12 @@
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/shared/house_presets.h"
+#include "game/shared/house_rules.h"
+#include "game/shared/objectives.h"
+#include "game/shared/player_class.h"
 #include "game/shared/series.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 namespace {
@@ -45,7 +51,7 @@ enum class Icon { Player, Server, Practice, Play, Power, Back };
 bool same_settings(const RoomSettingsMsg& a, const RoomSettingsMsg& b) {
     return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill &&
            a.spectators == b.spectators && a.ready_up == b.ready_up && a.best_of == b.best_of &&
-           a.overtime == b.overtime && a.pauses == b.pauses;
+           a.overtime == b.overtime && a.pauses == b.pauses && a.rules == b.rules;
 }
 
 // Positions inside the menu column are in 720p units. The column stays vertically
@@ -269,7 +275,11 @@ struct Column {
             ImGui::SetCursorScreenPos(pos);
             if (ImGui::InvisibleButton(sign < 0 ? "prev" : "next", {44 * s, 44 * s},
                                        ImGuiButtonFlags_EnableNav)) {
-                index = (index + (sign < 0 ? count - 1 : 1)) % count;
+                // A custom value has no entry in the preset list.
+                if (index >= count)
+                    index = sign < 0 ? count - 1 : 0;
+                else
+                    index = (index + (sign < 0 ? count - 1 : 1)) % count;
             }
             if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
                 draw->AddRectFilled(pos, at(dx + 22, dy + 22), kHover, 2 * s);
@@ -282,6 +292,138 @@ struct Column {
         }
         ImGui::PopID();
         return index;
+    }
+
+    // The arrows step by one unit. Drag the centre strip to cross a large
+    // range quickly, then use the arrows to fine tune it on any input device.
+    int rule_value(float dy, const char* label, int current, int lo, int hi,
+                   std::string_view display) const {
+        int value =
+            lo + static_cast<int>(choice(dy, label, display, static_cast<std::size_t>(current - lo),
+                                         static_cast<std::size_t>(hi - lo + 1)));
+        ImGui::PushID(label);
+        const auto start = at(150, dy - 22);
+        ImGui::SetCursorScreenPos(start);
+        ImGui::InvisibleButton("range", {208 * s, 44 * s});
+        if (ImGui::IsItemHovered())
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (ImGui::IsItemActive()) {
+            const float fraction =
+                std::clamp((ImGui::GetMousePos().x - start.x) / (208 * s), 0.0f, 1.0f);
+            value = lo + static_cast<int>(std::round(fraction * static_cast<float>(hi - lo)));
+        }
+        ImGui::PopID();
+        const float fraction = static_cast<float>(value - lo) / static_cast<float>(hi - lo);
+        draw->AddRectFilled(at(150, dy + 18), at(358, dy + 21), line);
+        draw->AddRectFilled(at(150, dy + 18), at(150 + 208 * fraction, dy + 21), accent);
+        return value;
+    }
+
+    void weapon_rules(float top, RoomSettingsMsg& setup) const {
+        if (fixed_weapons(setup.mode)) {
+            text(draw, at(0, top), 18 * s, muted, "This mode sets its own weapons.", kMiddle);
+            return;
+        }
+        auto& mask = setup.rules.weapons;
+        constexpr std::size_t count = kMaxWeapons + 1;
+        const auto current = mask == HouseRules{}.weapons ? std::size_t{0}
+                             : std::has_single_bit(mask)
+                                 ? static_cast<std::size_t>(std::countr_zero(mask)) + 1
+                                 : count;
+        const auto label =
+            current == 0 ? std::string("All weapons")
+            : current == count
+                ? std::format("{} allowed", std::popcount(mask))
+                : std::format("{} only", current - 1 == kRocketSlot
+                                             ? "Rocket"
+                                             : action_name(kWeaponActions[current - 1]));
+        const auto selected = choice(top, "Loadout", label, current, count);
+        if (selected != current)
+            mask = selected == 0 ? HouseRules{}.weapons
+                                 : static_cast<std::uint8_t>(1u << (selected - 1));
+
+        for (std::size_t i = 0; i < kWeaponActions.size(); ++i) {
+            const auto bit = static_cast<std::uint8_t>(1u << i);
+            const float dx = 102 * static_cast<float>(i % 4);
+            const float dy = top + 48 * static_cast<float>(1 + i / 4);
+            const auto corner = at(dx, dy - 20);
+            ImGui::SetCursorScreenPos(corner);
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::InvisibleButton("weapon", {98 * s, 40 * s}, ImGuiButtonFlags_EnableNav) &&
+                mask != bit)
+                mask ^= bit;
+            const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+            if (ImGui::IsItemHovered())
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const bool enabled = (mask & bit) != 0;
+            draw->AddRectFilled(corner, at(dx + 98, dy + 20),
+                                enabled ? accent
+                                : hot   ? kHover
+                                        : kField,
+                                2 * s);
+            if (hot)
+                draw->AddRect(corner, at(dx + 98, dy + 20), white, 2 * s);
+            text(draw, at(dx + 49, dy), 18 * s, enabled ? ink : white,
+                 i == kRocketSlot ? "Rocket" : action_name(kWeaponActions[i]), kCenter, true);
+            ImGui::PopID();
+        }
+        adapt_house_rules(setup.rules, setup.mode);
+    }
+
+    void house_rules(RoomSettingsMsg& setup, std::size_t& page, float top) const {
+        ImGui::PushID("house");
+        segments(top, nullptr, page, std::array{"LIMITS", "MOVE", "DAMAGE", "GUNS", "EXTRAS"});
+        auto& rules = setup.rules;
+        const float a = top + 48;
+        const float b = top + 96;
+        const float c = top + 144;
+        const auto multiplier = [&](float dy, const char* label, float& factor, int lo, int hi) {
+            const int pct = static_cast<int>(std::round(factor * 100.0f));
+            const int next = rule_value(dy, label, pct, lo, hi, std::format("{}%", pct));
+            if (pct != next)
+                factor = static_cast<float>(next) / 100.0f;
+        };
+        if (page == 0) {
+            constexpr std::array names{"Standard",           "Low gravity",  "Hardcore",
+                                       "One shot, one kill", "Snipers only", "Custom"};
+            const auto current = static_cast<std::size_t>(selected_preset(rules));
+            const auto count = names.size() - (fixed_weapons(setup.mode) ? 2u : 1u);
+            const auto next = choice(a, "Preset", names[current], current, count);
+            if (next != current)
+                rules = house_preset(static_cast<HousePreset>(next));
+            if (timed_rules(setup.mode))
+                rules.time_limit = static_cast<std::uint16_t>(rule_value(
+                    b, "Time", rules.time_limit, 10, 1800,
+                    std::format("{}:{:02}", rules.time_limit / 60, rules.time_limit % 60)));
+            else
+                text(draw, at(0, b), 18 * s, muted, "This mode sets its own clock.", kMiddle);
+            if (const auto limit = max_score_limit(setup.mode))
+                rules.score_limit = static_cast<std::uint16_t>(rule_value(
+                    c, round_mode(setup.mode) ? "Rounds" : "Score", rules.score_limit, 0, limit,
+                    rules.score_limit ? std::format("First to {}", rules.score_limit)
+                                      : "Mode default"));
+            else
+                text(draw, at(0, c), 18 * s, muted, "This mode sets its own win condition.",
+                     kMiddle);
+        } else if (page == 1) {
+            multiplier(a, "Gravity", rules.gravity_scale, 50, 200);
+            multiplier(b, "Speed", rules.speed_scale, 50, 200);
+            multiplier(c, "Jump", rules.jump_scale, 50, 200);
+        } else if (page == 2) {
+            multiplier(a, "Health", rules.health_scale, 10, 150);
+            multiplier(b, "Damage", rules.damage_scale, 25, 1000);
+            if (offer_headshots(setup.mode, rules.weapons))
+                toggle(c, "Headshots only", rules.headshots_only);
+            else
+                text(draw, at(0, c), 18 * s, muted, "Launcher kills require body damage.", kMiddle);
+        } else if (page == 3) {
+            weapon_rules(a, setup);
+        } else {
+            toggle(a, "Grenades", rules.grenades);
+            toggle(b, "Killstreak rewards", rules.killstreaks);
+            toggle(c, "Hardcore HUD", rules.hardcore);
+        }
+        ImGui::PopID();
     }
 
     // Local matches need an opponent. A private host can leave every
@@ -302,6 +444,8 @@ struct Column {
         const auto mode = static_cast<std::size_t>(setup.mode);
         setup.mode = static_cast<MatchMode>(
             choice(top + step, "Mode", kModes[mode].menu, mode, kModes.size()));
+        if (mode != static_cast<std::size_t>(setup.mode))
+            adapt_house_rules(setup.rules, setup.mode);
         if (!series_mode(setup.mode) || setup.map.starts_with(kCustomMapPrefix))
             setup.best_of = 0;
         if (setup.mode != MatchMode::Search)
@@ -335,7 +479,10 @@ struct Column {
                  min_bots ? "You against one bot." : "You against whoever opens your invite.",
                  kMiddle, true);
             text(draw, at(0, info + 31), 17 * s, muted,
-                 "One life a round. Same gun for both. First to 7.", kMiddle);
+                 std::format("One life. Same gun for both. First to {}.",
+                             setup.rules.score_limit ? setup.rules.score_limit
+                                                     : default_score_limit(setup.mode)),
+                 kMiddle);
             return;
         }
         const int seats = kMaxPlayers - setup.bots;
@@ -470,7 +617,7 @@ struct Column {
         return MenuAction::None;
     }
 
-    void classes(Settings& prefs) const {
+    void classes(Settings& prefs, const NetClient* net) const {
         title("CLASSES", 143, 67);
         segments(205, nullptr, prefs.selected_class, std::array{"CLASS 1", "CLASS 2", "CLASS 3"});
         auto& preset = prefs.classes[prefs.selected_class];
@@ -486,16 +633,23 @@ struct Column {
         const bool smoke = preset.tactical == GrenadeKind::Smoke;
         preset.tactical = tacticals[choice(387, "Tactical", smoke ? "Smoke" : "Flash",
                                            smoke ? 0u : 1u, tacticals.size())];
-        text(draw, at(0, 431), 17 * s, muted, "Every class includes a knife and a frag.", kMiddle);
+        const bool restricted =
+            net && (net->rules().weapons != HouseRules{}.weapons || !net->rules().grenades);
+        text(draw, at(0, 431), 17 * s, muted,
+             restricted ? "House rules limit weapons or grenades this match."
+                        : "Every class includes a knife and a frag.",
+             kMiddle);
         draw->AddLine(at(0, 454), at(kWidth, 454), line);
         preset.perk = static_cast<Perk>(choice(495, "Perk", perk_name(preset.perk),
                                                static_cast<std::size_t>(preset.perk),
                                                static_cast<std::size_t>(Perk::Hardline) + 1));
         text(draw, at(0, 539), 17 * s, white, perk_description(preset.perk), kMiddle);
         draw->AddLine(at(0, 564), at(kWidth, 564), line);
-        text(draw, at(0, 592), 20 * s, accent,
-             std::format("CLASS {} SELECTED FOR NEXT SPAWN", prefs.selected_class + 1), kMiddle,
-             true);
+        const bool blocked = net && !allowed_primary(preset, net->rules());
+        text(draw, at(0, 592), 20 * s, blocked ? danger : accent,
+             blocked ? "PRIMARY NOT ALLOWED THIS MATCH"
+                     : std::format("CLASS {} SELECTED FOR NEXT SPAWN", prefs.selected_class + 1),
+             kMiddle, true);
         text(draw, at(0, 621), 17 * s, muted, "Search uses perks only. Fixed kits skip classes.",
              kMiddle);
     }
@@ -787,6 +941,7 @@ void Menu::update_room(const RoomInfoMsg& info, std::string invite) {
         std::copy(info.code.begin(), info.code.end(), code_.begin());
     }
     draft_ = info.settings;
+    house_tab_ = 0;
     invite_ = std::move(invite);
 }
 
@@ -1040,7 +1195,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (profile_.restored)
             last_tier_.reset();
     } else if (page_ == Page::Classes) {
-        body.classes(settings);
+        body.classes(settings, status.net);
     } else if (page_ == Page::Recent && lobby) {
         body.title("RECENT MATCHES", 133, 56);
         if (theater.library(body.x, body.y, s)) {
@@ -1054,12 +1209,17 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
     } else if (page_ == Page::Bots && lobby) {
         body.title("PLAY VS BOTS", 143, 67);
-        text(draw, body.at(0, 191), 18 * s, muted, "Offline match   /   No leaderboard stats",
-             kMiddle);
+        body.segments(191, nullptr, bots_tab_, std::array{"MATCH", "HOUSE RULES"});
         if (maps_.empty()) {
             text(draw, body.at(0, 300), 20 * s, danger, "No maps found in assets/maps.", kMiddle);
         } else {
-            body.match_setup(bots_, maps_, 1);
+            if (bots_tab_ == 0)
+                body.match_setup(bots_, maps_, 1);
+            else
+                body.house_rules(bots_, house_tab_, 238);
+            if (bots_tab_ != 0 || (!party_mode(bots_.mode) && bots_.mode != MatchMode::Duel))
+                text(draw, body.at(0, 453), 17 * s, muted,
+                     "Offline match   /   No leaderboard stats", kMiddle);
             if (body.button(510, "START MATCH", Icon::Play, true)) {
                 reset();
                 action = MenuAction::Bots;
@@ -1158,11 +1318,12 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (editing) {
             if (status.phase == MatchPhase::Warmup &&
                 (room_.settings.ready_up || veto_in_progress(state.stage))) {
-                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES", "TEAM"});
+                body.segments(241, nullptr, room_tab_,
+                              std::array{"SETUP", "RULES", "HOUSE", "TEAM"});
             } else {
                 if (room_tab_ == RoomTab::Team)
                     room_tab_ = RoomTab::Setup;
-                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES"});
+                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES", "HOUSE"});
             }
         }
         if (editing && room_tab_ != RoomTab::Team) {
@@ -1170,6 +1331,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             ImGui::BeginDisabled(pending);
             if (room_tab_ == RoomTab::Setup)
                 body.match_setup(draft_, maps_, 0);
+            else if (room_tab_ == RoomTab::House)
+                body.house_rules(draft_, house_tab_, 288);
             else
                 body.room_rules(draft_);
             if (feedback_ == Feedback::Applied && !same_settings(draft_, room_.settings))
@@ -1194,7 +1357,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                  : feedback_ == Feedback::Applied         ? "Settings applied."
                  : pending                                ? "Waiting for the server..."
                  : !same_settings(draft_, room_.settings) ? "Apply changes before resuming."
-                 : restart        ? "Start a new series or turn off Best of in Rules."
+                 : restart                     ? "Start a new series or turn off Best of in Rules."
+                 : room_tab_ == RoomTab::House ? "Drag a value or use the arrows to adjust it."
                  : draft_.best_of ? "Only the warmup map is set by the host."
                                   : "Send the current editor draft or choose an arena.",
                  kMiddle);

@@ -112,17 +112,20 @@
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/penetration.h"
+#include "game/shared/player_class.h"
 #include "game/shared/player_color.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/prediction.h"
 #include "game/shared/replay.h"
 #include "game/shared/rng.h"
 #include "game/shared/rocket.h"
+#include "game/shared/search.h"
 #include "game/shared/shot_prediction.h"
 #include "game/shared/surface.h"
 #include "game/shared/weapon.h"
@@ -1880,7 +1883,7 @@ int main(int argc, char** argv) {
     };
 
     const auto start_bots = [&](const std::string& path, game::MatchMode match, int bots,
-                                game::BotSkill skill) {
+                                game::BotSkill skill, game::HouseRules rules = {}) {
         if (map_path != path && !load_arena(path)) {
             menu_error = "Could not load " + path;
             return false;
@@ -1891,7 +1894,7 @@ int main(int argc, char** argv) {
             return false;
         }
         auto transport = local.start(map_path, *arena, arena_markers, arsenal, match, bots, skill,
-                                     menu_error, active_boxes);
+                                     menu_error, active_boxes, rules);
         if (!transport)
             return false;
         game::ClientHello hello{settings.name};
@@ -2010,7 +2013,7 @@ int main(int argc, char** argv) {
         spectator = {};
         // Prediction held a reference into the world that just went away, so
         // it is rebuilt rather than reset.
-        prediction.emplace(world, spawn, arena_markers.traversal);
+        prediction.emplace(world, spawn, arena_markers.traversal, game::move_config(net->rules()));
         player = {};
         player.position = spawn;
         previous_player = player;
@@ -2300,7 +2303,7 @@ int main(int argc, char** argv) {
             if (buying) {
                 const auto display = ImGui::GetIO().DisplaySize;
                 const auto item = shop.update(settings, input, display.x, display.y);
-                if (item != game::BuyItem::None)
+                if (game::allowed_purchase(item, net->rules()))
                     pending_buy = item;
             } else {
                 // Keep sending the chosen slot every tick so a dropped packet
@@ -2643,6 +2646,14 @@ int main(int argc, char** argv) {
             }
         }
 
+        // The welcome can change the rules without changing maps. Bind the
+        // predictor before any spawn, input or reconciliation for this match.
+        const auto movement = online     ? game::move_config(net->rules())
+                              : playback ? game::move_config(playback->replay.rules)
+                                         : game::kMove;
+        if (online && prediction->movement() != movement)
+            prediction.emplace(world, spawn, arena_markers.traversal, movement);
+
         // Apply reliable round spawns after a map rebuild and before
         // predicting the first input at the new position.
         if (online) {
@@ -2671,7 +2682,8 @@ int main(int argc, char** argv) {
                     remote_weapon_slots[respawn.player] =
                         game::duel_weapon(round.phase == game::RoundPhase::Result
                                               ? game::next_duel_round(round.number)
-                                              : round.number);
+                                              : round.number,
+                                          net->rules().weapons);
                 } else if (respawn.player < game::kMaxPlayers &&
                            net->match_mode() != game::MatchMode::Search) {
                     remote_weapon_slots[respawn.player] = 0;
@@ -2921,7 +2933,8 @@ int main(int argc, char** argv) {
                     // which is worse feedback than a one-round-trip delay on
                     // the confirm.
                     const glm::vec3 eye =
-                        player.position + glm::vec3{0.0f, game::eye_height_for(player), 0.0f};
+                        player.position +
+                        glm::vec3{0.0f, game::eye_height_for(player, movement), 0.0f};
                     const glm::vec3 aim = game::shot_direction(loadout, command.yaw, command.pitch);
                     const float spread = glm::radians(
                         game::effective_spread_degrees(weapon_config, loadout.ads_fraction));
@@ -3007,7 +3020,7 @@ int main(int argc, char** argv) {
             const bool was_on_ground = player.on_ground;
             const auto crossing =
                 game::advance_player(player, command, game::kTickSeconds, *controller, world,
-                                     game::kMove, arena_markers.traversal);
+                                     movement, arena_markers.traversal);
             crossed(crossing, player);
             if (crossing.exit_yaw) {
                 previous_player = player;
@@ -3048,7 +3061,7 @@ int main(int argc, char** argv) {
                 muzzle_flash_armed = !weapon_config.melee;
                 muzzle_flash_seed = input_sequence;
                 const glm::vec3 eye =
-                    player.position + glm::vec3{0.0f, game::eye_height_for(player), 0.0f};
+                    player.position + glm::vec3{0.0f, game::eye_height_for(player, movement), 0.0f};
                 const glm::vec3 aim = game::shot_direction(loadout, command.yaw, command.pitch);
                 if (weapon_config.rocket)
                     practice_rockets.push_back(
@@ -3453,9 +3466,9 @@ int main(int argc, char** argv) {
         // they would mask the steps that ARE information.
         if (!showing_highlight && !fly_mode &&
             (mode == Mode::Offline || (online && net->self_alive()))) {
-            const game::FootstepEvent footfall =
-                game::update_footsteps(self_footsteps, player.position, player.velocity,
-                                       player.on_ground, player.crouching);
+            const game::FootstepEvent footfall = game::update_footsteps(
+                self_footsteps, player.position, player.velocity, player.on_ground,
+                player.crouching, game::kFootsteps, movement);
             if (footfall.stepped || footfall.landed) {
                 const auto clip =
                     game::footfall_clip(game::surface_underfoot(world, player.position), footfall);
@@ -3512,7 +3525,7 @@ int main(int argc, char** argv) {
             const game::ViewSample& a = trail[index];
             const game::ViewSample& b = trail[next];
             camera.position = glm::mix(a.position, b.position, alpha) +
-                              glm::vec3{0.0f, game::kMove.eye_height, 0.0f};
+                              glm::vec3{0.0f, movement.eye_height, 0.0f};
             // Shortest-way interpolation: a killer who crossed the +/-pi
             // wrap between two samples would otherwise spin the long way
             // round, which looks like the camera glitching.
@@ -3521,7 +3534,7 @@ int main(int argc, char** argv) {
         } else {
             const float alpha = static_cast<float>(step.alpha());
             // Ease the eye between stances so crouching doesn't snap the view.
-            const float target_eye = game::eye_height_for(player);
+            const float target_eye = game::eye_height_for(player, movement);
             smoothed_eye_height +=
                 (target_eye - smoothed_eye_height) * std::min(1.0f, static_cast<float>(dt) * 14.0f);
             glm::vec3 eye_pos = glm::mix(previous_player.position, player.position, alpha) +
@@ -3539,14 +3552,14 @@ int main(int argc, char** argv) {
         }
         std::uint8_t watching = game::kNoPlayer;
         if (observing()) {
-            camera.position = spawn + glm::vec3{0.0f, game::kMove.eye_height, 0.0f};
+            camera.position = spawn + glm::vec3{0.0f, movement.eye_height, 0.0f};
             const bool free_before = spectator.free();
             watching = spectator.update(net->players(), remote_render_tick, world, input, dt,
-                                        !blocked && !chat_open, mouse_ready, camera);
+                                        !blocked && !chat_open, mouse_ready, camera, movement);
             if (free_before != spectator.free() || (!spectator.free() && mouse_ready))
                 sync_cursor();
         } else if (online && !showing_highlight) {
-            watching = game::spectate_teammate(*net, remote_render_tick, camera);
+            watching = game::spectate_teammate(*net, remote_render_tick, camera, movement);
         }
         camera.aspect = window->aspect();
         // Sights narrow the FOV. Driven by the SAME ads_fraction the server
@@ -3658,7 +3671,7 @@ int main(int argc, char** argv) {
                 !showing_highlight && equipped.weapons[equipped.slot].reloading();
             update_viewmodel(viewmodel, viewmodel_config, viewmodel_slot, reloading,
                              !showing_highlight && equipped.quickdraw, view_actor.position,
-                             view_actor.velocity, view_actor.on_ground, game::kMove.max_speed,
+                             view_actor.velocity, view_actor.on_ground, movement.max_speed,
                              camera.yaw, camera.pitch, static_cast<float>(dt));
             viewmodel_model = viewmodel_transform(
                 viewmodel, camera, held != nullptr ? held->reach : 0.0f, viewmodel_config.melee,
@@ -3742,7 +3755,7 @@ int main(int argc, char** argv) {
             update_character_animation(dummy_animation,
                                        CharacterMotion{dummy_position, demo.velocity, 0.0f,
                                                        demo.on_ground, demo.crouching, demo.alive},
-                                       game::kMove.max_speed, static_cast<float>(dt));
+                                       movement.max_speed, static_cast<float>(dt));
             dummy_animation.stab = viewmodel.stab;
             glm::mat4 hand{1.0f};
             const int offset = append_character_pose(dummy_animation, joint_pool, hand);
@@ -3773,7 +3786,7 @@ int main(int argc, char** argv) {
                     CharacterMotion{pose.position, pose.velocity, yaw, pose.on_ground,
                                     pose.crouching, alive, pose.tech.slide_ticks > 0,
                                     pose.tech.mantle_ticks > 0},
-                    game::kMove.max_speed, static_cast<float>(dt));
+                    movement.max_speed, static_cast<float>(dt));
                 glm::mat4 model = glm::translate(
                     glm::mat4{1.0f}, animation.dead ? animation.death_position : pose.position);
                 model = glm::rotate(model, -(animation.dead ? animation.death_yaw : yaw),
@@ -3839,7 +3852,7 @@ int main(int argc, char** argv) {
                 CharacterMotion{player.position, player.velocity, view_yaw, player.on_ground,
                                 player.crouching, net->self_alive(), player.tech.slide_ticks > 0,
                                 player.tech.mantle_ticks > 0},
-                game::kMove.max_speed, static_cast<float>(dt));
+                movement.max_speed, static_cast<float>(dt));
             const auto self = net->players().find(net->my_id());
             if (!observing() && self_animation.dead && ragdolls.visible(net->my_id()) &&
                 self != net->players().end() && (kill_cam_active || watching != game::kNoPlayer)) {
@@ -3885,7 +3898,7 @@ int main(int argc, char** argv) {
                                     (pose->flags & game::kFlagCrouching) != 0,
                                     (pose->flags & game::kFlagAlive) != 0, pose->sliding,
                                     pose->mantling},
-                    game::kMove.max_speed, static_cast<float>(dt));
+                    movement.max_speed, static_cast<float>(dt));
 
                 // Someone else's boots, at their feet. This is the entire
                 // point of the feature: hearing WHERE an enemy is, from the
@@ -3894,16 +3907,16 @@ int main(int argc, char** argv) {
                 // crouching ride in the snapshot flags, so a player who
                 // crouches really is quieter to everyone else, with no
                 // protocol field of its own.
-                const game::FootstepEvent footfall =
-                    game::update_footsteps(remote_footsteps[id], pose->position, velocity,
-                                           (pose->flags & game::kFlagOnGround) != 0,
-                                           (pose->flags & game::kFlagCrouching) != 0);
+                const game::FootstepEvent footfall = game::update_footsteps(
+                    remote_footsteps[id], pose->position, velocity,
+                    (pose->flags & game::kFlagOnGround) != 0,
+                    (pose->flags & game::kFlagCrouching) != 0, game::kFootsteps, movement);
                 if (footfall.stepped || footfall.landed) {
                     const auto& listener =
                         net->self_alive() && !fly_mode ? player.position : camera.position;
                     const float range = game::footfall_range(
                         footfall, velocity, (pose->flags & game::kFlagCrouching) != 0,
-                        remote.light_step);
+                        remote.light_step, movement);
                     if (range > 0.0f && glm::distance(listener, pose->position) <= range) {
                         const auto clip = game::footfall_clip(
                             game::surface_underfoot(world, pose->position), footfall);
@@ -3949,6 +3962,10 @@ int main(int argc, char** argv) {
                     slot = game::kPistolSlot;
                 if (net->boss(id))
                     slot = game::kRocketSlot;
+                // Until the first shot reveals a remote player's exact slot,
+                // show a weapon that can actually be held in the current game.
+                if (!game::owns_weapon(net->rules().weapons, slot))
+                    slot = game::restricted_weapons(0, slot, net->rules(), arsenal.size()).slot;
                 const glm::mat4 weapon_model = model * hand * grip_offset;
                 draw_items.push_back({weapon_model, DrawKind::Weapon,
                                       static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
@@ -4432,7 +4449,8 @@ int main(int argc, char** argv) {
                 settings.last_ip = menu_ip;
             if (settings != previous)
                 game::save_settings(settings);
-            if (online && !observing() && settings.spawn_class() != previous.spawn_class())
+            if (online && !observing() && settings.spawn_class() != previous.spawn_class() &&
+                game::allowed_primary(settings.spawn_class(), net->rules()))
                 net->choose_class(settings.spawn_class());
             if (audio && previous.volume != settings.volume) {
                 audio->set_master_volume(settings.volume);
@@ -4537,7 +4555,7 @@ int main(int argc, char** argv) {
                 }
 #endif
                 if (start_bots(setup.map, setup.mode, setup.bots,
-                               static_cast<game::BotSkill>(setup.skill)))
+                               static_cast<game::BotSkill>(setup.skill), setup.rules))
                     start_session(Mode::Online);
             } else if (action == MenuAction::Tutorial) {
                 reconnect.stop_waiting();
@@ -4674,6 +4692,9 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Keep the scope, objective and shop prompts, chat, touch controls
+        // and manual scoreboard available under hardcore rules.
+        const bool hardcore = online && !observing() && net->rules().hardcore;
         const bool scores_open =
             online && (scoreboard_held || net->match_phase() == game::MatchPhase::Ended);
         if (showing_highlight && !in_menu) {
@@ -4694,16 +4715,19 @@ int main(int argc, char** argv) {
                 } else {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);
-                    game::draw_pickup_hud(*net, camera, arena_markers.pickups);
+                    if (!hardcore)
+                        game::draw_pickup_hud(*net, camera, arena_markers.pickups);
                 }
-                if (audio && (settings.sound_cues || args.sound_cues) && !kill_cam_active)
+                if (!hardcore && audio && (settings.sound_cues || args.sound_cues) &&
+                    !kill_cam_active)
                     game::draw_sound_cues(
                         game::sound_cues(audio->playing_sounds(), camera.position, camera.yaw));
-                game::draw_streak_hud(*net, camera);
+                if (!hardcore && net->rules().killstreaks)
+                    game::draw_streak_hud(*net, camera);
                 if (!chat_open && !show_debug)
                     game::draw_class_picker(*net, settings, touch_enabled,
                                             input.gamepad_connected());
-                if (!kill_cam_active) {
+                if (!hardcore && !kill_cam_active) {
                     game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
                     game::draw_ping_markers(camera, ping_markers);
                 }
@@ -4719,7 +4743,7 @@ int main(int argc, char** argv) {
                                   chat_input, scores_open);
         }
 
-        if (!fly_mode && !in_menu && !scores_open && mode != Mode::Replay &&
+        if (!hardcore && !fly_mode && !in_menu && !scores_open && mode != Mode::Replay &&
             (!online || net->self_alive())) {
             const auto size = ImGui::GetIO().DisplaySize;
             hit_feedback.draw(*ImGui::GetBackgroundDrawList(), {size.x * 0.5f, size.y * 0.5f});
@@ -4743,7 +4767,7 @@ int main(int argc, char** argv) {
             // moving, so the reticle communicates actual accuracy.
             const float speed_frac =
                 std::clamp(std::hypot(player.velocity.x, player.velocity.z) /
-                               (game::kMove.max_speed * game::kMove.sprint_multiplier),
+                               (movement.max_speed * movement.sprint_multiplier),
                            0.0f, 1.0f);
             // The gap tracks the cone the server will actually roll, so
             // raising the sights visibly tightens the reticle by the same
@@ -4761,7 +4785,8 @@ int main(int argc, char** argv) {
                 return static_cast<int>(std::clamp(a, 0.0f, 1.0f) * 255.0f);
             };
 
-            game::ui::draw_reticle(*overlay, center, gap, 1.0f - scope, settings);
+            if (!hardcore)
+                game::ui::draw_reticle(*overlay, center, gap, 1.0f - scope, settings);
 
             if (scope > 0.0f) {
                 const ImVec2 display = ImGui::GetIO().DisplaySize;
@@ -4787,26 +4812,29 @@ int main(int argc, char** argv) {
             }
 
             // Floating damage numbers, projected from world space.
-            const glm::mat4 view_proj = camera.view_projection();
-            for (const DamageNumber& number : damage_numbers) {
-                const glm::vec4 clip = view_proj * glm::vec4(number.world, 1.0f);
-                if (clip.w <= 0.0f) {
-                    continue;  // behind the camera
+            if (!hardcore) {
+                const glm::mat4 view_proj = camera.view_projection();
+                for (const DamageNumber& number : damage_numbers) {
+                    const glm::vec4 clip = view_proj * glm::vec4(number.world, 1.0f);
+                    if (clip.w <= 0.0f) {
+                        continue;  // behind the camera
+                    }
+                    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+                    const ImVec2 screen{
+                        (ndc.x * 0.5f + 0.5f) * ImGui::GetIO().DisplaySize.x,
+                        (1.0f - (ndc.y * 0.5f + 0.5f)) * ImGui::GetIO().DisplaySize.y};
+                    const float fade = std::clamp(number.ttl / 1.1f, 0.0f, 1.0f);
+                    char text[16];
+                    std::snprintf(text, sizeof(text), "%.0f", number.amount);
+                    overlay->AddText(nullptr, 20.0f, {screen.x + 1.0f, screen.y + 1.0f},
+                                     IM_COL32(0, 0, 0, static_cast<int>(180 * fade)), text);
+                    overlay->AddText(nullptr, 20.0f, screen,
+                                     IM_COL32(255, 220, 90, static_cast<int>(255 * fade)), text);
                 }
-                const glm::vec3 ndc = glm::vec3(clip) / clip.w;
-                const ImVec2 screen{(ndc.x * 0.5f + 0.5f) * ImGui::GetIO().DisplaySize.x,
-                                    (1.0f - (ndc.y * 0.5f + 0.5f)) * ImGui::GetIO().DisplaySize.y};
-                const float fade = std::clamp(number.ttl / 1.1f, 0.0f, 1.0f);
-                char text[16];
-                std::snprintf(text, sizeof(text), "%.0f", number.amount);
-                overlay->AddText(nullptr, 20.0f, {screen.x + 1.0f, screen.y + 1.0f},
-                                 IM_COL32(0, 0, 0, static_cast<int>(180 * fade)), text);
-                overlay->AddText(nullptr, 20.0f, screen,
-                                 IM_COL32(255, 220, 90, static_cast<int>(255 * fade)), text);
-            }
 
-            game::draw_player_hud(player, loadout, arsenal, online ? &*net : nullptr, kills, deaths,
-                                  tutorial.has_value());
+                game::draw_player_hud(player, loadout, arsenal, online ? &*net : nullptr, kills,
+                                      deaths, tutorial.has_value());
+            }
             if (tutorial)
                 game::draw_tutorial(
                     *tutorial, camera, settings, player, loadout, arsenal, touch_enabled,

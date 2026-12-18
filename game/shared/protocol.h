@@ -14,6 +14,7 @@
 #include "engine/net/byte_buffer.h"
 #include "game/shared/challenges.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
 #include "game/shared/player_class.h"
@@ -27,7 +28,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 43;
+inline constexpr std::uint16_t kProtocolVersion = 44;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -430,6 +431,7 @@ struct RoomSettingsMsg {
     std::uint8_t best_of = 0;  // 0 disables series play, otherwise 1, 3 or 5.
     bool overtime = false;
     bool pauses = false;
+    HouseRules rules{};
 };
 
 struct RoomInfoMsg {
@@ -499,6 +501,8 @@ struct ServerWelcome {
     std::uint32_t server_tick = 0;
     std::string map;  // e.g. "maps/arena02.glb"
     Team team = Team::A;
+    MatchMode mode = MatchMode::Tdm;
+    HouseRules rules{};
 };
 
 // The name is for display only. Multiple profiles and a legacy career
@@ -671,8 +675,11 @@ enum class RoundPhase : std::uint8_t { Buy, Live, Planted, Result };
 enum class RoundReason : std::uint8_t { None, Elimination, Timeout, Detonated, Defused, Draw };
 
 // Team B attacks first in each overtime pair and in the ordinary round 13.
-constexpr Team round_attackers(std::uint8_t number) {
-    return number <= 6 || (number > 12 && number % 2 == 0) ? Team::A : Team::B;
+constexpr Team round_attackers(std::uint8_t number, std::uint16_t score_limit = 0) {
+    if (score_limit == 1)
+        return Team::A;
+    const int half = score_limit == 0 ? 6 : score_limit - 1;
+    return number <= half || (number > 2 * half && number % 2 == 0) ? Team::A : Team::B;
 }
 
 struct RoundView {
@@ -924,6 +931,9 @@ struct FlashedMsg {
 // --- encode ---------------------------------------------------------------
 void write(eng::ByteWriter& w, const ClientHello& m);
 void write(eng::ByteWriter& w, const ClassChoiceMsg& m);
+// Shared by the room request, authoritative welcome and replay header.
+void write_house_rules(eng::ByteWriter& w, const HouseRules& rules);
+std::optional<HouseRules> read_house_rules(eng::ByteReader& r, MatchMode mode);
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m);
 void write(eng::ByteWriter& w, const RoomInfoMsg& m);
 void write(eng::ByteWriter& w, const CompetitionActionMsg& m);
@@ -987,10 +997,12 @@ std::optional<InputPacket> read_input_packet(eng::ByteReader& r);
 std::optional<Snapshot> read_snapshot(eng::ByteReader& r);
 // History contains only successfully reconstructed snapshots for this recipient.
 std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
-                                            std::uint8_t recipient);
+                                            std::uint8_t recipient, const HouseRules& rules = {});
 std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r);
 std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r);
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r);
+std::optional<PlayerDamagedMsg> read_player_damaged_for_rules(eng::ByteReader& r,
+                                                              const HouseRules& rules);
 std::optional<HitConfirmMsg> read_hit_confirm(eng::ByteReader& r);
 std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r);
 std::optional<PlayerRespawnedMsg> read_player_respawned(eng::ByteReader& r);
@@ -1005,6 +1017,8 @@ std::optional<ChallengeProgressMsg> read_challenge_progress(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);
+std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
+                                                            const HouseRules& rules);
 std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r);
 std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r);
 std::optional<RocketExplodedMsg> read_rocket_exploded(eng::ByteReader& r);

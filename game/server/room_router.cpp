@@ -259,7 +259,8 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     const bool same_rules = settings.map == old.map && settings.mode == old.mode &&
                             settings.bots == old.bots && settings.skill == old.skill &&
                             settings.ready_up == old.ready_up && settings.best_of == old.best_of &&
-                            settings.overtime == old.overtime && settings.pauses == old.pauses;
+                            settings.overtime == old.overtime && settings.pauses == old.pauses &&
+                            settings.rules == old.rules;
     if (same_rules && settings.spectators != old.spectators) {
         // Privacy can change mid-series without restarting play. When reopening,
         // discard the buffer captured while spectators were disabled.
@@ -291,6 +292,7 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
                               eng::IServerTransport& net, bool continue_series) {
     const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
+        !ServerGame::supports_rules(settings.rules, settings.mode, arsenal_.size()) ||
         ((settings.mode == MatchMode::GunGame || settings.mode == MatchMode::Duel ||
           party_mode(settings.mode)) &&
          arsenal_.size() < kMaxWeapons) ||
@@ -331,7 +333,7 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
         geometry = *map;
     }
     geometry.mode = settings.mode;
-    auto replacement = std::make_unique<ServerGame>(geometry, arsenal_);
+    auto replacement = std::make_unique<ServerGame>(geometry, arsenal_, true, settings.rules);
     replacement->set_competition(settings);
     replacement->hold_intermission(settings.best_of != 0);
     replacement->set_bot_config(bot_config_for(static_cast<BotSkill>(settings.skill)));

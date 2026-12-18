@@ -13,6 +13,7 @@
 #include "engine/net/transport.h"
 #include "game/server/server_game.h"
 #include "game/shared/box_map.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
@@ -22,9 +23,9 @@ namespace game {
 
 struct LocalMatch::State {
     State(const MapGeometry& map, const Arsenal& arsenal,
-          std::unique_ptr<eng::IServerTransport> host)
+          std::unique_ptr<eng::IServerTransport> host, HouseRules rules)
         // Public warmup waits for humans on both teams. Only one can join here.
-        : server(map, arsenal, false), net(std::move(host)) {}
+        : server(map, arsenal, false, rules), net(std::move(host)) {}
 
     ServerGame server;
     std::unique_ptr<eng::IServerTransport> net;
@@ -39,9 +40,13 @@ LocalMatch::~LocalMatch() = default;
 std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     const std::string& path, const eng::GltfModel& arena, const MapMarkers& markers,
     const Arsenal& arsenal, MatchMode mode, int bots, BotSkill skill, std::string& error,
-    std::shared_ptr<const BoxMap> custom) {
+    std::shared_ptr<const BoxMap> custom, HouseRules rules) {
     stop();
     error.clear();
+    if (!valid_rules(rules, mode)) {
+        error = "Check the house rules for this mode.";
+        return nullptr;
+    }
     const bool survival = mode == MatchMode::Survival;
     if (!survival && (bots < 1 || bots >= kMaxPlayers)) {
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
@@ -71,7 +76,7 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     map.meshes = map.custom ? box_meshes(*map.custom) : map_meshes(arena);
 
     auto pair = eng::make_loopback();
-    auto state = std::make_unique<State>(map, arsenal, std::move(pair.server));
+    auto state = std::make_unique<State>(map, arsenal, std::move(pair.server), rules);
     if (survival) {
         // Wave enemies join after the local player, under server control.
         eng::log::info("Local survival on '{}'", path);

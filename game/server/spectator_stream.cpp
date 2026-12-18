@@ -1,6 +1,7 @@
 #include "game/server/spectator_stream.h"
 #include "game/shared/challenges.h"
 
+#include <cstdint>
 #include <utility>
 
 #include "engine/net/byte_buffer.h"
@@ -34,6 +35,7 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
             if (competition_)
                 frame.competition = encode_observer(*competition_);
             frame.map = game.map_name();
+            frame.mode = game.mode();
             frame.snapshot = std::exchange(game.observer_snapshot_, {});
             frame.grenades = std::exchange(game.observer_grenades_, {});
             frame.match = encode_observer(game.match_state());
@@ -94,6 +96,9 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
         // simulation clock, scores and even names must remain behind.
         ServerWelcome welcome;
         welcome.player_id = kNoPlayer;
+        // A rotation can change the mode while viewers are still on the old map.
+        welcome.mode = displayed_ ? displayed_->mode : game.mode();
+        welcome.rules = game.rules();
         welcome.map = displayed_ ? displayed_->map : game.map_name();
         welcome.server_tick = displayed_ && displayed_->tick ? displayed_->tick - 1 : 0;
         net.send(peer, encode_observer(welcome), eng::NetChannel::Reliable, true);

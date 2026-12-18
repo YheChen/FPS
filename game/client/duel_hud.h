@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "game/shared/duel.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
 
@@ -21,13 +22,14 @@ inline std::string upper(std::string_view text) {
     return out;
 }
 
-inline std::string weapon_round(std::uint8_t round) {
-    return upper(kWeaponNames[duel_weapon(round)]) + " ROUND";
+inline std::string weapon_round(std::uint8_t round, const HouseRules& rules = {}) {
+    return upper(kWeaponNames[duel_weapon(round, rules.weapons)]) + " ROUND";
 }
 
-inline std::string round_line(const RoundView& round) {
+inline std::string round_line(const RoundView& round, const HouseRules& rules = {}) {
     return std::format("ROUND {}   /   {}   /   FIRST TO {}", round.number,
-                       weapon_round(round.number), kDuelRoundsToWin);
+                       weapon_round(round.number, rules),
+                       rules.score_limit ? rules.score_limit : kDuelRoundsToWin);
 }
 
 // The big centre banner, or empty while the round is live.
@@ -37,11 +39,12 @@ struct Banner {
     bool good = true;
 };
 
-inline Banner banner(const RoundView& round, Team mine, bool opponent_present) {
+inline Banner banner(const RoundView& round, Team mine, bool opponent_present,
+                     const HouseRules& rules = {}) {
     if (round.phase == RoundPhase::Buy) {
         if (!opponent_present)
             return {"WAITING FOR OPPONENT", "SHARE THE INVITE LINK FROM THE SESSION MENU", true};
-        return {weapon_round(round.number), std::to_string((round.ticks + 59) / 60), true};
+        return {weapon_round(round.number, rules), std::to_string((round.ticks + 59) / 60), true};
     }
     if (round.phase != RoundPhase::Result)
         return {};
@@ -51,7 +54,7 @@ inline Banner banner(const RoundView& round, Team mine, bool opponent_present) {
         return {"DRAW", "TRADED", false};
     const bool won = round.winner == mine;
     return {won ? "ROUND WON" : "ROUND LOST",
-            "NEXT: " + weapon_round(next_duel_round(round.number)), won};
+            "NEXT: " + weapon_round(next_duel_round(round.number), rules), won};
 }
 
 }  // namespace game::duel_ui

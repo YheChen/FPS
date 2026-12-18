@@ -18,7 +18,7 @@ MatchReplay::MatchReplay(const MapGeometry& map, const Replay& replay)
 void MatchReplay::restart() {
     next_ = 0;
     pair_ = eng::make_loopback();
-    game_ = std::make_unique<ServerGame>(map_, replay_.arsenal, replay_.warmup);
+    game_ = std::make_unique<ServerGame>(map_, replay_.arsenal, replay_.warmup, replay_.rules);
     auto& g = *game_;
     g.replaying_ = true;
     g.replay_first_tick_ = replay_.restarted;

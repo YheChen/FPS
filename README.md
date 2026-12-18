@@ -37,6 +37,9 @@ server, the build and the deployment pipeline are the project.
 - **[Twinspan](docs/maps.md#twinspan) and [Drydock](docs/maps.md#drydock)**
   — carry the flag under two bridges, fight over upstairs control rooms
   or plant on a loading platform above the defenders' route.
+- **[Nuketown](docs/maps.md#nuketown)** — cut through the moving truck,
+  fight between a pair of upstairs windows or flank through the garages.
+  The school bus shields the crossing at the south end of the street.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -487,7 +490,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            992 Catch2 test cases (989 with client off) + a shell test suite
+tests/            999 Catch2 test cases (996 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -569,6 +572,11 @@ For a local objective rotation, start the server with
 `--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
 Use `--map maps/twinspan.glb` to start the client on the first map.
 Movement, flag pickup, planting and defusing use the existing controls.
+
+For Nuketown, choose **Play vs Bots** and cycle the map to **nuketown**.
+Start directly with `fps_client --map maps/nuketown.glb --bots 5` for
+team deathmatch. Add `--mode hardpoint` to contest the street and then
+each upstairs room. Both stairways in each house use normal movement.
 
 Choose **Play vs Bots** in the lobby, including during a failed connection.
 For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
@@ -737,7 +745,7 @@ progress across server restarts.
 
 Collect public games with `--balance-dir PATH` on the dedicated server.
 Run `python3 tools/balance_report.py PATH --out build/balance` and open
-`build/balance/report.md`. Heatmaps cover all seven arenas, using the
+`build/balance/report.md`. Heatmaps cover all eight arenas, using the
 generated GLBs for kit maps. Add `--exclude-bots` for human play. The
 [operator guide](docs/balance.md) explains retention, metrics and the
 optional `fps_balance_sim` target.
@@ -847,8 +855,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**992 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 989, omitting just the three Opus codec tests. Coverage includes
+**999 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 996, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -940,7 +948,7 @@ the code most:
 
 ## Credits
 
-Breakwater, Twinspan and Drydock use [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
+Breakwater, Twinspan, Drydock and Nuketown use [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
 by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
@@ -1054,7 +1062,9 @@ room shares one replay archive. Private rooms have no career stats.
 
 Twinspan mirrors the two bases and splits Domination across two levels.
 Drydock gives Search defenders a shorter opening route to both sites.
-Both arenas support FFA, TDM and CTF.
+Both arenas support FFA, TDM and CTF. Nuketown supports every mode.
+Its angled lots and road follow a supplied overhead drawing. The rooms,
+vehicles and landmarks were built for this engine.
 
 Bot navigation supports stacked floors with standing clearance. Stair
 links obey the controller's step limit. Bots still need a walking route.
@@ -1071,9 +1081,9 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports sixteen players per room and eleven match modes across
-seven arenas. The first three arenas and Twinspan have eight pickups each,
-and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
+This project supports sixteen players per room and twelve match modes
+across eight arenas. The first three arenas and Twinspan have eight pickups each.
+Breakwater and Nuketown each have six. Arena04 and Drydock rely on the Search buy phase
 for supplies. New maps can define objectives and up to 16 pickups without a
 C++ change. The server owns warmup, voting, tactical equipment and
 visibility. Public lobby data excludes positions and network addresses.

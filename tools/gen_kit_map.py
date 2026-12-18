@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build a self-contained, instanced arena and its tactical plan (standard library).
 
-Four metres per cell. The first row faces north (-Z), columns increase east.
-Rooms share their interior edges. Storeys are placed 4.2 m apart.
+Grid maps use four metres per cell with storeys 4.2 m apart. The first row
+faces north (-Z), columns increase east. A custom layout can instead supply
+a build function and its own palette and mesh shapes.
 """
 import argparse
 import json
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from gen_arena import GlbBuilder, box_geometry
 from kit_plan import write_plan
+import nuketown
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "tools/kits/kenney-building-kit"
@@ -135,6 +137,7 @@ ___________________
 """
 
 MAPS = {
+    "nuketown": nuketown.LAYOUT,
     "drydock": {
         "storeys": [DRYDOCK_GROUND, DRYDOCK_DECK],
         "signs": {"site_a": "A", "site_b": "B"},
@@ -216,7 +219,7 @@ def source_mesh(name):
 
 
 def hull(faces):
-    """Invisible collision triangles, wound outward. No external mesh utility."""
+    """Triangulate convex faces with outward winding and flat normals."""
     positions, normals, indices = [], [], []
     for face in faces:
         a, b, c = face[:3]
@@ -249,6 +252,8 @@ def encode(gltf, binary):
 class Arena:
     def __init__(self, layout):
         self.tints = layout.get("tints", {})
+        self.finishes = layout.get("finishes", {})
+        self.shapes = layout.get("shapes", {})
         self.signs = {layout["markers"][key]: letter
                       for key, letter in layout.get("signs", {}).items()}
         self.builder = GlbBuilder()
@@ -269,9 +274,12 @@ class Arena:
             shapes = {"ramp": ramp, "box": lambda: box_geometry((1, 1, 1)),
                       "ceiling": lambda: hull([[(-1, 0, -1), (1, 0, -1),
                                                 (1, 0, 1), (-1, 0, 1)]])}
-            shape, surface = name.split("_")
-            vertices, normals, uv, indices = shapes[shape]()
-            rgb = (1, 1, 1)
+            shape, finish = name.split("_", 1)
+            if shape in self.shapes:
+                vertices, normals, uv, indices = hull(self.shapes[shape]())
+            else:
+                vertices, normals, uv, indices = shapes[shape]()
+            surface, rgb = self.finishes.get(finish, (finish, (1, 1, 1)))
 
         bounds = ([min(axis) for axis in zip(*vertices)], [max(axis) for axis in zip(*vertices)])
 
@@ -384,8 +392,8 @@ class Arena:
         self.decor("detail-pipe", (x, y, z), (1.35, 1, 1.35))
         self.lamp_strip(x, y, z)
 
-    def lamp_strip(self, x, y, z):
-        light = {"type": "point", "color": [1, .64, .32], "intensity": 18, "range": 8}
+    def lamp_strip(self, x, y, z, intensity=18):
+        light = {"type": "point", "color": [1, .64, .32], "intensity": intensity, "range": 8}
         self.nodes.append({"name": f"lamp_{len(self.lights)}", "translation": [x, y - .15, z],
                            "extensions": {"KHR_lights_punctual": {"light": len(self.lights)}}})
         self.lights.append(light)
@@ -544,6 +552,11 @@ class Arena:
 
 def generate(name):
     layout = MAPS[name]
+    if "build" in layout:
+        arena = Arena(layout)
+        markers = layout["build"](arena, ROOT / "docs/screenshots" / (name + "-plan.png"))
+        arena.export(ROOT / "assets/maps" / (name + ".glb"), name, markers, layout["lighting"])
+        return
     storeys = [text.strip("\n").replace("_", " ").splitlines() for text in layout["storeys"]]
     width, depth = len(storeys[0][0]), len(storeys[0])
     arena = Arena(layout)

@@ -60,6 +60,7 @@
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
 #include "game/client/impact_decals.h"
+#include "game/client/map_preview.h"
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
@@ -405,8 +406,9 @@ struct ClientArgs {
     // could not be captured at all, because --screenshot only ever caught the
     // frame the run ended on, by which time every transition has finished.
     std::optional<double> screenshot_at;
-    std::optional<std::string> replay_path;  // --replay: watch a recording
-    bool audio_trace = false;                // dump every spatialized sound
+    std::optional<std::string> screenshot_marker;  // offline map view from a spawn or objective
+    std::optional<std::string> replay_path;        // --replay: watch a recording
+    bool audio_trace = false;                      // dump every spatialized sound
     // Geometry is loaded before the menu for offline practice and the fallback backdrop.
     // So the map has to be chosen before the server can be asked which one it
     // is running; a mismatch is caught at the welcome instead.
@@ -520,6 +522,10 @@ ClientArgs parse_args(int argc, char** argv) {
                     eng::log::warn("--screenshot-at '{}' is not a non-negative number", *value);
                 }
             }
+#if !defined(__EMSCRIPTEN__)
+        } else if (arg == "--screenshot-marker") {
+            args.screenshot_marker = next_value().value_or("");
+#endif
         } else if (arg == "--screenshot") {
             if (const auto value = next_value()) {
                 args.screenshot = std::string(*value);
@@ -1431,10 +1437,11 @@ using game::KillFeedEntry;
 using game::Settings;
 
 enum class Mode : std::uint8_t {
-    Menu,     // lobby, settings and controls
-    Offline,  // practice range (targets)
-    Online,   // connected to a server
-    Replay,   // watching a recorded match, no local player
+    Menu,        // lobby, settings and controls
+    Offline,     // practice range (targets)
+    Online,      // connected to a server
+    Replay,      // watching a recorded match, no local player
+    MapPreview,  // static screenshot, without practice targets
 };
 
 // Loads one weapon's boxes from assets/weapons/<name>.glb.
@@ -1540,6 +1547,11 @@ struct DamageNumber {
 
 int main(int argc, char** argv) {
     const ClientArgs args = parse_args(argc, argv);
+    if (args.screenshot_marker &&
+        (!args.screenshot || !args.run_seconds || args.connect_host || args.replay_path)) {
+        eng::log::error("--screenshot-marker requires an offline --screenshot with --run-seconds");
+        return 1;
+    }
     // Nothing else in the tree logs at Trace, so --audio-trace is in practice
     // an audio-only dump: one line per spatialized sound, giving the emitter,
     // the listener and the emitter's coordinates in the listener's own frame.
@@ -2155,6 +2167,8 @@ int main(int argc, char** argv) {
         }
         eng::log::info("Replay: '{}', {} players, {} frames", args.replay_path.value(),
                        playback->replay.players.size(), playback->replay.frames.size());
+    } else if (args.screenshot_marker) {
+        mode = Mode::MapPreview;
     } else if (args.run_seconds) {
         mode = Mode::Offline;  // automated runs go straight to the range
     }
@@ -2222,7 +2236,18 @@ int main(int argc, char** argv) {
     float kill_cam_elapsed = 0.0f;
     fly.camera.position = spawn + glm::vec3{0.0f, 8.0f, 12.0f};
     fly.camera.pitch = -0.5f;
-    bool fly_mode = false;
+    bool fly_mode = mode == Mode::MapPreview;
+    if (args.screenshot_marker) {
+        const auto preview = game::map_preview_camera(arena->nodes, *args.screenshot_marker,
+                                                      args.fixed_yaw.value_or(0.0f),
+                                                      args.fixed_pitch.value_or(0.0f));
+        if (!preview) {
+            eng::log::error("No spawn or objective '{}' in '{}'", *args.screenshot_marker,
+                            map_path);
+            return 1;
+        }
+        fly.camera = *preview;
+    }
     bool draw_physics = false;
     bool show_debug = false;
     bool session_menu = false;
@@ -2234,8 +2259,8 @@ int main(int argc, char** argv) {
     game::TouchInput touch;
     bool pad_view = false;
     const auto sync_cursor = [&] {
-        const bool captured = !touch_enabled && mode != Mode::Menu && !connecting() &&
-                              !session_menu && !show_debug &&
+        const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::MapPreview &&
+                              !connecting() && !session_menu && !show_debug &&
                               (mode != Mode::Replay ||
                                (playback->follow < 0 && input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
@@ -2322,6 +2347,8 @@ int main(int argc, char** argv) {
         if (!window->poll(input, &*imgui)) {
             running = false;
         }
+        if (mode == Mode::MapPreview)
+            input = {};  // Poll window events without moving the camera or opening the menu.
         if (mode == Mode::Replay) {
             sync_cursor();
         }
@@ -4566,9 +4593,11 @@ int main(int argc, char** argv) {
         frame();
     }
 
-    settings.name = menu_name[0] != '\0' ? menu_name : settings.name;
-    settings.last_ip = menu_ip[0] != '\0' ? menu_ip : settings.last_ip;
-    game::save_settings(settings);
+    if (mode != Mode::MapPreview) {
+        settings.name = menu_name[0] != '\0' ? menu_name : settings.name;
+        settings.last_ip = menu_ip[0] != '\0' ? menu_ip : settings.last_ip;
+        game::save_settings(settings);
+    }
 #endif
     eng::log::info("FPS client shutting down cleanly");
     return 0;

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
@@ -100,4 +101,32 @@ TEST_CASE("the four original arenas still charge the old penetration distances",
         }
         CHECK(through > 0);
     }
+}
+
+TEST_CASE("Breakwater's thin concrete east wall stops a rifle round",
+          "[map][assets][arena][penetration]") {
+    auto arena = test::load_arena("breakwater.glb");
+    REQUIRE(arena);
+    auto& pieces = arena->first;
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, pieces);
+    const glm::vec3 origin{32, 1, 0};
+    const glm::vec3 east{1, 0, 0};
+    game::WeaponConfig rifle;
+    rifle.name = "rifle";
+    rifle.range = 100.0f;
+    const auto wall = world.raycast(origin, east, rifle.range);
+    REQUIRE(wall);
+    CHECK(wall->material == static_cast<std::uint32_t>(eng::Surface::Concrete));
+    const auto blocked = game::trace_shot(world, origin, east, rifle);
+    CHECK(blocked.distance == Catch::Approx(wall->distance).margin(0.001f));
+    CHECK(blocked.count == 0);
+
+    // An open mesh would also stop the shot. The same wall with the default
+    // surface must have an exit within the rifle's penetration budget.
+    for (auto& piece : pieces)
+        piece.surface = eng::Surface::Default;
+    eng::PhysicsWorld untagged;
+    game::add_map_collision(untagged, pieces);
+    CHECK(game::trace_shot(untagged, origin, east, rifle).count == 1);
 }

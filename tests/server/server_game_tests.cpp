@@ -32,6 +32,7 @@
 #include "game/server/spectator_stream.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
+#include "game/shared/box_map.h"
 #include "game/shared/break_collision.h"
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
@@ -2843,6 +2844,184 @@ TEST_CASE("only end-phase votes count and a later choice replaces the first", "[
     CHECK(h.game.map_name() == tally.back().choices[2].map);
 }
 
+namespace {
+game::MapGeometry library_arena(std::string name) {
+    auto map = std::make_shared<game::BoxMap>(game::starter_box_map());
+    map->name = std::move(name);
+    map->modes = {game::MatchMode::Tdm};
+    game::MapGeometry result;
+    REQUIRE(game::validate_box_map(*map, &result.markers).empty());
+    result.meshes = game::box_meshes(*map);
+    // Whitespace is valid JSON and forces more than one reliable packet.
+    result.shared_json = std::make_shared<std::string>(game::write_box_map(*map) +
+                                                       std::string(game::kMapChunkBytes, ' '));
+    result.name = game::custom_map_path(*result.shared_json);
+    result.custom = std::move(map);
+    return result;
+}
+
+void check_map_delivery(const test::FakeTransport& net, std::uint32_t peer, MsgType commit,
+                        const game::MapGeometry& arena) {
+    game::MapTransfer transfer;
+    for (const auto& packet : net.sent) {
+        if (packet.peer != peer)
+            continue;
+        eng::ByteReader reader{packet.data};
+        const auto type = game::read_message_type(reader);
+        if (type == MsgType::MapChunk) {
+            REQUIRE(packet.reliable);
+            REQUIRE(packet.channel == eng::NetChannel::Reliable);
+            transfer.receive(reader);
+        } else if (type == commit) {
+            REQUIRE(packet.reliable);
+            if (commit == MsgType::ServerWelcome) {
+                const auto welcome = game::read_server_welcome(reader);
+                REQUIRE(welcome);
+                CHECK(welcome->map == arena.name);
+                CHECK(welcome->player_id == game::kNoPlayer);
+            } else {
+                const auto change = game::read_map_change(reader);
+                REQUIRE(change);
+                CHECK(change->map == arena.name);
+            }
+            CHECK(transfer.take(arena.name) == *arena.shared_json);
+            return;
+        }
+    }
+    FAIL("missing map handover");
+}
+}  // namespace
+
+TEST_CASE("Featured maps refresh the open vote without moving a ballot to another map",
+          "[server][rotation][library]") {
+    const auto home = rotation_entry(kMapName, 60);
+    game::HouseRules rules;
+    rules.time_limit = 10;
+    Harness h(home, test_arsenal(), false, rules);
+    h.game.set_map_rotation({home, rotation_entry("maps/b.glb", 60),
+                             rotation_entry("maps/c.glb", 60), rotation_entry("maps/d.glb", 60)});
+    REQUIRE(h.join(1, "alice"));
+    REQUIRE(h.join(2, "bob"));
+    h.tick(610);
+    const auto vote = [&](std::uint32_t peer, std::uint8_t index) {
+        eng::ByteWriter writer;
+        game::write(writer, game::VoteCastMsg{index});
+        h.net.queue_message(peer, {writer.data().begin(), writer.data().end()});
+        h.pump();
+    };
+    vote(1, 0);
+    const auto featured = library_arena("Courtyard");
+    h.game.set_featured_maps({featured}, &h.net);
+    auto tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(tally.empty());
+    REQUIRE(tally.back().choices.size() == 3);
+    CHECK(tally.back().choices.front().map == "maps/b.glb");
+    CHECK(tally.back().choices[0].votes == 1);
+    REQUIRE(tally.back().choices[1].map == featured.name);
+    vote(2, 1);
+    h.game.set_featured_maps({}, &h.net);
+    h.net.queue_disconnect(2);
+    h.pump();
+    tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(tally.empty());
+    REQUIRE(tally.back().choices.size() == 3);
+    for (const auto& choice : tally.back().choices) {
+        CHECK(choice.map != featured.name);
+        CHECK(choice.votes == (choice.map == "maps/b.glb" ? 1 : 0));
+    }
+    h.tick(1200);
+    CHECK(h.game.map_name() == "maps/b.glb");
+    CHECK(h.game.shared_json().empty());
+}
+
+TEST_CASE("A withdrawn feature finishes safely and spectators receive the delayed file",
+          "[server][rotation][library][spectator]") {
+    const auto home = rotation_entry(kMapName, 60);
+    const auto featured = library_arena("Bridge");
+    game::HouseRules rules;
+    rules.time_limit = 10;
+    rules.speed_scale = 1.5f;
+    Harness h(home, test_arsenal(), false, rules);
+    h.game.set_map_rotation({home});
+    h.game.set_featured_maps({featured});
+    std::vector<std::string> archived;
+    h.game.set_replay_sink(
+        [&](const game::Replay& replay) { archived.push_back(replay.map_path); });
+    REQUIRE(h.join(1, "alice"));
+    game::SpectatorStream stream;
+    std::set<std::uint32_t> viewers{42};
+    const auto advance = [&](int ticks) {
+        for (int i = 0; i < ticks; ++i) {
+            h.tick();
+            stream.tick(viewers, h.game, h.net);
+        }
+    };
+    advance(1810);
+    REQUIRE(h.game.map_name() == featured.name);
+    CHECK(h.game.shared_json() == *featured.shared_json);
+    CHECK(h.game.rules() == rules);
+    CHECK(h.net.count_to(1, MsgType::MapChange) == 1);
+    check_map_delivery(h.net, 1, MsgType::MapChange, featured);
+    CHECK(h.net.count_to(42, MsgType::MapChunk) == 0);
+    CHECK(h.net.count_to(42, MsgType::MapChange) == 0);
+
+    h.game.set_featured_maps({}, &h.net);
+    CHECK(h.game.map_name() == featured.name);
+    CHECK(h.game.shared_json() == *featured.shared_json);
+    h.net.clear();
+    advance(600);
+    const auto tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(tally.empty());
+    REQUIRE(tally.back().choices.size() == 1);
+    CHECK(tally.back().choices.front().map == home.name);
+    // Installed maps are replayable. A withdrawn feature cannot be fetched
+    // later by the public replay browser.
+    REQUIRE(archived.size() == 1);
+    CHECK(archived.front() == home.name);
+
+    advance(1200);
+    REQUIRE(h.game.map_name() == home.name);
+    CHECK(h.game.shared_json().empty());
+    CHECK(h.net.count_to(1, MsgType::MapChunk) == 0);
+    CHECK(h.net.count_to(42, MsgType::MapChange) == 1);
+    check_map_delivery(h.net, 42, MsgType::MapChange, featured);
+    viewers.insert(43);
+    advance(1);
+    check_map_delivery(h.net, 43, MsgType::ServerWelcome, featured);
+}
+
+TEST_CASE("Featured rotation remaps an active hash and rejects invalid files and modes",
+          "[server][rotation][library]") {
+    const auto home = rotation_entry(kMapName, 60);
+    const auto first = library_arena("First");
+    auto second = library_arena("Second");
+    game::HouseRules rules;
+    rules.time_limit = 10;
+    Harness h(home, test_arsenal(), false, rules);
+    h.game.set_map_rotation({home});
+    h.game.set_featured_maps({first});
+    REQUIRE(h.join(1, "alice"));
+    h.tick(1810);
+    REQUIRE(h.game.map_name() == first.name);
+    h.game.set_featured_maps({second, first}, &h.net);
+    h.net.clear();
+    h.tick(600);
+    auto tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(tally.empty());
+    REQUIRE(tally.back().choices.size() == 3);
+    CHECK(tally.back().choices[0].map == home.name);
+    auto invalid = first;
+    invalid.shared_json = second.shared_json;
+    second.mode = game::MatchMode::Duel;
+    h.game.set_featured_maps({invalid, second}, &h.net);
+    tally = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(tally.empty());
+    REQUIRE(tally.back().choices.size() == 1);
+    CHECK(tally.back().choices[0].map == home.name);
+    h.tick(1200);
+    CHECK(h.game.map_name() == home.name);
+}
+
 TEST_CASE("the map advances at match end and everyone is told", "[server][rotation]") {
     Harness h;
     h.game.set_map_rotation(two_map_rotation());
@@ -3213,6 +3392,32 @@ TEST_CASE("a solo survival run starts and the last down persists the wave reache
     CHECK(list.front().best_wave == 1);
     h.tick(1200);
     CHECK(h.game.phase() == game::MatchPhase::Warmup);
+}
+
+TEST_CASE("Featured matches reserve the Survival fallback seat for humans and bot commands",
+          "[server][rotation][library][survival]") {
+    auto home = box_map(flat_floor(50), {{0, 0, 0}});
+    home.mode = game::MatchMode::Survival;
+    const auto featured = library_arena("Foundry");
+    Harness h(home);
+    h.game.set_map_rotation({home});
+    h.game.set_featured_maps({featured});
+    REQUIRE(h.join(1, "solo"));
+    h.tick(15);
+    REQUIRE(h.drive_until(1, grenade_command(true), MsgType::PlayerDied, 240) > 0);
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    h.tick(1200);
+    REQUIRE(h.game.map_name() == featured.name);
+    h.game.set_featured_maps({}, &h.net);
+    // An oversized request must not partially fill the room.
+    CHECK_FALSE(h.game.set_bot_count(game::kMaxPlayers - 1, h.net));
+    REQUIRE(h.game.player_count() == 1);
+    REQUIRE(h.game.set_bot_count(game::kMaxPlayers - 2, h.net));
+    CHECK(h.game.next_slot() == game::kNoPlayer);
+    CHECK_FALSE(h.game.add_bot("extra"));
+    CHECK_FALSE(h.game.set_bot_count(game::kMaxPlayers - 1, h.net));
+    CHECK_FALSE(h.join(2, "late"));
+    CHECK(h.game.player_count() == game::kMaxPlayers - 1);
 }
 
 TEST_CASE("one grenade per life, restored only on respawn", "[server][grenade]") {
@@ -6083,6 +6288,59 @@ TEST_CASE("A one-round Duel equips the same forced weapon and ends on eliminatio
     h.tick(game::kDuelFreezeTicks);
     REQUIRE(win_duel_round(h, duel) != 0);
     CHECK(h.game.phase() == game::MatchPhase::Ended);
+}
+
+TEST_CASE("Duel-only rooms keep their seats when an admin features a larger arena",
+          "[server][rotation][library][duel]") {
+    game::HouseRules rules;
+    rules.score_limit = 1;
+    rules.weapons = 1u << game::kSniperSlot;
+    const auto home = duel_map();
+    Harness h(home, duel_arsenal(), false, rules);
+    h.game.set_map_rotation({home});
+    h.game.set_featured_maps({library_arena("Warehouse")});
+    const auto duel = set_up_duel(h);
+    h.tick(game::kDuelFreezeTicks);
+    REQUIRE(win_duel_round(h, duel) != 0);
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    const auto tallies = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(tallies.empty());
+    REQUIRE(tallies.back().choices.size() == 1);
+    CHECK(tallies.back().choices.front().mode == game::MatchMode::Duel);
+    h.tick(1200);
+    CHECK(h.game.map_name() == home.name);
+    CHECK_FALSE(h.join(3, "third"));
+}
+
+TEST_CASE("Mixed public votes keep featured options and only offer Duels for two",
+          "[server][rotation][library][duel]") {
+    game::HouseRules rules;
+    rules.score_limit = 1;
+    const auto home = rotation_entry(kMapName, 60);
+    auto arena = duel_map();
+    arena.name = "maps/duel.glb";
+    const auto featured = library_arena("Factory");
+    for (bool third : {false, true}) {
+        CAPTURE(third);
+        Harness h(home, duel_arsenal(), false, rules);
+        h.game.set_map_rotation({home, arena});
+        h.game.set_featured_maps({featured});
+        const auto duel = set_up_duel(h);
+        if (third)
+            REQUIRE(h.join(3, "third"));
+        REQUIRE(h.drive_until(1, duel.fire, MsgType::MatchSummary, 20) > 0);
+        const auto tallies = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+        REQUIRE_FALSE(tallies.empty());
+        const auto& choices = tallies.back().choices;
+        CHECK(std::ranges::any_of(choices,
+                                  [&](const auto& option) { return option.map == featured.name; }));
+        CHECK(std::ranges::any_of(
+                  choices, [&](const auto& option) { return option.map == arena.name; }) == !third);
+        if (!third) {
+            CHECK_FALSE(h.join(3, "late"));
+            CHECK_FALSE(h.game.set_bot_count(1, h.net));
+        }
+    }
 }
 
 TEST_CASE("A duel freezes the start, scores the survivor and arms both with the next gun",

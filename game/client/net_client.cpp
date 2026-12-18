@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "engine/core/log.h"
+#include "game/client/library_state.h"
 #include "game/client/update_retry.h"
 #include "game/shared/box_map.h"
 #include "game/shared/cosmetics.h"
@@ -129,15 +130,63 @@ bool NetClient::upload_map(const BoxMap& map, const RoomSettingsMsg& settings) {
     const auto json = write_box_map(map);
     if (json.empty() || json.size() > kBoxMapBytes)
         return false;
+    send_map_chunks(json);
+    auto request = settings;
+    request.map = custom_map_path(json);
+    apply_room_settings(request);
+    return true;
+}
+
+void NetClient::send_map_chunks(std::string_view json) {
     for (const auto& chunk : map_chunks(json)) {
         eng::ByteWriter writer;
         write(writer, chunk);
         transport_->send(writer.data(), eng::NetChannel::Reliable, true);
     }
-    auto request = settings;
-    request.map = custom_map_path(json);
-    apply_room_settings(request);
+}
+
+void NetClient::send_library_request(const LibraryRequestMsg& request) {
+    eng::ByteWriter writer;
+    write(writer, request);
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+bool NetClient::request_library(const LibraryRequestMsg& request) {
+    if (state_ != State::InGame || request.action == LibraryAction::Publish ||
+        !library_.begin(request, moderation_.admin()))
+        return false;
+    send_library_request(request);
     return true;
+}
+
+bool NetClient::publish_map(const BoxMap& map) {
+    if (state_ != State::InGame || !room_owner_ || match_phase_ == MatchPhase::Playing ||
+        !validate_box_map(map).empty())
+        return false;
+    const auto json = write_box_map(map);
+    if (json.empty() || json.size() > kBoxMapBytes)
+        return false;
+    const LibraryRequestMsg request{LibraryAction::Publish, custom_map_path(json)};
+    if (!library_.begin(request, moderation_.admin()))
+        return false;
+    send_map_chunks(json);
+    send_library_request(request);
+    return true;
+}
+
+bool NetClient::install_map(std::string_view path) {
+    custom_map_.reset();
+    if (!path.starts_with(kCustomMapPrefix)) {
+        download_ = {};
+        return true;
+    }
+    custom_map_ = take_checked_map(download_, path);
+    if (custom_map_)
+        return true;
+    eng::log::warn("Missing or invalid custom map");
+    state_ = State::Disconnected;
+    pending_map_change_.reset();
+    return false;
 }
 
 void NetClient::choose_class(PlayerClass choice) {
@@ -191,6 +240,7 @@ void NetClient::poll() {
 
 void NetClient::advance_effects(float dt) {
     moderation_.advance(dt);
+    library_.advance(dt);
     if (paused())
         return;
     flash_left_ = std::max(0.0f, flash_left_ - dt);
@@ -223,9 +273,17 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 }
             }
             break;
+        case MessageType::LibraryPage:
+            if (auto page = read_library_page(reader))
+                library_.receive(std::move(*page));
+            break;
+        case MessageType::LibraryResult:
+            if (const auto result = read_library_result(reader))
+                library_.receive(*result, download_);
+            break;
         case MessageType::MapChunk:
-            if (hello_.create_private || !hello_.room.empty())
-                download_.receive(reader);
+            // A reliable welcome, rotation or download result commits these.
+            download_.receive(reader);
             break;
         case MessageType::RoomInfo: {
             if (auto info = read_room_info(reader)) {
@@ -252,13 +310,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     state_ = State::Disconnected;
                     return;
                 }
-                const auto json = download_.take(welcome->map);
                 if (state_ == State::InGame) {
                     // resume_players assigns new IDs after any bots. Other
                     // humans' reliable PlayerJoined messages arrive in old
                     // slot order, even if two people have the same name.
                     auto next = attach(std::move(transport_), std::move(hello_));
                     next.pending_class_ = pending_class_;
+                    next.library_ = std::move(library_);
+                    next.download_ = std::move(download_);
                     next.moderation_ = std::move(moderation_);
                     next.moderation_.reset_room();
                     for (const auto& [id, player] : players_) {
@@ -268,16 +327,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     *this = std::move(next);
                     room_reset_ = true;
                 }
-                if (welcome->map.starts_with(kCustomMapPrefix)) {
-                    std::string error;
-                    auto map = read_box_map(json, error);
-                    if (!map || !validate_box_map(*map).empty()) {
-                        eng::log::warn("Missing or invalid private map");
-                        state_ = State::Disconnected;
-                        return;
-                    }
-                    custom_map_ = std::make_shared<BoxMap>(std::move(*map));
-                }
+                if (!install_map(welcome->map))
+                    return;
                 my_id_ = welcome->player_id;
                 loadout_reset_pending_ = true;
                 const auto spawn = restricted_weapons(class_weapons(hello_.player_class),
@@ -347,8 +398,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // server_map_ moves with it, or the client's own
                 // "am I on the right map?" check would fire on the next
                 // frame using the map named in a welcome from ago.
+                if (!install_map(change->map))
+                    return;
                 server_map_ = change->map;
-                custom_map_.reset();
                 pending_map_change_ = change->map;
                 snapshots_ = {};
                 broken_.reset();
@@ -718,6 +770,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     smoke_clouds_.clear();
                     flash_left_ = 0;
                 }
+                if (!spectator() && match_phase_ != MatchPhase::Ended &&
+                    m->phase == MatchPhase::Ended)
+                    library_.finished(server_map_);
                 match_phase_ = m->phase;
                 if (match_phase_ != MatchPhase::Ended) {
                     summary_.reset();
@@ -776,6 +831,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::LibraryRequest:
         case MessageType::AdminRequest:
         case MessageType::ReportPlayer:
         case MessageType::EquipCosmetics:

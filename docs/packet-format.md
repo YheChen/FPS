@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 46, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 47, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -75,6 +75,9 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 49 | AdminRequest | C→S | R | list every 100 ms, command every second | 9 B | action, target, reason, duration |
 | 50 | AdminPage | S→admin | R | on request | 2,692 B | up to four rows for one list |
 | 51 | ModerationNotice | S→C | R | on change or response | 3 B | notice kind and reason |
+| 52 | LibraryRequest | C→S | R | on request | 6 or 63 B | list, publish, download, vote, report or moderate a map |
+| 53 | LibraryPage | S→C | R | on listing | ≤ 722 B | up to four shared maps |
+| 54 | LibraryResult | S→C | R | on action or listing error | 4 or 61 B | action, status and map identifier |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -288,6 +291,45 @@ before the ordinary banned rejection.
 Desktop ENet connections currently send profile secrets and moderation
 traffic in clear text. Use a trusted connection for administration.
 
+### Shared map library (M122, protocol 47, reliable)
+
+All strings in these messages have a u8 byte length prefix. A map
+identifier is exactly `maps/custom-<digest>.json` with the 40 lowercase
+hex digits of SHA-1 over the original JSON bytes. The server looks up this
+identifier in its own library. It never treats the identifier as a file
+path supplied by the player.
+
+**LibraryRequest** carries an action (u8), map identifier, page (u16) and
+report reason (u8, as for ReportPlayer). Actions 0–8 in order are Newest,
+Popular, Publish, Download, Vote, Report, Remove, Feature and Unfeature.
+Newest and Popular take an empty map identifier and zero-based page
+0–31. Every other action takes a map identifier and page zero. Only
+Report can carry a reason other than Other.
+
+**LibraryPage** answers a successful Newest or Popular request. It
+contains the requested order (u8), page (u16), more (u8, 0 or 1) and
+row count (u8, 0–4). More requires a full page before page 31. Each row
+contains a distinct map identifier, name and author (each 1–48 bytes,
+no control bytes, at least one non-space), a mode count (u8) and that
+many distinct mode bytes (at least one). Plays and votes are u32 counts.
+The last two u8 flags, featured and voted by this requester, are 0 or 1.
+A positive voted flag requires at least one vote. No profile identifier
+is included.
+
+**LibraryResult** carries action (u8), status (u8) and map identifier
+(empty only for a listing error). Status values 0–9 in order are Ok,
+Missing, Invalid, Filtered, Full, Limit, Duplicate, Denied, SlowDown
+and StorageError. The server checks a completed match before accepting
+one vote per profile and map. It checks admin privileges for Remove,
+Feature and Unfeature. A report targets the saved library entry.
+
+For Publish the owner sends MapChunk packets first. For Download the
+server sends the chunks immediately before the successful LibraryResult.
+A private room owner can select a published map by identifier in
+RoomSettings without uploading it again. A public room can select only
+featured library maps. Map changes and welcomes use the same verified
+transfer, including on the delayed spectator timeline.
+
 ### Leaderboard (M29, extended in M91 and M97, protocol 38, S→C, reliable)
 
 Two lists follow the message type. Each starts with its own row count
@@ -420,7 +462,8 @@ total and follow the previous chunk without gaps or overlaps. Each room
 buffers at most one pending upload. Chunks stay below the WebSocket frame
 limit even with headers.
 
-The creator follows the chunks with `RoomSettings`. Its map identifier is
+For a room change the creator follows the chunks with `RoomSettings`.
+For publication the creator sends `LibraryRequest` instead. The identifier is
 `maps/custom-<digest>.json`, where the digest is the 40 lowercase hex
 digits of SHA-1 over the exact file bytes. The identifier never selects a
 file on disk. The server checks the complete length and digest, parses and
@@ -434,7 +477,9 @@ The server sends the active file to each room member on the same reliable
 channel before `ServerWelcome`, including on a late join or reconnect.
 Clients verify the welcome's identifier and validate the map before use.
 Switching to a built-in map or closing the room discards the custom file.
-Public rooms never accept or distribute these chunks.
+Public rooms reject uploads. For a featured map the server also sends
+chunks before `MapChange`, or before `ServerWelcome` for a late join.
+Clients verify the bytes before using the map for play or previews.
 
 ### InputCommand (C→S, unreliable, 60/s)
 

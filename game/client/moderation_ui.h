@@ -11,6 +11,7 @@
 namespace game {
 class NetClient;
 class ModerationState;
+struct MenuPanel;
 
 class ModerationScreen {
 public:
@@ -18,7 +19,7 @@ public:
     void draw(ImVec2 origin, float scale, NetClient& net);
 
 private:
-    struct Panel;
+    using Panel = MenuPanel;
     void report(const Panel& panel, NetClient& net);
     void browse(const Panel& panel, NetClient& net);
     void review(const Panel& panel, NetClient& net, const AdminItem& item);

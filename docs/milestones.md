@@ -3401,3 +3401,40 @@ resolution.
 - Private games and warmups have no public replay. Expired recordings stay
   subject to normal retention. Chat capture is limited to reported evidence.
 - Desktop ENet is still unencrypted at this milestone.
+
+## M122 — Share maps with everyone ✅
+
+**Shipped.** Publish a saved editor slot, browse the server library by
+date or votes and inspect a top-down preview. Pick a supported mode and
+play with friends or offline bots. Online players can upvote after a match
+and report inappropriate maps. Admins can remove or feature entries.
+
+**Design.** Protocol 47 reuses the ordered map chunks and adds requests,
+four-entry pages and results. The server validates enclosure, routes,
+modes, name and author before storing an immutable layout under its digest
+on the stats volume. Limits are 128 maps, eight per publishing profile,
+three featured and 4,096 voters per map. Clients check the hash and
+validate geometry again. Only a server-observed finish qualifies a human
+to vote. Featured layouts enter eligible public rotations and ballots.
+Removal refreshes open pages and retires active layouts after play.
+
+**What went wrong.** Sending private spectator chunks a tick before the
+welcome let another download consume the same buffer. The chunks now
+travel with their welcome. Alternating layouts can change the number of
+available seats. The rotation now protects Duel and the Survival enemy
+slot, including during bot-count changes.
+
+**Measured results.** 1,111 server-only and 1,114 client-enabled tests passed.
+GCC checked 201 and 248 translation units. Header, format, native
+screenshot and browser checks passed. Chrome measured 24.2 FPS.
+Six-bot CTF held 60 ticks per second. Three WebSocket players exercised
+a 9,560-byte upload, identical download, reports, early vote denial,
+private play with three bots, one accepted vote, duplicate refusal,
+an admin feature in the public ballot and removal from the open page.
+
+**Not done, deliberately**
+
+- No external meshes, textures, comments, inter-server sync or service
+  worker changes. Offline play cannot establish voting eligibility.
+- No public replay download for a featured game whose layout could be
+  removed. The server can retain geometry for private aim reviews.

@@ -15,6 +15,7 @@
 #include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
+#include "game/server/map_library.h"
 #include "game/server/replay_archive.h"
 #include "game/server/report_store.h"
 #include "game/server/server_game.h"
@@ -44,6 +45,8 @@ using Phase = game::MatchPhase;
 using Remote = game::RemoteAction;
 using Notice = game::ModerationKind;
 using Why = game::ReportReason;
+using Library = game::LibraryAction;
+using Status = game::LibraryStatus;
 
 constexpr char kSecret[] = "0123456789abcdef0123456789abcdef";
 constexpr char kOtherSecret[] = "fedcba9876543210fedcba9876543210";
@@ -124,13 +127,40 @@ struct Rooms {
         return last(peer, Type::MatchState, game::read_match_state).phase;
     }
 
+    Status request(std::uint32_t peer, Library action, const std::string& path,
+                   Why reason = Why::Other) {
+        const auto before = net.count_to(peer, Type::LibraryResult);
+        send(peer, game::LibraryRequestMsg{action, path, 0, reason});
+        REQUIRE(net.count_to(peer, Type::LibraryResult) == before + 1);
+        const auto result = last(peer, Type::LibraryResult, game::read_library_result);
+        REQUIRE(result.action == action);
+        REQUIRE(result.map == path);
+        return result.status;
+    }
+
+    Status publish(std::uint32_t peer, const std::string& json) {
+        for (const auto& chunk : game::map_chunks(json))
+            send(peer, chunk);
+        return request(peer, Library::Publish, game::custom_map_path(json));
+    }
+
+    auto browse(std::uint32_t peer, Library order = Library::Newest) {
+        const auto before = net.count_to(peer, Type::LibraryPage);
+        send(peer, game::LibraryRequestMsg{order});
+        REQUIRE(net.count_to(peer, Type::LibraryPage) == before + 1);
+        const auto result = last(peer, Type::LibraryPage, game::read_library_page);
+        REQUIRE(result.order == order);
+        return result;
+    }
+
     void upload(std::uint32_t peer, const std::string& json, Mode mode = Mode::Tdm) {
         for (const auto& chunk : game::map_chunks(json))
             send(peer, chunk);
         send(peer, game::RoomSettingsMsg{game::custom_map_path(json), mode});
     }
 
-    void check_download(std::uint32_t peer, const std::string& json) const {
+    void check_download(std::uint32_t peer, const std::string& json,
+                        bool public_map = false) const {
         game::MapTransfer transfer;
         for (const auto& packet : net.sent) {
             if (packet.peer != peer)
@@ -148,7 +178,7 @@ struct Rooms {
         const auto welcome = last(peer, Type::ServerWelcome, game::read_server_welcome);
         CHECK(welcome.map == game::custom_map_path(json));
         CHECK(transfer.take(welcome.map) == json);
-        if (welcome.player_id == game::kNoPlayer)
+        if (welcome.player_id == game::kNoPlayer || public_map)
             CHECK(net.count_to(peer, Type::RoomInfo) == 0);
         else
             CHECK(last(peer, Type::RoomInfo, game::read_room_info).settings.map == welcome.map);
@@ -736,6 +766,34 @@ TEST_CASE("A private custom map reaches current and late spectators before their
               game::kNoPlayer);
         CHECK(h.net.count_to(peer, Type::PlayerJoined) == 0);
     }
+}
+
+TEST_CASE("A spectator preview in the host's map-change poll cannot consume the new layout",
+          "[server][rooms][spectators][library]") {
+    Rooms h;
+    const auto code = h.create_private(1, kSecret);
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    const auto preview = game::write_box_map(map);
+    REQUIRE(h.publish(1, preview) == Status::Ok);
+    h.watch(2, {"first", code});
+    h.tick(1);
+    h.net.clear();
+
+    map.name = "Private arena";
+    const auto layout = game::write_box_map(map) + std::string(game::kMapChunkBytes, ' ');
+    h.upload(1, layout);
+    h.watch(3, {"late", code});
+    for (const auto peer : {2u, 3u}) {
+        REQUIRE(h.request(peer, Library::Download, game::custom_map_path(preview)) == Status::Ok);
+        CHECK(h.net.count_to(peer, Type::MapChunk) == game::map_chunks(preview).size());
+        CHECK(h.net.count_to(peer, Type::ServerWelcome) == 0);
+    }
+    // Both clients consumed their only transfer buffer for the preview.
+    h.net.clear();
+    h.tick(1);
+    for (const auto peer : {2u, 3u})
+        h.check_download(peer, layout);
 }
 
 TEST_CASE("Only a private room's connected creator can change valid settings", "[server][rooms]") {
@@ -1752,4 +1810,223 @@ TEST_CASE("Remote profile bans carry the reason across restarts and can be lifte
     h.join(6, "new profile");
     CHECK(h.notice(6).reason == Why::Abuse);
     CHECK(h.last(6, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
+}
+
+TEST_CASE("Shared maps travel from an editor to a second room and earn one vote per finisher",
+          "[server][rooms][library]") {
+    test::TempDir dir;
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.create_private(1, kSecret);
+    const auto code = h.create_private(2, kOtherSecret);
+    h.watch(3, {"viewer", code, false, "11111111111111111111111111111111"});
+    h.join(4, "guest");
+    auto map = game::starter_box_map();
+    map.name = "Pump house";
+    map.author = "Maker";
+    map.modes = {Mode::Tdm};
+    auto json = game::write_box_map(map);
+    json.resize(game::kBoxMapBytes, ' ');
+    const auto path = game::custom_map_path(json);
+    h.net.clear();
+    REQUIRE(h.publish(1, json) == Status::Ok);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    CHECK_FALSE(h.net.anything_sent_to(2));
+    const auto listing = h.browse(4);
+    REQUIRE(listing.items.size() == 1);
+    CHECK(listing.items[0].map == path);
+    CHECK(listing.items[0].name == map.name);
+    CHECK(listing.items[0].author == map.author);
+    CHECK(listing.items[0].modes == map.modes);
+    CHECK_FALSE(listing.items[0].voted);
+    CHECK_FALSE(listing.items[0].featured);
+    CHECK_FALSE(listing.more);
+    h.net.clear();
+    REQUIRE(h.request(4, Library::Download, path) == Status::Ok);
+    REQUIRE(h.net.sent.size() == game::kBoxMapBytes / game::kMapChunkBytes + 1);
+    game::MapTransfer transfer;
+    for (const auto& packet : h.net.sent) {
+        CHECK(packet.peer == 4);
+        CHECK(packet.reliable);
+        CHECK(packet.channel == eng::NetChannel::Reliable);
+        eng::ByteReader reader{packet.data};
+        const auto type = game::read_message_type(reader);
+        if (type == Type::LibraryResult)
+            break;
+        REQUIRE(type == Type::MapChunk);
+        transfer.receive(reader);
+    }
+    CHECK(transfer.take(path) == json);
+    CHECK(h.request(4, Library::Download, path) == Status::SlowDown);
+    CHECK(h.request(2, Library::Vote, path) == Status::Denied);
+    h.net.clear();
+    game::RoomSettingsMsg settings{path, Mode::Tdm, 1};
+    settings.ready_up = true;
+    settings.rules.time_limit = 10;
+    h.send(2, settings);  // No second upload
+    h.tick(1);
+    h.check_download(2, json);
+    h.check_download(3, json);
+    CHECK(h.net.count_to(4, Type::MapChunk) == 0);
+    h.act(2, Action::Ready);
+    h.tick(1);
+    REQUIRE(h.phase(2) == Phase::Playing);
+    h.tick(600);
+    REQUIRE(h.phase(2) == Phase::Ended);
+    h.join(5, "late", code, false, "22222222222222222222222222222222");
+    CHECK(h.request(5, Library::Vote, path) == Status::Denied);
+    CHECK(h.request(3, Library::Vote, path) == Status::Denied);
+    CHECK(h.request(1, Library::Vote, path) == Status::Denied);
+    REQUIRE(h.request(2, Library::Vote, path) == Status::Ok);
+    h.tick(60);
+    CHECK(h.request(2, Library::Vote, path) == Status::Duplicate);
+    const auto popular = h.browse(2, Library::Popular);
+    REQUIRE(popular.items.size() == 1);
+    CHECK(popular.items[0].plays == 1);
+    CHECK(popular.items[0].votes == 1);
+    CHECK(popular.items[0].voted);
+    CHECK_FALSE(h.browse(4).items.at(0).voted);
+    CHECK(h.stats.size() == 0);
+    {
+        const game::MapLibrary saved(dir.file("maps"));
+        const auto page = saved.list(Library::Popular, 0, eng::sha1_hex(kOtherSecret));
+        REQUIRE(page.items == popular.items);
+        CHECK(saved.json(path) == json);
+    }
+
+    REQUIRE(h.request(2, Library::Report, path, Why::OffensiveName) == Status::Ok);
+    CHECK(h.request(2, Library::Report, path, Why::Other) == Status::SlowDown);
+    const game::ReportStore reports(dir.path());
+    REQUIRE(reports.reports().size() == 1);
+    const auto& report = reports.reports().front();
+    CHECK(report.target == eng::sha1_hex(kSecret));
+    CHECK(report.reporter == eng::sha1_hex(kOtherSecret));
+    CHECK(report.reason == Why::OffensiveName);
+    CHECK(report.map == path);
+    CHECK(report.name.contains(map.name));
+
+    CHECK(h.request(1, Library::Remove, path) == Status::Denied);
+    REQUIRE(h.router.admin("admin add 3", h.net));
+    CHECK(h.page(3, Remote::Reports).items.at(0).detail.contains(path));
+    h.net.clear();
+    REQUIRE(h.request(3, Library::Remove, path) == Status::Ok);
+    for (auto peer : {2u, 4u})
+        CHECK(h.last(peer, Type::LibraryPage, game::read_library_page).items.empty());
+    CHECK(h.request(4, Library::Download, path) == Status::Missing);
+    CHECK(h.net.count_to(4, Type::MapChunk) == 0);
+    CHECK(game::MapLibrary(dir.file("maps")).json(path).empty());
+    h.send(1, settings);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.map == "maps/main.glb");
+    h.tick(1200);
+    CHECK(h.last(2, Type::RoomInfo, game::read_room_info).settings.map == "maps/main.glb");
+}
+
+TEST_CASE("Publishing consumes only the active creator's bounded, verified transfer",
+          "[server][rooms][library]") {
+    test::TempDir dir;
+    std::ofstream(dir.file("words")) << "forbidden\n";
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    const auto code = h.create_private(1, kSecret);
+    h.watch(2, {"watcher", code, false, kOtherSecret});
+    h.create_private(3);
+    h.join(4, "public", {}, false, "11111111111111111111111111111111");
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    const auto json = game::write_box_map(map);
+    const auto path = game::custom_map_path(json);
+    CHECK(h.publish(2, json) == Status::Denied);
+    CHECK(h.publish(3, json) == Status::Denied);
+    CHECK(h.publish(4, json) == Status::Denied);
+    for (const auto& chunk : game::map_chunks(json))
+        h.send(1, chunk);
+    CHECK(h.request(1, Library::Publish, game::custom_map_path("{}")) == Status::Invalid);
+    CHECK(h.publish(1, json) == Status::SlowDown);
+    h.tick(300);
+    CHECK(h.request(1, Library::Publish, path) == Status::Invalid);
+    h.tick(300);
+    const auto first = game::map_chunks(json).front();
+    for (int i = 0; i < 17; ++i)
+        h.send(1, first);
+    CHECK(h.request(1, Library::Publish, path) == Status::Invalid);
+    h.tick(300);
+    for (const auto& chunk : game::map_chunks(json))
+        h.send(1, chunk);
+    h.tick(600);
+    CHECK(h.request(1, Library::Publish, path) == Status::Invalid);
+    h.tick(300);
+    map.author = "forbidden";
+    CHECK(h.publish(1, game::write_box_map(map)) == Status::Filtered);
+    CHECK(h.browse(4).items.empty());
+    h.tick(300);
+    REQUIRE(h.publish(1, json) == Status::Ok);
+    h.join(5, "guest", code);
+    h.tick(600);
+    REQUIRE(h.phase(1) == Phase::Playing);
+    CHECK(h.publish(1, json) == Status::Denied);
+    CHECK(h.browse(2).items.size() == 1);
+}
+
+TEST_CASE("Featured maps enter public votes and reach late players and delayed viewers",
+          "[server][rooms][library][spectators]") {
+    Rooms h;
+    h.create_private(1, kSecret);
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    const auto json = game::write_box_map(map);
+    const auto path = game::custom_map_path(json);
+    REQUIRE(h.publish(1, json) == Status::Ok);
+    h.join(2, "moderator", {}, false, kOtherSecret);
+    h.join(3, "player");
+    CHECK(h.request(2, Library::Feature, path) == Status::Denied);
+    REQUIRE(h.router.admin("admin add 2", h.net));
+    for (int i = 0; i < 31; ++i) {
+        h.net.clear();
+        h.tick(600);
+    }
+    h.tick(100);
+    REQUIRE(h.phase(2) == Phase::Ended);
+    const auto option = [&]() -> std::optional<std::uint8_t> {
+        const auto tally = h.last(3, Type::VoteTally, game::read_vote_tally);
+        for (std::size_t i = 0; i < tally.choices.size(); ++i)
+            if (tally.choices[i].map == path)
+                return static_cast<std::uint8_t>(i);
+        return std::nullopt;
+    };
+    CHECK_FALSE(option());
+    REQUIRE(h.request(2, Library::Feature, path) == Status::Ok);
+    REQUIRE(option());
+    h.send(3, game::VoteCastMsg{*option()});
+    h.tick(60);
+    REQUIRE(h.request(2, Library::Unfeature, path) == Status::Ok);
+    CHECK_FALSE(option());
+    h.tick(60);
+    REQUIRE(h.request(2, Library::Feature, path) == Status::Ok);
+    REQUIRE(option());
+    h.send(3, game::VoteCastMsg{*option()});
+    h.net.clear();
+    h.tick(h.router.first().intermission_ticks());
+    REQUIRE(h.router.first().map_name() == path);
+    CHECK(h.router.first().shared_json() == json);
+    CHECK(h.net.count_to(1, Type::MapChunk) == 0);
+    CHECK(h.net.count_to(3, Type::MapChunk) > 0);
+    h.join(4, "late");
+    h.check_download(4, json, true);
+    h.watch(5);
+    h.tick(1);
+    CHECK(h.last(5, Type::ServerWelcome, game::read_server_welcome).map != path);
+    CHECK(h.net.count_to(5, Type::MapChunk) == 0);
+    h.tick(1803);
+    CHECK(h.net.count_to(5, Type::MapChunk) > 0);
+    h.watch(6);
+    h.tick(1);
+    h.check_download(6, json, true);
+    REQUIRE(h.router.admin("admin remove 2", h.net));
+    CHECK(h.request(2, Library::Remove, path) == Status::Denied);
+    h.tick(60);
+    REQUIRE(h.router.admin("admin add 2", h.net));
+    REQUIRE(h.request(2, Library::Remove, path) == Status::Ok);
+    CHECK(h.router.first().map_name() == path);
+    CHECK(h.router.first().shared_json() == json);
+    CHECK(h.request(3, Library::Download, path) == Status::Missing);
 }

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "engine/net/transport.h"
+#include "game/server/map_library.h"
 #include "game/server/moderation.h"
 #include "game/server/report_store.h"
 #include "game/server/server_game.h"
@@ -90,6 +91,14 @@ private:
         std::map<std::uint32_t, std::uint32_t> last_ready;
         std::optional<std::uint32_t> changed_at;
         MapTransfer upload;
+        std::uint64_t upload_window = 0;
+        std::uint64_t upload_expires = 0;
+        std::size_t chunks_received = 0;
+        // The library can change while this game uses an immutable copy.
+        bool from_library = false;
+        bool retired = false;
+        std::map<std::uint32_t, LibraryRequestMsg> library_views;
+        std::map<std::uint32_t, std::string> eligible_votes;
         std::optional<std::uint32_t> validated_at;
         std::string custom_json;  // Only the active map, including for late joiners.
 
@@ -109,6 +118,7 @@ private:
     static void announce(const std::set<std::uint32_t>& audience, eng::IServerTransport& net,
                          std::string_view text,
                          std::optional<std::uint32_t> recipient = std::nullopt);
+    void bind_review(Room& room);
     void bind_archive(Room& room);
     void finish_reports(Room& room);
     static void notice(std::uint32_t peer, ModerationKind kind, eng::IServerTransport& net,
@@ -123,6 +133,14 @@ private:
                       eng::IServerTransport& net);
     AdminPageMsg admin_page(RemoteAction page, std::uint32_t index) const;
     bool apply_admin(const AdminRequestMsg& msg, eng::IServerTransport& net);
+    void handle_library(Room& room, std::uint32_t peer, const LibraryRequestMsg& msg,
+                        eng::IServerTransport& net);
+    LibraryStatus update_library(Room& room, std::uint32_t peer, const LibraryRequestMsg& msg,
+                                 eng::IServerTransport& net);
+    void refresh_featured(eng::IServerTransport* net = nullptr);
+    void refresh_library(eng::IServerTransport& net);
+    void finish_shared_match(Room& room);
+    void retire_map(Room& room, eng::IServerTransport& net);
     bool handle_chat(Room& room, const eng::NetEvent& event, eng::IServerTransport& net);
     bool change_map(const AdminCommand& command, eng::IServerTransport& net);
     Room& open_public(const std::optional<std::filesystem::path>& record);
@@ -144,7 +162,6 @@ private:
     BotConfig config_;
     StatsStore* stats_;
     std::function<void(const Replay&)> replay_sink_;
-    ServerGame::ReviewSink review_sink_;
     ServerGame::BalanceSink balance_sink_;
     ReplayArchive* review_archive_ = nullptr;
     std::size_t next_number_ = 1;
@@ -153,11 +170,14 @@ private:
     std::set<std::uint32_t> awaiting_hello_;
     BanStore bans_;
     ReportStore reports_;
+    MapLibrary library_;
+    std::vector<MapGeometry> featured_;
     ReplayArchive* archive_ = nullptr;
     // Room ticks may freeze or reset. This router clock advances independently.
     std::uint64_t moderation_tick_ = 0;
     using Cooldowns = std::map<std::string, std::uint64_t>;
     Cooldowns report_limits_, page_limits_, action_limits_;
+    Cooldowns browse_limits_, download_limits_, publish_limits_, vote_limits_;
     std::map<std::uint32_t, std::uint64_t> feedback_limits_;
     std::set<std::uint32_t> removing_;
     bool allowed(Cooldowns& limits, const std::string& key, std::uint64_t ticks);

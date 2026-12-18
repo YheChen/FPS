@@ -504,7 +504,11 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         return;
     const auto& choices = net.vote_choices();
     label(22, vote, 380, 19, ui::accent, "VOTE FOR THE NEXT MATCH");
-    label(938, vote, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
+    if (net.library().can_vote(net.server_map()))
+        label(938, vote, 490, 16, ui::accent,
+              "U to upvote this map if published   /   Menu > Map Library", true);
+    else
+        label(938, vote, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
     for (std::size_t i = 0; i < choices.size(); ++i) {
         const auto& choice = choices[i];
         const float u = 22 + static_cast<float>(i) * 308;
@@ -512,7 +516,11 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         rect(u + 12, vote + 38, 34, 34, ui::accent);
         ui::text(draw, at(u + 29, vote + 55), 24 * s, ui::ink, std::to_string(i + 1), {0.5f, 0.5f},
                  true);
-        label(u + 60, vote + 43, 165, 23, ui::white, competition_ui::arena(choice.map));
+        if (choice.map.starts_with(kCustomMapPrefix))
+            label(u + 60, vote + 43, 165, 23, ui::accent,
+                  "FEATURED " + choice.map.substr(kCustomMapPrefix.size(), 6));
+        else
+            label(u + 60, vote + 43, 165, 23, ui::white, competition_ui::arena(choice.map));
         label(u + 60, vote + 68, 165, 16, ui::muted, mode_display(choice.mode).heading);
         label(u + 286, vote + 43, 52, 24, ui::accent, std::to_string(choice.votes), true);
         label(u + 286, vote + 68, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);

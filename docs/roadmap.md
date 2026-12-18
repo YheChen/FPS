@@ -1,4 +1,4 @@
-# Roadmap (M65–M108)
+# Roadmap (M65–M115)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -29,7 +29,10 @@ places instead of boxes, built from a free modular art kit. After them,
 M78–M90 add playing without a server, playing with friends, progression,
 more weapons and modes, and polish. M91–M103 go further: co-op against bots,
 maps that players make, replays and spectating, fair play, competitive rules,
-and goals that keep players coming back.
+and goals that keep players coming back. M109–M115 come last: players and
+guns from an art kit, a minimap, weapon attachments, doors, lifts and
+ladders, sharper shadows and reflections, music and an announcer, and an
+original desert map for Search & Destroy.
 
 | Done | Milestone | Size | Needs |
 |---|---|---|---|
@@ -78,6 +81,13 @@ and goals that keep players coming back.
 | [x] | [M102 — Challenges and achievements](#m102--challenges-and-achievements) | M | M81 |
 | [x] | [M103 — Heatmaps and balance reports](#m103--heatmaps-and-weapon-balance-reports) | M | — |
 | — | [R — Split ServerGame and the client by mode](#r--split-servergame-and-the-client-by-mode-on-demand) | M | on demand |
+| [ ] | [M109 — Real players and guns, from a CC0 kit](#m109--real-players-and-guns-from-a-cc0-kit) | XL | — |
+| [ ] | [M110 — A minimap](#m110--a-minimap) | M | M86 |
+| [ ] | [M111 — Weapon attachments](#m111--weapon-attachments) | L | M83, M109 helps |
+| [ ] | [M112 — Doors, lifts and ladders](#m112--doors-lifts-and-ladders) | XL | M99, M107 |
+| [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
+| [ ] | [M114 — Music and an announcer](#m114--music-and-an-announcer) | L | — |
+| [ ] | [M115 — An original desert bomb map](#m115--an-original-desert-bomb-map) | L | M112 helps |
 
 ---
 
@@ -2113,3 +2123,681 @@ Use this when agents start breaking modes they were not working on.
   change, and the screenshots match.
 
 Branch name: `refactor-split-modes`.
+
+---
+
+## M109 — Real players and guns, from a CC0 kit
+
+**Goal.** Players and guns that look like they belong on the kit maps:
+animated characters and modelled guns from free CC0 kits. Team colours still
+read at a glance, and shots still land where the body is.
+
+**Today.**
+
+- **The player is a placeholder.** `tools/gen_character.py` builds a figure
+  from 10 boxes (144 triangles) on a 12-joint rig, with nine linear clips:
+  idle, run, both strafes, crouch idle and move, jump, land and death. It is
+  blocky on purpose: M16 wanted skinning bugs to be easy to see.
+- **The client is built around that figure.** The generator's docstring says
+  a real character "only changes this asset". That stopped being true:
+  - The client loads only the first skin's first primitive, and exits if any
+    of the nine clip names is missing (`find_clip` in
+    `engine/animation/skeleton.cpp`, called from `game/client/main.cpp`).
+  - `kMaxJoints` is 32, and the joint matrices travel in a float texture
+    (`engine/rendering/joint_texture.cpp`).
+  - M72's ragdolls need exactly these 12 joints, with `hand_r` under
+    `arm_r_lower` (`engine/animation/ragdoll_rig.cpp`). Any other rig falls
+    back to the death clip without a word (`game/client/ragdolls.cpp`).
+  - The whole body takes one tint, `u_tint`, over a white texture. There is
+    no texture or mask path for characters.
+  - Remote players turn by yaw only. Snapshots carry pitch, but nothing shows
+    it. There is no sprint clip, a slide holds one crouch frame, and a mantle
+    mixes jump with crouch.
+- **The loader fails quietly on some rigs.** It ignores the sampler mode, so
+  every clip plays linear. It drops cubic-spline channels and morph targets,
+  and loses any transform on a non-joint parent of the rig.
+- **Hits don't use the model.** Each player is one capsule: radius 0.4 m,
+  1.8 m tall, 1.15 m crouched (`engine/physics/character_controller.h`).
+  Head, body, arm and leg zones are fractions of it (`classify_hit_zone` in
+  `game/shared/hitscan.h`), on purpose, and lag compensation stores only
+  position and crouch.
+- **The guns are boxes.** `tools/gen_weapons.py` builds eight guns from 5–20
+  boxes each, in flat colours: rifle, SMG, shotgun, sniper, pistol, knife,
+  LMG and launcher. Each has `muzzle` and `sight` nodes, and `check_family`
+  enforces the family rules: the grip is the origin, the bore sits 0.105 m
+  above it, and nothing stands above the sight line. The first-person view
+  has no arms, and its recoil, bob and reload motion are procedural.
+- **The kit pattern exists.** M106 keeps its kit under
+  `tools/kits/kenney-building-kit/`, with the licence and a README.
+  `tools/gen_kit_map.py` reads it with the standard library, but that reader
+  takes static meshes only: no skins and no animation.
+
+**Build.**
+
+- **Pick one character kit and one gun kit.** Each must be CC0, with the
+  licence in the download. Prefer a style that sits well with the map kit.
+  - Characters must be rigged and animated, in glTF or GLB. Two candidates,
+    both by Kay Lousberg:
+    - [Kenney Character Assets](https://kenney.itch.io/kenney-character-assets):
+      4 models and 17 animations, including crouch and shoot.
+    - [KayKit Character Animations](https://kaylousberg.itch.io/kaykit-character-animations):
+      glTF since version 1.2, with one- and two-handed shooting and climbing,
+      for the KayKit characters.
+  - Guns can be static meshes. OBJ is fine: a standard-library reader for it
+    is short. Two candidates:
+    - Quaternius's [Ultimate Gun Pack](https://quaternius.itch.io/50-lowpoly-guns):
+      rifles, shotguns, snipers and pistols, in FBX, OBJ and Blend.
+    - Kenney's [Blaster Kit](https://kenney-assets.itch.io/blaster-kit), for a
+      science-fiction look.
+  - Check that the free version has everything you need, and say in the PR
+    why you chose each. If you can't download one, stop, and say which file
+    to fetch and where to put it.
+- **Keep the kits out of `assets/`,** as M106 does: under
+  `tools/kits/<kit>/`, each with its licence and a README giving the source
+  URL, version and checksum. Credit both in the README's credits section, and
+  widen AGENTS.md's kit rule beyond maps.
+- **Generators**, standard library only:
+  - `tools/gen_kit_character.py` writes `assets/models/character.glb` from the
+    kit: one rig, its skinned meshes, and clips under the names the client
+    asks for. Bake out what the loader ignores, such as a transformed
+    armature root or cubic and step keys. Fail the script if the rig needs
+    more joints than the client allows.
+  - Teach `tools/gen_weapons.py` to read the gun kit. Put each grip at the
+    origin, keep the 0.105 m bore, place `muzzle` and `sight`, and keep
+    `check_family` passing. If a kit optic stands above the sight line,
+    change the rule for that gun and say why.
+  - Make one model for each weapon in the arsenal. Where the kit has no match,
+    such as the knife, keep the generated one.
+  - Running a generator twice must give byte-identical files.
+- **The client.**
+  - Drop the one-primitive, nine-clip and 12-joint assumptions. Load every
+    primitive of the skin, raise `kMaxJoints` if the rig needs it, and map
+    ragdoll bodies to the new joints by name. Ragdolls must keep working, and
+    a rig they can't use must log why.
+  - Team colours come from a mask or a team texture, so faces and hands keep
+    their colour. Colourblind and free-for-all colours keep working.
+  - Show aim pitch on the upper body. Add a sprint clip if the kit has one.
+    Keep the current fallbacks for clips the kit lacks, such as slide, mantle
+    and reload, and list them in the PR.
+  - Draw the kits' textures, if they use them: probably one small atlas, like
+    the map kit's `colormap.png`.
+- **Hits stay the same.** Keep the capsule and its zones. Scale the model so
+  the head sits in the head zone, at 1.55 m or higher when standing, and the
+  body fills the capsule.
+- **Budget.** Keep characters and guns under 3 MB together, and say what they
+  add to the web download.
+
+**Tests.**
+
+- Update `tests/animation/skeleton_tests.cpp` and
+  `tests/physics/ragdoll_tests.cpp` for the new rig. Check that every clip the
+  client uses exists, the joint count is within the limit, the rest pose
+  stands on the floor, and every ragdoll body maps to a joint.
+- `tests/assets/gltf_loader_tests.cpp` still checks every gun's weapon
+  contract: `muzzle` on the bore, and `sight` on top.
+- `tests/game/player_color_tests.cpp` still separates the team colours. It
+  assumes a white albedo today, so make it check the masked colour.
+- A new test checks that the standing model's head is inside the head zone,
+  and its body inside the capsule.
+
+**Verify.**
+
+- screenshots with `--screenshot`, `--weapon`, `--aim` and `--fixed-pitch`:
+  each gun from first person, from the hip and aimed, and players in each
+  team colour, standing, crouched and running
+- a live server with bots, watching ragdolls
+- the web build's frame time and download size, and the browser smoke test
+
+**Split point.** Characters first; guns second.
+
+**Not this milestone.** Choosing skins or cosmetics, first-person arms if the
+kit has none, attachments (M111), and hitboxes that follow the animation.
+
+---
+
+## M110 — A minimap
+
+**Goal.** A minimap that is always on: the layout around you, your team,
+pings and objectives. It shows an enemy only when you could already see
+them, or while your team's UAV is up.
+
+**Today.**
+
+- **The only map on screen is the UAV radar.** `streak_ui::radar`
+  (`game/client/streak_hud.h`) draws enemy dots on a blank circle with a
+  36 m range, turning with the camera. It sits top-left, and appears only
+  while you are alive and your team's UAV is up, and never in Gun Game.
+- **Markers exist elsewhere.** Objectives (`draw_flags`, `draw_points`,
+  `draw_tags` and `draw_hardpoint` in `game/client/match_hud.cpp`), bomb
+  sites (`game/client/search_hud.h`), pings (`draw_ping_markers`) and the
+  sound-cue ring (`game/client/sound_cues.h`). There is no compass.
+- **The client receives more enemies than it should draw.** Fog of war
+  (`should_replicate` in `game/shared/visibility.cpp`) sends an enemy you
+  can see, one whose footsteps you can hear, and every enemy while your
+  team's UAV is up, then keeps each for 30 ticks. The snapshot doesn't say
+  which reason applied. Nameplates check a ray and smoke before they draw
+  (`match_hud.cpp`). A minimap that drew every enemy it received would turn
+  footsteps into a radar.
+- **Teammates are always sent** in team modes.
+- **Gunfire is already heard map-wide.** Every `FireEventMsg` reaches every
+  human player with the shooter's position. The client plays it within 60 m
+  and puts it on the sound-cue ring.
+- **The client has the map but no plan of it.** `load_arena` keeps the
+  glTF, the markers and the collision world. The nav grid is built only on
+  the server and in offline matches. Kit maps stack storeys 4.2 m apart, but
+  the client doesn't know which floor anyone is on. Top-down plans exist
+  only as PNGs that `tools/gen_kit_map.py` writes for the docs.
+- **Room on screen.** The phone layout (`game/client/touch.cpp`) puts its
+  Menu, Scoreboard and Streak buttons top-left, where the radar is. The only
+  HUD settings are the crosshair, colourblind colours and sound cues.
+
+**Build.**
+
+- **A plan of each map**, made when it loads, by a function the tests can
+  call, with no GL in it (AGENTS.md says where such client code goes):
+  - Rasterise the collision triangles from above: floors from triangles
+    that face up, walls from steep ones.
+  - Keep a few height bands, so a two-storey map shows the floor under your
+    feet, not the roof above it.
+  - Upload the result with `Texture2D::from_pixels`, which ImGui can draw.
+- **Draw it** where it overlaps nothing: not the touch buttons, the kill
+  feed or the objective strip, on desktop or phones. It replaces the UAV
+  radar: while the UAV is up, the minimap shows its sweep and dots.
+- **What it shows:**
+  - you, and your teammates in team modes
+  - objectives: flags, points, the hill, bomb sites, and the bomb or a flag
+    carrier when the snapshot shows them
+  - your team's pings
+  - enemies only while your team's UAV is up, or while the nameplate test
+    says you can see them
+  - enemy gunfire within the 60 m you can hear it, as a brief mark, since
+    the sound-cue ring already shows it
+  - when you are dead or spectating, what the watched player's minimap
+    shows
+- **Settings:** on or off, size, zoom, and whether it turns with you or
+  keeps north up.
+- **No protocol change.** It draws only what the client already has.
+
+**Tests.**
+
+- The plan: a box map from `tests/game/boxes.h` puts walls where the boxes
+  are, and a two-storey map shows the right floor for a player's height.
+- The world-to-minimap transform, both turning and north-up.
+- The enemy filter: an enemy who was sent but fails the visibility test,
+  with no UAV up, is not drawn.
+- `tests/client/touch_tests.cpp` still finds no overlaps with the minimap
+  in place.
+
+**Verify.** Screenshots on every map, including both floors of a two-storey
+kit map, at desktop and phone sizes. A live server with bots: no enemy marks
+behind walls, except during a UAV.
+
+**Split point.** The plan, you and your team first; enemies, the UAV and
+settings second.
+
+**Not this milestone.** A full-screen map, waypoints, and anything the client
+doesn't already know.
+
+---
+
+## M111 — Weapon attachments
+
+**Goal.** Fit each gun in a class with attachments: an optic, a muzzle
+device, a grip and a magazine. Each one gives something up for what it adds.
+
+**Today.**
+
+- **Stats are global, not per player.** One `Arsenal` holds a
+  `WeaponConfig` for each weapon (`game/shared/weapon.h`): damage, fire
+  rate, magazine, reload, range, spread, pellets, zone multipliers, falloff,
+  aim-down-sights FOV, spread and time, switch time and sound. The server
+  fires from it, and the client predicts with it. There is no move-speed
+  stat.
+- **Recoil and penetration are keyed by weapon name:** the `Kick` tables in
+  `game/shared/weapon.cpp`, and the budgets in
+  `game/shared/penetration.cpp`.
+- **Classes (M83)** are `PlayerClass{primary, secondary, tactical, perk}`
+  (`game/shared/player_class.h`). They travel as a fixed 4 bytes in
+  `ClientHello` and `ClassChoice`, take effect at the next spawn, and are
+  saved only in the client's settings, not the M81 profile. The owning
+  client learns its loadout from the snapshot's inventory section.
+- **Prediction switches itself off** when the server's magazine size
+  differs from the client's config (the "Server magazine for slot" warning
+  in `game/client/main.cpp`). An extended magazine would trip it.
+- **Every shot is heard map-wide.** `FireEventMsg` goes reliably to every
+  human player, with the shooter's position. The client plays it within
+  60 m, and bots hear shots within 40 m (`kGunshotRange`).
+- **Guns are built from named parts.** `tools/gen_weapons.py` names each
+  one (`magazine`, `muzzle_brake`, `front_sight`, the sniper's `scope_*`),
+  but the client keeps only the `muzzle` and `sight` markers. A gun whose
+  ADS FOV scale is 0.5 or less shows the scope overlay and hides its model.
+- **Replays** record each player's class (`game/shared/replay.h`).
+
+**Build.**
+
+- **Attachments are data,** in a new header in `game/shared`: four slots
+  (optic, muzzle, grip, magazine), a short list for each, which weapons take
+  which, and modifiers on existing stats. For example:
+  - optics: a red dot (faster to aim), and 2× and 4× scopes (tighter FOV,
+    slower to aim)
+  - muzzle: a suppressor (see below, at some cost in range) and a
+    compensator (less recoil, more hip-fire spread)
+  - grip: less recoil, slower to aim
+  - magazine: more rounds, slower reload
+
+  Every gun's default stays as it is, so a class with no attachments plays
+  exactly as today.
+- **Stats per player.** Build each player's effective weapon from the
+  arsenal and their attachments, in one function that the server and
+  prediction both call. Give recoil a scale, instead of keying it by name
+  alone. Teach the magazine check that an extended magazine is legal, so
+  prediction stays on. Leave movement speed alone: it would need new
+  predicted state.
+- **Classes carry attachments.** Extend `PlayerClass` and its wire format,
+  which bumps the protocol. The server checks every attachment against its
+  weapon. Save classes where they are saved today, and record attachments
+  wherever replays record the class (bump `kReplayVersion`).
+- **Suppressors are quiet.** The server sends a suppressed shot's
+  `FireEventMsg` only to players within a short range, say 25 m, and bots
+  hear it only that close. Play a muffled sound. Keep it off the sound-cue
+  ring and the minimap (M110) beyond that range. This changes who receives
+  fire events, so test it as thoroughly as fog of war.
+- **The class menu** (`game/client/class_ui.h`) shows the slots and each
+  attachment's trade-offs as numbers.
+- **On the gun.** Show attachments in first and third person, as parts from
+  `tools/gen_weapons.py`, or from M109's gun kit if it has them. An optic
+  moves the `sight` marker and sets the scope overlay.
+- **Bots** choose from a few sensible builds.
+
+**Tests.**
+
+- The stat builder: each modifier, how they stack, and that the defaults
+  leave every gun unchanged.
+- The server refuses an attachment its weapon can't take.
+- `tests/net/protocol_tests.cpp`: the new class format round-trips, and an
+  unknown attachment, a wrong slot or a short message is rejected.
+- Prediction: a client firing with an extended magazine and a grip matches
+  the server shot for shot.
+- A suppressed shot's fire event reaches a player 20 m away but not one
+  50 m away, and bots react the same way.
+- A replay with attachments still plays back identically.
+
+**Verify.** Screenshots of each optic, aimed (`--weapon`, `--aim`). A live
+server with bots, and its log of who received each fire event.
+
+**Split point.** Data, stats, classes and the protocol first; suppressor
+networking and the models second.
+
+**Not this milestone.** Unlocking attachments with levels or challenges,
+cosmetic attachments, and attachments that change movement speed.
+
+---
+
+## M112 — Doors, lifts and ladders
+
+**Goal.** Maps that move: doors that players and bots open and close, lifts
+that carry players between floors, and ladders. Your own movement on all
+three is predicted, so it feels instant.
+
+**Today.**
+
+- **Nothing in a map moves.** The physics world holds static meshes and
+  boxes (`engine/physics/physics_world.h`). The only moving bodies are
+  client-side ragdolls. M99 added boxes that can be switched off
+  (`add_static_box` returns a `StaticBoxId`, and `set_static_box_enabled`
+  toggles it), for glass and crates.
+- **The player can't ride anything.** The player is a Jolt
+  `CharacterVirtual` (`engine/physics/character_controller.cpp`) that only
+  queries static geometry, and nothing reads a ground velocity.
+  `advance_player` (`game/shared/player_movement.cpp`) takes no tick, and
+  prediction replays pending inputs against the current world.
+- **M90 is the precedent for movement the map drives.** Jump pads and
+  teleporters are static data solved when the map loads
+  (`game/shared/traversal.h`). They are passed into `advance_player`, and
+  replayed by `Prediction::reconcile` and by replays. They added no input
+  and no replay field.
+- **M99 is the precedent for map state that changes.** Breakables
+  replicate as a bit mask in the snapshot. `ServerGame::sync_cover` switches
+  their collision, updates the nav grid (`NavGrid::block_breakables`) and
+  clears bot routes, and replays record each break. A pane breaking under
+  150 ms of fake latency cost a 1.28 m correction.
+- **Use is taken.** `Use` (E) plants, defuses and revives, and a bot can't
+  move while it holds Use. Bits 14 and 15 of `Button` are free, but
+  `kButtonMask` rejects them.
+- **Fog of war, bot sight and sound occlusion** all use `world.raycast`, so
+  a closed door built as solid static geometry blocks all three.
+- **Navigation.** Links (`add_traversal_links` in `game/shared/nav.cpp`)
+  replace ordinary steps on their footprint. M107 added layers, but left
+  ladders out.
+- **Static batching** bakes every drawn node into world-space chunks
+  (`game/shared/map_chunks.h`), so moving parts need their own draw path.
+- **The kit has doorways but no door leaves, and no ladders.**
+
+**Build.**
+
+- **Markers.** `door_N`, `ladder_N` and `lift_N` are empty nodes whose
+  scale gives the box, as M99's `glass_N` are, and `lift_N_top` marks where
+  a lift stops. `parse_map_markers` reads them, and `tools/gen_kit_map.py`
+  can place them.
+- **Doors.**
+  - For collision a door is closed or open, nothing in between: a box that
+    switches, as M99's do. The client swings the leaf for show.
+  - A press of Use toggles the door you face within 2 m. Holding Use still
+    plants, defuses and revives, and doors stay at least 4 m from bomb
+    sites.
+  - Door state goes in the snapshot. Each toggle updates collision, the nav
+    grid and bot routes, as `sync_cover` does, and replays record it (bump
+    `kReplayVersion`).
+  - A closed door blocks sight and sound. Bullets go through as its surface
+    allows: every penetrating gun goes through a 0.1 m wooden door, so make
+    some doors metal.
+  - Bots treat a closed door as passable at a cost, and press Use for one
+    tick when it blocks them.
+  - Measure the correction a toggled door causes under
+    `--fake-latency 150`, as M99 did.
+- **Ladders.**
+  - Inside a ladder's box, facing it, forward climbs and back descends.
+    Jump lets go, and at the top M60's mantle takes over.
+  - Ladders are static data, like M90's pads, passed into `advance_player`,
+    so prediction and replays need nothing new.
+  - Bots get a nav link from the bottom layer to the top (M107). Don't let
+    the link swallow the ground route past the ladder's foot.
+- **Lifts.**
+  - A platform moves between two stops on a fixed cycle, so its position
+    depends on the server tick alone.
+  - Put moving bodies in a layer the player's controller sees, and move a
+    rider by the platform's movement each tick.
+  - `advance_player` and prediction then need the tick each input runs on.
+    The server runs one command per tick, so count pending inputs on from
+    the last acknowledged one, and measure the correction when that guess
+    is wrong.
+  - Bots get a timed link: wait at the stop, ride, and step off.
+- **Draw** doors and lifts outside the static batches.
+- **Kit maps.** Put doors and a ladder on at least one kit map, and a lift
+  where it fits. Door leaves and ladders can come from the full Building
+  Kit download, with its licence, or be built from boxes in the kit's
+  palette.
+
+**Tests.**
+
+- `tests/game/player_movement_tests.cpp`: climbing, letting go and
+  mantling off a ladder; riding a lift both ways; a closed door blocks you
+  and an open one doesn't.
+- `tests/game/prediction_tests.cpp`: reconciling mid-climb and mid-ride, as
+  the mantle and jump-pad tests do.
+- Visibility: a closed door hides an enemy, and an open one doesn't.
+- Nav: routes go up a ladder, through a door and onto a lift, and a route
+  past a ladder's foot still walks.
+- A replay with doors and lifts plays back identically.
+- `tests/net/protocol_tests.cpp`: door state round-trips, and malformed
+  state is rejected.
+
+**Verify.** A live server with bots on the kit map that has them, and
+screenshots of a door open and shut and a lift at each stop.
+
+**Split point.** Doors first, then ladders. Lifts come last, in their own
+pull request if needed.
+
+**Not this milestone.** Doors that break or lock, lifts with call buttons,
+and vehicles.
+
+---
+
+## M113 — Cascaded shadows and reflections
+
+**Goal.** Shadows stay sharp near you on the biggest maps, and metal and
+glossy surfaces reflect the sky and the sun.
+
+**Today.**
+
+- **One shadow map covers the whole map.** `eng::ShadowMap` is one depth
+  texture, 2048² on High and 1024² on Low. Its header says "One map, no
+  cascades" (`engine/rendering/shadow_map.h`). It is fitted once per map to
+  every batch's bounds (`MapRenderer::load` in
+  `game/client/map_renderer.cpp`), and never follows the camera. On
+  arena04's 96 × 128 m floor that is about 6 cm a texel on High and 13 cm on
+  Low.
+- **M88 softened it.** `sun_visibility` (`game/client/shadow_filter.h`)
+  takes 4 filtered taps on Low and 9 on High. M88 also added
+  half-resolution ambient occlusion and fog.
+- **Nothing reads metallic or roughness.** The lit shader, embedded in
+  `game/client/main.cpp`, is Blinn-Phong with a fixed exponent, for the sun
+  only. Lamps are diffuse, and ambient light is a flat `u_ambient` times
+  ambient occlusion. The loader parses metallic and roughness, but every
+  generator writes metallic 0, and "metal" exists only as an M104 surface
+  tag.
+- **The sky is a formula**, evaluated per pixel from `Sky::Params`. Its
+  header says "No cubemap and no texture" (`engine/rendering/sky.h`).
+- **The GL wrapper has no cubemaps, texture arrays, multiple render targets
+  or uniform buffers,** and `Texture2D` is RGBA8 only. Half-float render
+  targets exist, with an RGBA8 fallback. A new sampler type needs a
+  precision line in `engine/rendering/gl.h`: a missing one broke every web
+  client in M13.
+- **Cost.** On SwiftShader a frame takes 20.5, 31.1 and 36.1 ms with
+  shadows Off, Low and High (M88), and arena04 draws 109 calls.
+
+**Build.**
+
+- **Cascades.**
+  - Three or four cascades, fitted to the camera's view every frame. Split
+    them by a blend of linear and logarithmic distance, and snap them to
+    texels so shadows don't shimmer as you turn.
+  - Keep them as tiles of one depth atlas. The shader then keeps its one
+    `sampler2DShadow`, and needs no texture array.
+  - Cull each cascade's draws with M105's `in_view`. If the cost needs it,
+    redraw the farthest cascade less often.
+  - Blend across cascade edges, and keep M88's soft filter.
+  - High uses four cascades and Low uses two. Phones keep Low.
+- **Reflections.**
+  - A specular term that uses metallic and roughness (GGX), for the sun and
+    lamps.
+  - Light from the sky. When a map loads, bake its `Sky::Params` into a
+    small environment texture, one level per roughness step, and into
+    spherical harmonics for diffuse light in place of the flat ambient. A
+    2-D layout (octahedral or equirectangular) avoids new cubemap code.
+  - Keep ambient occlusion, and darken reflections where it does, so
+    interiors don't reflect a bright sky.
+  - Give the kit maps metal to show it: set metallic and roughness for
+    metal pieces (pipes, plating) in `tools/gen_kit_map.py`, and regenerate.
+- **Keep WebGL 2 working,** and every map's light block (M105).
+
+**Tests.**
+
+- Cascade splits, and texel snapping: a cascade doesn't move while the
+  camera turns in place.
+- The sky bake: a constant sky gives constant harmonics and a flat
+  environment.
+- `tests/rendering/light_tests.cpp` gains a fit test per cascade.
+
+**Verify.** Before-and-after screenshots on arena04 and the largest kit
+map, at the same `--fixed-yaw` and `--quality`, as M88 did. Frame times on
+SwiftShader, and the browser smoke test.
+
+**Split point.** Cascades first; reflections second.
+
+**Not this milestone.** Probes that capture the map itself, screen-space
+reflections, and baked lighting.
+
+---
+
+## M114 — Music and an announcer
+
+**Goal.** Music in the menus and at the big moments of a match, and an
+announcer who calls out objectives, rounds and the result. Each has its own
+volume.
+
+**Today.**
+
+- **Audio plays one-shots only.** `engine/audio` wraps miniaudio's
+  `ma_engine`. Every file is decoded whole when it loads and kept for the
+  session. `play` and `play_at` return no handle, so nothing can loop, fade
+  or stop a sound.
+- **There are no buses.** Master volume is the engine's, effects volume is
+  multiplied into each sound in `game/client/main.cpp`, and voice volume is
+  set per stream.
+- **Formats:** WAV, MP3 and FLAC. There is no Ogg decoder.
+- **M77's `VoiceStream`** is a custom data source over a ring buffer: a
+  pattern for streamed music.
+- **No limiter.** M89 found the mix already peaks above full scale when
+  shots overlap.
+- **All sound is generated.** `tools/gen_sounds.py` synthesises 44.1 kHz
+  mono WAVs with the standard library, about 0.5 MB of them. AGENTS.md
+  forbids hand-edited `.wav` files.
+- **The web build** preloads all of `assets/`, and keeps sound paused until
+  the first click.
+- **Settings** have Master, Effects and Voice sliders, on a General tab
+  that is already full (`game/client/menu.cpp`).
+- **The client already knows when things happen:**
+  - match phases (`MatchStateMsg`, with a phase-change hook in `main.cpp`)
+    and the winner (`MatchSummaryMsg`)
+  - flags, points, hills, kills confirmed and Gun Game promotions
+    (`ObjectiveEventMsg`), which today only become kill-feed text
+  - rounds and the bomb, but only as `RoundView` in the snapshot
+  - Survival waves (`SurvivalView`), kills (`PlayerDiedMsg`) and streaks
+  - nothing for time warnings, multi-kills or the last player alive; these
+    would be worked out on the client
+
+**Build.**
+
+- **The audio engine.**
+  - Handles for sounds that loop, fade and stop. Stream music instead of
+    decoding it whole.
+  - Music and Announcer volume groups beside Effects and Voice. Duck the
+    music under the announcer and voice chat.
+  - A limiter on the final mix.
+  - If the files you choose are Ogg, add `stb_vorbis` (public domain), which
+    miniaudio uses to decode Ogg.
+- **Music.** A menu loop, and short stingers for the match start, the last
+  minute, round wins and losses, and the result.
+  - Either generate it with a new `tools/gen_music.py`, standard library
+    only, like `gen_sounds.py`, or take CC0 tracks. Keep a pack under
+    `tools/kits/<pack>/` with its licence, as M106 does, and copy the files
+    into `assets/` with a script.
+  - Juhani Junkala's CC0 music on OpenGameArt is one source, such as
+    [JRPG Pack 5: Action](https://opengameart.org/content/jrpg-pack-5-action).
+    Check that the style suits a shooter.
+- **The announcer.**
+  - Lines from Kenney's CC0
+    [Voiceover Pack](https://kenney.nl/assets/voiceover-pack) or
+    [Voiceover Pack: Fighter](https://kenney.nl/assets/voiceover-pack-fighter),
+    which ship as Ogg files.
+  - A table from events to lines, with lines for your team and the enemy's:
+    the match start, round start, round won and lost, bomb planted and
+    defused, flag taken, dropped, returned and captured, point captured, hill
+    moved, last minute, victory and defeat. An event with no fitting line
+    stays silent; list those in the PR.
+  - One line at a time, by priority, with a cooldown, so a busy moment
+    doesn't stack them.
+  - Work out the events the client doesn't receive, such as round and bomb
+    changes from `RoundView` and time warnings from the clock, in a pure
+    function the tests can call.
+  - Show each line as a caption too, since the on-screen sound cues skip
+    sounds that have no position.
+- **Settings.** Music and Announcer sliders on a new Audio tab. Move
+  Master, Effects and Voice there too, and save them like the rest.
+- **Budget.** Music and voice together add at most 3 MB to the web download.
+  Say what they add.
+
+**Tests.**
+
+- The event table, the priority queue and the cooldown.
+- Events worked out from `RoundView` and the clock.
+- `tests/client/settings_tests.cpp`: the new volumes save and load.
+- If the music is generated, running the generator twice gives identical
+  files.
+
+**Verify.** Play a match against bots in each mode, native and in the
+browser, and list which lines fired. Headless Chrome has no audio device,
+so the smoke test can't check this.
+
+**Split point.** The audio engine and music first; the announcer second.
+
+**Not this milestone.** Voice lines for players' own callouts, music that
+follows the action, and translated lines.
+
+---
+
+## M115 — An original desert bomb map
+
+**Goal.** A Search & Destroy map set in a sun-baked desert town: two bomb
+sites, a contested middle, long lanes and tight corners. The layout, the
+name and the callouts are all original.
+
+**Today.**
+
+- **Drydock is the kit map built for Search & Destroy** (76 × 60 m, two
+  storeys). `tests/game/nav_tests.cpp` checks that "every Drydock defender
+  can beat the fastest attacker to either bomb site".
+- **`tools/gen_kit_map.py` describes a map as text:** one character per
+  4 m cell, one block per storey, storeys 4.2 m apart, and a legend of
+  rooms, walls, stairs and props. Each map is a `MAPS` entry with its
+  storeys, signs, spawns, markers, light and tints. A map's `tints` override
+  each kit piece's colour, so the same pieces can become sandstone.
+- **The generator assumes the maps it already makes.** It adds an
+  industrial skyline, puts lane markers at z = 0 and ±20 m, makes signs for
+  A, B and C only, can't rotate markers, places a hill at the origin, and
+  expects the teams at the west and east ends.
+- **The kit has walls, doorways, windows, flat roofs, stairs, columns and
+  pipes.** It has no arches, crates, door leaves or ladders.
+- **Maps are registered in several places:**
+  - `kArenas`, and the enclosure and two-storey lists, in
+    `tests/game/nav_tests.cpp`
+  - per-map cases in `tests/game/map_markers_tests.cpp`
+  - `play_objective_arena` cases in `tests/server/server_game_tests.cpp`,
+    where Search & Destroy needs the flags and sites at least 30 m apart
+  - `docs/maps.md`
+
+  The client lists every `assets/maps/*.glb` except the showcase map.
+
+**Build.**
+
+- **Original, not a copy.** Design the layout from scratch. Don't trace,
+  adapt or rename a map from another game: no borrowed layouts, landmarks,
+  names or callouts. Give it an original name and original callouts.
+- **The look.** Sandstone and plaster through the map's `tints`, flat
+  roofs, awnings, crates and market stalls. A warm, low sun, a pale sky and
+  a little haze, through the map's light block (M105) and fog (M88).
+  Replace the industrial skyline with a backdrop that fits.
+- **The layout.**
+  - About 70–90 m across, with the attackers' spawn at one end and the
+    defenders' between the sites.
+  - Two sites. Attackers reach each by two routes, one long and open and one
+    tight. A middle links the halves, so defenders rotate between sites
+    faster than attackers can cross.
+  - At least one lane longer than 40 m for snipers, and close corners for
+    shotguns and SMGs.
+  - Cover on each site for planting and retaking, and a raised position
+    over each one.
+  - A second floor where it helps (M107). Doors on a route or two, if M112
+    has landed.
+  - Spawns for team deathmatch and free-for-all too. Add other modes only
+    if they fit.
+- **Generalise the generator** as far as the map needs: a backdrop per map,
+  signs for two sites, rotated markers, and spawns at any ends.
+  Regenerating the other kit maps must leave them byte-identical.
+- **New pieces.** If you need crates or arches, take them from a CC0 kit in
+  the same style, with its licence and README under `tools/kits/`, as
+  AGENTS.md requires.
+- **Size.** Under 4 MB, which the generator enforces. Say what the map adds
+  to the web download.
+- **The rotation.** Suggest one in the PR, and the maintainer sets it.
+
+**Tests.** The same as M108's Search & Destroy map:
+
+- Add it to `kArenas` and the enclosure list.
+- Add marker cases to `map_markers_tests.cpp`, and a Search & Destroy case
+  to `play_objective_arena`.
+- Generalise the Drydock race test, so every defender beats the fastest
+  attacker to either site on this map too. Give the times in the PR.
+
+**Verify.** The same as M106: screenshots from each spawn and site, the plan
+PNG the generator writes, a live server with bots
+(`--map maps/<name>.glb --mode search --bots 6`), frame time on the web
+build, and the browser smoke test. Add the map to `docs/maps.md`, with its
+plan and views.
+
+**Split point.** The layout, markers and timing tests first; the dressing,
+light and new pieces second.
+
+**Not this milestone.** Desert versions of other maps, weather, and night
+lighting.

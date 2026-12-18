@@ -169,6 +169,17 @@ For read-only monitoring, use `docker logs -f fps-server`.
 | `say <text>` | Send an announcement to every room. |
 | `map <map> [mode]` | Switch the first public room to a configured map and optional mode. |
 | `bots <n>` | Set the bot count in the first public room. |
+| `drain` | Warn players, refuse new games, finish active matches and exit. |
+
+`SIGTERM` and `SIGINT` also start a drain. Empty rooms, warmups and
+between-match rooms close immediately. A series finishes only its current
+map. The server waits up to ten minutes, then saves and exits. A second
+signal skips the wait. Quick Play clients retry automatically. Private
+rooms close, so their hosts need to create new rooms after the update.
+
+Compose allows 11 minutes for a stop, including a minute for final writes.
+For a standalone container, use `docker stop --timeout 660 fps-server`.
+The native `fps-server.service` uses the same 660-second stop timeout.
 
 The server saves up to 100 flagged matches under
 `<replay-dir>/reviews/<id>/`. Keep this directory private. It may include
@@ -758,8 +769,23 @@ CI publishes the client on every push to `main`. Nothing published the
 including a merged fix for a denial of service it was still vulnerable to.
 Nobody decided that. It is what happens when shipping depends on remembering.
 
-`tools/server_autodeploy.sh` closes it. A timer on the T14 asks GitHub whether
-`main` moved, and if so rebuilds and restarts.
+`tools/server_autodeploy.sh` closes it. A timer on the T14 checks whether
+`main` moved. Once the protocol guard permits the update, Compose runs
+the following steps in order.
+
+1. `build server` prepares the new image while the current game continues.
+   A failed build leaves the running server alone.
+2. `stop server` sends SIGTERM and waits for the drain. Caddy stays up.
+   A failed stop prevents the replacement from starting.
+3. `up -d --no-build --wait` brings up the stack and waits for health.
+   A failed start repeats the sequence with the rollback commit.
+
+The timer's oneshot unit allows 52 minutes in `TimeoutStartSec`. This
+retains the 30-minute build budget and allows an 11-minute stop for both
+the update and a possible rollback. Only a server already running the
+drain handler can finish matches this way, so schedule the first upgrade
+between games. On existing installations, reinstall the script and unit
+files below and reload systemd to pick up the new sequence and timeouts.
 
 The script has to be installed to `/opt`, **not** run from the clone. On an
 SELinux host — which Fedora is, enforcing — a file under `/home` carries
@@ -773,6 +799,7 @@ sudo install -D -m 0755 tools/server_autodeploy.sh /opt/fps/tools/server_autodep
 
 ```bash
 sudo cp deploy/fps-autodeploy.* /etc/systemd/system/
+sudo systemctl daemon-reload
 ```
 
 ```bash
@@ -814,7 +841,7 @@ An unhealthy or missing container is redeployed **regardless of any SHA** — a
 running server behind a stopped proxy is unreachable from the internet, which
 is the only place players are.
 
-`tests/deploy/autodeploy_test.sh` is the decision table as fourteen cases,
+`tests/deploy/autodeploy_test.sh` covers the decision table in sixteen cases,
 with `docker` stubbed and a temp repository standing in for GitHub. Cases 3
 and 4 are the two outages above, and they fail against the old script. It runs
 in CI, in about a second.

@@ -15,6 +15,8 @@ services:
     image: fps-server:local
     container_name: fps-server
     restart: unless-stopped
+    # Ten minutes to finish active matches, then one minute to flush state.
+    stop_grace_period: 11m
     # docker attach fps-server accepts commands and detaches with Ctrl-P, Ctrl-Q.
     stdin_open: true
     tty: true

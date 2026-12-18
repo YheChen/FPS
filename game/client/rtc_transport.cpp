@@ -35,6 +35,9 @@ public:
             return;
         }
         if (rtc_->failed()) {
+            // The last system notice and channel close may arrive between frames.
+            if (announced_)
+                pump_data(out);
             fail(out, "the peer connection failed");
             return;
         }

@@ -291,15 +291,23 @@ fi
 say "pulling"
 git merge --ff-only origin/main >/dev/null || die "fast-forward failed"
 
-say "building and restarting (a few minutes)"
-if compose up -d --build --wait; then
-    :
-else
+replace_server() {
+    # Keep serving during the build. Until stop succeeds there is no new
+    # container to roll back, so abort here on either failure.
+    say "building the server while the old one continues serving"
+    compose build server || die "build failed before the drain"
+    say "waiting for the server to finish current matches and save"
+    compose stop server || die "could not stop the server"
+    say "starting the built image and waiting for health"
+    compose up -d --no-build --wait
+}
+
+if ! replace_server; then
     say "deploy failed; rolling back to $(short "$ROLLBACK_TO")"
     git reset --hard "$ROLLBACK_TO" >/dev/null
     # Best effort: if this also fails there is nothing left to try from here,
     # and leaving the host loudly broken beats leaving it quietly wrong.
-    if compose up -d --build --wait; then
+    if replace_server; then
         record_deployed "$ROLLBACK_TO"
     else
         say "ROLLBACK ALSO FAILED -- server is down"

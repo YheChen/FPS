@@ -18,6 +18,8 @@ WorkingDirectory=/opt/fps
 ExecStart=/opt/fps/build/release/game/fps_server --ws-port 7778
 Restart=on-failure
 RestartSec=2
+# Match Compose's ten-minute drain plus a minute to flush state.
+TimeoutStopSec=660
 
 # Hardening. This process parses hostile input from the open internet -- and
 # on a home server it does so from inside the LAN -- so it gets only its own

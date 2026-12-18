@@ -567,6 +567,12 @@ jobs:
       - name: Reachable from outside the container
         run: python3 tools/ws_smoke.py 127.0.0.1 7778
 
+      - name: Stop the idle server through its PID 1 drain handler
+        run: |
+          time docker stop --time 660 fps-ci
+          test "$(docker inspect -f '{{.State.ExitCode}}' fps-ci)" = 0
+          docker logs fps-ci 2>&1 | grep -F 'FPS dedicated server shutting down cleanly'
+
       - name: Clean up
         if: always()
         run: docker rm -f fps-ci || true

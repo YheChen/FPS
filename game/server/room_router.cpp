@@ -24,10 +24,13 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/secure_random.h"
 #include "game/shared/series.h"
+#include "game/shared/update_notice.h"
 
 namespace game {
 namespace {
 
+constexpr auto kDrainTicks = static_cast<std::uint32_t>(RoomRouter::kDrainSeconds * kTickRate);
+constexpr auto kReminderTicks = static_cast<std::uint32_t>(30 * kTickRate);
 constexpr auto kEmptyTicks = static_cast<std::uint32_t>(60 * kTickRate);
 constexpr auto kSettingsCooldown = static_cast<std::uint32_t>(kTickRate);
 
@@ -93,7 +96,7 @@ void reject(std::uint32_t peer, RejectReason reason, eng::IServerTransport& net)
     eng::ByteWriter writer;
     write(writer, ServerReject{reason});
     net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
-    net.disconnect(peer);
+    net.disconnect_after_send(peer);
 }
 
 }  // namespace
@@ -380,6 +383,13 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             reject(peer, reason, net);
             return;
         }
+        if (draining()) {
+            // Keep the existing wire format. The reliable system line distinguishes
+            // an update from an ordinary capacity rejection on the same channel.
+            announce({peer}, net, kUpdateReject);
+            reject(peer, RejectReason::ServerFull, net);
+            return;
+        }
         const auto address = net.remote_address(peer);
         // A socket can close in the same poll that queued its hello.
         if (address.empty()) {
@@ -519,13 +529,73 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             return;
         }
         room.game->handle_event(event, view);
+        if (draining() && room.peers.empty())
+            close_for_update(room, net);
         return;
     }
 }
 
+void RoomRouter::warn_update(const Room& room, eng::IServerTransport& net) {
+    const auto text = room.code.empty() ? kUpdateNotice : kPrivateUpdateNotice;
+    announce(room.peers, net, text);
+    announce(room.spectators, net, text);
+}
+
+void RoomRouter::close_for_update(Room& room, eng::IServerTransport& net) {
+    if (room.closed)
+        return;
+    eng::log::info("Room {} closed for update", room.number);
+    room.closed = true;
+    // Ended matches already saved their results. An interrupted match keeps
+    // earned stats, without manufacturing a winner or a forfeit on shutdown.
+    if (room.game->phase() == MatchPhase::Playing)
+        room.game->save_stats();
+    for (auto* audience : {&room.peers, &room.spectators}) {
+        announce(*audience, net, kUpdateReject);
+        for (const auto peer : *audience)
+            net.disconnect_after_send(peer);
+        audience->clear();
+    }
+}
+
+void RoomRouter::begin_drain(eng::IServerTransport& net) {
+    if (draining())
+        return;
+    drain_ticks_ = 0;
+    eng::log::info("Draining server for update, waiting up to {} seconds", kDrainSeconds);
+    for (auto& room : rooms_) {
+        if (room.peers.empty() || room.game->phase() != MatchPhase::Playing)
+            close_for_update(room, net);
+        else
+            warn_update(room, net);
+    }
+}
+
+bool RoomRouter::drained() const {
+    return draining() &&
+           std::all_of(rooms_.begin(), rooms_.end(), [](const Room& room) { return room.closed; });
+}
+
+void RoomRouter::force_drain(eng::IServerTransport& net) {
+    if (drained())
+        return;
+    eng::log::info("Forcing remaining rooms to close for update");
+    drain_ticks_ = kDrainTicks;
+    for (auto& room : rooms_)
+        close_for_update(room, net);
+}
+
 void RoomRouter::tick(eng::IServerTransport& net) {
+    if (drained())
+        return;
+    if (draining())
+        ++*drain_ticks_;
     const auto today = ServerGame::utc_day();
     for (auto it = rooms_.begin(); it != rooms_.end();) {
+        if (it->closed) {
+            ++it;
+            continue;
+        }
         if (it != rooms_.begin() && it->peers.empty() && ++it->empty_ticks >= kEmptyTicks) {
             eng::log::info("Room {} closed after 60 seconds without human players", it->number);
             it->game->forfeit_absentees();
@@ -547,14 +617,25 @@ void RoomRouter::tick(eng::IServerTransport& net) {
         it->stream.tick(it->spectators, *it->game, net);
         if (it->vote.expire(it->game->current_tick()))
             announce(it->peers, view, "Vote expired.");
+        if (draining()) {
+            // Freeze after the final simulation tick, including its summary,
+            // replay and series result, before intermission can load a map.
+            if (it->game->phase() != MatchPhase::Playing)
+                close_for_update(*it, net);
+            else if (*drain_ticks_ < kDrainTicks && *drain_ticks_ % kReminderTicks == 0)
+                warn_update(*it, net);
+        }
         ++it;
     }
+    if (drain_ticks_ == kDrainTicks)
+        force_drain(net);
 }
 
 std::size_t RoomRouter::player_count() const {
     std::size_t count = 0;
     for (const auto& room : rooms_)
-        count += room.game->player_count();
+        if (!room.closed)
+            count += room.game->player_count();
     return count;
 }
 
@@ -564,11 +645,13 @@ std::string RoomRouter::status_json() const {
     const auto primary = rooms_.front().game->status_json();
     std::string result = primary;
     result.pop_back();
+    if (draining())
+        result += R"(,"draining":true)";
     result += R"(,"rooms":[)";
     for (const auto& room : rooms_) {
-        if (!room.code.empty())
+        if (room.closed || !room.code.empty())
             continue;
-        if (&room != &rooms_.front())
+        if (result.back() != '[')
             result += ',';
         result += &room == &rooms_.front() ? primary : room.game->status_json();
         result.pop_back();

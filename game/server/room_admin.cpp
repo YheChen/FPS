@@ -139,8 +139,13 @@ bool RoomRouter::admin(std::string_view line, eng::IServerTransport& net) {
     if (!command)
         return false;
     switch (command->action) {
+        case AdminAction::Drain:
+            begin_drain(net);
+            return true;
         case AdminAction::Status:
             for (const auto& room : rooms_) {
+                if (room.closed)
+                    continue;
                 eng::log::info("room {} {} {} players on {}", room.number,
                                room.code.empty() ? "public" : "private", room.game->player_count(),
                                room.game->map_name());
@@ -165,9 +170,9 @@ bool RoomRouter::admin(std::string_view line, eng::IServerTransport& net) {
             }
             return true;
         case AdminAction::Map:
-            return change_map(*command, net);
+            return !draining() && change_map(*command, net);
         case AdminAction::Bots:
-            if (!first().set_bot_count(static_cast<std::size_t>(command->bots), net))
+            if (draining() || !first().set_bot_count(static_cast<std::size_t>(command->bots), net))
                 return false;
             bots_ = command->bots;
             return true;

@@ -119,9 +119,9 @@ public:
 
     State state() const { return state_; }
     const char* state_name() const;
-    // Why the server said no. Only meaningful in State::Rejected, and the
-    // caller needs it: VersionMismatch is a client that will work again once
-    // one side of the deploy catches up, and the other reasons are not.
+    // The notice can arrive in the same poll as a rejection or disconnect.
+    bool updating() const { return updating_; }
+    // Only meaningful in State::Rejected.
     RejectReason reject_reason() const { return reject_reason_; }
     std::string rejection_message() const;
     std::optional<RoomInfoMsg> take_room_info() {
@@ -358,6 +358,7 @@ private:
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;
     State state_ = State::Connecting;
+    bool updating_ = false;
     RejectReason reject_reason_ = RejectReason::VersionMismatch;
     std::uint8_t my_id_ = 0;
     std::uint32_t latest_server_tick_ = 0;

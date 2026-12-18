@@ -41,6 +41,14 @@ public:
     void flush_balance();
     void enable_moderation(const std::filesystem::path& bans, const std::filesystem::path& words);
     bool admin(std::string_view line, eng::IServerTransport& net);
+    // Stop accepting players immediately and let each active map finish.
+    // main also enforces this limit in real time if ticks fall behind.
+    static constexpr int kDrainSeconds = 600;
+    void begin_drain(eng::IServerTransport& net);
+    void force_drain(eng::IServerTransport& net);
+    bool draining() const { return drain_ticks_.has_value(); }
+    bool drained() const;
+
     void handle_event(const eng::NetEvent& event, eng::IServerTransport& net);
     void tick(eng::IServerTransport& net);
     std::string status_json() const;
@@ -65,7 +73,8 @@ private:
         VoteKick vote;
         std::size_t number = 0;  // stable in logs, never the invite code
         std::uint32_t empty_ticks = 0;
-        std::string code;  // empty for a public match
+        bool closed = false;  // Keep the game for final recording and log flushes.
+        std::string code;     // empty for a public match
         std::optional<std::uint32_t> owner;
         RoomSettingsMsg settings;
         CompetitionStateMsg competition;
@@ -86,6 +95,8 @@ private:
         void close_spectators(RejectReason reason, eng::IServerTransport& net);
     };
 
+    static void warn_update(const Room& room, eng::IServerTransport& net);
+    static void close_for_update(Room& room, eng::IServerTransport& net);
     static std::int64_t wall_seconds();
     static void announce(const std::set<std::uint32_t>& audience, eng::IServerTransport& net,
                          std::string_view text,
@@ -116,6 +127,7 @@ private:
     ReplayArchive* review_archive_ = nullptr;
     std::size_t next_number_ = 1;
     std::vector<Room> rooms_;
+    std::optional<std::uint32_t> drain_ticks_;
     std::set<std::uint32_t> awaiting_hello_;
     BanStore bans_;
     WordFilter filter_;

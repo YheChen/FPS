@@ -72,6 +72,7 @@ public:
               bool reliable) override;
     void broadcast(std::span<const std::uint8_t> data, NetChannel channel, bool reliable) override;
     void disconnect(std::uint32_t peer) override;
+    void disconnect_after_send(std::uint32_t peer) override;
     std::string remote_address(std::uint32_t peer) const override;
     std::size_t peer_count() const override;
     const NetStats& stats() const override;

@@ -23,6 +23,7 @@
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
 #include "game/shared/series.h"
+#include "game/shared/update_notice.h"
 #include "game/shared/weapon.h"
 #include "tests/game/boxes.h"
 #include "tests/server/fake_transport.h"
@@ -40,8 +41,9 @@ using Phase = game::MatchPhase;
 constexpr char kSecret[] = "0123456789abcdef0123456789abcdef";
 constexpr char kOtherSecret[] = "fedcba9876543210fedcba9876543210";
 
-std::vector<game::MapGeometry> maps() {
+std::vector<game::MapGeometry> maps(Mode mode = Mode::Tdm) {
     game::MapGeometry map;
+    map.mode = mode;
     map.name = "maps/main.glb";
     map.meshes = test::floor(12.0f);
     map.markers.spawns = {{0.0f, 1.0f, 4.0f}, {0.0f, 1.0f, -4.0f}};
@@ -61,7 +63,8 @@ struct Rooms {
                    std::function<void(const game::Replay&)> sink = {})
         : router(maps(), {}, cap, bots, {}, &stats, std::move(record), std::move(sink)) {}
 
-    explicit Rooms(game::Arsenal arsenal) : router(maps(), std::move(arsenal)) {}
+    explicit Rooms(game::Arsenal arsenal, Mode mode = Mode::Tdm)
+        : router(maps(mode), std::move(arsenal), 4, 0, {}, &stats) {}
 
     void pump() {
         std::vector<eng::NetEvent> events;
@@ -161,6 +164,165 @@ struct Rooms {
 };
 
 }  // namespace
+
+TEST_CASE("An update closes idle rooms immediately and rejects every kind of hello",
+          "[server][rooms][drain]") {
+    Rooms h;
+    h.join(1, "warmup");
+    h.watch(2);
+    h.net.clear();
+    CHECK_FALSE(h.router.admin("drain extra", h.net));
+    CHECK_FALSE(h.router.draining());
+    CHECK_FALSE(h.router.drained());
+    REQUIRE(h.router.admin("drain", h.net));
+    CHECK(h.router.draining());
+    CHECK(h.router.drained());
+    CHECK(h.router.player_count() == 0);
+    CHECK(h.router.status_json().contains(R"("rooms":[])"));
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2});
+    for (const auto peer : {1u, 2u}) {
+        const auto notice = h.last(peer, Type::ChatMessage, game::read_chat_message);
+        CHECK(notice.sender == game::kNoPlayer);
+        CHECK(notice.text == game::kUpdateReject);
+    }
+    h.net.clear();
+    h.router.force_drain(h.net);
+    h.tick(1200);
+    CHECK(h.net.sent.empty());
+    CHECK(h.router.first().current_tick() == 0);
+
+    h.join(3, "quick");
+    h.join(4, "creator", {}, true);
+    h.watch(5);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{3, 4, 5});
+    REQUIRE(h.net.sent.size() == 6);
+    CHECK(h.net.sent[0].type() == Type::ChatMessage);
+    CHECK(h.net.sent[1].type() == Type::ServerReject);
+    for (const auto& packet : h.net.sent) {
+        CHECK(packet.channel == eng::NetChannel::Reliable);
+        CHECK(packet.reliable);
+    }
+    for (const auto peer : {3u, 4u, 5u}) {
+        CHECK(h.last(peer, Type::ChatMessage, game::read_chat_message).text == game::kUpdateReject);
+        CHECK(h.last(peer, Type::ServerReject, game::read_server_reject).reason ==
+              Reason::ServerFull);
+    }
+}
+
+TEST_CASE("A drain finishes each live map, including a series, without starting another",
+          "[server][rooms][drain]") {
+    int replays = 0;
+    Rooms h{3, 0, std::nullopt, [&](const game::Replay&) { ++replays; }};
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm};
+    settings.best_of = 3;
+    settings.ready_up = true;
+    h.send(1, settings);
+    h.act(1, Action::Map, 0);
+    h.act(2, Action::Map, 1);
+    h.act(1, Action::Map, 0);
+    h.act(1, Action::Ready);
+    h.act(2, Action::Ready);
+    // Ready-up starts the series ten seconds before the public match.
+    h.join(3, "public");
+    h.join(4, "public");
+    h.tick(600);
+    REQUIRE(h.phase(1) == Phase::Playing);
+    REQUIRE(h.phase(3) == Phase::Playing);
+    h.watch(5, {"watcher", code});
+    h.create_private(6);
+    h.net.clear();
+    h.router.begin_drain(h.net);
+    CHECK_FALSE(h.router.drained());
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{6});
+    CHECK(h.last(1, Type::ChatMessage, game::read_chat_message).text == game::kPrivateUpdateNotice);
+    CHECK(h.last(5, Type::ChatMessage, game::read_chat_message).text == game::kPrivateUpdateNotice);
+    CHECK(h.last(3, Type::ChatMessage, game::read_chat_message).text == game::kUpdateNotice);
+    CHECK_FALSE(h.router.admin("bots 2", h.net));
+    CHECK_FALSE(h.router.admin("map second", h.net));
+    h.join(7, "late", code);
+    CHECK(h.net.count_to(7, Type::ServerWelcome) == 0);
+    CHECK(h.last(7, Type::ChatMessage, game::read_chat_message).text == game::kUpdateReject);
+
+    // The update warning repeats during play, including the final half minute.
+    for (int i = 0; i < 9; ++i) {
+        h.net.clear();
+        h.tick(1800);
+    }
+    CHECK(h.last(1, Type::ChatMessage, game::read_chat_message).text == game::kPrivateUpdateNotice);
+    CHECK(h.last(3, Type::ChatMessage, game::read_chat_message).text == game::kUpdateNotice);
+    h.net.clear();
+    h.tick(1300);
+    CHECK(h.phase(1) == Phase::Ended);
+    CHECK(h.competition().index == 0);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2, 5});
+    CHECK_FALSE(h.router.drained());
+    CHECK(h.router.player_count() == 2);
+    h.tick(600);
+    CHECK(h.phase(3) == Phase::Ended);
+    CHECK(h.router.drained());
+    CHECK(replays == 1);
+    h.net.clear();
+    h.tick(2000);
+    CHECK(h.router.first().phase() == Phase::Ended);
+    CHECK(h.net.sent.empty());
+}
+
+TEST_CASE("A drain can stop early on a second signal or the last human leaving",
+          "[server][rooms][drain]") {
+    Rooms h;
+    h.join(1, "one");
+    h.join(2, "two");
+    h.watch(3);
+    h.tick(600);
+    h.net.clear();
+    h.router.begin_drain(h.net);
+    REQUIRE_FALSE(h.router.drained());
+    SECTION("second signal") {
+        h.router.force_drain(h.net);
+        CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2, 3});
+    }
+    SECTION("the audience cannot hold a room open") {
+        h.leave(1);
+        CHECK_FALSE(h.router.drained());
+        h.leave(2);
+        CHECK(h.net.disconnected == std::vector<std::uint32_t>{3});
+    }
+    CHECK(h.router.drained());
+    CHECK(h.last(3, Type::ChatMessage, game::read_chat_message).text == game::kUpdateReject);
+}
+
+TEST_CASE("The update deadline saves earned stats even for an unfinished Gun Game",
+          "[server][rooms][drain]") {
+    test::TempDir dir;
+    const auto path = dir.file("stats.bin");
+    game::Arsenal arsenal;
+    arsenal.weapons.resize(game::kMaxWeapons);
+    arsenal.weapons[game::kKnifeSlot].melee = true;
+    Rooms h{std::move(arsenal), Mode::GunGame};
+    h.stats = game::StatsStore::open(path);
+    h.join(1, "one");
+    h.join(2, "two");
+    h.tick(600);
+    REQUIRE(h.router.first().phase() == Phase::Playing);
+    h.stats.record_kill("one");
+    h.router.begin_drain(h.net);
+    for (int i = 1; i < game::RoomRouter::kDrainSeconds; ++i) {
+        h.net.clear();
+        h.tick(60);
+    }
+    h.tick(59);
+    CHECK_FALSE(h.router.drained());
+    REQUIRE(h.router.admin("drain", h.net));  // Never reset a running deadline.
+    h.tick(1);
+    CHECK(h.router.drained());
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2});
+    const auto saved = game::StatsStore::open(path);
+    REQUIRE(saved.find("one"));
+    CHECK(saved.find("one")->kills == 1);
+    CHECK(saved.find("one")->matches == 0);
+}
 
 TEST_CASE("Quick Play opens a public room on overflow and prefers the fullest with space",
           "[server][rooms]") {

@@ -357,6 +357,24 @@ struct SearchRound {
     }
 };
 
+TEST_CASE("Search overtime requires a lead after a full pair of rounds", "[search][competitive]") {
+    CHECK(game::search_finished(7, 5, true));
+    CHECK(game::search_finished(6, 7, false));
+    CHECK_FALSE(game::search_finished(6, 6, true));
+    CHECK_FALSE(game::search_finished(7, 6, true));
+    CHECK_FALSE(game::search_finished(7, 7, true));
+    CHECK_FALSE(game::search_finished(7, 8, true));
+    CHECK(game::search_finished(7, 9, true));
+    CHECK(game::search_finished(8, 6, true));
+    game::RoundView round;
+    for (std::uint8_t i = 13; i < 24; i += 2) {
+        game::start_round(round, i);
+        CHECK(round.attackers == game::Team::B);
+        game::start_round(round, static_cast<std::uint8_t>(i + 1));
+        CHECK(round.attackers == game::Team::A);
+    }
+}
+
 TEST_CASE("Search waits for two sides then freezes for ten seconds and swaps after six rounds",
           "[search]") {
     SearchRound s;

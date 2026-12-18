@@ -105,6 +105,34 @@ game::Replay small_replay() {
     return replay;
 }
 
+TEST_CASE("timeouts preserve order, duration and overtime settings in replay v6",
+          "[replay][competitive]") {
+    auto replay = empty_replay();
+    replay.mode = game::MatchMode::Search;
+    replay.overtime = true;
+    replay.end_tick = 4000;
+    replay.events = {{8, {}, {}, game::ReplayControl::PauseA},
+                     {75, {}, {}, game::ReplayControl::Resume},
+                     {81, {}, {}, game::ReplayControl::PauseB}};
+    const auto bytes = game::encode_replay(replay);
+    const auto loaded = game::decode_replay(bytes);
+    REQUIRE(loaded);
+    REQUIRE(loaded->events.size() == 3);
+    CHECK(loaded->overtime);
+    CHECK(loaded->events.back().control == game::ReplayControl::PauseB);
+    CHECK(loaded->events[1].tick == 75);
+    auto damaged = bytes;
+    damaged.back() = 1;
+    CHECK_FALSE(game::decode_replay(damaged));
+    damaged = bytes;
+    damaged[damaged.size() - 3] = 7;
+    CHECK_FALSE(game::decode_replay(damaged));
+    replay.events[1].control = game::ReplayControl::PauseA;
+    CHECK(game::encode_replay(replay).empty());
+    replay.events[0].control = game::ReplayControl::Resume;
+    CHECK(game::encode_replay(replay).empty());
+}
+
 TEST_CASE("full match setup, ordered events and timeline round-trip", "[replay]") {
     const auto original = small_replay();
     const auto bytes = game::encode_replay(original);
@@ -181,7 +209,7 @@ TEST_CASE("bad magic, movement-only files and a different protocol are rejected"
         bytes[0] = 'X';
     }
     SECTION("old version") {
-        bytes[4] = 4;
+        bytes[4] = 5;
     }
     SECTION("future version") {
         ++bytes[4];

@@ -221,8 +221,13 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
              std::format("A  {}", net.team_score(Team::A)), 0);
     bar.text(164, 20, 20, ui::colourblind ? IM_COL32(117, 174, 255, 255) : kBlue,
              std::format("{}  B", net.team_score(Team::B)), 1);
+    const bool overtime = net.room_settings().overtime;
+    const auto phase =
+        overtime && round.number > 12
+            ? std::format("OT {}   {}/2", (round.number - 11) / 2, (round.number - 13) % 2 + 1)
+            : std::format("ROUND {}/{}", round.number, overtime ? 12 : 13);
     bar.text(0, 20, 19, IM_COL32_WHITE,
-             std::format("ROUND {}/13   {:02}:{:02}", round.number, seconds / 60, seconds % 60));
+             std::format("{}   {:02}:{:02}", phase, seconds / 60, seconds % 60));
     bar.text(0, 49, 15, kDim,
              std::format("{}   {}   ${}   ARMOR {}", team_name(net.my_team()),
                          round.attackers == net.my_team() ? "ATTACK" : "DEFEND", net.money(),

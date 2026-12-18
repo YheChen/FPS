@@ -129,7 +129,10 @@ std::optional<std::uint8_t> ServerGame::find_player_by_peer(std::uint32_t peer) 
 }
 
 void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport& net) {
-    if (recording_ && !replay_complete_)
+    if (recording_ && !replay_complete_ &&
+        (!pause_ticks_ || event.type != eng::NetEvent::Type::Message ||
+         (!event.data.empty() &&
+          event.data.front() == static_cast<std::uint8_t>(MessageType::ClientHello))))
         record_input(event);
     switch (event.type) {
         case eng::NetEvent::Type::Connected:
@@ -157,6 +160,8 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 return;
             }
 
+            if (pause_ticks_ && *type != MessageType::ClientHello && *type != MessageType::ChatSend)
+                return;
             if (*type == MessageType::ClientHello) {
                 handle_hello(event.peer, reader, net);
             } else if (*type == MessageType::Input && player_id) {
@@ -211,10 +216,17 @@ void ServerGame::resume_players(const ServerGame& previous, eng::IServerTranspor
     // Clients discard snapshots older than their latest tick. Likewise,
     // resetting the input window rejects all subsequent commands past 64.
     tick_ = previous.tick_;
+    const auto bot_count = [](const auto& roster) {
+        return std::count_if(roster.begin(), roster.end(),
+                             [](const auto& player) { return player && player->is_bot; });
+    };
+    const bool keep_sides =
+        series_ && previous.series_ && bot_count(players_) == bot_count(previous.players_);
     for (const auto& player : previous.players_) {
         if (player && !player->is_bot)
             join_player(player->peer, player->name, player->last_processed_input, net,
-                        player->profile, player->selected);
+                        player->profile, player->selected,
+                        keep_sides ? std::optional{player->team} : std::nullopt);
     }
     if (recording_)
         begin_replay(false);
@@ -232,7 +244,7 @@ void ServerGame::send_identity(std::uint32_t peer, eng::IServerTransport& net) c
 
 void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
                              eng::IServerTransport& net, const std::string& profile,
-                             const PlayerClass& choice) {
+                             const PlayerClass& choice, std::optional<Team> preserved_team) {
     const auto slot = next_slot(profile);
     if (slot == kNoPlayer) {
         const auto reject = encode(ServerReject{RejectReason::ServerFull});
@@ -260,7 +272,7 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         }
         restore_player(player, held_[slot]);
     } else {
-        player.team = assign_team();
+        player.team = preserved_team.value_or(assign_team());
         const glm::vec3 spawn = pick_spawn(player.team);
         player.state.position = spawn;
         objectives_.state.rungs[slot] = 0;
@@ -310,7 +322,8 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     net.send(peer, encode(match_state()), eng::NetChannel::Reliable, true);
     if (phase_ == MatchPhase::Ended) {
         net.send(peer, encode(summary_), eng::NetChannel::Reliable, true);
-        net.send(peer, encode(tally_), eng::NetChannel::Reliable, true);
+        if (!series_)
+            net.send(peer, encode(tally_), eng::NetChannel::Reliable, true);
     }
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (players_[i]) {
@@ -621,6 +634,10 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
 }
 
 void ServerGame::tick(eng::IServerTransport& net) {
+    if (pause_ticks_) {
+        paused_step(net);
+        return;
+    }
     ++tick_;
     expire_reservations();
     if (!std::exchange(replay_first_tick_, false))
@@ -1209,9 +1226,11 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         // Histories are private, after visibility and carrier filtering.
         // Never take a baseline from another viewer or the global pose list.
         eng::ByteWriter writer;
-        write_snapshot(writer, snapshot, recipient, slot->snapshots.baseline());
+        write_snapshot(writer, snapshot, recipient,
+                       pause_ticks_ ? nullptr : slot->snapshots.baseline());
         net.send(slot->peer, writer.data(), eng::NetChannel::Sequenced, false);
-        slot->snapshots.remember(std::move(snapshot));
+        if (!pause_ticks_)
+            slot->snapshots.remember(std::move(snapshot));
     }
     if (tick_ % 300 == 0)
         eng::log::info("Visibility: {} rays in snapshot tick {}", last_snapshot_rays_, tick_);
@@ -2010,7 +2029,10 @@ void ServerGame::step_search(eng::IServerTransport& net) {
             return;
         rally_ = {};
         bomb_spotted_ = false;
-        start_round(round_, static_cast<std::uint8_t>(round_.number + 1));
+        // Reuse the overtime pair numbers before the byte wraps. Scores
+        // count every win independently and control when the match ends.
+        const auto next = round_.number == 254 ? 13 : round_.number + 1;
+        start_round(round_, static_cast<std::uint8_t>(next));
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (players_[id])
                 respawn_player(id, net);
@@ -2044,10 +2066,14 @@ void ServerGame::step_search(eng::IServerTransport& net) {
             }
         }
         auto& wins = objectives_.scores[static_cast<std::size_t>(round_.winner)];
-        if (++wins == 7) {
+        ++wins;
+        if (search_finished(objectives_.scores[0], objectives_.scores[1], overtime_)) {
+            pause_team_ = kNoPlayer;
             end_match(net);
             return;
         }
+        if (pause_team_ != kNoPlayer && !pause_ticks_)
+            begin_pause(static_cast<Team>(pause_team_));
     }
     broadcast_reliable(encode(match_state()), net);
 }
@@ -2085,8 +2111,8 @@ void ServerGame::handle_vote(std::uint8_t sender, eng::ByteReader& reader,
             net.disconnect(player.peer);
         return;
     }
-    if (phase_ != MatchPhase::Ended || player.is_bot || vote->index >= tally_.choices.size() ||
-        player.vote == vote->index)
+    if (series_ || phase_ != MatchPhase::Ended || player.is_bot ||
+        vote->index >= tally_.choices.size() || player.vote == vote->index)
         return;
     if (player.vote) {
         if (tick_ - player.last_vote_tick < kChatCooldownTicks)
@@ -2167,9 +2193,11 @@ void ServerGame::end_match(eng::IServerTransport& net) {
     credit_profiles(net);
     broadcast_reliable(encode(summary_), net);
     eng::log::info("Match summary: {} players, winner {}", summary_.rows.size(), summary_.winner);
-    open_vote();
-    broadcast_reliable(encode(tally_), net);
-    eng::log::info("Vote opened: {} choices", tally_.choices.size());
+    if (!series_) {
+        open_vote();
+        broadcast_reliable(encode(tally_), net);
+        eng::log::info("Vote opened: {} choices", tally_.choices.size());
+    }
     if (stats_) {
         save_stats();
         broadcast_reliable(encode(leaderboard()), net);
@@ -2178,6 +2206,12 @@ void ServerGame::end_match(eng::IServerTransport& net) {
 
 void ServerGame::update_match(eng::IServerTransport& net) {
     if (phase_ == MatchPhase::Warmup) {
+        if (hold_warmup_)
+            return;
+        if (ready_up_) {
+            restart_match(net);
+            return;
+        }
         bool human_a = false;
         bool human_b = false;
         for (const auto& slot : players_) {
@@ -2201,7 +2235,7 @@ void ServerGame::update_match(eng::IServerTransport& net) {
             match_remaining_ -= kTickSeconds;
         if (match_remaining_ <= 0.0f)
             end_match(net);
-    } else if (--restart_ticks_ == 0) {
+    } else if (((!hold_intermission_ && !series_) || restart_ticks_ > 1) && --restart_ticks_ == 0) {
         restart_match(net);
     }
     if (tick_ % 60 == 0)
@@ -2322,6 +2356,9 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     spawned_ = 0;
     phase_ = rotate && warmup_enabled_ ? MatchPhase::Warmup : MatchPhase::Playing;
     warmup_ = {};
+    hold_warmup_ = ready_up_ || series_;
+    pause_team_ = kNoPlayer;
+    pause_ticks_ = 0;
     match_remaining_ = kMatchSeconds;
     team_kills_ = {};
     start_round(round_, 1);
@@ -2329,9 +2366,10 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // rest of a round beats being teleported onto the other side mid-fight.
     // Before advance_map, because the spawn each player is re-seated at is
     // chosen from the team they are on.
-    if (!next_survival)
-        rebalance_teams();
-    else
+    if (!next_survival) {
+        if (!series_)
+            rebalance_teams();
+    } else
         for (auto& player : players_)
             if (player)
                 player->team = Team::A;

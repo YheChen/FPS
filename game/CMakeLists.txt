@@ -75,6 +75,8 @@ fps_enable_sanitizers(game_shared)
 # The client and the dedicated executable run the same authoritative
 # game. Only the dedicated executable opens network listeners.
 add_library(game_server STATIC
+    server/server_competition.cpp
+    server/room_competition.cpp
     server/server_aim.cpp
     server/server_game.cpp
     server/spectator_stream.cpp

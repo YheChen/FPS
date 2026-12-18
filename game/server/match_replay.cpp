@@ -23,6 +23,7 @@ void MatchReplay::restart() {
     g.replaying_ = true;
     g.replay_first_tick_ = replay_.restarted;
     g.tick_ = replay_.start_tick;
+    g.overtime_ = replay_.overtime;
     g.next_spawn_ = replay_.next_spawn;
     g.set_bot_config(replay_.bots);
     for (const auto& seat : replay_.players) {
@@ -50,7 +51,11 @@ void MatchReplay::restart() {
 void MatchReplay::pump() {
     while (next_ < replay_.events.size() && replay_.events[next_].tick == tick()) {
         const auto& input = replay_.events[next_++];
-        if (input.add_bot == "-") {
+        if (input.control == ReplayControl::Resume) {
+            game_->resume_match();
+        } else if (input.control != ReplayControl::None) {
+            game_->begin_pause(input.control == ReplayControl::PauseA ? Team::A : Team::B);
+        } else if (input.add_bot == "-") {
             const auto id = static_cast<std::uint8_t>(input.event.peer);
             if (id < kMaxPlayers && game_->players_[id] && game_->players_[id]->is_bot)
                 game_->drop_player(id, *pair_.server);

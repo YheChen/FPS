@@ -32,7 +32,7 @@ public:
     MatchReplay(const MapGeometry& map, const Replay& replay);
     void restart();
     bool finished() const { return tick() >= replay_.end_tick; }
-    std::uint32_t tick() const { return game_->current_tick(); }
+    std::uint32_t tick() const { return game_->timeline_tick(); }
     std::uint32_t checksum() const { return game_->replay_checksum(); }
     const ServerGame& game() const { return *game_; }
     void step();

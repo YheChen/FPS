@@ -87,10 +87,20 @@ std::string NetClient::rejection_message() const {
 }
 
 void NetClient::apply_room_settings(const RoomSettingsMsg& settings) {
-    if (state_ != State::InGame || !room_owner_ || match_phase_ == MatchPhase::Playing)
+    // During play the host may still toggle spectators. The server checks
+    // which other edits are allowed at this point in the series.
+    if (state_ != State::InGame || !room_owner_)
         return;
     eng::ByteWriter writer;
     write(writer, settings);
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+void NetClient::competition_action(CompetitionAction action, std::uint8_t map) {
+    if (state_ != State::InGame || spectator() || (!hello_.create_private && hello_.room.empty()))
+        return;
+    eng::ByteWriter writer;
+    write(writer, CompetitionActionMsg{action, map});
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 
@@ -121,7 +131,7 @@ void NetClient::choose_class(PlayerClass choice) {
     pending_class_ = choice;
     // A pause-menu edit in Gun Game should survive the next map rotation.
     // The server ignores class messages until a class-based mode starts.
-    if (match_mode_ == MatchMode::GunGame)
+    if (paused() || match_mode_ == MatchMode::GunGame)
         return;
     if (last_class_tick_ &&
         latest_server_tick_ - *last_class_tick_ < kClassChoiceCooldownTicks + kSnapshotDivisor)
@@ -164,6 +174,8 @@ void NetClient::poll() {
 }
 
 void NetClient::advance_effects(float dt) {
+    if (paused())
+        return;
     flash_left_ = std::max(0.0f, flash_left_ - dt);
     rockets_.advance(dt);
 }
@@ -189,7 +201,18 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (auto info = read_room_info(reader)) {
                 eng::log::info("Private room {} ({})", info->code, info->owner ? "host" : "guest");
                 room_owner_ = info->owner;
+                room_settings_ = info->settings;
                 pending_room_info_ = std::move(info);
+            }
+            break;
+        }
+        case MessageType::CompetitionState: {
+            if (auto update = read_competition_state(reader)) {
+                if (paused() != (update->pause_ticks != 0))
+                    pause_reset_ = true;
+                competition_ = std::move(*update);
+                if (competition_.stage != SeriesStage::Off)
+                    vote_choices_.clear();
             }
             break;
         }
@@ -422,7 +445,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (state_ != State::InGame)
                 return;
             auto snapshot = read_snapshot_delta(reader, snapshots_.frames(), my_id_);
-            if (!snapshot || snapshot->server_tick <= latest_server_tick_) {
+            // A pause freezes the tick. Allow repeated frames for players
+            // joining or leaving, including our first pose after a reconnect.
+            if (!snapshot || snapshot->server_tick < latest_server_tick_ ||
+                (snapshot->server_tick == latest_server_tick_ && !paused())) {
                 return;  // stale, duplicate, or malformed
             }
             // Copy the complete reconstructed frame before presentation
@@ -438,7 +464,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 return latest_server_tick_ >= cloud.tick &&
                        latest_server_tick_ - cloud.tick >= kSmokeTicks;
             });
-            if (objectives_.mode == match_mode_ && combat_frozen()) {
+            if (objectives_.mode == match_mode_ && (buy_phase() || round_result())) {
                 grenades_.clear();
                 smoke_clouds_.clear();
                 flash_left_ = 0;
@@ -644,7 +670,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::VoteTally: {
-            if (auto tally = read_vote_tally(reader)) {
+            if (auto tally = read_vote_tally(reader);
+                tally && competition_.stage == SeriesStage::Off) {
                 vote_choices_ = std::move(tally->choices);
             }
             break;
@@ -669,6 +696,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::PingRequest:
         case MessageType::ClassChoice:
         case MessageType::RoomSettings:
+        case MessageType::CompetitionAction:
         case MessageType::VoteCast:
         case MessageType::ClientHello:
         case MessageType::Input:
@@ -686,7 +714,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
 
 void NetClient::cast_vote(std::uint8_t index) {
     if (state_ != State::InGame || match_phase_ != MatchPhase::Ended ||
-        index >= vote_choices_.size()) {
+        competition_.stage != SeriesStage::Off || index >= vote_choices_.size()) {
         return;
     }
     eng::ByteWriter writer;
@@ -695,7 +723,7 @@ void NetClient::cast_vote(std::uint8_t index) {
 }
 
 void NetClient::send_ping(Callout callout) {
-    if (state_ != State::InGame || match_phase_ == MatchPhase::Ended || !self_alive_ ||
+    if (state_ != State::InGame || paused() || match_phase_ == MatchPhase::Ended || !self_alive_ ||
         free_for_all(match_mode_))
         return;
     eng::ByteWriter writer;
@@ -774,7 +802,7 @@ std::optional<SelfAck> NetClient::take_self_ack() {
 
 void NetClient::send_input(const std::deque<InputCommand>& recent_newest_first,
                            std::uint32_t client_tick, std::uint32_t view_tick) {
-    if (state_ != State::InGame || recent_newest_first.empty()) {
+    if (state_ != State::InGame || paused() || recent_newest_first.empty()) {
         return;
     }
     InputPacket packet;

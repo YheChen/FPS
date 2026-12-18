@@ -18,10 +18,13 @@
 #include "engine/core/log.h"
 #include "engine/core/version.h"
 #include "game/client/class_ui.h"
+#include "game/client/competition_hud.h"
 #include "game/client/mode_display.h"
+#include "game/client/net_client.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/shared/series.h"
 
 namespace game {
 namespace {
@@ -38,7 +41,8 @@ enum class Icon { Player, Server, Practice, Play, Power, Back };
 
 bool same_settings(const RoomSettingsMsg& a, const RoomSettingsMsg& b) {
     return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill &&
-           a.spectators == b.spectators;
+           a.spectators == b.spectators && a.ready_up == b.ready_up && a.best_of == b.best_of &&
+           a.overtime == b.overtime && a.pauses == b.pauses;
 }
 
 // Positions inside the menu column are in 720p units. The column stays vertically
@@ -281,29 +285,39 @@ struct Column {
     // remaining seat free for human players.
     void match_setup(RoomSettingsMsg& setup, std::span<const std::string> maps,
                      std::size_t min_bots) const {
+        const float top = min_bots ? 238.0f : 290.0f;
+        const float step = min_bots ? 58.0f : 48.0f;
         const auto map = std::find(maps.begin(), maps.end(), setup.map);
         const auto index = map == maps.end() ? 0u : static_cast<std::size_t>(map - maps.begin());
         const bool custom = setup.map.starts_with(kCustomMapPrefix);
-        const auto selected = choice(
-            238, "Map", custom ? "Editor map" : std::filesystem::path(setup.map).stem().string(),
-            custom ? maps.size() : index, maps.size() + (custom ? 1u : 0u));
+        const auto selected =
+            choice(top, setup.best_of ? "Warmup" : "Map",
+                   custom ? "Editor map" : std::filesystem::path(setup.map).stem().string(),
+                   custom ? maps.size() : index, maps.size() + (custom ? 1u : 0u));
         if (selected < maps.size())
             setup.map = maps[selected];
         const auto mode = static_cast<std::size_t>(setup.mode);
-        setup.mode =
-            static_cast<MatchMode>(choice(296, "Mode", kModes[mode].menu, mode, kModes.size()));
+        setup.mode = static_cast<MatchMode>(
+            choice(top + step, "Mode", kModes[mode].menu, mode, kModes.size()));
+        if (!series_mode(setup.mode) || setup.map.starts_with(kCustomMapPrefix))
+            setup.best_of = 0;
+        if (setup.mode != MatchMode::Search)
+            setup.overtime = false;
+        if (free_for_all(setup.mode))
+            setup.pauses = false;
         if (setup.mode == MatchMode::Survival) {
             // Keep the offline count intact for cycling back to another mode.
             if (min_bots == 0) {
                 setup.bots = 0;
                 setup.skill = RoomSettingsMsg{}.skill;
             }
-            text(draw, at(0, 351), 20 * s, white,
+            const float info = top + 2 * step - 3;
+            text(draw, at(0, info), 20 * s, white,
                  min_bots ? "Hold out against waves of bots."
                           : "Survive together against waves of bots.",
                  kMiddle, true);
-            text(draw, at(0, 382), 17 * s, muted, "A boss joins every fifth wave.", kMiddle);
-            text(draw, at(0, 408), 17 * s, muted, "Buy equipment between waves.", kMiddle);
+            text(draw, at(0, info + 31), 17 * s, muted, "A boss joins every fifth wave.", kMiddle);
+            text(draw, at(0, info + 57), 17 * s, muted, "Buy equipment between waves.", kMiddle);
             return;
         }
         const int seats = kMaxPlayers - setup.bots;
@@ -311,9 +325,126 @@ struct Column {
                                ? std::format("{}   ({} human {})", setup.bots, seats,
                                              seats == 1 ? "seat" : "seats")
                                : std::format("{}   ({} players total)", setup.bots, setup.bots + 1);
-        setup.bots = static_cast<std::uint8_t>(
-            min_bots + choice(354, "Bots", count, setup.bots - min_bots, kMaxPlayers - min_bots));
-        segments(412, "Skill", setup.skill, std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
+        setup.bots = static_cast<std::uint8_t>(min_bots + choice(top + 2 * step, "Bots", count,
+                                                                 setup.bots - min_bots,
+                                                                 kMaxPlayers - min_bots));
+        segments(top + 3 * step, "Skill", setup.skill,
+                 std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
+    }
+
+    void room_rules(RoomSettingsMsg& setup) const {
+        toggle(288, "Everyone must ready up", setup.ready_up);
+        if (series_mode(setup.mode) && !setup.map.starts_with(kCustomMapPrefix)) {
+            constexpr std::array<std::uint8_t, 4> lengths{0, 1, 3, 5};
+            std::size_t length = (setup.best_of + 1u) / 2u;
+            segments(335, "Best of", length, std::array{"OFF", "1", "3", "5"});
+            setup.best_of = lengths[length];
+        } else {
+            text(draw, at(0, 335), 18 * s, muted, "Series need a team mode and a rotation map.",
+                 kMiddle);
+        }
+        if (setup.mode == MatchMode::Search)
+            toggle(382, "Overtime in pairs of rounds", setup.overtime);
+        else
+            text(draw, at(0, 382), 18 * s, muted, "Overtime requires Search & Destroy.", kMiddle);
+        if (!free_for_all(setup.mode))
+            toggle(429, "Team pauses  /  2 x 60s per map", setup.pauses);
+        else
+            text(draw, at(0, 429), 18 * s, muted, "Pauses require teams.", kMiddle);
+    }
+
+    MenuAction team_actions(NetClient& net, std::size_t& selection) const {
+        const auto& state = net.competition();
+        const auto& rules = net.room_settings();
+        const auto line_text = [&](float dy, float size, ImU32 color, std::string_view label) {
+            const float width = measure(size * s, label, true).x;
+            text(draw, at(0, dy), size * s * std::min(1.0f, kWidth * s / std::max(width, 1.0f)),
+                 color, label, kMiddle, true);
+        };
+        if (veto_in_progress(state.stage)) {
+            const bool mine = state.turn == net.my_team();
+            const bool ban = state.stage == SeriesStage::Ban;
+            line_text(
+                291, 25, accent,
+                std::format("{}   /   BEST OF {}", competition_ui::turn(state), rules.best_of));
+            line_text(323, 18, white,
+                      std::format("You are team {}   /   {} banned   /   {} picked",
+                                  team_name(net.my_team()),
+                                  state.maps.size() - remaining_maps(state), state.picks.size()));
+            std::array<std::uint8_t, kMaxSeriesMaps> maps{};
+            std::size_t count = 0;
+            for (std::uint8_t i = 0; i < state.maps.size(); ++i)
+                if (series_map_available(state, i))
+                    maps[count++] = i;
+            if (count == 0)
+                return MenuAction::None;
+            if (selection >= count)
+                selection = 0;
+            selection = choice(369, "Arena", competition_ui::arena(state.maps[maps[selection]]),
+                               selection, count);
+            if (!mine) {
+                line_text(433, 21, muted, "Waiting for the other team...");
+            } else if (button(433, ban ? "BAN MAP" : "PICK MAP", Icon::Play, false, 54)) {
+                net.competition_action(CompetitionAction::Map, maps[selection]);
+                selection = 0;
+            }
+            if (!state.picks.empty()) {
+                std::string order = "PICKS";
+                for (const auto index : state.picks)
+                    order += std::format("   /   {}", competition_ui::arena(state.maps[index]));
+                line_text(494, 18, muted, order);
+            } else {
+                line_text(494, 18, muted,
+                          ban ? "Teams take turns removing maps."
+                              : "Choose the order the maps will be played.");
+            }
+            return MenuAction::None;
+        }
+
+        const auto map = rules.map.starts_with(kCustomMapPrefix) ? "Editor map"
+                                                                 : competition_ui::arena(rules.map);
+        line_text(289, 25, white, std::format("{}   /   {}", map, mode_display(rules.mode).menu));
+        if (state.stage == SeriesStage::Playing)
+            line_text(323, 18, muted,
+                      std::format("MAP {} OF {}   /   {}", state.index + 1, state.picks.size(),
+                                  competition_ui::score(state)));
+        if (net.match_phase() == MatchPhase::Warmup && rules.ready_up) {
+            const bool ready = competition_ui::ready(net, net.my_id());
+            line_text(370, 23, accent, competition_ui::ready_count(net));
+            if (button(430, ready ? "CANCEL READY" : "READY UP", Icon::Play, false, 54)) {
+                net.competition_action(CompetitionAction::Ready);
+                return ready ? MenuAction::None : MenuAction::Resume;
+            }
+            line_text(494, 18, muted, "Play starts when every player is ready.");
+        } else if (net.match_phase() == MatchPhase::Playing && rules.pauses) {
+            const auto left = state.pauses[static_cast<std::size_t>(net.my_team())];
+            if (state.pause_team != kNoPlayer) {
+                line_text(370, 23, accent, competition_ui::pause_status(state));
+                if (net.paused() && net.room_owner() &&
+                    button(430, "UNPAUSE MATCH", Icon::Play, false, 54)) {
+                    net.competition_action(CompetitionAction::Resume);
+                    return MenuAction::Resume;
+                }
+            } else {
+                line_text(370, 21, accent,
+                          std::format("TEAM {}   /   {} OF {} PAUSES LEFT",
+                                      team_name(net.my_team()), left, kPausesPerMap));
+                if (left && button(430, "CALL PAUSE", Icon::Play, false, 54)) {
+                    net.competition_action(CompetitionAction::Pause);
+                    return MenuAction::Resume;
+                }
+            }
+            line_text(494, 18, muted,
+                      net.paused()                      ? "The host can resume play early."
+                      : rules.mode == MatchMode::Search ? "Pauses last 60s and begin at round end."
+                                                        : "Pauses last 60s and begin immediately.");
+        } else {
+            line_text(374, 20, accent,
+                      net.match_phase() == MatchPhase::Playing ? "The match is still live"
+                      : state.stage == SeriesStage::Finished ? "Series over. Waiting for the host."
+                                                             : "The host controls match settings.");
+        }
+        return MenuAction::None;
     }
 
     void classes(Settings& prefs) const {
@@ -617,6 +748,11 @@ void Menu::update_room(const RoomInfoMsg& info, std::string invite) {
     if (feedback_ == Feedback::Pending) {
         feedback_ = same_settings(draft_, info.settings) ? Feedback::Applied : Feedback::Rejected;
     }
+    if (feedback_ != Feedback::Rejected) {
+        room_tab_ =
+            info.settings.ready_up || info.settings.best_of ? RoomTab::Team : RoomTab::Setup;
+        veto_choice_ = 0;
+    }
     room_ = info;
     // Keep the code in Join with code after a drop, including for the host.
     if (valid_room_code(info.code)) {
@@ -879,7 +1015,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             draw->AddText(ImGui::GetFont(), 17 * s, pos, danger, status.message.data(),
                           status.message.data() + status.message.size(), kWidth * s);
         }
-    } else if (status.context == MenuContext::Match && !room_.code.empty()) {
+    } else if (status.context == MenuContext::Match && !room_.code.empty() && status.net) {
         text(draw, body.at(0, 108), 17 * s, accent,
              room_.owner ? "PRIVATE MATCH   /   HOST" : "PRIVATE MATCH", kMiddle, true);
         body.title("ROOM  " + room_.code, 147, 51);
@@ -913,15 +1049,40 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
         ImGui::EndDisabled();
 
-        if (room_.owner && status.phase != MatchPhase::Playing && !maps_.empty()) {
+        const auto& state = status.net->competition();
+        // Once teams have picked the order, show team controls even on
+        // a drawn opener replayed at index zero with a 0-0 score.
+        const bool locked = state.stage == SeriesStage::Playing;
+        const bool editing =
+            room_.owner && status.phase != MatchPhase::Playing && !locked && !maps_.empty();
+        if (editing) {
+            if (status.phase == MatchPhase::Warmup &&
+                (room_.settings.ready_up || veto_in_progress(state.stage))) {
+                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES", "TEAM"});
+            } else {
+                if (room_tab_ == RoomTab::Team)
+                    room_tab_ = RoomTab::Setup;
+                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES"});
+            }
+        }
+        if (editing && room_tab_ != RoomTab::Team) {
             const bool pending = feedback_ == Feedback::Pending;
             ImGui::BeginDisabled(pending);
-            body.match_setup(draft_, maps_, 0);
+            if (room_tab_ == RoomTab::Setup)
+                body.match_setup(draft_, maps_, 0);
+            else
+                body.room_rules(draft_);
             if (feedback_ == Feedback::Applied && !same_settings(draft_, room_.settings))
                 feedback_ = Feedback::Ready;
-            if (body.half_button(476, true, "SEND EDITOR MAP"))
+            if (draft_.best_of)
+                text(draw, body.at(305, 478), 17 * s, muted, "Teams choose maps", kCenter);
+            else if (body.half_button(478, true, "SEND EDITOR MAP"))
                 action = MenuAction::UploadMap;
-            if (body.half_button(476, false, pending ? "SAVING..." : "APPLY SETTINGS")) {
+            const bool restart = state.stage == SeriesStage::Finished && draft_.best_of;
+            if (body.half_button(478, false,
+                                 pending   ? "SAVING..."
+                                 : restart ? "NEW SERIES"
+                                           : "APPLY SETTINGS")) {
                 feedback_ = Feedback::Pending;
                 action = MenuAction::ApplySettings;
             }
@@ -930,29 +1091,22 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             text(draw, body.at(0, 516), 17 * s, rejected ? danger : muted,
                  feedback_ == Feedback::Invalid ? "Check editor validation and supported modes."
                  : rejected                     ? "Settings declined. Check the map and free seats."
-                 : feedback_ == Feedback::Applied ? "Settings applied."
-                 : pending                        ? "Waiting for the server..."
-                 : !same_settings(draft_, room_.settings)
-                     ? "Apply changes before resuming."
-                     : "Send the current editor draft or choose an arena.",
+                 : feedback_ == Feedback::Applied         ? "Settings applied."
+                 : pending                                ? "Waiting for the server..."
+                 : !same_settings(draft_, room_.settings) ? "Apply changes before resuming."
+                 : restart        ? "Start a new series or turn off Best of in Rules."
+                 : draft_.best_of ? "Only the warmup map is set by the host."
+                                  : "Send the current editor draft or choose an arena.",
                  kMiddle);
         } else {
-            const auto& current = room_.settings;
-            text(draw, body.at(0, 285), 26 * s, white,
-                 std::format("{}   /   {}",
-                             current.map.starts_with(kCustomMapPrefix)
-                                 ? "Editor map"
-                                 : std::filesystem::path(current.map).stem().string(),
-                             mode_display(current.mode).menu),
-                 kMiddle, true);
-            text(draw, body.at(0, 327), 20 * s, muted,
-                 room_.owner ? "Change settings between matches."
-                             : "The host controls match settings.",
-                 kMiddle);
-            if (status.phase == MatchPhase::Playing)
-                text(draw, body.at(0, 374), 20 * s, accent, "The match is still live", kMiddle);
+            const auto team_action = body.team_actions(*status.net, veto_choice_);
+            if (team_action != MenuAction::None)
+                action = team_action;
         }
-        if (body.button(565, "RESUME", Icon::Play, true))
+        const char* resume = status.phase == MatchPhase::Ended ? "VIEW RESULTS"
+                             : status.net->paused()            ? "BACK TO MATCH"
+                                                               : "RESUME";
+        if (body.button(565, resume, Icon::Play, true))
             action = MenuAction::Resume;
         if (body.button(628, "RETURN TO LOBBY", Icon::Back, false, 44))
             page_ = Page::Confirm;

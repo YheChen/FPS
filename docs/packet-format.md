@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 36, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 37, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -57,14 +57,16 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 31 | Highlight       | S→C | R | at most once at match end, before the summary | 53,386 B | one Play of the Game clip |
 | 32 | VoiceFrame      | C↔S | U | 50/s while talking | 105 B | one Opus packet, speaker ID set by the server |
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
-| 34 | RoomSettings    | C→S | R | up to once per second | 70 B | private room creator requests map, mode, bots and spectator access |
-| 35 | RoomInfo        | S→C | R | private join or settings reply | 76 B | code, recipient's ownership and settings |
+| 34 | RoomSettings    | C→S | R | up to once per second | 74 B | private room creator requests map, mode, bots, spectator access and competitive rules |
+| 35 | RoomInfo        | S→C | R | private join or settings reply | 80 B | code, recipient's ownership and settings |
 | 36 | ProfileProgress | S→C | R | join and match end | 9 B | player id, career XP, level-up flag and best Survival wave |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
 | 40 | Ping | S→**sender's team** | R | once per resolved ping | 16 B | sender, callout, target kind and fixed world position |
 | 41 | MapChunk | C↔S | R | 1–8 per custom map transfer | 8201 B | total file size, offset and JSON bytes |
+| 42 | CompetitionAction | C→S | R | on request | 3 B | toggle ready, choose a map, pause or resume |
+| 43 | CompetitionState | S→C | R | private join and changes | 1,062 B | ready players, series, scores and pauses |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -155,10 +157,12 @@ welcome matches the role it requested. The room accepts only `ChatSend`
 from a spectator after the handshake. Spectator traffic stays out of replays.
 
 The server holds full, unfiltered snapshots and gameplay events for at
-least 1,800 ticks (30 seconds at 60 Hz). Roster and score updates follow the
-same timeline. A new spectator starts from the latest eligible frame. While
-the buffer fills, the welcome identifies the map with tick zero and the
-server withholds match state. Spectator chat is immediate and separate.
+least 1,800 ticks (30 seconds at 60 Hz). Roster, score and competition
+updates follow the same timeline. The delay clock advances even when a
+pause holds the simulation clock. A new spectator starts from the latest
+eligible frame. While the buffer fills, the welcome identifies the map
+with tick zero and the server withholds match state. Spectator chat is
+immediate and separate.
 
 ### ProfileProgress (M81, extended in M91, protocol 34, S→C, reliable)
 
@@ -184,12 +188,13 @@ the display name (string, 1–16 bytes), career kills, deaths and matches
 sends each qualifying profile once, highest wave first, omitting profiles
 without a completed run. Other modes retain the career ranking by kills.
 
-### Private rooms (M79, extended in M94, protocol 36)
+### Private rooms (M79, extended in M96, protocol 37)
 
 The server accepts **RoomSettings** only from the creator's connection,
-at most once per second. Changes to the map, mode or bots require warmup
-or the results screen. The server checks map and mode availability and
-whether the bots fit alongside the human players.
+at most once per second. Changes to the map, mode, bots or competitive rules
+require warmup or the results screen. Once a series starts, those settings
+stay fixed through the last map. The server checks map and mode availability
+and whether the bots fit alongside the human players.
 
 | Field | Type | Validation |
 |-------|------|------------|
@@ -198,21 +203,74 @@ whether the bots fit alongside the human players.
 | bots  | u8 | 0–15. The server requires 0 in Survival and reserves at least one slot for wave enemies. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 | spectators | u8 | 0 = disabled, 1 = allowed (default) |
+| ready_up | u8 | 0 = ordinary warmup, 1 = wait for every human player to ready |
+| best_of | u8 | 0 = single match, 1, 3 or 5 = series length limit |
+| overtime | u8 | 0 = ordinary finish, 1 = play pairs of rounds at 6–6 in Search |
+| pauses | u8 | 0 = disabled, 1 = allow team pauses and automatic pauses on disconnect |
+
+The last four fields default to zero. The server limits series to team
+matches on rotation maps, excluding Survival. It accepts overtime only in
+Search and rejects pauses in FFA and Gun Game.
 
 **RoomInfo** starts with a `string` code using the same alphabet and length
 as `ClientHello`, followed by a `u8` owner flag (1 for the creator, 0 for
-everyone else) and the five fields above in order, without another type
+everyone else) and the nine fields above in order, without another type
 byte. The server sends it only to players in that private room.
 
 A change to spectator access alone is allowed during play and leaves the
 match running. Disabling access disconnects current spectators with reason
 9. Reopening starts a fresh 30-second buffer.
 
-An accepted change to map, mode or bots restarts the match. Each player
-receives a new `ServerWelcome`, roster and `RoomInfo` on the same connection. Player IDs
-can change. The tick and input sequence numbers continue across the reset.
+An accepted change to map, mode, bots or competitive rules restarts the
+match. Each player receives a new `ServerWelcome`, roster and `RoomInfo`
+on the same connection. Player IDs can change. The tick and input sequence
+numbers continue across the reset.
 If the server declines a creator's request, it sends that player the current
 `RoomInfo` without a reset.
+
+### CompetitionAction and CompetitionState (M96, protocol 37, reliable)
+
+**CompetitionAction** has two u8 fields. The first is 0 to toggle ready,
+1 to ban or pick a map, 2 to request a pause or 3 to resume. The second is
+the zero-based map index (0–15) for action 1 and must be zero otherwise.
+The server derives the player and team from the connection, validates
+the current stage, turn and available maps, and reserves early resume
+for the room creator. Players can toggle ready once per 15 ticks during
+warmup, after map selection. Spectators cannot act.
+
+**CompetitionState** replaces the previous state in full. Ready-up and
+pauses work independently of series play.
+
+| Field in wire order | Type | Validation |
+|---|---|---|
+| ready | u16 | bit per player slot, least significant bit for slot 0 |
+| stage | u8 | 0 off, 1 ban, 2 pick, 3 playing, 4 finished |
+| turn | u8 | 0 team A or 1 team B, identifies the acting team during bans and picks |
+| map_count | u8 | 0 when off, otherwise 1–16 |
+| maps | string × map_count | distinct map paths, same rules as RoomSettings |
+| banned | u16 | bit per map, no bits beyond map_count, at least one map remains in a series |
+| pick_count | u8 | 0 when off or banning, 0–4 while picking, 1, 3 or 5 during play or after the series |
+| picks | u8 × pick_count | ordered, unbanned indices into maps |
+| index | u8 | current zero-based position in picks, 0 before play |
+| score | two u8 | maps won by A and B, both 0 before play |
+| pauses | two u8 | pauses remaining for A and B on this map, 0–2 each |
+| pause_team | u8 | 0 team A, 1 team B, 255 none |
+| pause_ticks | u16 | 0–3600, must be 0 when pause_team is 255 |
+
+Team A acts first. Teams alternate until at most `best_of` maps remain,
+then continue taking turns to pick the play order. A map can repeat only
+after every available map has been picked once in that pass. During play
+the sum of the scores equals `index` until a decisive result, then
+`index + 1` during intermission. A draw repeats the same map. The series
+finishes when one team wins a majority of the picks.
+
+A named team with zero ticks indicates a pending pause in Search. A manual
+pause starts at round end in Search and immediately elsewhere. A dropped
+player triggers an immediate pause without spending a team allowance.
+During the countdown the server updates players once per second, ignores
+gameplay inputs and continues to send full snapshots with the simulation
+tick held fixed. The creator can resume early. Each new map restores both
+teams' allowances.
 
 ### MapChunk (M92, protocol 35, reliable)
 
@@ -467,7 +525,7 @@ preserves transitions that happen between snapshots.
 | 8 promoted | new rung 1–7 | promoted player | player's team |
 | 9 demoted | new rung 0–6 | demoted player | player's team |
 
-### Search & Destroy (M64, protocol 19)
+### Search & Destroy (M64, extended in M96, protocol 37)
 
 Hold Use (bit 12) to plant or defuse. Since protocol 22 and replay version 2
 the purchase request has occupied its own byte after the weapon slot. Codes
@@ -488,7 +546,7 @@ Only Search snapshots carry these fields after the rockets.
 | phase | u8 | 0 buy, 1 live, 2 planted, 3 result |
 | reason | u8 | 0 none, 1 elimination, 2 timeout, 3 detonated, 4 defused |
 | attackers, winner | two u8 | 0 team A or 1 team B each |
-| round number | u8 | 1–13 |
+| round number | u8 | 1–255, attackers must match the round |
 | remaining ticks | u16 | 0–600 buy, 0–6900 live, 0–2400 planted, 0–180 result |
 | carrier | u8 | 0–15 or 255 for none |
 | bomb | 3×f32 | finite position |
@@ -496,6 +554,13 @@ Only Search snapshots carry these fields after the rockets.
 | actor | u8 | 0–15 or 255 for none |
 | progress | u16 | 0–420 interaction ticks |
 | money | u16 | recipient's funds, 0–16000 |
+
+Team A attacks in rounds 1–6 and B in 7–12. A regular match ends at seven
+wins, with B attacking in round 13 if necessary. With overtime enabled, a
+6–6 tie starts a pair of rounds. B attacks in each odd round and A in each
+even round until a team leads after a complete pair. If a tie lasts through
+round 254 the server reuses round numbers starting at 13. Each team's
+`MatchState` score remains a u16 and keeps counting past seven.
 
 ### Survival (M91, protocol 34)
 
@@ -650,6 +715,8 @@ client waits for this message before showing the marker.
 
 The first payload byte of `MatchState` is the phase. Values are 0 for
 warmup, 1 for play and 2 for the 20-second results and voting period.
+Series use the agreed map order and hold the final results until the
+creator starts another match or series.
 
 `MatchSummary` freezes names and stats together so a disconnect or a
 reused player slot cannot change the results. Fields appear in this order.

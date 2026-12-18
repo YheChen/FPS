@@ -29,6 +29,7 @@ add_executable(engine_tests
     core/log_tests.cpp
     core/time_tests.cpp
     core/version_tests.cpp
+    game/series_tests.cpp
     game/aim_review_tests.cpp
     game/arsenal_tests.cpp
     game/bot_tests.cpp

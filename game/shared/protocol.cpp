@@ -17,6 +17,7 @@
 #include "engine/core/sha1.h"
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
+#include "game/shared/series.h"
 #include "game/shared/survival.h"
 
 namespace game {
@@ -79,6 +80,43 @@ void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.u8(m.bots);
     w.u8(m.skill);
     w.u8(m.spectators ? 1u : 0u);
+    w.u8(m.ready_up ? 1u : 0u);
+    w.u8(m.best_of);
+    w.u8(m.overtime ? 1u : 0u);
+    w.u8(m.pauses ? 1u : 0u);
+}
+
+std::optional<std::string> read_room_map(eng::ByteReader& r) {
+    auto map = r.str(64);
+    if (!map || eng::normalize_asset_path(*map) != *map || eng::asset_path_escapes_root(*map) ||
+        map->contains(':') || std::any_of(map->begin(), map->end(), [](char c) {
+            return static_cast<unsigned char>(c) < 32 || c == 127;
+        })) {
+        return std::nullopt;
+    }
+    return map;
+}
+
+constexpr bool valid_series_length(std::uint8_t count) {
+    return count == 1 || count == 3 || count == 5;
+}
+
+bool valid_series_progress(SeriesStage stage, std::uint8_t count, std::uint8_t index,
+                           std::uint8_t score_a, std::uint8_t score_b) {
+    const int wins = score_a + score_b;
+    if (stage == SeriesStage::Off || stage == SeriesStage::Ban || stage == SeriesStage::Pick) {
+        return index == 0 && wins == 0 && (stage == SeriesStage::Pick ? count < 5 : count == 0);
+    }
+    if (!valid_series_length(count) || index >= count) {
+        return false;
+    }
+    // Intermission still names the map that just ended. Draws replay that map.
+    const int target = count / 2 + 1;
+    const int leader = std::max(score_a, score_b);
+    if (stage == SeriesStage::Finished) {
+        return leader == target && wins == index + 1;
+    }
+    return leader < target && (wins == index || wins == index + 1);
 }
 
 void write_position(eng::ByteWriter& w, const glm::vec3& position) {
@@ -379,8 +417,9 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
     const auto number = r.u8();
     const auto ticks = r.u16();
     if (!phase || *phase >= max_ticks.size() || !reason ||
-        *reason > static_cast<std::uint8_t>(RoundReason::Defused) || !attackers || *attackers > 1 ||
-        !winner || *winner > 1 || !number || *number == 0 || *number > 13 || !ticks ||
+        *reason > static_cast<std::uint8_t>(RoundReason::Defused) || !attackers || !winner ||
+        *winner > 1 || !number || *number == 0 ||
+        *attackers != static_cast<std::uint8_t>(round_attackers(*number)) || !ticks ||
         *ticks > max_ticks[*phase]) {
         return false;
     }
@@ -834,6 +873,39 @@ void write(eng::ByteWriter& w, const RoomInfoMsg& m) {
     w.str(m.code);
     w.u8(m.owner ? 1u : 0u);
     write_room_settings_body(w, m.settings);
+}
+
+void write(eng::ByteWriter& w, const CompetitionActionMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::CompetitionAction));
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.u8(m.map);
+}
+
+void write(eng::ByteWriter& w, const CompetitionStateMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::CompetitionState));
+    w.u16(m.ready);
+    w.u8(static_cast<std::uint8_t>(m.stage));
+    w.u8(static_cast<std::uint8_t>(m.turn));
+    if (m.maps.size() > kMaxSeriesMaps || m.picks.size() > 5) {
+        w.u8(0xff);  // Reject overlong lists rather than changing the meaning of their indices.
+        return;
+    }
+    w.u8(static_cast<std::uint8_t>(m.maps.size()));
+    for (const auto& map : m.maps) {
+        w.str(map);
+    }
+    w.u16(m.banned);
+    w.u8(static_cast<std::uint8_t>(m.picks.size()));
+    for (const auto pick : m.picks) {
+        w.u8(pick);
+    }
+    w.u8(m.index);
+    w.u8(m.score[0]);
+    w.u8(m.score[1]);
+    w.u8(m.pauses[0]);
+    w.u8(m.pauses[1]);
+    w.u8(m.pause_team);
+    w.u16(m.pause_ticks);
 }
 
 void write(eng::ByteWriter& w, const MapChunkMsg& m) {
@@ -1369,21 +1441,24 @@ std::optional<ClassChoiceMsg> read_class_choice(eng::ByteReader& r) {
 }
 
 std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r) {
-    const auto map = r.str(64);
+    const auto map = read_room_map(r);
     const auto mode = read_mode(r);
     const auto bots = r.u8();
     const auto skill = r.u8();
     const auto spectators = r.u8();
-    if (!map || eng::normalize_asset_path(*map) != *map || eng::asset_path_escapes_root(*map) ||
-        map->contains(':') ||
-        std::any_of(map->begin(), map->end(),
-                    [](char c) { return static_cast<unsigned char>(c) < 32 || c == 127; }) ||
-        !mode || !bots || *bots >= kMaxPlayers || !skill ||
+    const auto ready_up = r.u8();
+    const auto best_of = r.u8();
+    const auto overtime = r.u8();
+    const auto pauses = r.u8();
+    if (!map || !mode || !bots || *bots >= kMaxPlayers || !skill ||
         *skill > static_cast<std::uint8_t>(BotSkill::Deadly) || !spectators || *spectators > 1 ||
-        !r.finished()) {
+        !ready_up || *ready_up > 1 || !best_of ||
+        (*best_of != 0 && !valid_series_length(*best_of)) || !overtime || *overtime > 1 ||
+        !pauses || *pauses > 1 || !r.finished()) {
         return std::nullopt;
     }
-    return RoomSettingsMsg{*map, *mode, *bots, *skill, *spectators != 0};
+    return RoomSettingsMsg{*map,           *mode,    *bots,          *skill,      *spectators != 0,
+                           *ready_up != 0, *best_of, *overtime != 0, *pauses != 0};
 }
 
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
@@ -1397,6 +1472,77 @@ std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
         return std::nullopt;
     }
     return RoomInfoMsg{*code, *owner != 0, *settings};
+}
+
+std::optional<CompetitionActionMsg> read_competition_action(eng::ByteReader& r) {
+    const auto action = r.u8();
+    const auto map = r.u8();
+    if (!action || *action > static_cast<std::uint8_t>(CompetitionAction::Resume) || !map ||
+        *map >= kMaxSeriesMaps ||
+        (*action != static_cast<std::uint8_t>(CompetitionAction::Map) && *map != 0) ||
+        !r.finished()) {
+        return std::nullopt;
+    }
+    return CompetitionActionMsg{static_cast<CompetitionAction>(*action), *map};
+}
+
+std::optional<CompetitionStateMsg> read_competition_state(eng::ByteReader& r) {
+    const auto ready = r.u16();
+    const auto stage = r.u8();
+    const auto turn = r.u8();
+    const auto count = r.u8();
+    if (!ready || !stage || *stage > static_cast<std::uint8_t>(SeriesStage::Finished) || !turn ||
+        *turn > 1 || !count || *count > kMaxSeriesMaps ||
+        ((*stage == static_cast<std::uint8_t>(SeriesStage::Off)) != (*count == 0))) {
+        return std::nullopt;
+    }
+    CompetitionStateMsg m;
+    m.ready = *ready;
+    m.turn = static_cast<Team>(*turn);
+    for (std::uint8_t i = 0; i < *count; ++i) {
+        auto map = read_room_map(r);
+        if (!map || std::find(m.maps.begin(), m.maps.end(), *map) != m.maps.end()) {
+            return std::nullopt;
+        }
+        m.maps.push_back(std::move(*map));
+    }
+    const auto banned = r.u16();
+    const auto picks = r.u8();
+    const auto pool = static_cast<std::uint16_t>((1u << *count) - 1u);
+    if (!banned || *banned > pool || (*count != 0 && *banned == pool) || !picks || *picks > 5) {
+        return std::nullopt;
+    }
+    m.banned = *banned;
+    // Replay the pick list through the same availability rule the server uses.
+    m.stage = SeriesStage::Pick;
+    for (std::uint8_t i = 0; i < *picks; ++i) {
+        const auto map = r.u8();
+        if (!map || !series_map_available(m, *map)) {
+            return std::nullopt;
+        }
+        m.picks.push_back(*map);
+    }
+    m.stage = static_cast<SeriesStage>(*stage);
+    const auto index = r.u8();
+    const auto score_a = r.u8();
+    const auto score_b = r.u8();
+    const auto pauses_a = r.u8();
+    const auto pauses_b = r.u8();
+    const auto team = r.u8();
+    const auto ticks = r.u16();
+    if (!index || !score_a || !score_b ||
+        !valid_series_progress(m.stage, *picks, *index, *score_a, *score_b) || !pauses_a ||
+        *pauses_a > kPausesPerMap || !pauses_b || *pauses_b > kPausesPerMap || !team ||
+        (*team > 1 && *team != kNoPlayer) || !ticks || *ticks > kPauseTicks ||
+        (*team == kNoPlayer && *ticks != 0) || !r.finished()) {
+        return std::nullopt;
+    }
+    m.index = *index;
+    m.score = {*score_a, *score_b};
+    m.pauses = {*pauses_a, *pauses_b};
+    m.pause_team = *team;
+    m.pause_ticks = *ticks;
+    return m;
 }
 
 std::optional<MapChunkMsg> read_map_chunk(eng::ByteReader& r) {

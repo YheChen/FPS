@@ -2126,6 +2126,8 @@ int main(int argc, char** argv) {
                          online && net->match_mode() == game::MatchMode::GunGame,
                          online && net->buy_phase() && net->self_alive());
         }
+        const auto touch_menu =
+            touch.layout.buttons[static_cast<std::size_t>(game::TouchButton::Menu)];
         const bool pad_menu = !menu.capturing() && settings.pressed(input, game::PadAction::Menu);
         const bool pad_back = !menu.capturing() && (mode == Mode::Menu || session_menu) &&
                               input.was_pressed(eng::PadButton::B);
@@ -2168,7 +2170,7 @@ int main(int argc, char** argv) {
         }
         const bool blocked = mode == Mode::Editor || session_menu || show_debug || connecting() ||
                              mode == Mode::Menu;
-        if (observing() || (online && net->uses_team_camera())) {
+        if (observing() || (online && (net->uses_team_camera() || net->paused()))) {
             fly_mode = false;
         } else if (input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
             fly_mode = !fly_mode;
@@ -2185,7 +2187,8 @@ int main(int argc, char** argv) {
                 if (game::PlayerShortcut{id}.pressed(input))
                     net->toggle_mute(id);
             }
-        } else if (!observing() && !blocked && !chat_open && !highlight.active()) {
+        } else if (!observing() && (!online || !net->paused()) && !blocked && !chat_open &&
+                   !highlight.active()) {
             if (online)
                 game::update_class_picker(*net, settings, input, touch.next_class);
             const bool buying = online && net->buy_phase() && net->self_alive();
@@ -2232,8 +2235,9 @@ int main(int argc, char** argv) {
             ping_input = {held, held, {64, 0}};
         }
 #endif
-        const bool ping_enabled = online && !observing() && !blocked && !chat_open && !fly_mode &&
-                                  !highlight.active() && !scoreboard_held && game::can_ping(*net);
+        const bool ping_enabled = online && !net->paused() && !observing() && !blocked &&
+                                  !chat_open && !fly_mode && !highlight.active() &&
+                                  !scoreboard_held && game::can_ping(*net);
         if (const auto request = ping_wheel.update(ping_input, clock.elapsed(), ping_enabled))
             net->send_ping(*request);
 
@@ -2242,8 +2246,8 @@ int main(int argc, char** argv) {
         const bool mouse_input = input.mouse_dx() != 0 || input.mouse_dy() != 0 ||
                                  input.is_down(eng::MouseButton::Left) ||
                                  input.is_down(eng::MouseButton::Right);
-        if (blocked || chat_open || fly_mode || mode == Mode::Replay || highlight.active() ||
-            pad_menu || pad_back) {
+        if (blocked || (online && net->paused()) || chat_open || fly_mode || mode == Mode::Replay ||
+            highlight.active() || pad_menu || pad_back) {
             touch = {};
             pad = {};
             pad_view = false;
@@ -2317,6 +2321,18 @@ int main(int argc, char** argv) {
             const auto previous_phase = net->match_phase();
             net->advance_effects(static_cast<float>(dt));
             net->poll();
+            if (net->take_pause_reset()) {
+                // Drop actions in flight across either timeout boundary.
+                // Fresh full snapshots restore position and the held weapon.
+                if (net->paused() || !prediction->pending().empty())
+                    prediction->reset(player.position);
+                recent_commands.clear();
+                weapon_history.clear();
+                shot_ledger.clear();
+                pending_buy = game::BuyItem::None;
+                ping_wheel = {};
+                remote_render_tick = -1.0;
+            }
             if (net->match_phase() != previous_phase || net->round_result()) {
                 ping_wheel = {};
                 ping_markers = {};
@@ -2542,7 +2558,7 @@ int main(int argc, char** argv) {
             }
             playback->advance(theater, paused ? 0.0 : dt);
         }
-        if (!paused) {
+        if (!paused && (!online || !net->paused())) {
             step.advance(dt);
         }
         while (step.consume_tick()) {
@@ -3200,7 +3216,9 @@ int main(int argc, char** argv) {
             // rate and gently slew toward the target to absorb jitter.
             const double target_tick =
                 static_cast<double>(net->server_tick()) - game::kInterpolationDelayTicks;
-            if (remote_render_tick < 0.0) {
+            if (net->paused()) {
+                remote_render_tick = net->server_tick();
+            } else if (remote_render_tick < 0.0) {
                 remote_render_tick = target_tick;
             } else {
                 remote_render_tick += dt * game::kTickRate;
@@ -4003,8 +4021,9 @@ int main(int argc, char** argv) {
 
         if (playback)
             draw_calls += smoke.draw(
-                playback->cursor.smoke_clouds(), playback->cursor.tick(), view_projection,
-                camera.position, static_cast<float>(playback->cursor.tick()) * game::kTickSeconds);
+                playback->cursor.smoke_clouds(), playback->cursor.game().current_tick(),
+                view_projection, camera.position,
+                static_cast<float>(playback->cursor.game().current_tick()) * game::kTickSeconds);
 
         // Particles after the opaque scene so they blend against it, and
         // before the debug lines so tracers stay readable through smoke.
@@ -4152,10 +4171,11 @@ int main(int argc, char** argv) {
                 if (selected == game::EditorAction::Play)
                     action = MenuAction::TestMap;
             } else
-                action = menu.draw(
-                    {context, message, reconnect.attempts, reconnect.seconds_until, touch_enabled,
-                     net ? net->match_phase() : game::MatchPhase::Playing, testing_draft},
-                    settings, menu_name, menu_ip, input);
+                action =
+                    menu.draw({context, message, reconnect.attempts, reconnect.seconds_until,
+                               touch_enabled, net ? net->match_phase() : game::MatchPhase::Playing,
+                               testing_draft, online ? &*net : nullptr},
+                              settings, menu_name, menu_ip, input);
             // The web loop never exits. Commit changes as they happen so a reload
             // from any menu page keeps the current preferences.
             settings.name = menu_name[0] ? menu_name : "player";
@@ -4502,11 +4522,19 @@ int main(int argc, char** argv) {
         if (online && !in_menu && !showing_highlight) {
             if (!observing() && !scores_open && game::can_ping(*net))
                 game::draw_ping_wheel(ping_wheel);
-            game::draw_flash(net->flash_strength());
+            if (!net->paused())
+                game::draw_flash(net->flash_strength());
         }
-        if (!observing() && touch_enabled && !in_menu && !scores_open && !showing_highlight &&
-            !fly_mode && !chat_open && mode != Mode::Replay) {
-            game::draw_touch_hud(touch);
+        if (touch_enabled && !in_menu && !showing_highlight && !fly_mode && !chat_open &&
+            mode != Mode::Replay) {
+            if (online && (observing() || net->paused() || scores_open)) {
+                if (touch_menu.radius > 0)
+                    game::draw_touch_button(
+                        *ImGui::GetForegroundDrawList(), game::TouchButton::Menu,
+                        {touch_menu.center.x, touch_menu.center.y}, touch_menu.radius, false);
+            } else {
+                game::draw_touch_hud(touch);
+            }
         }
         imgui->end_frame();
 #if !defined(__EMSCRIPTEN__)

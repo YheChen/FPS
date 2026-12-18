@@ -66,6 +66,9 @@ private:
         std::string code;  // empty for a public match
         std::optional<std::uint32_t> owner;
         RoomSettingsMsg settings;
+        CompetitionStateMsg competition;
+        bool series_started = false;
+        std::map<std::uint32_t, std::uint32_t> last_ready;
         std::optional<std::uint32_t> changed_at;
         MapTransfer upload;
         std::optional<std::uint32_t> validated_at;
@@ -73,6 +76,10 @@ private:
 
         void send_map(std::uint32_t peer, eng::IServerTransport& net) const;
         void send_info(std::uint32_t peer, eng::IServerTransport& net) const;
+        void send_competition(std::uint32_t peer, eng::IServerTransport& net) const;
+        void publish_competition(eng::IServerTransport& net, bool include_settings = false);
+        void drop_competitor(std::uint32_t peer, eng::IServerTransport& net);
+        void update_competition(MatchPhase before, eng::IServerTransport& net);
         void leave_spectator(std::uint32_t peer);
         void close_spectators(RejectReason reason, eng::IServerTransport& net);
     };
@@ -86,7 +93,14 @@ private:
     Room& open_public(const std::optional<std::filesystem::path>& record);
     Room* select_room(const ClientHello& hello, std::uint32_t peer);
     bool configure(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net);
-    bool replace_game(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net);
+    bool replace_game(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net,
+                      bool continue_series = false);
+    CompetitionStateMsg competition_for(const RoomSettingsMsg& settings) const;
+    void competition_action(Room& room, std::uint32_t peer, const CompetitionActionMsg& action,
+                            eng::IServerTransport& net);
+    void prepare_competition(Room& room, eng::IServerTransport& net);
+    void select_series_map(Room& room, Team team, std::uint8_t map, eng::IServerTransport& net);
+    void load_series_map(Room& room, eng::IServerTransport& net);
 
     std::vector<MapGeometry> rotation_;
     Arsenal arsenal_;

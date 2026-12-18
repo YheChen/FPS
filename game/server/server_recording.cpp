@@ -64,6 +64,8 @@ void ServerGame::begin_replay(bool restarted) {
     replay.mode = mode();
     replay.warmup = phase_ == MatchPhase::Warmup;
     replay.restarted = restarted;
+    replay.overtime = overtime_;
+    paused_elapsed_ = 0;
     replay.start_tick = restarted ? tick_ - 1 : tick_;
     replay.end_tick = replay.start_tick;
     replay.arsenal = arsenal_;
@@ -90,6 +92,7 @@ void ServerGame::begin_replay(bool restarted) {
 void ServerGame::record_event(ReplayEvent event) {
     if (!recording_ || replay_complete_)
         return;
+    event.tick += paused_elapsed_;
     replay_bytes_ += 16 + event.event.data.size() + event.add_bot.size();
     if (replay_bytes_ > kMaxReplayBytes || recording_->events.size() >= kMaxReplayEvents) {
         eng::log::warn("Replay exceeded its event budget");
@@ -127,7 +130,7 @@ void ServerGame::record_mark(bool kill, std::uint8_t id) {
         recording_->marks.size() >= kMaxReplayMarks)
         return;
     if (replay_bytes_ + 6 <= kMaxReplayBytes) {
-        recording_->marks.push_back({tick_, kill, id});
+        recording_->marks.push_back({timeline_tick(), kill, id});
         replay_bytes_ += 6;
     }
 }
@@ -182,12 +185,12 @@ void ServerGame::finish_replay_tick() {
     if (!recording_)
         return;
     auto& r = *recording_;
-    if (tick_ - r.start_tick > kMaxReplayTicks) {
+    if (timeline_tick() - r.start_tick > kMaxReplayTicks) {
         eng::log::warn("Replay exceeded its duration budget");
         recording_.reset();
         return;
     }
-    r.end_tick = tick_;
+    r.end_tick = timeline_tick();
     r.checksum = checksum_;
     if (phase_ == MatchPhase::Ended) {
         replay_complete_ = true;

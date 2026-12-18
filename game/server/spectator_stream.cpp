@@ -24,12 +24,14 @@ void ServerGame::observe(const std::vector<std::uint8_t>& data) {
 void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame& game,
                            eng::IServerTransport& net) {
     game.watchable_ = true;
-    const auto now = game.current_tick();
+    const auto now = ++elapsed_;  // The broadcast delay keeps running through pauses.
     if (!game.observer_events_.empty() || !game.observer_snapshot_.empty()) {
         auto& batch = queue_.emplace_back(Batch{now, std::exchange(game.observer_events_, {}), {}});
         if (!game.observer_snapshot_.empty()) {
             auto& frame = batch.frame.emplace();
-            frame.tick = now;
+            frame.tick = game.current_tick();
+            if (competition_)
+                frame.competition = encode_observer(*competition_);
             frame.map = game.map_name();
             frame.snapshot = std::exchange(game.observer_snapshot_, {});
             frame.grenades = std::exchange(game.observer_grenades_, {});
@@ -52,6 +54,10 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
             if (!bytes.empty())
                 net.send(peer, bytes, eng::NetChannel::Reliable, true);
         };
+        if (previous && previous->map != frame.map)
+            reliable(encode_observer(MapChangeMsg{frame.map}));
+        if (!previous || previous->competition != frame.competition)
+            reliable(frame.competition);
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (!previous || previous->names[id] != frame.names[id]) {
                 if (previous && !previous->names[id].empty())
@@ -79,7 +85,7 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
         ServerWelcome welcome;
         welcome.player_id = kNoPlayer;
         welcome.map = displayed_ ? displayed_->map : game.map_name();
-        welcome.server_tick = displayed_ ? displayed_->tick - 1 : 0;
+        welcome.server_tick = displayed_ && displayed_->tick ? displayed_->tick - 1 : 0;
         net.send(peer, encode_observer(welcome), eng::NetChannel::Reliable, true);
         if (displayed_)
             present(peer, *displayed_, nullptr);

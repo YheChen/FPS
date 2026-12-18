@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "game/client/competition_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/scoreboard.h"
@@ -20,6 +21,7 @@
 #include "game/client/ui.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
+#include "game/shared/series.h"
 
 namespace game {
 
@@ -95,6 +97,11 @@ void draw_progress(ImDrawList* draw, ImVec2 center, float s, const NetClient& ne
 
 // Objective scores survive a player leaving. Only FFA uses individual kills.
 std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
+    const auto& state = net.competition();
+    if (state.pause_team != kNoPlayer)
+        return competition_ui::pause_status(state);
+    if (state.stage == SeriesStage::Playing || state.stage == SeriesStage::Finished)
+        return std::format("SERIES   /   {}", competition_ui::score(state));
     if (net.match_phase() != MatchPhase::Ended) {
         return "SCOREBOARD";
     }
@@ -190,11 +197,18 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             ui::text(draw, {voice, cy}, 15 * s, mine ? ui::accent : ui::white, badge, {1, 0.5f},
                      true);
             const float status = voice - ui::measure(15 * s, badge, true).x - 8 * s;
-            if (muted || talking) {
+            const bool ready_up = net.match_phase() == MatchPhase::Warmup &&
+                                  net.room_settings().ready_up &&
+                                  !veto_in_progress(net.competition().stage) && !bot;
+            if (ready_up) {
+                const bool ready = competition_ui::ready(net, id);
+                cell(draw, {status, cy}, 55 * s, 15 * s, ready ? ui::accent : ui::muted,
+                     ready ? "READY" : "WAITING", true, true);
+            } else if (muted || talking) {
                 cell(draw, {status, cy}, 55 * s, 15 * s, muted ? ui::danger : ui::accent,
                      muted ? "MUTED" : "TALKING", true, true);
             }
-            const float space = status - x - (muted || talking ? 122 : 58) * s;
+            const float space = status - x - (ready_up || muted || talking ? 122 : 58) * s;
             draw_name_card(draw, {x + 58 * s, cy}, space, s,
                            it == net.players().end() ? std::uint8_t{} : it->second.level(),
                            net.player_name(id), mine);
@@ -261,11 +275,14 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
 // disconnected or a different player may already be using the same slot.
 void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg& summary) {
     const auto display = ImGui::GetIO().DisplaySize;
+    const auto& state = net.competition();
+    const bool finished = state.stage == SeriesStage::Finished;
+    const bool series = finished || state.stage == SeriesStage::Playing;
     // The first 272 units of rows fit between the awards and the vote. Move
     // the whole vote block down once the rows reach their minimum height.
     const float row_height = score_row_height(summary.rows.size(), 272);
     const float extra = std::max(0.0f, static_cast<float>(summary.rows.size()) * row_height - 272);
-    const float height = (net.spectator() ? 506.0f : 620.0f) + extra;
+    const float height = (net.spectator() && !series ? 506.0f : 620.0f) + extra;
     const float s = std::min({ui::scale(), display.x / 992, display.y / (height + 32)});
     const float x = (display.x - 960 * s) * 0.5f;
     const float y = (display.y - height * s) * 0.5f;
@@ -314,8 +331,14 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         label(446, 60, 290, 24, ui::muted,
               std::format("A   {}   /   {}   B", net.team_score(Team::A), net.team_score(Team::B)));
     }
-    label(938, 26, 180, 16, ui::muted, "NEXT MATCH", true);
-    label(938, 60, 180, 38, ui::accent, std::format("00:{:02}", net.match_seconds()), true);
+    if (finished) {
+        label(938, 26, 180, 16, ui::muted, "SERIES WINNER", true);
+        label(938, 60, 180, 38, ui::accent, state.score[0] > state.score[1] ? "TEAM A" : "TEAM B",
+              true);
+    } else {
+        label(938, 26, 180, 16, ui::muted, series ? "NEXT MAP" : "NEXT MATCH", true);
+        label(938, 60, 180, 38, ui::accent, std::format("00:{:02}", net.match_seconds()), true);
+    }
 
     const auto award = [&](float u, std::string_view title, std::uint8_t id, auto value) {
         rect(u, 96, 300, 72, fade(ui::accent, 0.08f));
@@ -373,10 +396,35 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         top += row_height;
     }
 
+    const float vote = 508 + extra;
+    if (series) {
+        label(22, vote, 515, 22, ui::accent,
+              std::format("BEST OF {}   /   {}", state.picks.size(), competition_ui::score(state)));
+        label(938, vote, 380, 17, ui::muted,
+              finished ? (net.room_owner() ? "ESC / SESSION FOR A NEW SERIES" : "SERIES COMPLETE")
+              : summary.winner == kNoPlayer ? "DRAW   /   REPLAY THIS MAP"
+                                            : "SERIES CONTINUES",
+              true);
+        const auto next = next_series_index(state);
+        for (std::size_t i = 0; i < state.picks.size(); ++i) {
+            const float u = 22 + static_cast<float>(i) * 184;
+            const bool upcoming = !finished && i == next;
+            rect(u, vote + 20, 178, 70,
+                 fade(upcoming ? ui::accent : ui::white, upcoming ? 0.18f : 0.08f));
+            const auto tag = upcoming           ? "NEXT"
+                             : i <= state.index ? "PLAYED"
+                             : finished         ? "UNUSED"
+                                                : "MAP";
+            label(u + 12, vote + 41, 154, 16, upcoming ? ui::accent : ui::muted,
+                  std::format("{}   /   {}", i + 1, tag));
+            label(u + 12, vote + 68, 154, 24, ui::white,
+                  competition_ui::arena(state.maps[state.picks[i]]));
+        }
+        return;
+    }
     if (net.spectator())
         return;
     const auto& choices = net.vote_choices();
-    const float vote = 508 + extra;
     label(22, vote, 380, 19, ui::accent, "VOTE FOR THE NEXT MATCH");
     label(938, vote, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
     for (std::size_t i = 0; i < choices.size(); ++i) {
@@ -386,14 +434,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         rect(u + 12, vote + 38, 34, 34, ui::accent);
         ui::text(draw, at(u + 29, vote + 55), 24 * s, ui::ink, std::to_string(i + 1), {0.5f, 0.5f},
                  true);
-        std::string_view map = choice.map;
-        if (map.starts_with("maps/")) {
-            map.remove_prefix(5);
-        }
-        if (map.ends_with(".glb")) {
-            map.remove_suffix(4);
-        }
-        label(u + 60, vote + 43, 165, 23, ui::white, map);
+        label(u + 60, vote + 43, 165, 23, ui::white, competition_ui::arena(choice.map));
         label(u + 60, vote + 68, 165, 16, ui::muted, mode_display(choice.mode).heading);
         label(u + 286, vote + 43, 52, 24, ui::accent, std::to_string(choice.votes), true);
         label(u + 286, vote + 68, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);
@@ -480,6 +521,11 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
         if (net.spectator()) {
             cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
                  "Follow a player with 1-8 or Shift+1-8.");
+        } else if (net.match_phase() == MatchPhase::Playing && net.room_settings().pauses) {
+            const auto& pauses = net.competition().pauses;
+            cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
+                 std::format("Esc / Session for pauses   /   Team A has {}   /   Team B has {}",
+                             pauses[0], pauses[1]));
         } else if (std::any_of(net.players().begin(), net.players().end(), [&](const auto& entry) {
                        return entry.first != net.my_id() && !entry.second.bot;
                    })) {
@@ -560,6 +606,28 @@ void draw_death(ImDrawList* draw, const NetClient& net) {
     }
 }
 
+void draw_pause(ImDrawList* draw, const NetClient& net) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float s = std::min({ui::scale(), display.x / 430, display.y / 720});
+    const bool active = net.paused();
+    // The pending Search notice sits below the objective strip. The actual
+    // pause must leave the round result in the middle readable.
+    const float x = display.x * 0.5f;
+    const float y = active ? display.y * 0.31f : 117 * s;
+    const float h = active ? 72.0f : 28.0f;
+    draw->AddRectFilled({x - 184 * s, y}, {x + 184 * s, y + h * s}, ui::panel);
+    ui::text(draw, {x, y + (active ? 23 : 14) * s}, (active ? 26 : 17) * s, ui::accent,
+             competition_ui::pause_status(net.competition()), {0.5f, 0.5f}, true);
+    if (active) {
+        ui::text(draw, {x, y + 50 * s}, 17 * s, ui::white,
+                 net.room_owner() ? "ESC / SESSION TO RESUME EARLY" : "Waiting for play to resume",
+                 {0.5f, 0.5f}, true);
+        const float fraction = static_cast<float>(net.competition().pause_ticks) / kPauseTicks;
+        draw->AddRectFilled({x - 184 * s, y + (h - 3) * s},
+                            {x + (368 * fraction - 184) * s, y + h * s}, ui::accent);
+    }
+}
+
 }  // namespace
 
 void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& feed,
@@ -578,6 +646,8 @@ void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& fe
         if (!net.spectator() && !net.self_alive() && !net.uses_team_camera()) {
             draw_death(draw, net);
         }
+        if (net.competition().pause_team != kNoPlayer)
+            draw_pause(draw, net);
     }
 }
 

@@ -104,10 +104,8 @@ struct BotConfig {
     // walked on by then, but a route to where it was half a second ago still
     // goes round the same pillar.
     float route_repath_seconds = 0.5f;
-    // Sideways distance at which a waypoint counts as reached. Wider than the
-    // controller's wobble around a point, narrower than a cell, so a bot
-    // neither orbits a waypoint it cannot land on exactly nor turns the corner
-    // before it is round it.
+    // Distance in metres, including height, at which a waypoint counts as
+    // reached. Allow for the controller's wobble around a point.
     float route_waypoint_radius = 0.7f;
     // A bot that has somewhere to go and has not moved this far in this long
     // is caught on something the grid did not predict. The route is dropped
@@ -171,6 +169,7 @@ struct BotSenses {
 
     std::uint32_t blind_ticks = 0;
     bool has_target = false;
+    std::uint8_t target_id = kNoPlayer;
     glm::vec3 target_position{0.0f};
     // False when the target is known but behind cover: the bot keeps moving
     // toward its last seen position without shooting a wall.
@@ -254,12 +253,21 @@ struct BotState {
     // rolling every tick would give every bot the same expected fuse and undo
     // the variety this exists for. Negative means "not throwing".
     float grenade_hold_seconds = -1.0f;
+    // Last visible feet of the current enemy, including their floor. Clear
+    // the id with the route on respawn and map changes.
+    std::uint8_t last_seen_id = kNoPlayer;
+    glm::vec3 last_seen_position{0.0f};
     // The route being walked (M58). Reset by the server on respawn and on a
     // map change, when the points stop describing anything.
     BotRoute route;
     bool pad_flight = false;  // coast to the solved landing without air steering
     bool initialized = false;
 };
+
+// Remember the target for navigation only. Objectives (including pickups)
+// take priority, and a fresh sighting still updates the next pursuit.
+std::optional<glm::vec3> pursuit_goal(BotState& state, const BotSenses& senses,
+                                      const BotConfig& config);
 
 // Chooses where the bot should be heading and returns the next point to walk
 // toward, or nullopt when there is nowhere to go: no grid, no route to the

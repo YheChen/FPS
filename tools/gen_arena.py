@@ -2,20 +2,20 @@
 """Generates the multiplayer maps in assets/maps/.
 
 Pure-python GLB (glTF 2.0 binary) writer: no external dependencies, so the
-maps can be regenerated anywhere. Each map is built from boxes, each emitted
-as its own mesh so UVs can be scaled to WORLD size - that keeps texel density
+maps can be regenerated anywhere. Each map is built from boxes, with the
+UVs of textured faces scaled to WORLD size - that keeps texel density
 constant, instead of stretching one 0..1 UV square across a 40 m floor.
 
-Textures (from tools/gen_textures.py) are embedded in the .glb as PNG buffer
-views, so each map is a single self-contained file. Shared materials carry an
-albedo and a normal map. Traversal signs are generated only where used.
+Textures are embedded in the .glb as PNG buffer views, so each map is a
+single self-contained file. Albedo and normal maps from tools/gen_textures.py
+cost once per map that uses them, plus once loose under assets/textures/.
+The showcase adds a procedural chain-link tile directly to its .glb.
+Traversal signs are generated only where used.
 
 Conventions: meters, +Y up, -Z forward (glTF standard). Floor top at y = 0.
-Every layout must be fully enclosed by walls: nothing stops a player who
-walks off an edge, because there is no kill volume.
+Every layout must be fully enclosed by walls.
 
 Each layout supplies boxes for collision and named, empty nodes for gameplay.
-Box node names end in :concrete, :metal or :wood for footsteps and landings.
 The translation of each marker is a world position at the player's feet.
 
 * `spawn_N` gives a player spawn, numbered from zero. Keep the first eight
@@ -35,6 +35,7 @@ The translation of each marker is a world position at the player's feet.
 Usage:
     python3 tools/gen_arena.py                    # regenerate every map
     python3 tools/gen_arena.py --map arena02      # just one
+    python3 tools/gen_arena.py --map showcase     # rooftop practice range
     python3 tools/gen_arena.py --map arena01 --out /tmp/a.glb
 """
 
@@ -43,6 +44,7 @@ import json
 import math
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 from gen_textures import png_bytes
@@ -57,18 +59,6 @@ MATERIALS = [
     ("mat_pillar", "metal.png", "metal_normal.png", [0.85, 0.9, 1.0, 1.0]),
     ("mat_platform", "platform.png", "platform_normal.png", [0.9, 1.0, 0.9, 1.0]),
 ]
-
-# Raised decks and loading platforms are wood. Ramp treads are metal even
-# where they share the deck's paint, so the approach sounds distinct.
-SURFACES = {
-    "mat_floor": "concrete",
-    "mat_wall": "concrete",
-    "mat_pillar": "metal",
-    "mat_platform": "wood",
-    "mat_launch": "metal",
-    "mat_entry": "metal",
-    "mat_exit": "metal",
-}
 
 # arena01 - a symmetric 40x40 box around a raised centre platform. Fights
 # converge on the middle, which is the highest ground and the most exposed.
@@ -300,11 +290,111 @@ ARENA04_MARKERS = [
     ("hill_2", (34, 0, -4)),
 ]
 
+
+def showcase():
+    """A rooftop practice range. The two lit screens frame the centre target."""
+    boxes = [
+        ("deck", "mat_floor", (0, -0.5, 0), (32, 1, 36), None),
+        ("target_base", "mat_wall", (0, 0.75, 0), (5, 1.5, 4), None),
+    ]
+
+    def trim(material, pos, scale, rotation=None):
+        boxes.append((f"vis_{material}_{len(boxes)}", material, pos, scale, rotation))
+
+    # Construction joints in the concrete, a marked firing lane and a ribbed
+    # plinth at the height of practice mode's centre target.
+    for x in range(-14, 15, 4):
+        trim("steel", (x, 0, 0), (0.025, 0.006, 36))
+    for z in range(-16, 17, 4):
+        trim("steel", (0, 0, z), (32, 0.008, 0.025))
+    trim("steel", (0, 1.36, 0), (5.08, 0.28, 4.08))
+    trim("amber", (0, 1.35, 2.05), (4.5, 0.04, 0.03))
+    for i in range(-11, 12):
+        trim("steel", (i * 0.21, 0.6, 2.03), (0.13, 1.2, 0.07))
+
+    for side, sign, paint, glow in (("west", -1, "orange", "amber"),
+                                    ("east", 1, "blue", "ice")):
+        # Keep the roofline low towards the city. Clip above the parapet so
+        # jumping off the raised parts can never put a player over the edge.
+        boxes.extend([
+            (f"wall_{side}", "mat_wall", (16.5*sign, 2, 0), (1, 4, 36), None),
+            (f"parapet_{sign}", "mat_wall", (0, 1, 18.5*sign), (34, 2, 1), None),
+            (f"clip_edge_{sign}", "steel", (0, 5, 18.5*sign), (34, 6, 1), None),
+        ])
+        trim("steel", (0, 2.06, 18.5*sign), (34, 0.12, 1.05))
+        trim("steel", (16.5*sign, 4.1, 0), (1.1, 0.2, 36))
+        for z in range(-16, 17, 4):
+            trim("steel", (16*sign, 2, z), (0.24, 4, 0.25))
+            trim(paint, (15.94*sign, 2.55, z+2), (0.14, 0.42, 3.7))
+        trim("ivory", (1.46*sign, 0, 10), (0.07, 0.012, 16))
+        for i in range(15):
+            trim(paint, (1.7*sign, 0, 2.5+i), (0.18, 0.012, 0.55))
+
+        # Left: shoot through the chain link. Right: penetrate real glass.
+        # Both are closed thin boxes, so the screens work from either side.
+        x = 4 * sign
+        boxes.extend([
+            (f"sill_{side}", "mat_wall", (x, 0.2, 8), (4.2, 0.4, 0.48), None),
+            (f"lintel_{side}", "steel", (x, 2.8, 8), (4.4, 0.4, 0.82), None),
+        ])
+        if sign < 0:
+            boxes.append(("vis_mesh", "wire", (x, 1.5, 8), (4, 2.2, 0.015), None))
+            boxes.append(("clip_mesh", "steel", (x, 1.5, 8), (4, 2.2, 0.1), None))
+        else:
+            boxes.append(("pane", "glass", (x, 1.5, 8), (4, 2.2, 0.025), None))
+            for i in range(-9, 10):
+                trim("ivory", (x+i*0.2, 1.1, 8), (0.11, 0.034, 0.032))
+        for end in (-1, 1):
+            post = x + 2*end
+            boxes.append((f"post_{side}_{end}", "steel", (post, 1.5, 8), (0.18, 3, 0.28), None))
+            trim(paint, (post, 1.5, 8.15), (0.095, 2.12, 0.04))
+            trim("steel", (post, 0.32, 8), (0.27, 0.64, 0.54))
+            trim(glow, (post, 2.35, 8.18), (0.09, 0.28, 0.04))
+        trim("steel", (x, 0.42, 8), (4, 0.07, 0.5))
+        trim(paint, (x, 2.97, 8), (4.45, 0.13, 0.86))
+        trim("steel", (x, 2.74, 8.55), (1.92, 0.19, 0.52))
+        trim(glow, (x, 2.59, 8.58), (1.74, 0.13, 0.42))
+        for i in range(-5, 6):
+            trim("steel", (x+i*0.32, 2.9, 8.56), (0.062, 0.14, 0.52))
+            trim(paint, (x+i*0.31, 0.2, 8.25), (0.15, 0.27, 0.03), -32)
+
+        # Ventilation shafts and louvres behind the screens make a useful
+        # contrast target for checking both the cutout and the glass tint.
+        x = 7 * sign
+        boxes.append((f"shaft_{side}", "mat_wall", (x, 2.7, -1), (4, 5.4, 4), None))
+        trim("steel", (x, 5.45, -1), (4.4, 0.22, 4.4))
+        trim(paint, (x, 4.8, 1), (4.02, 0.8, 0.12))
+        trim("steel", (x, 2.4, 1.04), (3.28, 3.4, 0.12))
+        for i in range(14):
+            trim("slate", (x, 0.9+0.23*i, 1.14), (3.1, 0.12, 0.16))
+        for end in (-1, 1):
+            trim(glow, (x+end*1.76, 2.4, 1.04), (0.05, 3.34, 0.09))
+            trim("steel", (x+end*1.4, 5.86, -1), (0.8, 0.6, 3.5))
+
+    # Stepped skyline. Each lit or dark window is an instance of the same
+    # box for that finish. No extra collisions or copies of its vertex data.
+    windows = ("amber", "steel", "steel", "ice", "steel")
+    for i, height in enumerate((11, 8, 14, 6, 9, 5, 4, 7, 5, 10, 13, 8, 12)):
+        x, z = (i-6)*4, -23-i%3*2
+        trim("slate" if i%2 else "steel", (x, height/2, z), (3.8, height, 4))
+        trim("steel", (x, height+0.35, z), (2.9, 0.7, 3))
+        if i%3 == 1:
+            trim("steel", (x, height+2, z), (0.09, 3, 0.09))
+            trim("amber", (x, height+3.5, z), (0.15, 0.18, 0.15))
+        for y in range(2, height):
+            for col in range(-2, 3):
+                window = windows[(i+y*y+col*col) % len(windows)]
+                trim(window, (x+col*0.64, y+0.3, z+2), (0.45, 0.23, 0.06))
+
+    return boxes, [(0, 0.1, 13.8), (0, 0.1, -14)], []
+
+
 LAYOUTS = {
     "arena01": (ARENA01_BOXES, ARENA01_SPAWNS, ARENA01_MARKERS, {}),
     "arena02": (ARENA02_BOXES, ARENA02_SPAWNS, ARENA02_MARKERS, {}),
     "arena03": (ARENA03_BOXES, ARENA03_SPAWNS, ARENA03_MARKERS, ARENA03_YAWS),
     "arena04": (ARENA04_BOXES, ARENA04_SPAWNS, ARENA04_MARKERS, {}),
+    "showcase": (*showcase(), {}),
 }
 
 
@@ -414,6 +504,93 @@ class GlbBuilder:
         return len(self.accessors) - 1
 
 
+def wire_png():
+    """A 2 m tile of galvanised diamond mesh, including true alpha holes."""
+    size = 256
+    pixels = bytearray()
+    for y in range(size):
+        pixels.append(0)  # unfiltered row
+        for x in range(size):
+            d = min(abs((x+y)%32 - 16), abs((x-y)%32 - 16))
+            value = 230 if d < 2 else 115
+            pixels.extend((value, value, value, 255 if d <= 2 else 0))
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data +
+                struct.pack(">I", zlib.crc32(tag + data)))
+
+    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+            chunk(b"IDAT", zlib.compress(pixels, 9)) + chunk(b"IEND", b""))
+
+
+def showcase_materials(builder, images, textures, materials):
+    def finish(name, color, **fields):
+        pbr = {"baseColorFactor": color, "metallicFactor": 0.0}
+        materials.append({"name": name, "pbrMetallicRoughness": pbr,
+                          "extras": {"surface": "glass" if name == "glass" else "metal"},
+                          **fields})
+        return pbr
+
+    finish("steel", [0.045, 0.055, 0.09, 1])
+    finish("slate", [0.16, 0.19, 0.27, 1])
+    finish("ivory", [0.94, 0.95, 0.9, 1])
+    finish("orange", [1, 0.23, 0.04, 1])
+    finish("blue", [0.04, 0.54, 0.84, 1])
+    finish("amber", [1, 0.39, 0.06, 1], emissiveFactor=[1, 0.3, 0.035])
+    finish("ice", [0.13, 0.87, 1, 1], emissiveFactor=[0.06, 0.78, 1])
+    finish("glass", [0.08, 0.58, 0.85, 0.22], alphaMode="BLEND")
+    wire = finish("wire", [1, 1, 1, 1], alphaMode="MASK", alphaCutoff=0.43)
+    wire["baseColorTexture"] = {"index": len(textures)}
+    textures.append({"source": len(images), "sampler": 0})
+    images.append({"name": "wire.png", "mimeType": "image/png",
+                   "bufferView": builder.add_view(wire_png())})
+
+
+# Keep the near field clear and reduce haze as sightlines get longer.
+# Colours are linear RGB, distance is in metres and rates are per metre.
+ARENA_LIGHTING = {
+    "arena01": {"fog_density": .011, "fog_start": 6, "fog_falloff": .17,
+                "horizon_color": [.38, .44, .54], "zenith_color": [.09, .18, .40]},
+    "arena02": {"fog_density": .009, "fog_start": 7, "fog_falloff": .14,
+                "horizon_color": [.50, .41, .34], "zenith_color": [.16, .21, .36]},
+    "arena03": {"fog_density": .007, "fog_start": 9, "fog_falloff": .12,
+                "horizon_color": [.35, .44, .48], "zenith_color": [.07, .21, .34]},
+    "arena04": {"fog_density": .0045, "fog_start": 12, "fog_falloff": .10,
+                "horizon_color": [.46, .44, .51], "zenith_color": [.17, .17, .39]},
+}
+
+
+def showcase_lights(gltf):
+    scene = gltf["scenes"][0]
+    scene["extras"] = {"lighting": {
+        "sun_direction": [0.21, -0.39, 1],
+        "sun_color": [1, 0.53, 0.24],
+        "sun_intensity": 2.1,
+        "ambient": [0.21, 0.23, 0.38],
+        "horizon_color": [1, 0.34, 0.17],
+        "zenith_color": [0.055, 0.055, 0.39],
+        "ground_color": [0.10, 0.055, 0.14],
+        "sky_sun_color": [1, 0.6, 0.19],
+    }}
+    extension = "KHR_lights_punctual"
+    lights = [
+        {"type": "point", "color": [1, 0.24, 0.045], "intensity": 12, "range": 6},
+        {"type": "spot", "color": [0.04, 0.68, 1], "intensity": 22, "range": 7,
+         "spot": {"innerConeAngle": 0.42, "outerConeAngle": 0.83}},
+    ]
+    gltf["extensionsUsed"] = [extension]
+    gltf["extensions"] = {extension: {"lights": lights}}
+    for i, x in enumerate((-4, 4)):
+        scene["nodes"].append(len(gltf["nodes"]))
+        gltf["nodes"].append({
+            "name": "lamp_" + lights[i]["type"],
+            "translation": [x, 2.43, 8.58],
+            "rotation": [-math.sqrt(0.5), 0, 0, math.sqrt(0.5)],  # -Z to -Y
+            "extensions": {extension: {"light": i}},
+        })
+
+
 def build_glb(texture_dir: Path, map_name: str):
     # Not `name`: the box loop below binds that per box, and shadowing this
     # silently named the scene after the last box.
@@ -421,10 +598,12 @@ def build_glb(texture_dir: Path, map_name: str):
     b = GlbBuilder()
 
     # --- textures (embedded PNG bytes) ---
-    # Albedo and normal map for every material, so a map stays one
-    # self-contained file. Image i*2 is the albedo, i*2+1 the normal.
+    # For each textured arena surface, image i*2 is the albedo and i*2+1
+    # the normal. The range adds its chain-link tile after these pairs.
     images, textures = [], []
-    for _, albedo_file, normal_file, _ in MATERIALS:
+    # The range only needs the two concrete finishes.
+    surfaces = MATERIALS[:2] if map_name == "showcase" else MATERIALS
+    for _, albedo_file, normal_file, _ in surfaces:
         for texture_file in (albedo_file, normal_file):
             view = b.add_view((texture_dir / texture_file).read_bytes())
             images.append({"name": texture_file, "mimeType": "image/png", "bufferView": view})
@@ -433,6 +612,7 @@ def build_glb(texture_dir: Path, map_name: str):
     materials = [
         {
             "name": name,
+            "extras": {"surface": "metal" if name == "mat_pillar" else "default"},
             "pbrMetallicRoughness": {
                 "baseColorFactor": color,
                 "baseColorTexture": {"index": i * 2},
@@ -441,8 +621,17 @@ def build_glb(texture_dir: Path, map_name: str):
             },
             "normalTexture": {"index": i * 2 + 1},
         }
-        for i, (name, _, _, color) in enumerate(MATERIALS)
+        for i, (name, _, _, color) in enumerate(surfaces)
     ]
+    if map_name == "showcase":
+        showcase_materials(b, images, textures, materials)
+    else:
+        # Wooden decking over unit-cost cover keeps the original shot distances.
+        # Metal ramps share the deck textures but have their own surface tag.
+        deck = next(m for m in materials if m["name"] == "mat_platform")
+        deck["extras"]["tread"] = "wood"
+        if any(name.startswith("ramp_") for name, *_ in boxes):
+            materials.append({**deck, "name": "mat_ramp", "extras": {"surface": "metal"}})
     for sign in ("mat_launch", "mat_entry", "mat_exit"):
         if not any(box[1] == sign for box in boxes):
             continue
@@ -452,14 +641,12 @@ def build_glb(texture_dir: Path, map_name: str):
         view = b.add_view(png_bytes(pixels, size))
         images.append({"name": f"{sign}.png", "mimeType": "image/png", "bufferView": view})
         textures.append({"source": len(images) - 1, "sampler": 0})
-        materials.append({"name": sign, "pbrMetallicRoughness": {
+        materials.append({"name": sign, "extras": {"surface": "metal"}, "pbrMetallicRoughness": {
             "baseColorTexture": {"index": len(textures) - 1}, "metallicFactor": 0.0,
         }})
     material_index = {material["name"]: i for i, material in enumerate(materials)}
 
-    # --- one mesh per box, with world-scaled UVs ---
-    meshes, nodes = [], []
-    for name, material, translation, scale, rotation in boxes:
+    def add_box(name, material, scale):
         positions, normals, uvs, indices = box_geometry(scale)
 
         pos_view = b.add_view(b"".join(struct.pack("<3f", *p) for p in positions), 34962)
@@ -482,10 +669,22 @@ def build_glb(texture_dir: Path, map_name: str):
                 "material": material_index[material],
             }],
         })
-        surface = "metal" if name.startswith("ramp_") else SURFACES[material]
+        return len(meshes) - 1
+
+    # Keep the existing arena files byte-identical. On the range reuse a
+    # mesh wherever the finish and UV layout match, regardless of position.
+    meshes, nodes, shared = [], [], {}
+    for name, material, translation, scale, rotation in boxes:
+        if name.startswith("ramp_"):
+            material = "mat_ramp"
+        pbr = materials[material_index[material]]["pbrMetallicRoughness"]
+        uv_scale = scale if "baseColorTexture" in pbr else (1, 1, 1)
+        key = (material, uv_scale) if map_name == "showcase" else name
+        if key not in shared:
+            shared[key] = add_box(name, material, uv_scale)
         node = {
-            "name": f"{name}:{surface}",
-            "mesh": len(meshes) - 1,
+            "name": name,
+            "mesh": shared[key],
             "translation": list(translation),
             "scale": list(scale),
         }
@@ -498,7 +697,7 @@ def build_glb(texture_dir: Path, map_name: str):
     for name, position in markers:
         nodes.append({"name": name, "translation": list(position)})
     for node in nodes:
-        name = node["name"].split(":")[0]
+        name = node["name"]
         if name in yaws:
             # Positive yaw in the game turns -Z toward +X, i.e. around -Y.
             a = math.radians(yaws[name]) * 0.5
@@ -520,6 +719,10 @@ def build_glb(texture_dir: Path, map_name: str):
         "buffers": [{"byteLength": len(b.binary)}],
     }
 
+    if map_name == "showcase":
+        showcase_lights(gltf)
+    elif map_name in ARENA_LIGHTING:
+        gltf["scenes"][0]["extras"] = {"lighting": ARENA_LIGHTING[map_name]}
     json_bytes = bytearray(json.dumps(gltf, separators=(",", ":")).encode())
     while len(json_bytes) % 4 != 0:
         json_bytes += b" "

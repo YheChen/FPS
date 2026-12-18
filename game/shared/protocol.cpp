@@ -503,6 +503,7 @@ bool compare_player(PlayerDelta& delta, const SnapshotPlayer& p, const SnapshotP
     const auto& b = old->tech;
     if (a.slide_ticks != b.slide_ticks || a.slide_cooldown != b.slide_cooldown ||
         a.mantle_ticks != b.mantle_ticks || a.jump_held != b.jump_held ||
+        a.teleport_cooldown != b.teleport_cooldown ||
         (a.mantle_ticks && a.mantle_target != b.mantle_target)) {
         delta.fields |= kMovement;
     }
@@ -533,7 +534,11 @@ void write_player(eng::ByteWriter& w, const SnapshotPlayer& p, const PlayerDelta
         w.u8(p.tech.slide_ticks);
         w.u8(p.tech.slide_cooldown);
         w.u8(p.tech.mantle_ticks);
-        w.u8(p.tech.jump_held ? 1u : 0u);
+        // The jump edge uses bit 0. Keep the cooldown in bits 1–5 so
+        // neither full frames nor movement deltas need another byte.
+        static_assert(kTeleportCooldownTicks < 32);
+        const auto packed = 2u * p.tech.teleport_cooldown + (p.tech.jump_held ? 1u : 0u);
+        w.u8(static_cast<std::uint8_t>(std::min(packed, 255u)));
         if (p.tech.mantle_ticks > 0) {
             write_position(w, p.tech.mantle_target);
         }
@@ -588,12 +593,14 @@ bool read_player(eng::ByteReader& r, SnapshotPlayer& p, std::uint16_t fields, bo
         const auto slide = r.u8();
         const auto cooldown = r.u8();
         const auto mantle = r.u8();
-        const auto jump = r.u8();
+        const auto packed = r.u8();
         if (!slide || *slide > kSlideTicks || !cooldown || *cooldown > kSlideCooldownTicks ||
-            !mantle || *mantle > kMantleTicks || !jump || *jump > 1) {
+            !mantle || *mantle > kMantleTicks || !packed ||
+            (*packed >> 1) > kTeleportCooldownTicks) {
             return false;
         }
-        p.tech = {*slide, *cooldown, *mantle, *jump == 1};
+        p.tech = {*slide, *cooldown, *mantle, (*packed & 1u) != 0};
+        p.tech.teleport_cooldown = static_cast<std::uint8_t>(*packed >> 1);
         if (*mantle > 0) {
             const auto target = read_position(r);
             if (!target) {

@@ -55,6 +55,16 @@ struct NavCell {
     bool operator==(const NavCell&) const = default;
 };
 
+struct Traversal;
+
+// Every cell covered by the same trigger leads to the same landing.
+struct NavLink {
+    glm::vec3 entry;
+    glm::vec3 exit;
+    NavCell destination;
+    float cost;  // travel time in equivalent metres of walking
+};
+
 class NavGrid {
 public:
     // An empty grid: nothing is walkable, every query says so. What a server
@@ -94,6 +104,12 @@ public:
     // surface within a step can be a neighbour in this direction.
     std::optional<NavCell> neighbour(NavCell from, glm::ivec2 offset) const;
 
+    // A trigger replaces the ordinary outgoing steps on its footprint.
+    bool has_links() const { return !links_.empty(); }
+    const NavLink* link_from(NavCell cell) const;
+    bool is_link(glm::vec3 from, glm::vec3 to) const;
+    float estimate_cost(NavCell from, NavCell goal) const;
+
     std::span<const std::size_t> walkable_cells() const { return walkable_cells_; }
     std::span<const std::size_t> region_cells(std::uint32_t region) const;
     NavCell cell_at_index(std::size_t index) const {
@@ -108,6 +124,7 @@ public:
 
 private:
     friend NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params);
+    friend void add_traversal_links(NavGrid& grid, const Traversal& traversal);
 
     glm::vec2 origin_{0.0f};  // world X/Z of the corner of cell (0, 0)
     float cell_size_ = 0.5f;
@@ -124,6 +141,10 @@ private:
     std::vector<std::size_t> walkable_cells_;
     // region_cells_[r] is the cells of region r + 1 (region 0 is "none").
     std::vector<std::vector<std::size_t>> region_cells_;
+    std::vector<NavLink> links_;
+    // Only allocated on maps with traversal. Zero means no trigger.
+    std::vector<std::size_t> trigger_;
+    std::vector<float> link_lower_bound_;
 };
 
 // Rasterizes the collision geometry into a grid. The grid covers the
@@ -134,6 +155,9 @@ private:
 // empty grid and a warning rather than a very long startup: the bots then
 // steer the way they did before this existed.
 NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params = {});
+
+// Attach the map's directed routes after rasterizing the walking regions.
+void add_traversal_links(NavGrid& grid, const Traversal& traversal);
 
 // Separating-axis test between a triangle and an axis-aligned box. Public
 // because it is the one piece of geometry in here worth testing on its own:
@@ -156,7 +180,8 @@ std::optional<NavCell> nearest_walkable(const NavGrid& grid, const glm::vec3& po
 bool straight_walk_clear(const NavGrid& grid, NavCell from, NavCell to);
 
 // A* from `from` to `to`. Returns the points to walk through in order, not
-// including where the bot already is and ending at `to`'s cell; empty when
+// including where the bot already is and ending at `to`'s cell. A link
+// contributes its exact entry and exit as consecutive points. Empty when
 // either end is off the grid or there is no route. Pass samples along the
 // remaining legs of teammates' routes (about a metre apart) to favour a
 // different lane. A shared doorway or destination is still reachable.

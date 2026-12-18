@@ -86,6 +86,7 @@
 #include "game/client/tactical_effects.h"
 #include "game/client/touch.h"
 #include "game/client/touch_hud.h"
+#include "game/client/traversal_effects.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
 #include "game/shared/bot.h"
@@ -408,6 +409,7 @@ struct ReplayActor {
     bool active = false;
     std::string name;
     game::PlayerState state;
+    game::TraversalEvent crossing;
     // Facing is not part of PlayerState (the server keeps it on the command),
     // so it is carried alongside for rendering.
     float yaw = 0.0f;
@@ -456,7 +458,8 @@ void reset_playback(ReplayPlayback& playback, eng::PhysicsWorld& world) {
 }
 
 // Applies one recorded frame through the SAME advance_player the server runs.
-void step_playback(ReplayPlayback& playback, eng::PhysicsWorld& world) {
+void step_playback(ReplayPlayback& playback, eng::PhysicsWorld& world,
+                   const game::Traversal& traversal) {
     if (playback.finished()) {
         return;
     }
@@ -469,8 +472,11 @@ void step_playback(ReplayPlayback& playback, eng::PhysicsWorld& world) {
         actor.yaw = entry.command.yaw;
         actor.pitch = entry.command.pitch;
         actor.weapon_slot = entry.command.weapon_slot;
-        game::advance_player(actor.state, entry.command, game::kTickSeconds, *actor.controller,
-                             world);
+        const auto event = game::advance_player(actor.state, entry.command, game::kTickSeconds,
+                                                *actor.controller, world, game::kMove, traversal);
+        if (event.exit_yaw || event.launched)
+            actor.crossing = event;
+        actor.yaw = event.exit_yaw.value_or(actor.yaw);
         game::apply_impulse(actor.state, entry.impulse);
     }
 }
@@ -1573,6 +1579,7 @@ int main(int argc, char** argv) {
     std::unordered_map<std::uint8_t, glm::mat4> remote_hand_transforms;
 
     game::MapMarkers arena_markers;
+    game::TraversalEffects traversal_fx;
     glm::mat4 light_view_projection{1.0f};
     eng::PhysicsWorld world;
     game::Ragdolls ragdolls(world, *character_skeleton);
@@ -1632,6 +1639,7 @@ int main(int argc, char** argv) {
         arena_markers = std::move(*parsed);
         arena = loaded;
         map_path = path;
+        traversal_fx = {};
         eng::log::info("Map: {}", map_path);
 
         light_view_projection = map_renderer.load(*arena, sky_params);
@@ -1850,7 +1858,7 @@ int main(int argc, char** argv) {
             menu_error = "Could not connect. Check the server address or play locally.";
             return false;
         }
-        prediction.emplace(world, spawn);
+        prediction.emplace(world, spawn, arena_markers.traversal);
         return true;
     };
 
@@ -1867,7 +1875,7 @@ int main(int argc, char** argv) {
         game::ClientHello hello{settings.name};
         hello.player_class = settings.spawn_class(args.weapon);
         net = game::NetClient::attach(std::move(transport), std::move(hello));
-        prediction.emplace(world, spawn);
+        prediction.emplace(world, spawn, arena_markers.traversal);
         return true;
     };
     if (!args.error.empty()) {
@@ -1894,6 +1902,9 @@ int main(int argc, char** argv) {
         if (!loaded) {
             return 1;
         }
+        const auto recorded_map = eng::normalize_asset_path(loaded->map_path);
+        if (recorded_map != map_path && !load_arena(recorded_map))
+            return 1;
         playback.emplace();
         playback->replay = std::move(*loaded);
         reset_playback(*playback, world);
@@ -1978,7 +1989,7 @@ int main(int argc, char** argv) {
     const auto rebuild_after_map_load = [&] {
         // Prediction held a reference into the world that just went away, so
         // it is rebuilt rather than reset.
-        prediction.emplace(world, spawn);
+        prediction.emplace(world, spawn, arena_markers.traversal);
         player = {};
         player.position = spawn;
         previous_player = player;
@@ -1991,6 +2002,14 @@ int main(int argc, char** argv) {
 
     float view_yaw = 0.0f;
     float view_pitch = 0.0f;
+    const auto crossed = [&](const game::TraversalEvent& event, const game::PlayerState& state) {
+        if (!event.launched && !event.exit_yaw)
+            return;
+        if (event.exit_yaw)
+            view_yaw = *event.exit_yaw;
+        traversal_fx.burst(particles, state.position, event.exit_yaw.has_value());
+        sound(event.launched ? "jumppad.wav" : "teleport.wav", 0.82f);
+    };
     // The next command's sequence. Starts at 1 because the server's
     // last_processed_input starts at 0 and it only accepts sequences above
     // it: a first command numbered 0 was silently dropped, so the movement
@@ -2556,7 +2575,7 @@ int main(int argc, char** argv) {
                     playback->frame_debt += playback->speed;
                     while (playback->frame_debt >= 1.0f && !playback->finished()) {
                         playback->frame_debt -= 1.0f;
-                        step_playback(*playback, world);
+                        step_playback(*playback, world, arena_markers.traversal);
                     }
                 }
                 continue;  // no local player to simulate
@@ -2650,10 +2669,15 @@ int main(int argc, char** argv) {
                     command.weapon_slot = loadout.slot;
                 }
                 pending_buy = game::BuyItem::None;
+                game::TraversalEvent crossing;
                 if (net->self_alive()) {
-                    prediction->tick(command);
+                    crossing = prediction->tick(command);
+                    crossed(crossing, prediction->state());
                 }
+                // Movement used the incoming angle. Keep it in the history
+                // sent to the server, then aim the shot out of the exit.
                 recent_commands.push_front(command);
+                command.yaw = crossing.exit_yaw.value_or(command.yaw);
                 if (recent_commands.size() > 8) {
                     recent_commands.pop_back();
                 }
@@ -2829,8 +2853,16 @@ int main(int argc, char** argv) {
                 game::set_button(command, game::Button::Forward, true);
             }
             const bool was_on_ground = player.on_ground;
-            game::advance_player(player, command, game::kTickSeconds, *controller, world);
-            if (was_on_ground && !player.on_ground && player.velocity.y > 0.0f) {
+            const auto crossing =
+                game::advance_player(player, command, game::kTickSeconds, *controller, world,
+                                     game::kMove, arena_markers.traversal);
+            crossed(crossing, player);
+            if (crossing.exit_yaw) {
+                previous_player = player;
+                command.yaw = *crossing.exit_yaw;
+            }
+            if (!crossing.launched && was_on_ground && !player.on_ground &&
+                player.velocity.y > 0.0f) {
                 sound("jump.wav", 0.5f);
             }
 
@@ -2940,6 +2972,8 @@ int main(int argc, char** argv) {
         // Particles advance on the render clock, not the fixed tick: they
         // are cosmetic, so they should stay smooth rather than deterministic.
         particles.update(static_cast<float>(dt));
+        if (mode != Mode::Menu && !paused)
+            traversal_fx.update(particles, arena_markers.traversal, static_cast<float>(dt));
         decals.update(static_cast<float>(dt));
         ragdolls.advance(static_cast<float>(dt));
         for (DamageNumber& number : damage_numbers) {
@@ -3168,7 +3202,10 @@ int main(int argc, char** argv) {
             // Reconciliation: rewind to the authoritative state and replay
             // unacked inputs.
             if (const auto ack = net->take_self_ack()) {
-                const auto result = prediction->reconcile(ack->state, ack->last_processed_input);
+                const auto result =
+                    prediction->reconcile(ack->state, ack->last_processed_input, ack->yaw);
+                if (result.exit_yaw)
+                    crossed({false, result.exit_yaw}, prediction->state());
                 if (args.auto_fire && arsenal.at(loadout.slot).rocket && player.on_ground &&
                     ack->state.velocity.y > 0.0f) {
                     eng::log::debug(
@@ -3521,7 +3558,14 @@ int main(int argc, char** argv) {
                         draw_recorded(id, actor.state, actor.yaw, actor.alive, actor.slot,
                                       actor.color);
                 } else {
-                    const auto& actor = playback->actors[id];
+                    auto& actor = playback->actors[id];
+                    if (actor.crossing.launched || actor.crossing.exit_yaw) {
+                        traversal_fx.burst(particles, actor.state.position,
+                                           actor.crossing.exit_yaw.has_value());
+                        sound_at(actor.crossing.launched ? "jumppad.wav" : "teleport.wav",
+                                 actor.state.position);
+                        actor.crossing = {};
+                    }
                     if (actor.active)
                         draw_recorded(id, actor.state, actor.yaw, true, actor.weapon_slot,
                                       game::player_color(id));
@@ -3591,12 +3635,15 @@ int main(int argc, char** argv) {
                 if (!pose) {
                     continue;
                 }
-                // Snapshots carry no velocity, so it is estimated from two
+                if (const auto* effect =
+                        traversal_fx.observe(particles, arena_markers.traversal, id, *pose))
+                    sound_at(effect, pose->position);
+                // Estimate velocity from two
                 // interpolated samples. That is only used to pick a clip and
                 // a playback rate; nothing depends on it being exact.
                 const auto earlier = remote.history.sample(remote_render_tick - 4.0);
                 glm::vec3 velocity{0.0f};
-                if (earlier) {
+                if (earlier && earlier->teleport_cooldown >= pose->teleport_cooldown) {
                     velocity = (pose->position - earlier->position) / (4.0f * game::kTickSeconds);
                 }
                 CharacterAnimation& animation = remote_animations[id];
@@ -4093,6 +4140,7 @@ int main(int argc, char** argv) {
                 player = {};
                 player.position = spawn;
                 previous_player = player;
+                traversal_fx = {};
                 controller->set_position(spawn);
                 controller->set_velocity({0.0f, 0.0f, 0.0f});
                 view_yaw = 0.0f;
@@ -4272,7 +4320,7 @@ int main(int argc, char** argv) {
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("step") && playback->paused) {
-                    step_playback(*playback, world);
+                    step_playback(*playback, world, arena_markers.traversal);
                 }
                 ImGui::SliderFloat("speed", &playback->speed, 0.1f, 4.0f);
 

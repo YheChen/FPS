@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 32, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 33, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -252,7 +252,7 @@ zero. Each update gives an absolute replacement value.
 | 6 | yaw | radians |
 | 7 | pitch | radians within ±π/2 |
 | 8 | state flags | u8, bit 0 on ground, 1 alive, 2 crouching, 3 team B, 4 sprinting, 5 Light Step, other bits zero |
-| 9 | movement | slide ticks (u8, 0–36), slide cooldown (u8, 0–90), mantle ticks (u8, 0–12), jump held (u8, 0 or 1), then a finite 3×f32 target only while mantling |
+| 9 | movement | slide ticks (u8, 0–36), slide cooldown (u8, 0–90), mantle ticks (u8, 0–12), packed jump and teleport state (u8, bit 0 jump held, bits 1–5 teleport cooldown 0–30, bits 6–7 zero), then a finite 3×f32 target only while mantling |
 | 10 | health | u8, 0–100 |
 | 11 | armor | u8, 0–100 |
 
@@ -298,6 +298,13 @@ UAV timer, strike count and sentry count must all be zero.
 Protocol 15 (M60) adds the movement timers and sprint state to the server's
 snapshot so prediction can resume partway through a slide or mantle.
 Players trigger these moves with existing crouch, sprint and jump inputs.
+
+Protocol 33 (M90) packs the teleport cooldown into the jump byte. Entering
+a teleporter sets the timer to 30 ticks at 60 Hz. A change to this timer
+alone sets movement bit 9, including when the timer expires. The owning
+client restores it before replaying pending inputs. Both peers derive pad
+launches and teleports from map markers and movement. A launch in progress
+needs only the existing position and velocity fields.
 
 Protocol 17 (M62) introduced health, armor and pickup timers. The server
 resolves touches and updates each timer. Protocol 20 (M65) replaces the

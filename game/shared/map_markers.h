@@ -11,6 +11,7 @@
 #include <glm/glm.hpp>
 
 #include "game/shared/protocol.h"
+#include "game/shared/traversal.h"
 
 namespace eng {
 struct GltfNode;
@@ -45,6 +46,7 @@ struct MapMarkers {
     std::bitset<3> points_present;
     std::bitset<2> sites_present;
     std::vector<PickupSpawn> pickups;  // global numeric suffix = snapshot slot
+    Traversal traversal;
 };
 
 // Parse once per map. Reject malformed marker nodes independently of the

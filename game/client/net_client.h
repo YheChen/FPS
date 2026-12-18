@@ -70,6 +70,7 @@ struct SelfAck {
     PlayerState state;
     std::uint32_t last_processed_input = 0;
     std::uint32_t server_tick = 0;
+    float yaw = 0.0f;
 };
 
 class NetClient {

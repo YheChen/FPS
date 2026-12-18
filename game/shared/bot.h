@@ -215,7 +215,8 @@ struct BotRoute {
     std::vector<glm::vec3> points;  // from find_path: the goal is the last
     std::size_t next = 0;           // index into points; == size() when done
     glm::vec3 goal{0.0f};
-    bool roaming = false;  // a goal of the bot's own choosing, not an enemy
+    bool roaming = false;        // a goal of the bot's own choosing, not an enemy
+    bool entering_link = false;  // keep steering to the trigger until it fires
     float repath_timer = 0.0f;
     // Stuck detection: where the bot last made progress, and for how long it
     // has failed to since.
@@ -259,6 +260,7 @@ struct BotState {
     // The route being walked (M58). Reset by the server on respawn and on a
     // map change, when the points stop describing anything.
     BotRoute route;
+    bool pad_flight = false;  // coast to the solved landing without air steering
     bool initialized = false;
 };
 

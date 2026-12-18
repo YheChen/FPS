@@ -48,6 +48,10 @@ std::optional<RemoteSample> SnapshotBuffer::sample(double tick) const {
         const RemoteSample& a = samples_[i];
         const RemoteSample& b = samples_[i + 1];
         if (tick >= static_cast<double>(a.tick) && tick <= static_cast<double>(b.tick)) {
+            // A rising cooldown marks a discontinuity. Stay at the old
+            // pose until the exit sample instead of lerping through walls.
+            if (b.teleport_cooldown > a.teleport_cooldown)
+                return tick < static_cast<double>(b.tick) ? a : b;
             const float t = static_cast<float>((tick - a.tick) / double(b.tick - a.tick));
             RemoteSample out = t < 0.5f ? a : b;
             out.tick = a.tick;

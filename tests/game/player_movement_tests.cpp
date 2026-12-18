@@ -9,7 +9,10 @@
 #include <vector>
 
 #include "game/shared/input_command.h"
+#include "game/shared/map_geometry.h"
+#include "game/shared/traversal.h"
 #include "game/shared/weapon.h"
+#include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
 namespace {
@@ -419,6 +422,74 @@ TEST_CASE("air strafing adds speed across the current heading but remains bounde
     game::advance_player(state, command, game::kTickSeconds, controller, arena.world);
     CHECK(state.velocity.x > 0.0f);
     CHECK(std::hypot(state.velocity.x, state.velocity.z) == Approx(game::kMove.max_air_speed));
+}
+
+TEST_CASE("both arena03 pads clear the walls and land on target from the centre or rim",
+          "[movement][traversal]") {
+    const auto arena = test::load_arena("arena03.glb");
+    REQUIRE(arena);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, arena->first);
+    const auto& traversal = arena->second.traversal;
+    REQUIRE(traversal.pads.size() == 2);
+    for (const auto& pad : traversal.pads) {
+        for (float offset : {-0.85f, 0.0f, 0.85f}) {
+            CAPTURE(pad.position.z, offset);
+            game::PlayerState player;
+            player.position = pad.position + glm::vec3{0.0f, 0.0f, offset};
+            player.on_ground = true;
+            eng::CharacterController controller{world, player.position};
+            game::InputCommand command;
+            command.weapon_slot = game::kLmgSlot;  // lowest air speed cap
+            const auto step = [&] {
+                return game::advance_player(player, command, game::kTickSeconds, controller, world,
+                                            game::kMove, traversal);
+            };
+            REQUIRE(step().launched);
+            REQUIRE_FALSE(player.on_ground);
+            for (int tick = 0; tick < 150 && !player.on_ground; ++tick) {
+                REQUIRE_FALSE(step().launched);
+            }
+            REQUIRE(player.on_ground);
+            CHECK(glm::distance(player.position, pad.target) < 0.5f);
+        }
+    }
+}
+
+TEST_CASE("teleporting redirects speed and facing and blocks the return gate for half a second",
+          "[movement][traversal]") {
+    TestArena arena;
+    const glm::vec3 entry{0.0f};
+    const glm::vec3 exit{10.0f, 0.0f, 0.0f};
+    const float facing = glm::radians(90.0f);
+    game::Traversal traversal;
+    traversal.teleporters = {{entry, exit, facing}, {exit, entry, 0.0f}};
+    game::PlayerState state{entry, {0.0f, 0.0f, -game::kMove.max_speed}, true};
+    eng::CharacterController controller{arena.world, entry};
+    auto command = command_with(kForward);
+    const auto step = [&] {
+        return game::advance_player(state, command, game::kTickSeconds, controller, arena.world,
+                                    game::kMove, traversal);
+    };
+    auto walking = state;
+    game::advance_player(walking, command, game::kTickSeconds, controller, arena.world);
+    REQUIRE(step().exit_yaw == facing);
+    CHECK(state.position == exit);
+    CHECK(controller.position() == exit);
+    CHECK(glm::length(state.velocity) == Approx(glm::length(walking.velocity)));
+    CHECK(state.velocity.x == Approx(game::kMove.max_speed));
+    CHECK(state.velocity.z == Approx(0.0f).margin(1e-5f));
+    CHECK(state.tech.teleport_cooldown == game::kTeleportCooldownTicks);
+
+    // Stop on top of the second gate. The tick on which the timer
+    // expires should be the first one that can send us back.
+    command = {};
+    for (int i = 1; i < game::kTeleportCooldownTicks; ++i) {
+        REQUIRE_FALSE(step().exit_yaw);
+        CHECK(state.tech.teleport_cooldown == game::kTeleportCooldownTicks - i);
+    }
+    REQUIRE(step().exit_yaw == 0.0f);
+    CHECK(state.position == entry);
 }
 
 }  // namespace

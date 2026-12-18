@@ -2337,3 +2337,37 @@ Chrome smoke and menu checks passed.
 - No reflections, diffraction, voice cues or acoustic map baking.
 - Cue size uses mixer gain. The test mix occasionally peaked above full
   scale during overlapping shots. No master limiter was added.
+
+## M90 — ride jump pads and teleport between flanks on arena03 ✅
+
+Arena03 gets two launch plates and a 33 m one-way portal with generated
+signs, particles and distinct sounds. Marker pairs give each pad a launch
+solution at map load. Movement corrects for a rim start and turns velocity
+and view to the portal's exit. Protocol 33 packs the 30-tick cooldown
+beside the jump edge, so full and delta snapshots keep their previous size
+limits. Reconciliation restores the timer and remote cameras cut across a
+teleport. The recording selects its own map for both replay paths.
+
+Bot routes include directed links and avoid unwanted triggers when
+smoothing walking legs. Bots coast after launch to follow the solved arc.
+Arena03 grew by 21,232 bytes. The other maps, all nine standalone textures
+and the existing sounds regenerated unchanged.
+
+**What went wrong.** An ordinary distance heuristic can miss a shortcut behind
+a bot. The path search now considers the cost to the first usable link.
+The replay used to load the command-line map even if the recording named
+a different arena. That would silently omit its traversal markers.
+
+**Measured results.** All 751 headless and 754 client-enabled tests passed.
+In the movement harness, bots landed 0.1632 m and 0.1603 m from the two
+targets. The portal put a bot directly at its exit. A separate three-player
+input replay reached the first target on tick 90 and grounded on tick 91,
+0.17 m from centre. A 15-bot server reported 56.4–60.0 Hz during concurrent
+builds. Native replay captures showed the portal signs and two players in
+flight. Audio traces included both new effects. Chrome smoke and the
+eight-bot browser check passed.
+
+**Not done, deliberately**
+
+- No new input, replay field, cooldown pickup or manual activation key.
+- No traversal markers on the other three arenas.

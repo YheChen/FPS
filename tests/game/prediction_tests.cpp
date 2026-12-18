@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "game/shared/player_movement.h"
+#include "game/shared/traversal.h"
 
 namespace {
 
@@ -37,8 +38,10 @@ struct FakeServer {
         state.position = spawn;
     }
 
-    void process(eng::PhysicsWorld& world, const game::InputCommand& command) {
-        game::advance_player(state, command, game::kTickSeconds, controller, world);
+    void process(eng::PhysicsWorld& world, const game::InputCommand& command,
+                 const game::Traversal& traversal = {}) {
+        game::advance_player(state, command, game::kTickSeconds, controller, world, game::kMove,
+                             traversal);
         last_processed = command.sequence;
     }
 };
@@ -197,6 +200,78 @@ TEST_CASE("an authoritative mid-mantle snapshot repairs a missed jump", "[predic
     CHECK(prediction.state().tech.mantle_ticks == 0);
     CHECK(prediction.state().on_ground);
     CHECK(prediction.state().position.y == Approx(1.0f).margin(0.03f));
+}
+
+TEST_CASE("delayed snapshots replay a pad launch and resume mid-flight through landing",
+          "[prediction][traversal]") {
+    TestArena arena;
+    game::Traversal traversal;
+    traversal.pads.push_back(game::make_jump_pad({0, 0, 0}, {0, 0, -10}));
+    const glm::vec3 spawn{0.0f, 0.1f, 2.0f};
+    game::Prediction prediction{arena.world, spawn, traversal};
+    FakeServer server{arena.world, spawn};
+    std::vector<game::PlayerState> snapshots;
+    constexpr std::uint32_t delay = 8;
+    std::uint32_t launch = 0;
+    for (std::uint32_t seq = 1; seq <= 100; ++seq) {
+        CAPTURE(seq);
+        auto command = forward_command(seq);
+        if (launch != 0) {
+            command.buttons = 0;
+        }
+        if (prediction.tick(command).launched) {
+            REQUIRE(launch == 0);
+            launch = seq;
+        }
+        server.process(arena.world, command, traversal);
+        snapshots.push_back(server.state);
+        if (seq > delay) {
+            const auto ack = seq - delay;
+            const auto result = prediction.reconcile(snapshots[ack - 1], ack);
+            CHECK(result.replayed == delay);
+            CHECK(result.error_meters == 0.0f);
+            CHECK(prediction.state().position == server.state.position);
+            CHECK(prediction.state().velocity == server.state.velocity);
+        }
+    }
+    REQUIRE(launch > delay);
+    REQUIRE(snapshots.at(launch + delay).position.y > 0.5f);
+    CHECK(server.state.on_ground);
+}
+
+TEST_CASE("teleport prediction snaps the camera and applies a missed turn only once",
+          "[prediction][traversal]") {
+    TestArena arena;
+    game::Traversal traversal;
+    const game::Teleporter gate{{0, 0, 0}, {8, 0, 0}, 1.0f};
+    traversal.teleporters.push_back(gate);
+    game::Prediction prediction{arena.world, {1.0f, 0.0f, 0.0f}, traversal};
+    const game::PlayerState before{gate.entry, {}, true};
+    FakeServer server{arena.world, gate.entry};
+    server.state = before;
+    const auto command = forward_command(1);
+    server.process(arena.world, command, traversal);
+    REQUIRE(server.state.tech.teleport_cooldown == game::kTeleportCooldownTicks);
+    SECTION("prediction crosses with a smoothing offset left over") {
+        prediction.reconcile(before, 0);
+        REQUIRE(glm::length(prediction.smoothing_offset()) > 0.0f);
+        CHECK(prediction.tick(command).exit_yaw == gate.yaw);
+    }
+    SECTION("replaying a pending command discovers the crossing") {
+        REQUIRE_FALSE(prediction.tick(command).exit_yaw);
+        CHECK(prediction.reconcile(before, 0).exit_yaw == gate.yaw);
+    }
+    SECTION("server already crossed on an acknowledged input") {
+        REQUIRE_FALSE(prediction.tick(command).exit_yaw);
+        CHECK(prediction.reconcile(server.state, 1, gate.yaw).exit_yaw == gate.yaw);
+    }
+    CHECK(prediction.state().position == gate.exit);
+    CHECK(prediction.previous_state().position == gate.exit);
+    CHECK(prediction.smoothing_offset() == glm::vec3{});
+    CHECK_FALSE(prediction.reconcile(server.state, 1, gate.yaw).exit_yaw);
+    prediction.tick(forward_command(2));
+    CHECK_FALSE(prediction.reconcile(server.state, 1, gate.yaw).exit_yaw);
+    CHECK(prediction.state().tech.teleport_cooldown == game::kTeleportCooldownTicks - 1);
 }
 
 }  // namespace

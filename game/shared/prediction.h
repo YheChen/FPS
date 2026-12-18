@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <optional>
 
 #include <glm/glm.hpp>
 
@@ -22,23 +23,26 @@ namespace game {
 
 class Prediction {
 public:
-    Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn);
+    Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const Traversal& traversal = {});
 
     const PlayerState& state() const { return state_; }
     const PlayerState& previous_state() const { return previous_state_; }
 
     // Predict one fixed tick locally and store the command for replay.
-    void tick(const InputCommand& command);
+    TraversalEvent tick(const InputCommand& command);
 
     struct ReconcileResult {
         float error_meters = 0.0f;  // |predicted - replayed| at the newest tick
         bool corrected = false;
         std::size_t replayed = 0;
+        // Set only when the original prediction missed a teleport.
+        std::optional<float> exit_yaw;
     };
 
     // Rewind every timer and button edge. A correction during a mantle
     // must resume the server's chosen path even if a later input turns away.
-    ReconcileResult reconcile(const PlayerState& authoritative, std::uint32_t last_processed_seq);
+    ReconcileResult reconcile(const PlayerState& authoritative, std::uint32_t last_processed_seq,
+                              std::optional<float> authoritative_yaw = std::nullopt);
     ReconcileResult reconcile(const glm::vec3& position, const glm::vec3& velocity, bool on_ground,
                               std::uint32_t last_processed_seq);
 
@@ -58,6 +62,7 @@ public:
 private:
     eng::PhysicsWorld* world_;
     eng::CharacterController controller_;
+    Traversal traversal_;
     PlayerState state_{};
     PlayerState previous_state_{};
     std::deque<InputCommand> pending_;

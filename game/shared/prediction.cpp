@@ -6,21 +6,28 @@
 
 namespace game {
 
-Prediction::Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn)
-    : world_(&world), controller_(world, spawn) {
+Prediction::Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const Traversal& traversal)
+    : world_(&world), controller_(world, spawn), traversal_(traversal) {
     state_.position = spawn;
     previous_state_ = state_;
 }
 
-void Prediction::tick(const InputCommand& command) {
+TraversalEvent Prediction::tick(const InputCommand& command) {
     previous_state_ = state_;
-    advance_player(state_, command, kTickSeconds, controller_, *world_);
+    const auto event =
+        advance_player(state_, command, kTickSeconds, controller_, *world_, kMove, traversal_);
+    if (event.exit_yaw) {
+        // Never interpolate a camera path through the walls between gates.
+        previous_state_ = state_;
+        smoothing_offset_ = {};
+    }
     pending_.push_back(command);
     if (pending_.size() > kMaxPending) {
         // Server has been silent for >2 seconds; stop growing.
         pending_.pop_front();
         eng::log::warn("Prediction: pending input overflow (server not acking)");
     }
+    return event;
 }
 
 Prediction::ReconcileResult Prediction::reconcile(const glm::vec3& position,
@@ -30,7 +37,8 @@ Prediction::ReconcileResult Prediction::reconcile(const glm::vec3& position,
 }
 
 Prediction::ReconcileResult Prediction::reconcile(const PlayerState& authoritative,
-                                                  std::uint32_t last_processed_seq) {
+                                                  std::uint32_t last_processed_seq,
+                                                  std::optional<float> authoritative_yaw) {
     ReconcileResult result;
 
     // Drop everything the server has already consumed.
@@ -39,19 +47,30 @@ Prediction::ReconcileResult Prediction::reconcile(const PlayerState& authoritati
     }
 
     const glm::vec3 predicted_position = state_.position;
+    const bool predicted_teleport = state_.tech.teleport_cooldown > 0;
 
     // Rewind to the authoritative state and replay unacked inputs with the
     // exact shared movement code.
     state_ = authoritative;
     for (const InputCommand& command : pending_) {
-        advance_player(state_, command, kTickSeconds, controller_, *world_);
+        const auto event =
+            advance_player(state_, command, kTickSeconds, controller_, *world_, kMove, traversal_);
+        if (event.exit_yaw) {
+            authoritative_yaw = event.exit_yaw;
+        }
+    }
+    // Replaying the same crossing on several delayed snapshots must
+    // never undo turns the player has already made since arriving.
+    const bool teleported = state_.tech.teleport_cooldown > 0;
+    if (teleported && !predicted_teleport) {
+        result.exit_yaw = authoritative_yaw;
     }
     result.replayed = pending_.size();
     result.error_meters = glm::length(predicted_position - state_.position);
 
     if (result.error_meters > 1e-4f) {
         result.corrected = true;
-        if (result.error_meters > kSnapThresholdMeters) {
+        if (result.error_meters > kSnapThresholdMeters || predicted_teleport != teleported) {
             // Teleport-sized error: snap, do not smooth.
             smoothing_offset_ = {0.0f, 0.0f, 0.0f};
         } else {

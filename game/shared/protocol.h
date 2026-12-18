@@ -25,7 +25,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 32;
+inline constexpr std::uint16_t kProtocolVersion = 33;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;

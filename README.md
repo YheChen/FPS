@@ -67,6 +67,8 @@ server, the build and the deployment pipeline are the project.
 - **Quickscopes and knife stabs** — shoot through the crosshair as soon as
   you start zooming. Choose a quick slash or a slower, double-damage thrust.
   Both knife attacks leave the view clear of bullet tracers.
+- **Cosmetics** — earn three weapon finishes, three emblems and three wall
+  sprays at levels 2, 5 and 10. Preview every item beside Classes.
 - **Classes** — save three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
   class in the menu, during warmup or while waiting to respawn.
@@ -207,7 +209,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 44.
+  Currently protocol 45.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -500,7 +502,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,061 Catch2 test cases (1,058 with client off) + a shell test suite
+tests/            1,075 Catch2 test cases (1,072 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -653,6 +655,12 @@ Use `6` for the 12-round pistol, `7` for the LMG and `8` for the rocket
 launcher. Scroll through weapons with the mouse wheel. Carrying the LMG
 reduces movement speed by 10%. Search sells the pistol for $200 and the
 LMG for $2,800. The launcher stays out of Search.
+
+Open **Cosmetics** beside Classes to preview gear. While connected with
+a profile, select an unlocked item and choose **Equip**. Choose Stock or
+None to reset that category. Press `X` while looking at a wall within
+four metres to use a spray. The default key can be changed in Controls.
+Sprays last 30 seconds and have a five-second cooldown.
 
 Open **Classes** to edit any of the three presets. Press `C`, D-pad Right
 or the touch lightning button in warmup or after death to cycle through
@@ -854,9 +862,9 @@ the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Without a file, public profiles
 last until the server stops. Names are display labels. Old records remain
-on the leaderboard, and a new profile never inherits one. Back up v1–v4
-files before upgrading. The next save writes v5 with ratings, challenge
-progress and achievement dates.
+on the leaderboard, and a new profile never inherits one. Back up v1–v5
+files before upgrading. The next save writes v6 with ratings, challenge
+progress, achievement dates, cosmetic unlocks and equipment.
 The browser polls every ten seconds while the lobby is visible.
 
 **Touch** turns on automatically with a coarse primary pointer. Append
@@ -907,8 +915,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,061 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,058, omitting just the three Opus codec tests. Coverage includes
+**1,075 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,072, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -1012,6 +1020,10 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Cosmetic items belong to the server profile. They change no attributes
+and never replace team colours. Replays omit cosmetics. Offline players
+can preview items. Unlocks come from public XP, with no payments or uploads.
 
 Public games always use the original rules. Private and offline games award
 no ratings or challenge progress. Gun Game, Infected and One in the Chamber

@@ -19,6 +19,7 @@
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/protocol.h"
@@ -551,6 +552,31 @@ TEST_CASE("A private room holds its creator's slot and ownership for the same pr
           original.player_id);
     CHECK(h.router.first().player_count() == 0);
     CHECK(h.router.player_count() == game::kMaxPlayers);
+}
+
+TEST_CASE("Private rooms can equip existing rewards but never grant progress, even after a reset",
+          "[server][rooms][cosmetics]") {
+    Rooms h{2};
+    const auto profile = eng::sha1_hex(kSecret);
+    h.stats.record_match("artist", profile, 1000);
+    const auto code = h.create_private(1, kSecret);
+    h.join(2, "guest", code);
+    const game::Cosmetics choice{1, 0, 1};
+    h.send(1, game::EquipCosmeticsMsg{choice});
+    CHECK(h.last(2, Type::ProfileProgress, game::read_profile_progress).equipped == choice);
+    auto settings = h.last(1, Type::RoomInfo, game::read_room_info).settings;
+    settings.rules.time_limit = 10;
+    h.net.clear();
+    h.send(1, settings);
+    REQUIRE(h.last(2, Type::ServerWelcome, game::read_server_welcome).rules == settings.rules);
+    CHECK(h.last(2, Type::ProfileProgress, game::read_profile_progress).equipped == choice);
+    h.tick(1210);
+    CHECK(h.phase(1) == Phase::Ended);
+    CHECK(h.net.count(Type::ChallengeProgress) == 0);
+    REQUIRE(h.stats.find_profile(profile));
+    CHECK(h.stats.find_profile(profile)->xp == 1000);
+    CHECK(h.stats.find_profile(profile)->matches == 1);
+    CHECK(h.stats.find_profile(profile)->equipped == choice);
 }
 
 TEST_CASE("Only public players receive challenge history", "[server][rooms][challenges]") {

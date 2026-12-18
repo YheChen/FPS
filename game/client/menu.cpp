@@ -28,6 +28,7 @@
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/house_presets.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/objectives.h"
@@ -815,9 +816,10 @@ struct Column {
         constexpr Action player[]{
             Action::Forward, Action::Back,   Action::Left,       Action::Right, Action::Jump,
             Action::Sprint,  Action::Crouch, Action::Scoreboard, Action::Chat,  Action::NextClass};
-        constexpr Action combat[]{
-            Action::Fire, Action::Aim,    Action::Reload,     Action::Grenade, Action::Tactical,
-            Action::Use,  Action::Streak, Action::PushToTalk, Action::Ping,    Action::PingAlt};
+        constexpr Action combat[]{Action::Fire,    Action::Aim,        Action::Reload,
+                                  Action::Grenade, Action::Tactical,   Action::Use,
+                                  Action::Streak,  Action::PushToTalk, Action::Ping,
+                                  Action::PingAlt, Action::Spray};
         constexpr Action weapons[]{
             Action::Weapon1, Action::Weapon2, Action::Weapon3, Action::Weapon4, Action::Weapon5,
             Action::Weapon6, Action::Weapon7, Action::Weapon8, Action::Smoke,   Action::Flash};
@@ -828,12 +830,13 @@ struct Column {
              capture ? "Press a key or mouse button. Escape cancels."
                      : "Select an action to change its binding.",
              kMiddle);
+        const float step = rows.size() > 10 ? 28.0f : 31.0f;
         float dy = 276;
         for (const Action action : rows) {
             const auto index = static_cast<std::size_t>(action);
-            binding_row(dy, 30, action, capture, prefs.conflict(action),
+            binding_row(dy, step - 1, action, capture, prefs.conflict(action),
                         binding_name(prefs.bindings[index]), "PRESS KEY");
-            dy += 31;
+            dy += step;
         }
         if (button(608, "RESET BINDINGS", Icon::Back))
             prefs.bindings = Settings{}.bindings;
@@ -879,11 +882,13 @@ void background(ImDrawList* draw, const eng::Texture2D* art, ImVec2 size, bool d
     draw->AddRectFilledMultiColor({0, size.y * 0.77f}, size, 0, 0, dark, dark);
 }
 
-void logo(const Column& bar) {
+void logo(const Column& bar, bool compact) {
     for (float x : {0.0f, 10.0f, 20.0f}) {
         bar.draw->AddQuadFilled(bar.at(x + 9, 25), bar.at(x + 16, 25), bar.at(x + 7, 55),
                                 bar.at(x, 55), accent);
     }
+    if (compact)
+        return;
     // Shear just the three glyphs to align them with the three painted strokes.
     const int start = bar.draw->VtxBuffer.Size;
     text(bar.draw, bar.at(38, 39), 49 * bar.s, white, "FPS", kMiddle, true);
@@ -975,6 +980,8 @@ const char* Menu::page_name(bool paused) const {
             return "controls";
         case Page::Classes:
             return "classes";
+        case Page::Cosmetics:
+            return "cosmetics";
         case Page::Confirm:
             return "confirm";
         case Page::Bots:
@@ -1062,15 +1069,17 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
     }
     ImGui::BeginDisabled(was_capturing);
-    logo(bar);
+    const bool narrow = display.x < 990 * s;
+    logo(bar, narrow);
     draw->AddLine(bar.at(0, 80), {display.x - margin, 80 * s}, line);
     if (page_ != Page::Confirm && !joining && !tutorial) {
-        const bool narrow = display.x < 840 * s;
         const auto tab = [&](float center, float width, const char* label, Page page) {
             ImGui::SetCursorScreenPos(bar.at(center - width * 0.5f, 6));
             if (ImGui::InvisibleButton(label, {width * s, 74 * s}, ImGuiButtonFlags_EnableNav)) {
                 if (page_ == Page::Recent)
                     theater.cancel();
+                if (page == Page::Cosmetics && page_ != page)
+                    cosmetics_ = {};
                 page_ = page;
             }
             const bool hot = ImGui::IsItemHovered();
@@ -1088,17 +1097,19 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                                               IM_COL32(255, 207, 69, 38));
                 draw->AddRectFilled(bar.at(center - half, 77), bar.at(center + half, 81), accent);
             }
-            text(draw, bar.at(center, 40), (narrow ? 17 : 23) * s,
+            text(draw, bar.at(center, 40), (narrow ? 16 : 23) * s,
                  selected ? accent
                  : hot    ? white
                           : muted,
                  label, kCenter, true);
         };
-        tab(narrow ? 130.0f : 176.0f, narrow ? 68.0f : 102.0f, lobby ? "PLAY" : "SESSION",
+        // At 520 logical pixels the compact logo and tabs leave room for Quit.
+        tab(narrow ? 71.0f : 176.0f, narrow ? 60.0f : 102.0f, lobby ? "PLAY" : "SESSION",
             Page::Play);
-        tab(narrow ? 205.0f : 299.0f, narrow ? 78.0f : 128.0f, "SETTINGS", Page::Settings);
-        tab(narrow ? 286.0f : 435.0f, narrow ? 82.0f : 132.0f, "CONTROLS", Page::Controls);
-        tab(narrow ? 367.0f : 563.0f, narrow ? 76.0f : 116.0f, "CLASSES", Page::Classes);
+        tab(narrow ? 138.0f : 299.0f, narrow ? 72.0f : 128.0f, "SETTINGS", Page::Settings);
+        tab(narrow ? 214.0f : 435.0f, narrow ? 78.0f : 132.0f, "CONTROLS", Page::Controls);
+        tab(narrow ? 289.0f : 563.0f, narrow ? 68.0f : 116.0f, "CLASSES", Page::Classes);
+        tab(narrow ? 367.0f : 700.0f, narrow ? 84.0f : 144.0f, "COSMETICS", Page::Cosmetics);
 #if !defined(__EMSCRIPTEN__)
         if (lobby) {
             const float right = (display.x - 2 * margin) / s;
@@ -1196,6 +1207,12 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             last_tier_.reset();
     } else if (page_ == Page::Classes) {
         body.classes(settings, status.net);
+    } else if (page_ == Page::Cosmetics) {
+        body.title("COSMETICS", 143, 62);
+        auto kind = cosmetics_.picker.kind();
+        body.segments(205, nullptr, kind, std::array{"WEAPON SKINS", "EMBLEMS", "SPRAYS"});
+        cosmetics_.picker.select(kind);
+        cosmetics_.draw(body.at(0, 0), s, status.net, settings);
     } else if (page_ == Page::Recent && lobby) {
         body.title("RECENT MATCHES", 133, 56);
         if (theater.library(body.x, body.y, s)) {

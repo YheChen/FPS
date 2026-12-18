@@ -60,6 +60,7 @@
 #include "game/client/class_ui.h"
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
+#include "game/client/cosmetic_art.h"
 #include "game/client/fly_camera.h"
 #include "game/client/footfall_audio.h"
 #include "game/client/gamepad.h"
@@ -107,6 +108,7 @@
 #include "game/shared/bot.h"
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/duel.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -379,7 +381,7 @@ void main() {
 
 struct RenderPrimitive {
     eng::GpuMesh gpu;
-    glm::vec3 color{1.0f};
+    game::WeaponTints colors{};
 };
 
 // Upper bound on rig size; the joint texture is sized to this.
@@ -404,6 +406,7 @@ struct DrawItem {
     // slice, so a character cannot be posed differently for its shadow.
     int joint_offset = -1;
     int joint_count = 0;
+    std::uint8_t weapon_skin = 0;
 };
 
 // Shortest signed step from `from` to `to`, in (-pi, pi]. bot.h has the
@@ -1174,8 +1177,11 @@ WeaponModel load_weapon_model(eng::AssetCache& assets, const char* name, bool me
         for (const eng::GltfPrimitive& primitive : gltf->meshes[i].primitives) {
             RenderPrimitive rp{eng::GpuMesh::upload(primitive.mesh)};
             if (primitive.material >= 0) {
-                rp.color = glm::vec3(
-                    gltf->materials[static_cast<std::size_t>(primitive.material)].base_color);
+                const auto& material =
+                    gltf->materials[static_cast<std::size_t>(primitive.material)];
+                rp.colors = game::weapon_tints(material.name, glm::vec3{material.base_color});
+            } else {
+                rp.colors.fill(glm::vec3{1.0f});
             }
             model.primitives.push_back(std::move(rp));
         }
@@ -1314,8 +1320,10 @@ int main(int argc, char** argv) {
         return 1;
     }
     auto decal_renderer = eng::DecalRenderer::create(*assets_root / "textures/decals.png");
-    if (!decal_renderer)
+    auto spray_renderer = eng::DecalRenderer::create(*assets_root / "textures/decals_sprays.png");
+    if (!decal_renderer || !spray_renderer)
         return 1;
+    game::ui::set_spray_atlas(spray_renderer->atlas_id());
     game::ImpactDecals decals;
     game::ui::configure(*assets_root);
     game::Menu menu{*assets_root};
@@ -2348,6 +2356,14 @@ int main(int argc, char** argv) {
                                   !scoreboard_held && game::can_ping(*net);
         if (const auto request = ping_wheel.update(ping_input, clock.elapsed(), ping_enabled))
             net->send_ping(*request);
+        if (online && !local.active() && !observing() && !blocked && !chat_open && !fly_mode &&
+            !highlight.active() && !scoreboard_held && !ping_wheel.captures_look() &&
+            settings.pressed(input, game::Action::Spray) &&
+            !settings.conflict(game::Action::Spray) &&
+            net->state() == game::NetClient::State::InGame && !net->paused() && net->self_alive() &&
+            net->match_phase() != game::MatchPhase::Ended && !net->round_result() &&
+            net->cosmetics(net->my_id()).spray != 0)
+            net->send_spray();
 
         // Mouse deltas never enter the aim-assist path. Only a fresh stick
         // motion or trigger press hands the camera back to a controller.
@@ -3345,12 +3361,21 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            for (const auto& [death, killer, victim] : net->take_death_events()) {
+            for (const auto& [death, killer, victim, killer_emblem, victim_emblem] :
+                 net->take_death_events()) {
                 ragdolls.died(death.victim);
                 const bool headshot = death.victim < game::kMaxPlayers &&
                                       last_damage_zone[death.victim] == game::HitZone::Head;
-                kill_feed.push_back(
-                    {death.killer, death.victim, killer, victim, 5.0f, headshot, {}, death.source});
+                kill_feed.push_back({death.killer,
+                                     death.victim,
+                                     killer,
+                                     victim,
+                                     5.0f,
+                                     headshot,
+                                     {},
+                                     death.source,
+                                     killer_emblem,
+                                     victim_emblem});
                 if (death.victim == net->my_id()) {
                     sound("death.wav", 0.9f);
                 }
@@ -3365,6 +3390,8 @@ int main(int argc, char** argv) {
                      false,
                      game::objective_event_text(event, net->player_name(event.player))});
             }
+            for (const auto& spray : net->take_sprays())
+                decals.spray(spray.spray, spray.position, spray.normal);
             ping_markers.advance(dt);
             const auto pings = net->take_pings();
             if (!pings.empty())
@@ -3575,6 +3602,13 @@ int main(int argc, char** argv) {
         const std::uint8_t viewmodel_slot = showing_highlight
                                                 ? arsenal.clamp_slot(highlight.hero().slot)
                                                 : arsenal.clamp_slot(equipped.slot);
+        // Replay files contain inputs only. Live highlights still have the room's roster.
+        const auto skin_for = [&](std::uint8_t id) -> std::uint8_t {
+            return online ? net->cosmetics(id).skin : std::uint8_t{0};
+        };
+        const auto viewmodel_skin = skin_for(showing_highlight ? highlight.hero_id()
+                                             : online          ? net->my_id()
+                                                               : game::kNoPlayer);
         const game::WeaponConfig& viewmodel_config = arsenal.at(viewmodel_slot);
         if (mode != Mode::Editor)
             camera.fov_y_degrees =
@@ -3797,7 +3831,7 @@ int main(int argc, char** argv) {
                                       static_cast<int>(character_skeleton->joint_count())});
                 draw_items.push_back({model * hand * grip_offset, DrawKind::Weapon,
                                       static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
-                                      -1, 0});
+                                      -1, 0, skin_for(id)});
             };
             for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
                 if (showing_highlight) {
@@ -3865,7 +3899,8 @@ int main(int argc, char** argv) {
                                       offset, static_cast<int>(character_skeleton->joint_count())});
                 // Keep the weapon attached as the arm moves.
                 draw_items.push_back({model * hand * grip_offset, DrawKind::Weapon,
-                                      static_cast<int>(loadout.slot), glm::vec3{1.0f}, -1, 0});
+                                      static_cast<int>(loadout.slot), glm::vec3{1.0f}, -1, 0,
+                                      skin_for(net->my_id())});
             }
         }
 
@@ -3969,7 +4004,7 @@ int main(int argc, char** argv) {
                 const glm::mat4 weapon_model = model * hand * grip_offset;
                 draw_items.push_back({weapon_model, DrawKind::Weapon,
                                       static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
-                                      -1, 0});
+                                      -1, 0, remote.equipped.skin});
                 // Kept for the NEXT frame's fire events, which are drained
                 // before this list exists.
                 remote_hand_transforms[id] = weapon_model;
@@ -4224,7 +4259,7 @@ int main(int argc, char** argv) {
                                              glm::mat3(glm::transpose(glm::inverse(model))));
                         const RenderPrimitive& primitive =
                             weapon->primitives[static_cast<std::size_t>(box.primitive)];
-                        lit_shader->set_vec3("u_tint", primitive.color);
+                        lit_shader->set_vec3("u_tint", primitive.colors[item.weapon_skin]);
                         primitive.gpu.draw();
                         ++draw_calls;
                     }
@@ -4258,6 +4293,10 @@ int main(int argc, char** argv) {
 
         if (mode != Mode::Editor)
             draw_calls += map_renderer.glass(*lit_shader, white, flat_normal);
+        if (!showing_highlight && decals.sprays().alive() != 0) {
+            spray_renderer->draw(decals.sprays(), view_projection);
+            ++draw_calls;
+        }
         if (!showing_highlight && decals.pool().alive() != 0) {
             decal_renderer->draw(decals.pool(), view_projection);
             ++draw_calls;
@@ -4361,9 +4400,9 @@ int main(int argc, char** argv) {
                 lit_shader->set_mat4("u_model", model);
                 lit_shader->set_mat3("u_normal_matrix",
                                      glm::mat3(glm::transpose(glm::inverse(model))));
-                lit_shader->set_vec3(
-                    "u_tint", held->primitives[static_cast<std::size_t>(box.primitive)].color);
-                held->primitives[static_cast<std::size_t>(box.primitive)].gpu.draw();
+                const auto& primitive = held->primitives[static_cast<std::size_t>(box.primitive)];
+                lit_shader->set_vec3("u_tint", primitive.colors[viewmodel_skin]);
+                primitive.gpu.draw();
                 ++draw_calls;
             }
         }

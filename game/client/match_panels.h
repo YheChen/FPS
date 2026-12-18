@@ -13,7 +13,7 @@ namespace game {
 
 class NetClient;
 
-// Names are captured on receipt so a departing player cannot change the log.
+// Capture names and emblems on receipt so slot reuse cannot change the log.
 struct KillFeedEntry {
     std::uint8_t killer;
     std::uint8_t victim;
@@ -23,6 +23,8 @@ struct KillFeedEntry {
     bool headshot = false;
     std::string announcement{};  // Objective updates and team callouts.
     KillSource source = KillSource::Weapon;
+    std::uint8_t killer_emblem = 0;
+    std::uint8_t victim_emblem = 0;
 };
 
 struct ChatEntry {

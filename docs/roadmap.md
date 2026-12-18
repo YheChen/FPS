@@ -102,7 +102,7 @@ built outside this list.
 | [x] | [M115 — Dust II layout for Search & Destroy](#m115--dust-ii-layout-for-search--destroy) | L | Supplied layout, M112 helps |
 | [x] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |
 | [x] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
-| [ ] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
+| [x] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
 | [ ] | [M121 — Reports and remote admin](#m121--reports-and-remote-admin) | L | — |
 | [ ] | [M122 — Share maps with everyone](#m122--share-maps-with-everyone) | L | M92, M121 |
 | [ ] | [M123 — Encrypted connections for the desktop game](#m123--encrypted-connections-for-the-desktop-game) | L | — |

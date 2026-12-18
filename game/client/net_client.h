@@ -18,6 +18,7 @@
 #include "game/client/challenge_feed.h"
 #include "game/client/rocket_view.h"
 #include "game/client/voice_chat.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
@@ -47,12 +48,15 @@ struct DeathEvent {
     PlayerDiedMsg message;
     std::string killer;
     std::string victim;
+    std::uint8_t killer_emblem = 0;
+    std::uint8_t victim_emblem = 0;
 };
 
 struct NameCard {
     std::uint8_t level = 0;
     RankTier tier = RankTier::Unranked;
     std::uint8_t badge = 0;
+    std::uint8_t emblem = 0;
 };
 
 struct NetPlayer {
@@ -64,8 +68,10 @@ struct NetPlayer {
     std::uint16_t best_wave = 0;
     RankTier tier = RankTier::Unranked;
     std::uint8_t badge = 0;
+    Cosmetics equipped{};
+    std::uint16_t owned = 0;
     std::uint8_t level() const { return xp ? profile_level(*xp) : 0; }
-    NameCard name_card() const { return {level(), tier, badge}; }
+    NameCard name_card() const { return {level(), tier, badge, equipped.emblem}; }
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
     float yaw = 0.0f;
@@ -143,6 +149,13 @@ public:
         return path == server_map_ ? custom_map_ : nullptr;
     }
     void choose_class(PlayerClass choice);
+    bool equip_cosmetics(Cosmetics choice);
+    Cosmetics cosmetics(std::uint8_t id) const {
+        const auto it = players_.find(id);
+        return it == players_.end() ? Cosmetics{} : it->second.equipped;
+    }
+    void send_spray();
+    std::vector<SprayPlacedMsg> take_sprays() { return std::exchange(sprays_, {}); }
 
     bool spectator() const { return hello_.spectator; }
     bool has_snapshot() const { return !snapshots_.frames().empty(); }
@@ -428,6 +441,7 @@ private:
     bool self_cooking_ = false;
     std::vector<ChatLine> chat_lines_;
     std::vector<PingMsg> pings_;
+    std::vector<SprayPlacedMsg> sprays_;
     std::optional<std::string> pending_map_change_;
     std::vector<FireEventMsg> fire_events_;
     std::vector<HitConfirmMsg> hit_confirms_;

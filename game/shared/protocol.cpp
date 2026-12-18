@@ -20,6 +20,7 @@
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/party.h"
 #include "game/shared/series.h"
 #include "game/shared/survival.h"
@@ -1226,6 +1227,26 @@ void write(eng::ByteWriter& w, const LeaderboardMsg& m) {
     write_board(m.rated);
 }
 
+namespace {
+void write_cosmetics(eng::ByteWriter& w, Cosmetics equipped) {
+    w.u8(equipped.skin);
+    w.u8(equipped.emblem);
+    w.u8(equipped.spray);
+}
+
+std::optional<Cosmetics> read_cosmetics(eng::ByteReader& r) {
+    const auto skin = r.u8();
+    const auto emblem = r.u8();
+    const auto spray = r.u8();
+    if (!skin || !emblem || !spray)
+        return std::nullopt;
+    const Cosmetics choice{*skin, *emblem, *spray};
+    if (!valid_cosmetics(choice))
+        return std::nullopt;
+    return choice;
+}
+}  // namespace
+
 void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::ProfileProgress));
     w.u8(m.player_id);
@@ -1234,6 +1255,24 @@ void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u16(m.best_wave);
     w.u8(static_cast<std::uint8_t>(m.tier));
     w.u8(m.badge);
+    write_cosmetics(w, m.equipped);
+    w.u16(m.owned);
+}
+
+void write(eng::ByteWriter& w, const EquipCosmeticsMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::EquipCosmetics));
+    write_cosmetics(w, m.equipped);
+}
+
+void write(eng::ByteWriter& w, const SprayRequestMsg&) {
+    w.u8(static_cast<std::uint8_t>(MessageType::SprayRequest));
+}
+
+void write(eng::ByteWriter& w, const SprayPlacedMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::SprayPlaced));
+    w.u8(m.spray);
+    write_position(w, m.position);
+    write_position(w, m.normal);
 }
 
 void write_challenge_state(eng::ByteWriter& w, const ChallengeProgress& state) {
@@ -2127,12 +2166,39 @@ std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r) {
     const auto best_wave = r.u16();
     const auto tier = read_tier(r);
     const auto badge = r.u8();
-    if (!id || *id >= kMaxPlayers || !xp || !level_up || *level_up > 1 || !best_wave ||
-        *best_wave > kMaxSurvivalWave || !tier || !badge || *badge > kMaxChallengeBadge ||
-        !r.finished()) {
+    const auto equipped = read_cosmetics(r);
+    const auto owned = r.u16();
+    if (!equipped || !owned || !owns_cosmetics(*owned, *equipped) || !id || *id >= kMaxPlayers ||
+        !xp || !level_up || *level_up > 1 || !best_wave || *best_wave > kMaxSurvivalWave || !tier ||
+        !badge || *badge > kMaxChallengeBadge || !r.finished()) {
         return std::nullopt;
     }
-    return ProfileProgressMsg{*id, *xp, *level_up != 0, *best_wave, *tier, *badge};
+    return ProfileProgressMsg{*id,   *xp,    *level_up != 0, *best_wave,
+                              *tier, *badge, *equipped,      *owned};
+}
+
+std::optional<EquipCosmeticsMsg> read_equip_cosmetics(eng::ByteReader& r) {
+    const auto equipped = read_cosmetics(r);
+    if (!equipped || !r.finished())
+        return std::nullopt;
+    return EquipCosmeticsMsg{*equipped};
+}
+
+std::optional<SprayRequestMsg> read_spray_request(eng::ByteReader& r) {
+    if (!r.finished())
+        return std::nullopt;
+    return SprayRequestMsg{};
+}
+
+std::optional<SprayPlacedMsg> read_spray_placed(eng::ByteReader& r) {
+    const auto spray = r.u8();
+    const auto position = read_position(r);
+    const auto normal = read_position(r);
+    if (!spray || *spray == 0 || *spray > kCosmeticCount || !position || !normal ||
+        std::abs(glm::dot(*normal, *normal) - 1.0f) > 0.001f || std::abs(normal->y) > 0.5f ||
+        !r.finished())
+        return std::nullopt;
+    return SprayPlacedMsg{*spray, *position, *normal};
 }
 
 std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r) {

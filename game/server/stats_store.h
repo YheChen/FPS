@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/rating.h"
 
 // Career statistics that survive a restart.
@@ -37,6 +38,8 @@ struct PlayerRecord {
     std::uint16_t best_wave = 0;  // Highest wave reached in a finished Survival run.
     SkillRating rating{};         // Server-only. Rated matches are independent of career matches.
     ChallengeProgress challenges{};  // Private counters and achievement dates.
+    std::uint16_t owned = 0;         // Server-earned cosmetic IDs, independent of weapons.
+    Cosmetics equipped{};
 };
 
 // Bounded per table. Fresh profiles can only evict other profiles, so a full
@@ -63,6 +66,8 @@ public:
     // Apply a server-counted progress change and its reward together.
     void apply_challenges(std::string_view name, std::string_view profile,
                           const ChallengeProgress& state, std::uint32_t xp_award);
+    // Never create a row or accept a new ownership mask from an equip request.
+    bool equip_cosmetics(std::string_view profile, Cosmetics choice);
     const PlayerRecord* find_profile(std::string_view profile) const;
 
     // Legacy name-keyed records only.

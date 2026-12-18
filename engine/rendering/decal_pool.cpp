@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace eng {
 namespace {
@@ -15,7 +16,12 @@ float Decal::opacity() const {
 
 void DecalPool::add(DecalKind kind, glm::vec3 position, glm::vec3 normal, float size_metres,
                     float rotation_radians) {
-    if (size_metres <= 0.0f || glm::dot(normal, normal) < 1e-8f) {
+    add_tile(static_cast<std::uint8_t>(kind), position, normal, size_metres, rotation_radians);
+}
+
+void DecalPool::add_tile(std::uint8_t tile, glm::vec3 position, glm::vec3 normal, float size_metres,
+                         float rotation_radians) {
+    if (tile >= 4 || size_metres <= 0.0f || glm::dot(normal, normal) < 1e-8f) {
         return;
     }
     normal = glm::normalize(normal);
@@ -25,7 +31,6 @@ void DecalPool::add(DecalKind kind, glm::vec3 position, glm::vec3 normal, float 
     const glm::vec3 right =
         size_metres * (std::cos(rotation_radians) * tangent +
                        std::sin(rotation_radians) * glm::cross(normal, tangent));
-    const auto tile = static_cast<unsigned>(kind);
     const glm::vec2 origin{(tile & 1u) ? 0.5f : 0.0f, (tile & 2u) ? 0.5f : 0.0f};
     decals_[(first_ + count_) % kCapacity] = {position, right, glm::cross(normal, right), origin};
     if (count_ == kCapacity) {

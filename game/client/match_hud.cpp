@@ -14,11 +14,13 @@
 #include <string_view>
 
 #include "game/client/competition_hud.h"
+#include "game/client/cosmetic_art.h"
 #include "game/client/duel_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/mode_display.h"
 #include "game/client/ping.h"
 #include "game/client/ui.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
@@ -352,11 +354,11 @@ struct Markers {
     std::size_t count = 0;
 
     void add(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
-             const glm::vec3& color, ImU32 text_color = 0);
+             const glm::vec3& color, ImU32 text_color = 0, std::uint8_t emblem = 0);
 };
 
 void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
-                  const glm::vec3& color, ImU32 text_color) {
+                  const glm::vec3& color, ImU32 text_color, std::uint8_t emblem) {
     const glm::vec4 clip = camera.view_projection() * glm::vec4(anchor, 1.0f);
     if (clip.w <= 0.0f || std::abs(clip.x) > clip.w || std::abs(clip.y) > clip.w) {
         return;
@@ -368,8 +370,9 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
     }
     const float x = display.x * 0.5f * (1.0f + clip.x / clip.w);
     const float y = display.y * 0.5f * (1.0f - clip.y / clip.w);
+    const float inset = emblem ? 10 * s : 0.0f;
     const float half =
-        std::min(ui::measure(15 * s, label, true).x * 0.5f + 10 * s, display.x * 0.5f);
+        std::min(ui::measure(15 * s, label, true).x * 0.5f + 10 * s + inset, display.x * 0.5f);
     const float cx = std::clamp(x, half, display.x - half);
     // A view down a lane can put all three markers in the same spot. Find
     // the nearest free row without moving the arrow away from its bearing.
@@ -408,8 +411,11 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
     draw->AddRectFilled({cx - half, cy - 12 * s}, {cx + half, cy + 12 * s}, ui::panel);
     draw->AddTriangleFilled({x - 5 * s, cy + 12 * s}, {x + 5 * s, cy + 12 * s}, {x, cy + 18 * s},
                             tint(color));
-    ui::text(draw, {cx, cy}, 15 * s, text_color ? text_color : tint(color), label, {0.5f, 0.5f},
-             true);
+    if (emblem)
+        ui::draw_cosmetic_art(draw, {cx - half + 18 * s, cy}, 16 * s, CosmeticKind::Emblem, emblem,
+                              text_color);
+    ui::text(draw, {cx + inset, cy}, 15 * s, text_color ? text_color : tint(color), label,
+             {0.5f, 0.5f}, true);
 }
 
 void draw_flags(const Block& b, const NetClient& net, const eng::Camera& camera, double render_tick,
@@ -662,7 +668,8 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
         const auto label =
             player.xp ? std::format("LV {}   {}", player.level(), player.name) : player.name;
         markers.add(camera, head + glm::vec3{0, 0.4f, 0}, talking ? "TALKING   " + label : label,
-                    match_player_color(net, id), ui::name_card_color(player.level()));
+                    match_player_color(net, id), ui::name_card_color(player.level()),
+                    player.equipped.emblem);
     }
 }
 

@@ -62,6 +62,7 @@ add_library(game_shared STATIC
     shared/challenge_catalog.inc
     shared/profile.cpp
     shared/profile.h
+    shared/cosmetics.h
     shared/secure_random.h
     shared/house_rules.cpp
     shared/protocol.cpp
@@ -104,6 +105,7 @@ add_library(game_server STATIC
     server/server_bots.cpp
     server/server_pings.cpp
     server/server_challenges.cpp
+    server/server_cosmetics.cpp
     server/server_profiles.cpp
     server/server_ratings.cpp
     server/server_rockets.cpp
@@ -161,6 +163,7 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/tutorial.cpp
         client/tutorial.h
         client/challenge_feed.h
+        client/cosmetic_picker.h
         client/challenge_feed.cpp
         client/touch.cpp
         client/touch.h
@@ -216,6 +219,11 @@ add_executable(fps_client
     client/tutorial_capture.h
     client/tutorial_range.h
     client/challenge_ui.cpp
+    client/cosmetic_ui.cpp
+    client/cosmetic_ui.h
+    client/cosmetic_art.cpp
+    client/cosmetic_art.h
+    client/cosmetic_art.inc
     client/challenge_ui.h
     client/match_hud.cpp
     client/match_hud.h
@@ -307,7 +315,7 @@ if(EMSCRIPTEN)
         "SHELL:-l websocket.js"
         --preload-file "${CMAKE_SOURCE_DIR}/assets@/assets"
         # Arena GLBs are independent packages. Their original source
-        # textures are already embedded in the GLBs. Keep decals.png.
+        # textures are already embedded in the GLBs. Keep both decal atlases.
         --exclude-file "*/maps/*"
         "SHELL:--exclude-file '*/textures/[!d]*.png'"
         --shell-file "${fps_shell}"
@@ -355,6 +363,7 @@ if(EMSCRIPTEN)
         ${weapon_files}
         "${CMAKE_SOURCE_DIR}/assets/name_cards.txt"
         "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
+        "${CMAKE_SOURCE_DIR}/assets/textures/decals_sprays.png"
         "${fps_shell}"
         "${CMAKE_SOURCE_DIR}/assets/ui/lobby.jpg"
         "${CMAKE_SOURCE_DIR}/assets/ui/Barlow-SemiBold.ttf"

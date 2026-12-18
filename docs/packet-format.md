@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 44, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 45, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -59,7 +59,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | up to once per second | 103 B | creator requests map, mode, bots, house rules, spectator access and competitive rules |
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 109 B | code, recipient's ownership and settings |
-| 36 | ProfileProgress | S→C | R | join, challenge or achievement reward and match end | 11 B | player id, career XP, level-up flag, best Survival wave, rank tier and badge |
+| 36 | ProfileProgress | S→C | R | join, equip, rewards and match end | 16 B | player id, XP, level-up flag, best wave, tier, badge, equipped cosmetics and inventory |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
@@ -68,6 +68,9 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 42 | CompetitionAction | C→S | R | on request | 3 B | toggle ready, choose a map, pause or resume |
 | 43 | CompetitionState | S→C | R | private join and changes | 1,062 B | ready players, series, scores and pauses |
 | 44 | ChallengeProgress | S→**profile owner** | R | public join, rotation and progress changes | 265 B | UTC day, challenge and achievement counters, earned dates and completion notices |
+| 45 | EquipCosmetics | C→S | R | up to four per second | 4 B | skin, emblem and spray IDs |
+| 46 | SprayRequest | C→S | R | five-second placement cooldown | 1 B | no payload |
+| 47 | SprayPlaced | S→C | R | successful placement | 26 B | spray ID, world point and surface normal |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -174,7 +177,7 @@ eligible frame. While the buffer fills, the welcome identifies the map
 with tick zero and the server withholds match state. Spectator chat is
 immediate and separate.
 
-### ProfileProgress (M81, extended in M91, M97 and M102, protocol 41, S→C, reliable)
+### ProfileProgress (M81, extended through M120, protocol 45, S→C, reliable)
 
 | Field | Type | Validation |
 |-------|------|------------|
@@ -184,6 +187,8 @@ immediate and separate.
 | best_wave | u16 | 0–32000, highest wave reached in a completed Survival run, 0 if none |
 | tier | u8 | 0 Unranked, 1 Bronze, 2 Silver, 3 Gold, 4 Platinum, 5 Diamond |
 | badge | u8 | 0 for none, 1–4 for earning at least 1, 5, 15 or 30 permanent achievements respectively |
+| skin, emblem, spray | 3 × u8 | 0 for stock or none, otherwise an owned item 1–3 |
+| owned | u16 | bits 0–2 skins, 3–5 emblems, 6–8 sprays. Higher bits must be clear. |
 
 On join, the new client receives one message per profile in the room. If
 the newcomer has a profile, the server also sends its progress to existing
@@ -196,6 +201,23 @@ the leaderboard, where profiles and older records can share a display name.
 The server reports Unranked until the profile has completed ten rated
 matches. The numeric rating, its uncertainty and the rated match count
 stay on the server.
+
+### Cosmetics (M120, protocol 45)
+
+**EquipCosmetics** asks to replace all three selections, in the same
+order as ProfileProgress. A client cannot grant ownership. The server
+checks the profile, broadcasts accepted changes and sends the original
+selection only to the requester on denial. Each category unlocks items
+1, 2 and 3 at levels 2, 5 and 10 respectively.
+
+**SprayRequest** sends no aim or artwork. The server tests the last
+authoritative view against the nearest wall within 4 m. All four corners
+must fit. Successful placements have a 300-tick cooldown and attempts are
+at least 6 ticks apart. **SprayPlaced** carries a nonzero spray ID (u8),
+position (three finite f32) and unit normal (three finite f32, squared
+length within 0.001 of 1 and absolute y at most 0.5). Human players within
+32 m receive it, and spectators follow the delayed stream. No decal state
+enters movement, snapshots or replays.
 
 ### ChallengeProgress (M102, protocol 41, S→profile owner, reliable)
 

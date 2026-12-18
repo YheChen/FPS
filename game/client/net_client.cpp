@@ -6,6 +6,7 @@
 #include "engine/core/log.h"
 #include "game/client/update_retry.h"
 #include "game/shared/box_map.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/party.h"
 #if defined(__EMSCRIPTEN__)
 #include "game/client/rtc_transport.h"
@@ -294,6 +295,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::VoiceMute:
             break;  // only clients send these
+        case MessageType::SprayPlaced: {
+            if (const auto spray = read_spray_placed(reader); spray && sprays_.size() < kMaxPlayers)
+                sprays_.push_back(*spray);
+            break;
+        }
         case MessageType::Ping: {
             if (const auto ping = read_ping(reader); ping && !muted(ping->player)) {
                 pings_.push_back(*ping);
@@ -345,6 +351,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 owned_ = 0;
                 objective_events_.clear();
                 pings_.clear();
+                sprays_.clear();
                 pickup_ticks_.clear();
                 streak_ = 0;
                 rewards_ = 0;
@@ -408,6 +415,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     it->second.best_wave = progress->best_wave;
                     it->second.tier = progress->tier;
                     it->second.badge = progress->badge;
+                    it->second.equipped = progress->equipped;
+                    it->second.owned = progress->owned;
                     // Challenge XP may cross a level before the match payout.
                     if (progress->player_id == my_id_ && progress->level_up)
                         level_up_ = true;
@@ -633,7 +642,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         hit.origin = last_blast_;
                     }
                 }
-                death_events_.push_back({*m, player_name(m->killer), player_name(m->victim)});
+                death_events_.push_back({*m, player_name(m->killer), player_name(m->victim),
+                                         cosmetics(m->killer).emblem, cosmetics(m->victim).emblem});
             }
             break;
         }
@@ -678,6 +688,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     if (match_phase_ == MatchPhase::Ended)
                         level_up_ = false;
                     pings_.clear();
+                    sprays_.clear();
                     // A reset discards projectiles without a blast event.
                     grenades_.clear();
                     rockets_ = {};
@@ -742,6 +753,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::EquipCosmetics:
+        case MessageType::SprayRequest:
         case MessageType::PingRequest:
         case MessageType::ClassChoice:
         case MessageType::RoomSettings:
@@ -768,6 +781,27 @@ void NetClient::cast_vote(std::uint8_t index) {
     }
     eng::ByteWriter writer;
     write(writer, VoteCastMsg{index});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+bool NetClient::equip_cosmetics(Cosmetics choice) {
+    const auto me = players_.find(my_id_);
+    if (state_ != State::InGame || spectator() || me == players_.end() || !me->second.xp ||
+        me->second.equipped == choice || !owns_cosmetics(me->second.owned, choice))
+        return false;
+    // Only an authoritative ProfileProgress changes the render state.
+    eng::ByteWriter writer;
+    write(writer, EquipCosmeticsMsg{choice});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    return true;
+}
+
+void NetClient::send_spray() {
+    if (state_ != State::InGame || spectator() || paused() || match_phase_ == MatchPhase::Ended ||
+        !self_alive_ || !cosmetics(my_id_).spray)
+        return;
+    eng::ByteWriter writer;
+    write(writer, SprayRequestMsg{});
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 

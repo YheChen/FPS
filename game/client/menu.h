@@ -12,6 +12,7 @@
 #include "engine/platform/input.h"
 #include "engine/rendering/texture.h"
 #include "game/client/challenge_ui.h"
+#include "game/client/cosmetic_ui.h"
 #include "game/client/profile_ui.h"
 #include "game/client/settings.h"
 #include "game/client/theater.h"
@@ -90,6 +91,7 @@ private:
         Settings,
         Controls,
         Classes,
+        Cosmetics,
         Confirm,
         Bots,
         JoinRoom,
@@ -115,6 +117,7 @@ private:
     std::vector<std::string> maps_;
     ProfileEditor profile_;
     ChallengeScreen challenges_;
+    CosmeticScreen cosmetics_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     int preferences_ = 0;
     int controls_ = 0;

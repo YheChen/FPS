@@ -3293,3 +3293,35 @@ field. The web smoke test and native screenshot passed.
 - Modes with their own clocks keep them. Party modes and Gun Game
   retain their required weapons. Headshots only excludes unwinnable
   launcher rounds.
+
+## M120 — Weapon skins, emblems and sprays ✅
+
+**Shipped.** Open Cosmetics beside Classes to preview and equip weapon
+finishes, emblems and sprays. The server unlocks one of each at levels
+2, 5 and 10. Emblems appear on name cards, the scoreboard and kill feed.
+Both the local gun and remote guns use the selected palette.
+
+**Design.** Protocol 45 carries the approved selection and nine ownership
+bits with profile progress. Stats version 6 migrates old profiles from XP.
+A spray request contains no client coordinates. The server checks the
+first wall hit and all four corners of a 1.15 m square before sending
+nearby players a placement. Spectators follow the delayed stream.
+
+**What went wrong.** A single centre ray can leave artwork hanging over
+a doorway. The corner tests catch that case. The web packager also omits
+most texture files. The new generated atlas uses the decal prefix and
+is an explicit link dependency.
+
+**Measured results.** 1,072 server-only and 1,075 client-enabled tests passed.
+A 1,043-byte v5 fixture migrated three profiles. Two clients saw each
+other's selections before and after restart. A level-one profile could
+not equip locked items. An upward aim and a second immediate spray were
+refused. Both observers saw the same wall point at (10, 1.62, −20).
+Screenshots captured both gun finishes, the spray, scoreboard and feed.
+Generating twice reproduced the same 6,275-byte PNG and palette table.
+
+**Not done, deliberately**
+
+- No uploads, purchases, trading or character skins.
+- Saved input replays keep stock appearances. Cosmetics never affect
+  movement, damage, collision or team colours.

@@ -2657,21 +2657,31 @@ void play_objective_arena(const std::string& name, game::MatchMode mode) {
     if (mode == game::MatchMode::Search)
         h.tick(601);
     REQUIRE(h.join(1, "watcher") == bots);
-    h.tick_until(3 * 60 * 60);
-    if (mode == game::MatchMode::Search) {
-        const auto frames = decode_all(h.net.sent, MsgType::Snapshot, game::read_snapshot);
-        CHECK(std::any_of(frames.begin(), frames.end(), [](const auto& frame) {
-            return frame.round.phase == game::RoundPhase::Planted;
-        }));
-        return;
-    }
 
-    const auto events = decode_all(h.net.sent, MsgType::ObjectiveEvent, game::read_objective_event);
-    const auto capture = mode == game::MatchMode::Ctf ? game::ObjectiveKind::Captured
-                                                      : game::ObjectiveKind::PointCaptured;
-    CHECK(std::any_of(events.begin(), events.end(), [capture](const auto& event) {
-        return event.kind == capture && event.player < bots;
-    }));
+    // Stop on success and retain only one second of packets at a time.
+    const auto objective_met = [&] {
+        if (mode == game::MatchMode::Search) {
+            const auto frames = decode_all(h.net.sent, MsgType::Snapshot, game::read_snapshot);
+            return std::any_of(frames.begin(), frames.end(), [](const auto& frame) {
+                return frame.round.phase == game::RoundPhase::Planted;
+            });
+        }
+        const auto events =
+            decode_all(h.net.sent, MsgType::ObjectiveEvent, game::read_objective_event);
+        const auto capture = mode == game::MatchMode::Ctf ? game::ObjectiveKind::Captured
+                                                          : game::ObjectiveKind::PointCaptured;
+        return std::any_of(events.begin(), events.end(), [capture](const auto& event) {
+            return event.kind == capture && event.player < bots;
+        });
+    };
+    constexpr std::uint32_t deadline = 3 * 60 * 60;
+    do {
+        h.net.clear();
+        h.tick_until(std::min(h.game.current_tick() + 60u, deadline));
+        if (objective_met())
+            return;
+    } while (h.game.current_tick() < deadline);
+    FAIL("No bot completed the objective within three minutes on " << name);
 }
 
 }  // namespace
@@ -2686,6 +2696,19 @@ TEST_CASE("six bots take a point on arena03 in three minutes", "[server][arena][
 
 TEST_CASE("six bots plant the bomb on arena04 in three minutes", "[server][arena][bot][search]") {
     play_objective_arena("arena04.glb", game::MatchMode::Search);
+}
+
+TEST_CASE("six bots capture a flag on Breakwater in three minutes", "[server][arena][bot][ctf]") {
+    play_objective_arena("breakwater.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("six bots take a point on Breakwater in three minutes", "[server][arena][bot][dom]") {
+    play_objective_arena("breakwater.glb", game::MatchMode::Domination);
+}
+
+TEST_CASE("six bots plant the bomb on Breakwater in three minutes",
+          "[server][arena][bot][search]") {
+    play_objective_arena("breakwater.glb", game::MatchMode::Search);
 }
 
 TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]") {

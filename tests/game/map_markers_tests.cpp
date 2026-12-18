@@ -93,6 +93,21 @@ TEST_CASE("shipped map markers exactly reproduce the original arena layouts", "[
     check("arena02.glb", test::arena02_markers());
 }
 
+TEST_CASE("Breakwater has markers for every match mode and its own kill height",
+          "[markers][assets][arena]") {
+    const auto arena = test::load_arena("breakwater.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    CHECK(markers.objectives.kill_height == -6.0f);
+    // The spawn-to-objective routes must include the roof at point B.
+    CHECK(markers.objectives.points[1] == glm::vec3(0.0f, 4.2f, 0.0f));
+    using enum game::MatchMode;
+    for (const auto mode : {Ffa, Tdm, Ctf, Domination, Search}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+}
+
 eng::GltfNode marker(std::string name, glm::vec3 position = {}) {
     eng::GltfNode node;
     node.name = std::move(name);

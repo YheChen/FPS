@@ -72,3 +72,57 @@ Use `KHR_lights_punctual` point and spot lights for fixtures. Spots point
 along local −Z. Each frame uses the eight nearest lamps, breaking ties in
 node order. Lamp light falls off with squared distance, fades to zero at
 the optional range and passes through walls. Only the sun casts shadows.
+
+## Kit layouts
+
+Edit the text blocks and marker coordinates in `tools/gen_kit_map.py`.
+Run `python3 tools/gen_kit_map.py` to write the maps and plans together.
+Rows run from north to south and columns from west to east. Each cell is
+4 m across. The centre of the grid is (0, 0) in XZ.
+
+| Cell | Geometry |
+| --- | --- |
+| `.`, space | Pavement or an empty cell |
+| `h` | Room with solid exposed walls |
+| `d`, `e`, `a` | Room with doors on exposed north/south, east/west or all sides |
+| `n`, `w` | Room with windows on exposed north/south or east/west sides |
+| `r` | Foundation with a walkable roof |
+| `>`, `<`, `^`, `v` | Stairs ascending east, west, north or south into the adjacent `+` |
+| `p` | Service unit with collision taken from the kit post's bounds |
+| `-`, `&#124;` | East/west or north/south low cover |
+
+The GLB contains one mesh per piece and one palette image. The stair treads
+are visual. A closed wedge handles movement and shots. A wall measures
+0.24 m through the solid panel, which costs a rifle 2.88 m of penetration.
+The perimeter has both physical walls and continuous clips. Kill height
+is −6 m. Register any new map in the marker, nav and bot suites.
+
+## Breakwater
+
+The east and west stairs rise 4.2 m to the central platform. The amber
+door frames mark routes through buildings. A and B mark the north and
+south lanes, with Search sites outside the eastern buildings. On this
+single-layer layout, a sealed warehouse ceiling faces down and clips keep
+players off it. The central roof sits over a solid foundation.
+
+![Plan of Breakwater](screenshots/breakwater-plan.png)
+
+These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in radians.
+
+| Marker | Yaw | Pitch | Native view |
+| --- | ---: | ---: | --- |
+| `spawn_0` | 0.92 | -0.045 | [Open](screenshots/breakwater/spawn_0.webp) |
+| `spawn_1` | 2.11 | -0.045 | [Open](screenshots/breakwater/spawn_1.webp) |
+| `spawn_2` | 0.97 | -0.045 | [Open](screenshots/breakwater/spawn_2.webp) |
+| `spawn_3` | 2.18 | -0.045 | [Open](screenshots/breakwater/spawn_3.webp) |
+| `spawn_4` | -0.95 | -0.045 | [Open](screenshots/breakwater/spawn_4.webp) |
+| `spawn_5` | -2.16 | -0.045 | [Open](screenshots/breakwater/spawn_5.webp) |
+| `spawn_6` | -0.98 | -0.045 | [Open](screenshots/breakwater/spawn_6.webp) |
+| `spawn_7` | -2.13 | -0.045 | [Open](screenshots/breakwater/spawn_7.webp) |
+| `flag_a` | 1.57 | -0.045 | [Open](screenshots/breakwater/flag_a.webp) |
+| `flag_b` | -1.57 | -0.045 | [Open](screenshots/breakwater/flag_b.webp) |
+| `point_0` | 2.9 | -0.045 | [Open](screenshots/breakwater/point_0.webp) |
+| `point_1` | 1.98 | -0.23 | [Open](screenshots/breakwater/point_1.webp) |
+| `point_2` | -0.24 | -0.045 | [Open](screenshots/breakwater/point_2.webp) |
+| `site_a` | -1.89 | -0.045 | [Open](screenshots/breakwater/site_a.webp) |
+| `site_b` | -1.25 | -0.045 | [Open](screenshots/breakwater/site_b.webp) |

@@ -48,7 +48,7 @@ and goals that keep players coming back.
 | [x] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
 | [x] | [M104 — Maps say what is solid](#m104--maps-say-what-is-solid) | L | — |
 | [x] | [M105 — Detailed maps draw fast and set their own light](#m105--detailed-maps-draw-fast-and-set-their-own-light) | L | — |
-| [ ] | [M106 — The first real map, built from a CC0 kit](#m106--the-first-real-map-built-from-a-cc0-kit) | XL | M104, M105 |
+| [x] | [M106 — The first real map, built from a CC0 kit](#m106--the-first-real-map-built-from-a-cc0-kit) | XL | M104, M105 |
 | [ ] | [M107 — Bots on every floor](#m107--bots-on-every-floor) | L | — |
 | [ ] | [M108 — Real maps for every mode](#m108--real-maps-for-every-mode) | L | M106, M107 |
 | [ ] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |

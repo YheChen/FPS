@@ -1120,6 +1120,7 @@ void write(eng::ByteWriter& w, const FireEventMsg& m) {
         w.f32(ray.to.z);
         w.u8(ray.hit_player);
     }
+    w.u8(m.stab ? 1u : 0u);
 }
 
 void write(eng::ByteWriter& w, const PlayerDamagedMsg& m) {
@@ -1254,6 +1255,7 @@ void write(eng::ByteWriter& w, const HighlightMsg& m) {
         w.u8(event.slot);
         write_position(w, event.from);
         write_position(w, event.to);
+        w.u8(event.stab ? 1u : 0u);
     }
 }
 
@@ -1963,9 +1965,11 @@ std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r) {
                                   !valid_rocket_velocity(m.rays[0].to - m.from))) {
         return std::nullopt;
     }
-    if (!r.finished()) {
+    const auto stab = r.u8();
+    if (!stab || *stab > 1 || (*stab && m.slot != kKnifeSlot) || !r.finished()) {
         return std::nullopt;
     }
+    m.stab = *stab != 0;
     return m;
 }
 
@@ -2187,13 +2191,15 @@ std::optional<HighlightMsg> read_highlight(eng::ByteReader& r) {
         const auto slot = r.u8();
         const auto from = read_position(r);
         const auto to = read_position(r);
+        const auto stab = r.u8();
         if (!tick || *tick > *duration || (i && *tick < m.events.back().tick) || !actor ||
             *actor >= kMaxPlayers || !seen[*actor] || !victim || *victim == *actor ||
             (*victim != kNoPlayer && (*victim >= kMaxPlayers || !seen[*victim])) || !slot ||
-            *slot >= kMaxWeapons || !from || !to) {
+            *slot >= kMaxWeapons || !from || !to || !stab || *stab > 1 ||
+            (*stab && (*slot != kKnifeSlot || *victim != kNoPlayer))) {
             return std::nullopt;
         }
-        m.events.push_back({*tick, *actor, *victim, *slot, *from, *to});
+        m.events.push_back({*tick, *actor, *victim, *slot, *from, *to, *stab != 0});
     }
     if (!r.finished())
         return std::nullopt;

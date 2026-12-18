@@ -863,6 +863,89 @@ TEST_CASE("a shot that hits nobody says so", "[server]") {
     CHECK(h.net.count(MsgType::PlayerDied) == 0);
 }
 
+TEST_CASE("a sniper fires through the crosshair on the first tick of zoom",
+          "[server][weapon][ads]") {
+    Harness h(flat_floor(60), default_spawns(), shipped_arsenal());
+    auto duel = set_up_duel(h, false, {game::kSniperSlot});
+    duel.hold_still.weapon_slot = game::kSniperSlot;
+    h.drive(duel.shooter_peer, duel.hold_still, 60);
+    h.net.clear();
+
+    duel.fire.weapon_slot = game::kSniperSlot;
+    game::set_button(duel.fire, game::Button::Aim, true);
+    h.drive_tick(duel.shooter_peer, duel.fire);
+
+    const auto shots =
+        decode_to(h.net.sent, duel.shooter_peer, MsgType::FireEvent, game::read_fire_event);
+    REQUIRE(shots.size() == 1);
+    const auto& shot = shots.front();
+    CHECK(shot.slot == game::kSniperSlot);
+    REQUIRE(shot.rays.size() == 1);
+    CHECK(shot.rays.front().hit_player == duel.victim_id);
+    const auto direction = glm::normalize(shot.rays.front().to - shot.from);
+    CHECK(glm::distance(direction, game::view_direction(duel.fire.yaw, duel.fire.pitch)) < 1e-5f);
+
+    const auto status =
+        decode_to(h.net.sent, duel.shooter_peer, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(status.size() == 1);
+    CHECK(status.front().ads_fraction > 0.0f);
+    CHECK(status.front().ads_fraction < 1.0f);
+}
+
+TEST_CASE("Aim alone stabs for double knife damage and delays the next slash",
+          "[server][weapon][knife][replay]") {
+    const auto map = box_map(flat_floor(60), {{0, 1, 0}, {2, 1, 0}});
+    Harness h(map, shipped_arsenal());
+    test::TempDir dir;
+    const auto path = dir.file("stab.fpsr");
+    h.game.start_recording(path);
+    auto duel = set_up_duel(h);
+    duel.hold_still.weapon_slot = game::kKnifeSlot;
+    h.drive(duel.shooter_peer, duel.hold_still, 20);
+    h.net.clear();
+
+    auto stab = duel.hold_still;
+    game::set_button(stab, game::Button::Aim, true);
+    h.drive_tick(duel.shooter_peer, stab);
+    const auto swings =
+        decode_to(h.net.sent, duel.shooter_peer, MsgType::FireEvent, game::read_fire_event);
+    REQUIRE(swings.size() == 1);
+    CHECK(swings.front().stab);
+    const auto hits =
+        decode_to(h.net.sent, duel.shooter_peer, MsgType::PlayerDamaged, game::read_player_damaged);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().victim == duel.victim_id);
+    CHECK(hits.front().zone == game::HitZone::Torso);
+    CHECK(hits.front().amount == 110.0f);
+    CHECK(hits.front().health == 0.0f);
+
+    const auto status =
+        decode_to(h.net.sent, duel.shooter_peer, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(status.size() == 1);
+    CHECK(status.front().ads_fraction == 0.0f);
+    CHECK(status.front().weapons[game::kKnifeSlot].cooldown_seconds == 0.8f);
+
+    // Switching to primary fire cannot bypass the stab's 48-tick recovery.
+    h.net.clear();
+    duel.fire.weapon_slot = game::kKnifeSlot;
+    h.drive(duel.shooter_peer, duel.fire, 47);
+    CHECK(h.net.count_to(duel.shooter_peer, MsgType::FireEvent) == 0);
+    h.drive(duel.shooter_peer, duel.fire, 2);
+    const auto slashes =
+        decode_to(h.net.sent, duel.shooter_peer, MsgType::FireEvent, game::read_fire_event);
+    REQUIRE(slashes.size() == 1);
+    CHECK_FALSE(slashes.front().stab);
+
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK_FALSE(playback.actor(duel.victim_id).alive);
+    CHECK(playback.checksum() == h.game.replay_checksum());
+}
+
 TEST_CASE("a shotgun's pellets land as one hit and one death", "[server]") {
     Harness h;
     const Duel duel = set_up_duel(h);

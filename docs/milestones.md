@@ -2918,3 +2918,45 @@ the bot's corner.
 - Pitch resets to level; there is no aim at the opponent's head.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
+
+## M136 — Quickscoping and a heavy knife stab ✅
+
+Fire the sniper as soon as you start raising the scope, including on the
+same tick you press aim. The zoom still takes 0.35 s. With the knife,
+left-click to slash for 55 base damage or right-click to stab for 110.
+The stab raises the blade beside the shoulder, drives it forward and
+pulls it back. Other players see the arm extend. On a controller use
+the left trigger. On touch the sight control becomes **STAB**.
+
+**Design.** The server and client use the same weapon tick. The knife
+reads the aim button as a second trigger. Both attacks hit immediately
+at up to 2.2 m, then lock both buttons for 0.4 s or 0.8 s respectively.
+Pressing both gives one stab. The server reports the accepted attack in
+fire and highlight events so even a missed stab animates correctly.
+Protocol 42 → 43. Deploy the server first. Existing input records and
+the per-weapon cooldown already cover replay and reconciliation.
+
+**What went wrong.** The sniper already had zero spread, but the shot
+used the recoil of the round just fired. Aimed shots now use the view
+angles before that kick. A click could also begin and end between ticks,
+so the client keeps each press for the next command. Melee damage uses
+the same ray test as bullets. Several rendering paths treated every ray
+as a bullet. Practice, prediction, network events, replays and highlights
+now skip knife tracers, bullet holes and wall sparks.
+
+**Measured results.** All 1,005 client-enabled tests and 1,002 server-only
+tests passed. Native captures showed the thrust and recovery without a
+tracer. Chrome drew the web client both on a normal start and after the
+canvas started at zero height.
+
+A six-bot CTF server stayed in warmup, so we also ran a live TDM match
+with two WebSocket clients and two bots. Both
+quickscopes were within 0.00000003 radians of the aim line at 6.2% zoom
+with Quickdraw. The server reported 0.8 s of recovery after a stab and
+0.4 s after a slash. The recording replayed with checksum `d884c949`.
+
+**Not done, deliberately**
+
+- A stab works from any direction. The attacker need not get behind the target.
+- Weapon switching, the bolt cycle and reloads still gate sniper shots.
+- Both knife attacks keep the existing sound.

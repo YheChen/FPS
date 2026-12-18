@@ -1,4 +1,4 @@
-# Roadmap (M65–M133)
+# Roadmap (M65–M136)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -113,6 +113,7 @@ built outside this list.
 | [ ] | [M131 — Zombie models, animations and sounds](#m131--zombie-models-animations-and-sounds) | L | M109, M126, M114 helps |
 | [ ] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
 | [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
+| [x] | [M136 — Quickscoping and a heavy knife stab](milestones.md#m136--quickscoping-and-a-heavy-knife-stab-) | S | M49, M57 |
 
 ---
 

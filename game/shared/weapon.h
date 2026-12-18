@@ -98,6 +98,7 @@ struct WeaponConfig {
     std::string fire_sound = "fire.wav";
 
     float shot_interval_seconds() const { return 60.0f / rounds_per_minute; }
+    float stab_seconds() const { return 2.0f * shot_interval_seconds(); }
 };
 
 // Fraction of full damage a hit at `distance` metres keeps: 1.0 inside the
@@ -123,8 +124,9 @@ inline float damage_falloff_scale(const WeaponConfig& config, float distance) {
 }
 
 // Base damage for one hit at `distance`, before any hit-zone multiplier.
-inline float damage_at_distance(const WeaponConfig& config, float distance) {
-    return config.damage * damage_falloff_scale(config, distance);
+inline float damage_at_distance(const WeaponConfig& config, float distance, bool stab = false) {
+    const float base = config.melee && stab ? 2.0f * config.damage : config.damage;
+    return base * damage_falloff_scale(config, distance);
 }
 
 // Damage scale for a hit in `zone`. Pure; the server applies it per pellet
@@ -161,6 +163,7 @@ struct WeaponTickResult {
     bool reload_started = false;
     bool reload_finished = false;
     bool switched = false;
+    bool stab = false;  // only true on an accepted secondary knife attack
 };
 
 // Advances one weapon a tick. Deterministic; no I/O.
@@ -220,10 +223,11 @@ void reset_loadout(Loadout& loadout, const Arsenal& arsenal);
 // The movement tick supplies the actual stance, including forced crouch.
 WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::uint8_t desired_slot,
                                 bool fire_held, bool reload_requested, float dt,
-                                bool aim_held = false, bool crouching = false);
+                                bool secondary_held = false, bool crouching = false);
 
-// Central ray after update_loadout has advanced this tick's view kick.
-// Both arguments are the original command angles, before recoil.
+// Aim review follows the visible crosshair before the weapon tick. For a
+// shot, use shot_direction after the tick, with the original command angles.
+glm::vec3 recoiled_direction(const Loadout& loadout, float yaw, float pitch);
 glm::vec3 shot_direction(const Loadout& loadout, float yaw, float pitch);
 
 // True when this weapon has sights worth raising. A weapon that neither zooms
@@ -241,6 +245,14 @@ constexpr bool supports_ads(const WeaponConfig& config) {
 // and aimed at the same time.
 constexpr bool wants_ads(const InputCommand& command, bool sprinting) {
     return has_button(command, Button::Aim) && !sprinting;
+}
+
+// The Aim binding doubles as the knife's attack button. Sprint suppresses
+// sighting only. A client with shot prediction disabled can still zoom.
+constexpr bool wants_secondary(const InputCommand& command, const WeaponConfig& weapon,
+                               bool sprinting, bool allow_fire = true) {
+    return weapon.melee ? allow_fire && has_button(command, Button::Aim)
+                        : wants_ads(command, sprinting);
 }
 
 // Interpolates between the hip and aimed values of a scale, both of which are

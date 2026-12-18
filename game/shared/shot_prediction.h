@@ -103,7 +103,7 @@ struct WeaponInput {
     std::uint8_t weapon_slot = 0;
     bool fire = false;
     bool reload = false;
-    bool aim = false;  // wants_ads() as evaluated on that tick, sprint included
+    bool aim = false;  // wants_secondary() on that tick, including knife stabs
     bool crouching = false;
 };
 

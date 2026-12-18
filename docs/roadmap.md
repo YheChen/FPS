@@ -1,4 +1,4 @@
-# Roadmap (M65–M115)
+# Roadmap (M65–M133)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -29,10 +29,19 @@ places instead of boxes, built from a free modular art kit. After them,
 M78–M90 add playing without a server, playing with friends, progression,
 more weapons and modes, and polish. M91–M103 go further: co-op against bots,
 maps that players make, replays and spectating, fair play, competitive rules,
-and goals that keep players coming back. M109–M115 come last: players and
+and goals that keep players coming back. M109–M115 come next: players and
 guns from an art kit, a minimap, weapon attachments, doors, lifts and
 ladders, sharper shadows and reflections, music and an announcer, and an
 original desert map for Search & Destroy.
+
+M118–M125 follow: updates that don't end matches, custom games with house
+rules, weapon skins, emblems and sprays, reports and admin tools, map
+sharing, encrypted connections for the desktop game, fuzz testing, and
+downloadable releases. M126–M133 then build a co-op zombies mode step by
+step: the horde, points and buying, an original map, special zombies,
+perks, models and sounds, bot teammates, and a way to win. M116 and M117,
+a 1v1 duel from an invite link and duelists spawning face to face, were
+built outside this list.
 
 | Done | Milestone | Size | Needs |
 |---|---|---|---|
@@ -88,6 +97,22 @@ original desert map for Search & Destroy.
 | [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
 | [ ] | [M114 — Music and an announcer](#m114--music-and-an-announcer) | L | — |
 | [ ] | [M115 — An original desert bomb map](#m115--an-original-desert-bomb-map) | L | M112 helps |
+| [ ] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |
+| [ ] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
+| [ ] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
+| [ ] | [M121 — Reports and remote admin](#m121--reports-and-remote-admin) | L | — |
+| [ ] | [M122 — Share maps with everyone](#m122--share-maps-with-everyone) | L | M92, M121 |
+| [ ] | [M123 — Encrypted connections for the desktop game](#m123--encrypted-connections-for-the-desktop-game) | L | — |
+| [ ] | [M124 — Fuzz testing every parser in CI](#m124--fuzz-testing-every-parser-in-ci) | M | — |
+| [ ] | [M125 — Downloadable releases](#m125--downloadable-releases) | M | M123 helps |
+| [ ] | [M126 — Zombies: a co-op horde mode](#m126--zombies-a-co-op-horde-mode) | XL | — |
+| [ ] | [M127 — Points, wall weapons and boarded windows](#m127--points-wall-weapons-and-boarded-windows) | L | M126 |
+| [ ] | [M128 — An original zombies map](#m128--an-original-zombies-map) | L | M127 |
+| [ ] | [M129 — Special zombies and boss rounds](#m129--special-zombies-and-boss-rounds) | L | M126 |
+| [ ] | [M130 — Perks, an upgrade bench and a random weapon crate](#m130--perks-an-upgrade-bench-and-a-random-weapon-crate) | L | M127, M128 |
+| [ ] | [M131 — Zombie models, animations and sounds](#m131--zombie-models-animations-and-sounds) | L | M109, M126, M114 helps |
+| [ ] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
+| [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
 
 ---
 
@@ -2801,3 +2826,1192 @@ light and new pieces second.
 
 **Not this milestone.** Desert versions of other maps, weather, and night
 lighting.
+
+---
+
+## M118 — Updates that don't end matches
+
+**Goal.** A merge to main no longer cuts a match short. The server warns
+players that an update is coming, finishes the match it is playing, saves
+everything and restarts between matches, and players come back without
+pressing anything.
+
+**Today.**
+
+- **The deploy replaces the server mid-match.** `deploy/fps-autodeploy.timer`
+  fires every 10 minutes and runs `tools/server_autodeploy.sh`. When
+  `origin/main` has moved, the script fast-forwards and runs
+  `docker compose ... up -d --build --wait`, and Compose recreates the
+  container. The script never looks at players, the match phase or
+  `/status.json`.
+- **The server has no signal handler.** No `signal` or `sigaction` call
+  exists in `engine/` or `game/`. In the container the server is PID 1
+  (`ENTRYPOINT` in `deploy/Dockerfile`), and a PID 1 without a handler
+  ignores SIGTERM, so `docker stop` waits out its 10 seconds and kills it.
+  `deploy/compose.yaml` sets no `stop_grace_period`.
+- **Nothing is saved on the way down.** The cleanup at the end of `main` in
+  `game/server/main.cpp` saves stats, flushes aim reviews and balance logs
+  and writes replays, but it runs only when `--run-seconds` ends the loop.
+- **Players see a plain disconnect.** During a match the menu says
+  "Disconnected. Choose Quick Play within 60s to rejoin." The client
+  retries by itself only after a version-mismatch reject, under a "Server
+  updating" footer (`game/client/menu.cpp`). The 60-second rejoin hold
+  lives in memory (`held_` in `game/server/server_game.h`), so a restart
+  loses it.
+- **There is no warning,** except typing `say` in the server console.
+- **The server already reports its state.** `GET /status.json`
+  (`game/server/status.cpp`) gives the map, mode, `phase` ("warmup",
+  "playing" or "ended"), `seconds_remaining`, players and public rooms. A
+  match lasts 300 seconds and the Ended phase 20 (`server_game.h`). A
+  private series can run to five maps.
+- **The protocol guard is separate and stays.** The script won't deploy a
+  server ahead of the published client (the `client-live` tag,
+  `tools/ws_smoke.py`, and the CI job "Can the live server talk to this
+  client?").
+
+**Build.**
+
+- **A drain.** SIGTERM, SIGINT and a new console command, `drain`, put the
+  server into a draining state:
+  - Rooms in warmup, between matches or empty close at once. A room that is
+    playing finishes its match, and a series finishes the map it is on.
+  - No new match or room starts. Quick Play during a drain gets a clear
+    reject: the server is updating.
+  - The drain has a deadline, about 10 minutes, after which the server ends
+    every match and exits anyway. A second signal skips the wait.
+  - Then the server saves stats, flushes reviews, balance logs and replays,
+    and exits with status 0.
+- **Players are told.** When the drain starts, every player sees that an
+  update will follow this match, and the warning repeats near the end. The
+  existing system chat notice needs no protocol change. A new message for a
+  HUD banner is fine too, but it bumps the protocol, and the deploy then
+  holds as described in `docs/deploy.md`.
+- **The deploy waits for the drain.** `tools/server_autodeploy.sh` builds the
+  new image first, stops the old server (which drains), then starts the new
+  one. Give the container a stop grace period that covers the deadline, and
+  the systemd unit a matching `TimeoutStopSec`.
+- **Players come back by themselves.** After a drain, the client retries
+  with the backoff it already uses after a version mismatch, then rejoins
+  Quick Play. A private room closes with a message that says why, since
+  rooms live in memory.
+- **Deploy files.** This milestone changes deploy files, which AGENTS.md
+  otherwise leaves alone. Change only how the server stops and when the
+  script restarts it. Never touch the protocol guard. List every deploy
+  change in the PR so the maintainer can check it before merging.
+
+**Tests.**
+
+- Through the `Harness`: a drain closes an idle room at once, lets a live
+  match finish, refuses new matches, and exits by the deadline with stats
+  saved.
+- `tests/deploy/autodeploy_test.sh` covers the new order: build, stop,
+  start.
+- The client's reconnect decision as a pure function: which notice, when to
+  retry, when to give up.
+
+**Verify.** Run a server with bots and send SIGTERM mid-match: the log shows
+the match finishing, stats written and exit status 0. Run the Docker image
+and time `docker stop`. A browser client stays in its match until it ends,
+then reconnects to the restarted server.
+
+**Split point.** The drain and the signal handling first; the deploy script
+and the client's reconnect second.
+
+**Not this milestone.** Handing a live match to a new process without a
+break, keeping private rooms across restarts, and running two servers side
+by side.
+
+---
+
+## M119 — Custom games with house rules
+
+**Goal.** The host of a private room changes the rules: time and score
+limits, gravity, speed and jump height, health and damage, which weapons are
+allowed, and headshots only, with a few presets. Movement stays predicted
+under every rule.
+
+**Today.**
+
+- **Hosts choose little.** `RoomSettingsMsg` (`game/shared/protocol.h`)
+  carries the map, mode, bots, bot skill, spectators, ready-up, best-of,
+  overtime and pauses. Its reader insists the message ends where expected,
+  so a new field bumps the protocol. The host menu has Setup and Rules tabs
+  (`game/client/menu.cpp`).
+- **Bot difficulty is already a setting.** `BotSkill` (`game/shared/bot.h`)
+  has Easy, Normal, Hard and Deadly, chosen per private room, offline, and
+  for public rooms by `--bot-skill`.
+- **Limits are constants:** the 300-second clock
+  (`game/server/server_game.h`), CTF 3 and Domination 200
+  (`game/shared/objectives.cpp`), Kill Confirmed 30 and Hardpoint 150
+  (`game/shared/objectives.h`), and Search and Duel 7 (`game/shared/search.h`,
+  `game/shared/duel.h`). Team Deathmatch and Free for All end only on time.
+- **Movement is compiled in.** `inline constexpr MoveConfig kMove{}`
+  (`game/shared/player_movement.h`) sets run speed 6, gravity 20, jump 7
+  and sprint ×1.55. `advance_player` takes a config, but every caller passes
+  `kMove`, and traversal, visibility and bots read `kMove` directly. The
+  only rule that changes movement per mode is Infected's ×1.15, which the
+  client reads from a snapshot flag.
+- **Health and damage are fixed.** Players have 100 health and armour
+  absorbs part of each hit (`game/shared/health.h`). Damage comes from
+  per-weapon `.cfg` files that server and client each load.
+- **The client is never told the rules.** `MatchStateMsg` and the snapshot
+  carry none. Replays (version 9) store the map, mode, arsenal and bot
+  settings, but not movement. Private rooms keep no replays or stats.
+- **Settings rebuild the game.** `replace_game` (`game/server/room_router.cpp`)
+  builds a new `ServerGame` when the host changes settings, and refuses
+  while a match is playing.
+
+**Build.**
+
+- **House rules are data:** a struct in `game/shared` with the time limit, a
+  score limit per mode, scales for gravity, run speed and jump height
+  (within bounds), scales for health and damage, headshots only, the allowed
+  weapons (or one weapon for everyone), grenades and killstreaks on or off,
+  and a hardcore switch that hides most of the HUD. The defaults reproduce
+  today's game exactly.
+- **Carried and checked.** Add the rules to `RoomSettingsMsg` (a protocol
+  bump). The server checks every field's range and refuses changes while a
+  match is playing, as it does now.
+- **Movement stays predicted.** Build each match's `MoveConfig` from its
+  rules and pass it everywhere `kMove` is read today: the server, prediction,
+  traversal and bots. Send the rules to every player, spectator and late
+  joiner before the match starts. A client that predicts with the wrong
+  config mispredicts every tick, so test that it can't.
+- **Replays record the rules,** so bump `kReplayVersion`.
+- **Presets** in the host menu, such as low gravity, hardcore, snipers only
+  and one shot, one kill, plus custom.
+- **Offline matches** (`game/client/local_match.cpp`) offer the same rules.
+- **Public rooms keep the default rules.** Ratings and challenges never count
+  a house-rules match; private rooms have no stats store already.
+
+**Tests.**
+
+- The rules' validation, and defaults equal to today's constants.
+- `tests/net/protocol_tests.cpp`: settings with rules round-trip, and
+  out-of-range values are rejected.
+- `tests/game/prediction_tests.cpp`: prediction matches the server under low
+  gravity and 1.5× speed.
+- Through the `Harness`: limits end the match, headshots only ignores body
+  hits, and a weapon rule refuses other classes.
+- A replay with house rules plays back identically.
+
+**Verify.** A private room with low gravity and two clients, one at
+`--fake-latency 150`: no more corrections than with the default rules.
+Screenshots of the host menu.
+
+**Split point.** Limits, damage and weapon rules, which only the server
+needs, first; movement rules, which touch prediction and replays, second.
+
+**Not this milestone.** House rules in public rooms, scripted modes, and
+saving or sharing presets between players.
+
+---
+
+## M120 — Weapon skins, emblems and sprays
+
+**Goal.** Players earn weapon skins, an emblem shown beside their name, and
+sprays to paint on walls, then choose which to show. All three are earned by
+playing, and none changes how the game plays.
+
+**Today.**
+
+- **The only cosmetic is a title.** M102's achievements raise a title from
+  "SCOUT" to "LEGEND" at 1, 5, 15 and 30 achievements
+  (`game/shared/challenges.h`, `game/client/challenge_feed.cpp`). The highest
+  applies automatically; there is no picker.
+- **The server decides progress.** `counts_for_challenges`
+  (`game/server/server_challenges.cpp`) needs a public room, a live match, a
+  profile and at least two humans. The catalogue is compiled in
+  (`game/shared/challenge_catalog.inc`), and its indices are saved in
+  profiles and sent on the wire.
+- **Profiles** are `PlayerRecord` rows (`game/server/stats_store.h`) in a
+  binary file, version 5, keyed by a hash of the client's secret. A level is
+  1 + XP / 1000, capped at 50 (`game/shared/profile.h`), and name cards take
+  their colours per level from `assets/name_cards.txt`.
+- **Other players see your title** through `ProfileProgressMsg`, sent on join
+  and on awards. Snapshots carry no cosmetics, and `ClientHello` carries no
+  cosmetic choice.
+- **Guns are flat colours.** `tools/gen_weapons.py` builds eight guns from
+  boxes with one six-material palette. The client draws each material's
+  colour as `u_tint` over a white texture: no textures and no per-weapon
+  override. M109 replaces the guns with kit models.
+- **Decals exist but aren't sent.** `DecalPool`
+  (`engine/rendering/decal_pool.h`) holds up to 256 decals that fade after
+  30 seconds, drawn from a 2 × 2 atlas (`assets/textures/decals.png`). Each
+  client stamps its own from shot rays (`game/client/impact_decals.cpp`).
+- **Names appear** on the scoreboard and kill feed
+  (`game/client/match_panels.cpp`) and on nameplates
+  (`game/client/match_hud.cpp`).
+
+**Build.**
+
+- **A catalogue** in `game/shared`: skins, emblems and sprays, each unlocked
+  by a level, an achievement or a challenge. Generate the art with a
+  `tools/gen_*.py` script, as AGENTS.md requires.
+  - A skin recolours a gun's palette, in first and third person. Keep the
+    palette rules `tools/gen_weapons.py` checks, and make skins work on
+    M109's guns if that milestone has landed.
+  - Emblems are small icons; sprays are images for a new decal atlas.
+- **Owned and equipped on the server.** Store both in `PlayerRecord`, bump
+  the stats file's version and read version 5 files. The server checks
+  ownership whenever a player equips something.
+- **A Cosmetics screen** to preview and equip, beside the class menu.
+- **Everyone sees them.** Send each player's equipped cosmetics with their
+  profile, which bumps the protocol. Draw the emblem on name cards, the
+  scoreboard and the kill feed.
+- **Sprays** are a message, not a `Button` bit. The server checks a cooldown
+  and casts a ray against the world, then sends the spray to players nearby.
+  Clients stamp it with the decal system. A spray never blocks sight,
+  shots or sound.
+- **Readability.** Skins never change team colours, and the colourblind
+  palette still applies.
+
+**Tests.**
+
+- Unlock rules as a pure function, and the server refusing something not
+  owned.
+- Reading a version 5 stats file.
+- `tests/net/protocol_tests.cpp`: the new messages round-trip, and malformed
+  ones are rejected.
+- Through the `Harness`: the spray cooldown, and a spray aimed at the sky is
+  refused.
+
+**Verify.** Screenshots of a skinned gun in first and third person
+(`--weapon`), an emblem on the scoreboard and kill feed, and a spray on a
+wall. A live server with two clients.
+
+**Split point.** Skins and emblems first; sprays second.
+
+**Not this milestone.** Buying anything, uploading your own images, trading,
+and character skins (M109 brings the models).
+
+---
+
+## M121 — Reports and remote admin
+
+**Goal.** Players report cheating or abuse from the scoreboard, with
+evidence kept for them, and trusted admins deal with reports from inside the
+game, without a shell on the server.
+
+**Today.**
+
+- **Moderation needs the server's console.** It reads stdin
+  (`game/server/moderation.cpp`), reached with `docker attach fps-server`,
+  and offers `status`, `suspects`, `kick`, `mute`, `ban <id> [minutes]`,
+  `unban <address>`, `say`, `map` and `bots`, each logged as `[console]`.
+  The HTTP endpoints are read-only (`/status.json`, `/leaderboard.json`,
+  `/ratings.json`, `/replays.json`).
+- **Bans** are keyed by IP address with profile hashes attached, and saved in
+  `fps_bans.txt` on the stats volume. `unban` takes an address only.
+  Players' `/votekick` bans an address and profile for 10 minutes.
+- **A kicked player gets no reason;** the connection just closes.
+- **Mutes:** an admin mute lasts for the connection and isn't saved. A
+  player's own mute hides chat and stops voice locally.
+- **Chat** exists, with a 120-byte limit, a cooldown and a word filter from
+  `assets/moderation.txt`.
+- **No reports exist.** M80's notes say there is "No remote administration,
+  player reports, chat archive or cheat detection."
+- **Evidence already kept:** M95's aim reviews (a replay and evidence for
+  each flagged match, under the replay directory's `reviews/`), public
+  replays, and log lines for joins, kills, chat and votes, which Docker
+  rotates (3 files of 10 MB).
+- **Identity** is a profile: the server keys it by a hash of the 16-byte
+  secret each client sends in `ClientHello`.
+
+**Build.**
+
+- **Reporting.** From the scoreboard, pick a player and a reason: cheating,
+  abuse, offensive name or other. A new message carries it (a protocol bump).
+  The server limits how often each player can report, and saves each report
+  with the room, map, time, both profiles, the reported player's recent
+  chat, and a pointer to the match's replay. Reports go in a capped file on
+  the stats volume, next to the bans.
+- **Admins** are a list of profile hashes in a file on the server, changed
+  from the console (`admin add <id>`, `admin remove <id>`). The server alone
+  decides who is an admin.
+- **An admin panel** in the game, for admins only: players online, open
+  reports with their evidence, and actions (warn, kick with a reason, mute,
+  ban for a time, unban, change the map). Each action is a message that the
+  server checks against the list, rate-limits and logs.
+- **Kicked and banned players see why,** through a reason code the client
+  shows in its own words.
+- **Bans by profile.** Ban and unban by profile as well as by address, and
+  keep reading the old bans file.
+- **The console** gains `reports` and `admin`.
+- **Note the gap.** Until M123, the desktop client's traffic, admin actions
+  included, is unencrypted.
+
+**Tests.**
+
+- Through the `Harness`: report rate limits and the storage cap, admin
+  actions refused from other players and accepted from admins, and a ban by
+  profile that holds after the server reloads its files.
+- `tests/net/protocol_tests.cpp`: the new messages round-trip, and malformed
+  ones are rejected.
+
+**Verify.** A live server with three clients: one reports another, and an
+admin reviews the report and bans the player, who sees the reason. Restart
+the server and check the ban still holds.
+
+**Split point.** Reports and the console's `reports` command first; admins
+and the panel second.
+
+**Not this milestone.** Automatic cheat detection or bans, a web dashboard,
+appeals, and sharing bans between servers.
+
+---
+
+## M122 — Share maps with everyone
+
+**Goal.** Players publish maps made in the editor to a library on the
+server. Anyone can browse it, play a map with friends or bots, and vote on
+it, and the best maps can be featured in public rooms.
+
+**Today.**
+
+- **Editor maps are small JSON files.** The M92 format has a name, author,
+  modes, boxes and markers, up to 65,536 bytes, 400 boxes and 128 markers
+  (`game/shared/box_map.h`). `validate_box_map`
+  (`game/shared/box_geometry.cpp`) checks materials, the markers each mode
+  needs, and that the map is enclosed and every route reachable.
+- **Maps live only on the player's device,** in eight slots: localStorage in
+  the browser, `fps_map_N.json` on the desktop (`game/client/map_editor.cpp`).
+  Share codes are compressed text to copy and paste (`game/shared/map_share.h`).
+- **Playing a custom map** works offline against bots, or in a private room:
+  the owner uploads it before the match in 8,192-byte chunks, the server
+  checks it, keeps it in memory and sends it to everyone in the room. Public
+  rooms refuse with "custom maps require a private room"
+  (`game/server/room_router.cpp`).
+- **M92 left this out on purpose:** "No public uploads, external textures or
+  arbitrary meshes." Map names and authors aren't run through the word
+  filter.
+- **The server's own maps** come from `assets/` (`--map`, `--maps`), and
+  `deploy/compose.yaml` notes that adding a new map is a client change.
+- **No moderation exists for maps.** M121 adds reports and admins.
+
+**Build.**
+
+- **Publishing.** From the editor, publish a slot. The upload reuses the
+  existing chunked transfer. The server validates the map, runs its name and
+  author through the word filter, and stores it under its hash on the stats
+  volume. Cap the library's size and each profile's number of maps.
+- **Browsing.** A library screen lists published maps by newest and by
+  votes, with the author, modes, play count and a top-down preview drawn from
+  the boxes.
+- **Playing.** Start a private room or an offline match on any published map.
+  It downloads through the same chunked transfer, and the client validates
+  it again, as it does today.
+- **Votes.** After a match on a shared map, players can vote it up, once per
+  profile.
+- **Moderation.** Report a map (M121). Admins can remove a map, which
+  removes it for everyone.
+- **Featured maps.** Admins can feature a map. Featured maps may join the
+  public rotation and the end-of-match map vote, the one case where a public
+  room runs a custom map.
+- **The browser needs nothing new.** Shared maps arrive over the game
+  connection, not as files, so the service worker's rules stay as they are.
+
+**Tests.**
+
+- The library's caps, the per-profile limit, and refusing a broken,
+  oversized or badly named map.
+- Through the `Harness`: publish, list, download and play, one vote per
+  profile, and an admin removal.
+- `tests/net/protocol_tests.cpp` for any new messages.
+
+**Verify.** Two clients on a live server: one publishes a map, the other
+finds it, plays it with bots and votes. An admin features it and it appears
+in the public map vote.
+
+**Split point.** Publishing, browsing and playing first; votes, removal and
+featured maps second.
+
+**Not this milestone.** Meshes or textures in player maps, comments, and
+sharing libraries between servers.
+
+---
+
+## M123 — Encrypted connections for the desktop game
+
+**Goal.** The desktop game plays on the live server over an encrypted
+connection, the same way the browser does.
+
+**Today.**
+
+- **The desktop client speaks ENet only** (`EnetClientTransport`,
+  `engine/net/client_transport.cpp`). Addresses that start with `ws://`,
+  `wss://`, `rtc://` or `rtcs://` work only in the browser build
+  (`game/client/net_client.cpp`).
+- **The live server doesn't listen for ENet.** The Docker server runs with
+  `--no-enet` (`deploy/compose.yaml`, `deploy/Dockerfile`); only the systemd
+  unit keeps ENet on port 7777. So the desktop game can't reach the live
+  server at all.
+- **ENet is unencrypted.** `docs/decisions/0001-technology-stack.md` says
+  "No encryption on the wire until/unless the transport is swapped." Over
+  ENet, the 16-byte profile secret in `ClientHello` and the private room
+  code would cross in the clear (`docs/packet-format.md`).
+- **The browser connects over TLS** to the `wss://` address in
+  `FPS_WEB_SERVER_URL`. Caddy ends TLS and passes plain WebSocket traffic to
+  the server (`deploy/Caddyfile.docker`). The server's WebSocket code is
+  written by hand and speaks plain `ws://` only.
+- **No TLS library is in the build.** Dependencies are fetched when CMake
+  configures. Only libdatachannel brings TLS, through the system's OpenSSL,
+  and only with `FPS_ENABLE_WEBRTC=ON`, which is off by default.
+- **The security notes are partly stale.** "Security posture" in
+  `docs/deploy.md` says there is "no authentication and no rate limiting",
+  but HTTP requests are now rate-limited per address.
+
+**Build.**
+
+- **A native WebSocket client over TLS,** so the desktop game connects to the
+  same `wss://` address as the browser, through Caddy. The server doesn't
+  change.
+- **Pick the TLS library deliberately** and explain the choice in a new
+  decision record under `docs/decisions/`. It must build on all three CI
+  platforms with warnings as errors. Options include mbedTLS fetched like the
+  other dependencies, or each platform's own TLS (Schannel, Apple's
+  Network framework, OpenSSL on Linux).
+- **Verify certificates** against the system's trust store and check the host
+  name. Never accept an unverified certificate, not even behind a flag in
+  release builds.
+- **Defaults.** The desktop menu's online play uses the live server's
+  `wss://` address. ENet stays for LAN play and `--connect host:port`.
+- **Docs.** Update the security notes in `README.md` and `docs/deploy.md`,
+  and `docs/packet-format.md` if framing changes.
+
+**Tests.**
+
+- The native WebSocket client against the server's WebSocket host, in the
+  style of `tests/net/websocket_host_tests.cpp`.
+- A TLS handshake against a local test server whose self-signed certificate
+  the test trusts explicitly, and a refused handshake when it doesn't.
+
+**Verify.** The desktop client on macOS and Linux connects through a local
+Caddy with TLS, then to the live server. CI covers the Windows build. A
+packet capture shows no profile secret in clear.
+
+**Split point.** The native WebSocket client over plain `ws://`, against a
+local server, first; TLS second.
+
+**Not this milestone.** Encrypting ENet itself, encryption past Caddy, and
+accounts or passwords.
+
+---
+
+## M124 — Fuzz testing every parser in CI
+
+**Goal.** Every function that reads bytes from the network or from disk runs
+under a fuzzer in CI, and each crash it finds becomes a regression test.
+
+**Today.**
+
+- **There are many parsers of untrusted bytes.**
+  - Messages: 62 `read_*` functions in `game/shared/protocol.cpp` (47 public)
+    for 44 message types, plus `MapTransfer::receive` for map chunks. No
+    single function decodes any message: the client
+    (`NetClient::handle_message`) and the server (`RoomRouter::handle_event`,
+    then `ServerGame::handle_event`) each dispatch on their own.
+  - The WebSocket handshake and frame parser sit inline in
+    `WebSocketHost::poll` (`engine/net/websocket_host.cpp`), reachable only
+    through a socket.
+  - Files and codes: `decode_replay`, `read_box_map`, `decode_map_code`,
+    `parse_settings`, `StatsStore::deserialize` and `parse_recent_matches`.
+  - Voice: `read_voice_frame`, then Opus decoding.
+  - glTF: `load_gltf` takes a path only, and calls cgltf, stb_image and
+    yyjson.
+- **Inputs are already treated as hostile.** `ByteReader` is documented as
+  safe for hostile input, and `tests/net/protocol_tests.cpp` and
+  `tests/game/replay_tests.cpp` cut valid messages short at every offset.
+- **No randomized test exists.**
+- **CI has no LLVM Clang,** so `-fsanitize=fuzzer` isn't available. Jobs use
+  GCC, AppleClang and MSVC, and the sanitizer job builds with
+  `-fsanitize=address,undefined` (`cmake/Sanitizers.cmake`). Every test is
+  in one Catch2 binary, `engine_tests`.
+
+**Build.**
+
+- **Fuzz targets,** built only with a new `FPS_BUILD_FUZZERS` option and
+  Clang, one per parser family. For messages, add a function that decodes
+  any message by its type, so one target covers all 44.
+- **Make the hard ones reachable.** Pull the WebSocket handshake and frame
+  parsing out of `WebSocketHost::poll` into functions the fuzzer can call,
+  without changing what the host does. Give `load_gltf` an overload that
+  reads from memory.
+- **Seed corpora** from the tests: valid messages, replays, maps, settings and
+  share codes.
+- **A CI job** on Ubuntu with LLVM Clang runs each target for a fixed time,
+  with AddressSanitizer and UndefinedBehaviorSanitizer, inside a few minutes
+  in total. It uploads any crashing input as an artifact.
+- **Every crash becomes a test.** Check in the input and add an
+  `engine_tests` case that runs every saved input through its parser without
+  libFuzzer, so GCC, AppleClang and MSVC builds replay them too.
+- **Fix what it finds,** each fix with its input.
+
+**Tests.** The corpus replay case, and one saved input per fix.
+
+**Verify.** Run each target locally for ten minutes. In the PR, list what it
+found and fixed, and how long the CI job takes.
+
+**Split point.** Targets, the corpus replay and the CI job first; fixes for
+what they find second, if there are many.
+
+**Not this milestone.** Fuzzing third-party libraries for their own sake,
+OSS-Fuzz, and fuzzing gameplay.
+
+---
+
+## M125 — Downloadable releases
+
+**Goal.** Players download the desktop game for Windows, macOS or Linux from
+GitHub Releases, unzip it and play: offline against bots, on a LAN, or
+online once M123 has landed.
+
+**Today.**
+
+- **CI publishes only the web client.** The three desktop builds are Debug,
+  for tests. No job builds a Release client, the only uploaded artifact is
+  `web-client`, and there are no GitHub Releases. The only tag is
+  `client-live`.
+- **`scripts/package.sh` exists but nothing runs it.** It builds a release
+  locally and zips the client, the server, `assets/` and a README.
+- **There is no packaging.** CMake has no `install()`, CPack,
+  `MACOSX_BUNDLE` or `WIN32_EXECUTABLE`, so macOS gets a bare executable and
+  Windows a console program.
+- **Assets are found from the working directory.** `find_assets_root`
+  (`engine/assets/paths.cpp`) walks up from the current directory, not from
+  the executable. Settings and editor maps are written to the working
+  directory too. A game started by double-clicking may not find its assets.
+- **The version is 0.1.0 everywhere.** CMake's project version becomes
+  `ENG_VERSION_STRING`, shown in the menu. There is no `--version` and no
+  commit in desktop builds. The web build has `version.json`.
+- **README.md tells players to build from source.**
+- **The desktop game can't reach the live server** until M123.
+
+**Build.**
+
+- **A release workflow,** `.github/workflows/release.yml`, runs when the
+  maintainer pushes a version tag (`vX.Y.Z`). It builds Release clients and
+  servers for Windows, macOS and Linux, packages each with its assets and a
+  README, and attaches the zips and their checksums to a GitHub Release.
+- **Find assets beside the executable** first, then from the working
+  directory, so development builds still work. Save settings and editor maps
+  in the user's data folder (`SDL_GetPrefPath`), and move an existing
+  `fps_settings.cfg` there.
+- **Proper apps:** a macOS `.app` with an icon, a Windows build without a
+  console window and with an icon, and a Linux tarball. The macOS app is
+  unsigned, so document how to open it the first time.
+- **Versions:** `--version` on both binaries, with the tag or `git describe`
+  built in. The menu shows it.
+- **Releases follow the deploy rules.** A release never moves `client-live`
+  and deploys nothing. Its notes give the protocol number.
+- **README.md** explains downloading and the first launch.
+
+**Tests.** The asset search and the settings path as pure functions. In CI,
+unpack each package and run `fps_client --version` and a headless
+`--screenshot` from a different working directory.
+
+**Verify.** Run the workflow on a test tag into a draft release, download
+each package, and play offline against bots on each OS you can. The
+maintainer publishes the first real release.
+
+**Split point.** Asset paths, versions and packaging first; the release
+workflow second.
+
+**Not this milestone.** Code signing and notarisation, which need paid
+certificates, automatic updates, store pages, and Linux distribution
+packages.
+
+---
+
+## M126 — Zombies: a co-op horde mode
+
+**Goal.** A new co-op mode, Zombies. Up to eight players hold out against
+rounds of zombies that grow in number, speed and health. Teammates revive
+anyone who goes down, and when everyone is down the run ends and the round
+reached goes on a leaderboard. Hordes are far bigger than the 16 player
+slots allow.
+
+**Today.**
+
+- **Survival (M91) is the nearest mode.** Waves of `4 + 2 × wave` armed bots
+  attack (`game/shared/survival.h`, `game/server/server_survival.cpp`).
+  Difficulty only raises bot skill, and after that only the count grows:
+  health and damage never scale. Every fifth wave adds a boss, a bot with
+  the rocket launcher and full armour. M91 left out "special enemy classes
+  or permanent upgrades".
+- **Survival's enemies are players.** Each one takes a player slot, and
+  `kMaxPlayers` is 16 (`game/shared/protocol.h`): ids are a byte and the
+  snapshot's player masks are 16 bits. With one human, at most 15 enemies
+  fight at once; from wave 6 the rest wait their turn.
+- **Each bot is costly.** Every tick it updates a Jolt `CharacterVirtual`,
+  casts a forward ray and sight rays, and runs `navigate`
+  (`game/server/server_bots.cpp`). `teammate_paths` is rebuilt for every bot
+  every tick, so cost grows with the square of the bots. M87 measured 16
+  bots at 2.65 ms a tick in a Debug build, and 4.6 KB/s to each client.
+- **A few things that aren't players exist.** Sentries (at most 16, hit as a
+  0.45 m sphere), grenades and rockets (at most 32 each, with byte ids) each
+  have their own snapshot section or message (`game/server/server_game.cpp`,
+  `game/server/server_rockets.cpp`).
+- **Lag compensation covers players only.** `PositionHistory`
+  (`game/shared/lag_comp.h`) rewinds up to 15 ticks; sentries and rockets
+  are tested where they are now.
+- **Melee is a ray.** The knife (`assets/weapons/knife.cfg`) is one
+  lag-compensated ray: 55 damage, 2.2 m reach, a swing every 0.4 seconds.
+- **Down and out.** In Survival a downed player is dead on a 15-second
+  timer. A teammate holds Use for 3 seconds within 2.5 m to bring them back
+  with 50 health. Bleeding out means waiting for the next break, and the
+  match ends when no one on the players' team is alive.
+- **Survival keeps score.** `best_wave` in `PlayerRecord`, a top-ten
+  leaderboard (`top_waves`), and challenges for waves 5, 10 and 20.
+- **Replays re-run the AI.** They store no seeds or bot commands; bots run
+  again during playback, seeded from the tick and their id, and a per-tick
+  checksum covers every slot. Whatever zombies do must be just as
+  deterministic.
+
+**Build.**
+
+- **Zombies are a new kind of entity,** not players: a compact server-side
+  record (position, heading, state, health, kind) in a fixed pool. Start
+  with 64 and set the real limit from measurements.
+- **Cheap movement.** Steer zombies along flow fields built from the nav grid
+  toward the nearest player, refreshed a few times a second, rather than an
+  A* search each. Add separation so they don't stack, and collide them with
+  the static world using a simple capsule sweep instead of a
+  `CharacterVirtual` each. Measure the cost per zombie.
+- **Deterministic.** Take randomness from `game/shared/rng.h`, seeded from the
+  tick and the zombie's id. Add zombies to the replay checksum, and bump
+  `kReplayVersion` if the replay format changes.
+- **Sent compactly** in a new snapshot section: quantised position and
+  heading, an animation state and a hit flash. Send only zombies near each
+  player or in their view, with a cap per snapshot. Measure the bytes per
+  client with 24 and with 48 zombies. This bumps the protocol.
+- **Shot like players.** Hitscan, the knife, grenades and rockets all hurt
+  zombies, with head, body and limb zones from a zombie capsule. Rewind
+  zombies for lag compensation as players are, so a shot at a running zombie
+  under 150 ms of latency lands.
+- **Zombies attack in melee:** a short wind-up the player can see and hear,
+  then damage only if the player is still in reach. Zombies can't hurt each
+  other.
+- **Rounds.** Round N sets how many zombies come, how fast and how tough,
+  scaled by the number of players, in pure functions in `game/shared`. They
+  spawn a few at a time at spawn markers, out of sight and at least 15 m
+  away, as Survival's do. A short break separates rounds.
+- **Down, revive, out.** Reuse Survival's revive. A player who bleeds out
+  returns at the next round. When everyone is down, the run ends and shows
+  the round reached.
+- **The mode.** Register Zombies everywhere a mode is registered; M100 and
+  M116 list the places (protocol, rules, HUD, menu, offline matches,
+  replays, tests). It is co-op only, with one team of up to eight players.
+- **A placeholder look:** the generated character, hunched and tinted, until
+  M131 brings models.
+- **Scores.** Best round per profile, a leaderboard like `top_waves`, and XP
+  for kills and rounds.
+
+**Tests.**
+
+- Round sizes and scaling as pure functions.
+- On a box map from `tests/game/boxes.h`, zombies reach a player around
+  obstacles, keep apart, and never leave the nav grid.
+- A shot rewound to where a zombie was 150 ms ago hits it, and a head hit
+  counts double.
+- A player who steps out of reach during the wind-up takes no damage.
+- A replay of a zombies run plays back with the same checksum.
+- `tests/net/protocol_tests.cpp`: the zombie section round-trips, and
+  malformed sections are rejected.
+
+**Verify.** A live server with two clients, one at `--fake-latency 150`. Give
+the tick time and the bytes per client at 24 and 48 zombies, screenshots of
+a horde, and the browser build's frame time with 48 zombies on screen.
+
+**Split point.** The zombie entity, its movement, snapshot section and hits
+first; rounds, going down and reviving, the HUD and the leaderboard second.
+
+**Not this milestone.** Points and buying (M127), the zombies map (M128),
+special zombies (M129), perks (M130), models and sounds (M131), bots
+(M132), and a way to win (M133).
+
+---
+
+## M127 — Points, wall weapons and boarded windows
+
+**Goal.** Zombies gets its economy. Players earn points for every hit and
+kill, buy guns and ammo from the walls, hold zombies back at boarded windows
+they can rebuild, and pay to open new parts of the map.
+
+**Today.**
+
+- **Money exists in two modes.** Search & Destroy and Survival keep a wallet
+  that starts at $3,000 and is clamped to $0–16,000 (`game/shared/search.h`).
+  Survival pays $300 a kill, $150 an assist and $1,000 a wave.
+- **Buying is a shop between rounds.** A `purchase` byte rides every
+  `InputCommand` (`game/shared/input_command.h`), and the server buys only
+  while `shopping` is true: Search's buy phase or Survival's break, which
+  also freezes players. There are ten items (six guns, armour and three
+  grenades). Ammo, perks and map unlocks can't be bought. The "BUY PHASE"
+  panel is in `game/client/search_hud.h`.
+- **Money reaches only its owner,** as a 16-bit field in the snapshot's round
+  and Survival sections, capped at 16,000 (`game/shared/protocol.h`).
+- **Use (E) means hold.** Plant, defuse and revive each need Use held without
+  moving or taking damage (`game/shared/search.h`). The server picks the
+  target by distance and slot order, and nothing checks which way the player
+  faces.
+- **Map state that changes:** M99's breakables (`glass_N`, `crate_N`, up to
+  64) are switched collision boxes, sent as a 64-bit `broken` mask, and each
+  change rebuilds the nav grid's blocking (`block_breakables`). M112 plans
+  doors.
+- **Markers the parser knows** are `spawn_`, `flag_`, `point_`, `site_`,
+  `pickup_`, `hill_`, `jumppad_`, `teleport_`, `glass_`, `crate_` and
+  `kill_height` (`game/shared/map_markers.cpp`). Others are ignored.
+  `marker_error` decides which markers each mode needs.
+- **Pickups are off in Survival** (`game/server/server_game.cpp`).
+
+**Build.**
+
+- **Points.** Zombies pay points for each hit and more for a kill, more still
+  for a head or knife kill (pure functions in `game/shared`). Points can be
+  spent at any time, with no frozen shop. They need a wider field than
+  Survival's 16-bit money. Each player's total shows on the scoreboard.
+- **Buying in the world.** A short press of Use at a buyable thing in reach
+  and in front of the player buys it. The server picks the target, checks
+  the price, the reach and the facing, and never trusts the client. The HUD
+  prompts "E: buy … for …" when one is in reach.
+- **Wall weapons:** markers `wallgun_<weapon>_N` with a price for the gun and
+  a cheaper one for its ammo. Draw the gun's outline on the wall.
+- **Barriers:** markers `barrier_N`, each a box with a price. Opening one
+  removes it for everyone: switch its collision as M99's boxes do, update the
+  nav grid, and send the open barriers as a mask. Zombie spawn markers name
+  the area they belong to, and an area's spawns wake when its barrier opens.
+- **Boarded windows:** markers `window_N`, each with up to six boards.
+  Zombies spawn outside and tear the boards off one at a time before they
+  climb in. A player holding Use at a window rebuilds a board at a time, for
+  a few points, capped each round.
+- **Map rules.** `marker_error` requires at least one window and zombie spawns
+  for Zombies. Teach `tools/gen_kit_map.py` the new markers.
+- **Replays** rebuild every purchase and repair from players' inputs; add the
+  new state to the checksum. The new snapshot fields bump the protocol.
+
+**Tests.**
+
+- Point awards, and purchases refused without the points, out of reach or
+  facing away.
+- On a box map: a barrier opens for everyone, its collision goes, and zombies
+  route through it; a window loses boards to zombies and regains them from a
+  player.
+- `tests/net/protocol_tests.cpp`: the new fields round-trip and malformed
+  values are rejected.
+- A replay with purchases and repairs plays back with the same checksum.
+
+**Verify.** Two clients on a test map with a window, a barrier and a wall
+weapon. Screenshots of the prompts and the points on the scoreboard.
+
+**Split point.** Points, wall weapons and barriers first; windows second.
+
+**Not this milestone.** Power, perks, the upgrade bench and the random
+weapon crate (M130), and traps (M133).
+
+---
+
+## M128 — An original zombies map
+
+**Goal.** The first map made for Zombies. Players start in a small room and
+pay their way out through a larger place, with windows on every side for
+zombies to climb through, loops to lead a horde around, and two floors. The
+layout, name and landmarks are original.
+
+**Today.**
+
+- **`tools/gen_kit_map.py` describes maps as text:** 4 m cells, storeys
+  4.2 m apart, and room tokens that put a wall, doorway or window on each
+  edge. Stairs need a landing, roofs can be walkable, and there are a few
+  props. Windows have no glass and doorways are open. Nothing moves.
+- **The kit has 13 pieces** (`tools/kits/kenney-building-kit`): wall,
+  window, doorway, low wall, floor, two roofs, stairs, plating, two columns,
+  a gutter and a pipe.
+- **Markers come from each map's entry** in the script, which adds 16 spawns,
+  `kill_height` and hills. A map must stay under 4 MB.
+- **Kit maps so far:** Breakwater, Twinspan and Drydock (M106–M108). None
+  was made for co-op.
+- M127 adds window, barrier and wall weapon markers. M112 plans doors.
+
+**Build.**
+
+- **Original, not a copy.** Design the map from scratch. Don't trace, adapt
+  or rename any map from another game's zombies mode: no borrowed layouts,
+  landmarks or names. Give it an original name.
+- **The layout:**
+  - a start room with two or three windows and a cheap wall weapon;
+  - four to six paid areas opening outward, each with its own windows and
+    zombie spawns, and dearer the further out;
+  - at least two loops where players can lead a horde in a circle;
+  - a second floor up stairs, and choke points that are tempting but can't
+    be held forever.
+- **Room for what comes later:** space for M130's perk machines, upgrade
+  bench, random weapon crate and power switch, with the switch far from
+  the start, and for M133's traps and landing zone. Those milestones add
+  their markers.
+- **The look:** low, cold light and fog through the map's light block (M105)
+  and fog (M88). Boards on the windows and debris on the barriers. New pieces
+  come from a CC0 kit in the same style, with its licence and README under
+  `tools/kits/`, as AGENTS.md requires.
+- **Generalise the generator** as far as the map needs. Regenerating the
+  other kit maps must leave them byte-identical.
+- **Register it:** `kArenas` and the enclosure and two-storey lists in
+  `tests/game/nav_tests.cpp`, `tests/game/map_markers_tests.cpp`, a Zombies
+  case in the `Harness`, and `docs/maps.md`.
+
+**Tests.**
+
+- Nav: every area is reachable once its barrier is open and not before, and
+  every window has a route to the start room.
+- Zombie spawns sit outside, unseen from the rooms they serve.
+- The markers pass `marker_error` for Zombies.
+
+**Verify.** The plan PNG the generator writes, screenshots from the start
+room and each area, a run to round 10 with two clients, and the frame time
+in the browser.
+
+**Split point.** The layout, markers and tests first; the look and any new
+pieces second.
+
+**Not this milestone.** A second zombies map, story quests, and the markers
+M130 and M133 add.
+
+---
+
+## M129 — Special zombies and boss rounds
+
+**Goal.** Later rounds mix in zombies that change how players fight: fast
+ones, armoured ones, ones that explode and ones that spit from range. Every
+few rounds a boss arrives that needs the whole team.
+
+**Today.**
+
+- **M126's zombies are all alike,** and M91 deliberately left Survival with
+  "No special enemy classes".
+- **Survival's boss is a bot with a rocket launcher,** full armour and the
+  FlakJacket perk on every fifth wave (`game/shared/survival.cpp`). Its
+  health is normal. Clients show "BOSS" with its health and armour
+  (`game/client/match_hud.cpp`).
+- **Explosions and projectiles already exist.** `detonate`
+  (`game/server/server_game.cpp`) applies blast damage with falloff for
+  grenades and airstrikes, and rockets have their own blast
+  (`game/server/server_rockets.cpp`). Breakables take blast damage by
+  distance to the box (`game/shared/breakables.h`). Grenades and rockets
+  are simulated on the server and replicated (`GrenadeStateMsg`, the
+  snapshot's rocket section).
+- **Damage zones** come from `classify_hit_zone` (`game/shared/hitscan.h`):
+  head ×2, limbs ×0.75.
+
+**Build.**
+
+- **Kinds of zombie,** as data in `game/shared`, each with health, speed,
+  attack and hit zones:
+  - a **runner**: fast and fragile, from early rounds;
+  - a **brute**: slow, armoured at the front, weak at the back;
+  - a **bloater**: explodes when killed or when it reaches a player, hurting
+    players and zombies nearby with a grenade's falloff (`detonate` takes a
+    grenade today, so give blasts a common path);
+  - a **spitter**: lobs a projectile that leaves a patch of acid for a few
+    seconds, so players must move.
+- **The mix** for each round is a pure function of the round and the number
+  of players, seeded as M126's rounds are.
+- **Every attack is readable.** Each special has a distinct silhouette or
+  tint and sound, and every attack starts with a visible wind-up. The acid
+  patch is drawn and shows on the minimap (M110) if it has landed.
+- **Boss rounds,** every fifth round or so: one large boss whose health scales
+  with the number of players. It has a charge and a ground slam, each with a
+  clear warning, and a short window when it is open to damage. A health bar
+  shows for everyone.
+- **Sent compactly.** Kind and state fit in M126's zombie section; acid
+  patches and boss warnings need small additions. Bump the protocol once
+  for all of them.
+- **Deterministic and replayed,** as M126 requires.
+
+**Tests.**
+
+- The round mix as a pure function, and boss rounds on schedule.
+- Through the `Harness`: a bloater's blast hurts nearby players and
+  zombies; an acid patch hurts only players inside it, for as long as it
+  lasts; a brute takes less damage from the front.
+- A boss's charge misses a player who sidesteps during the warning.
+- A replay with every kind plays back with the same checksum.
+
+**Verify.** Play to the first boss round with two clients and screenshot each
+kind. Measure tick time in a boss round with a full horde.
+
+**Split point.** The four specials first; boss rounds second.
+
+**Not this milestone.** Zombies that climb or jump gaps, flying enemies, and
+story bosses with scripted phases.
+
+---
+
+## M130 — Perks, an upgrade bench and a random weapon crate
+
+**Goal.** Points buy more than guns. Perk machines give lasting edges, an
+upgrade bench turns a gun into a stronger version of itself, and a crate
+hands out a random weapon for a gamble. Most of it waits until someone turns
+the power on.
+
+**Today.**
+
+- **Perks belong to classes.** `Perk` in `game/shared/player_class.h` has
+  four, picked in the loadout: Quickdraw raises weapons and sights faster,
+  LightStep quietens footsteps, FlakJacket halves blast damage, and
+  Hardline makes streaks cheaper. A player has one at a time.
+- **Weapons are data.** Each gun's `.cfg` in `assets/weapons/` sets its
+  damage, fire rate, magazine, spread and switch time, and `Arsenal` holds
+  them. Ownership is one byte, one bit per weapon (`game/shared/weapon.h`),
+  and there are eight: knife, pistol, rifle, SMG, shotgun, sniper rifle, LMG
+  and rocket launcher.
+- **The client predicts firing** by replaying its inputs through
+  `game/shared/weapon.cpp`. A field that changes how a player fires must
+  reach the owning client in the snapshot and be restored by
+  reconciliation, or every shot mispredicts (AGENTS.md).
+- **M127 adds points and buying in the world.** M128's map leaves room for
+  the machines, the bench, the crate and a power switch.
+
+**Build.**
+
+- **Power.** A `power` marker is a switch far from the start. Any player turns
+  it on with Use, for everyone, once a run. Perk machines and the bench work
+  only after that.
+- **Perks for Zombies,** bought at `perk_<name>` machines, up to four at once.
+  Give each an original name and look. Don't reuse perk names, jingles or
+  machine designs from other games' zombies modes. Effects to start from:
+  more health, faster reloads, faster revives, a quicker fire rate, and
+  zombies taking longer to notice you. A player who goes down loses the
+  perk bought most recently.
+- **The upgrade bench** (`bench`) upgrades the gun in hand once, at a high
+  price: more damage, a bigger magazine and a new tint. Derive the upgraded
+  stats from the gun's `.cfg` with fixed multipliers in `game/shared`, so the
+  client predicts them. Send each owned gun's upgrade in the owner's
+  snapshot and restore it on reconciliation.
+- **The random weapon crate** (`randomcrate_N`). Pay for a random gun, drawn
+  with `game/shared/rng.h` from the tick and the player's id and weighted
+  toward the strong ones. It includes guns no wall sells, such as the rocket
+  launcher. After a few uses the crate moves to another `randomcrate_N`,
+  chosen the same way, and the HUD says where.
+- **The server decides everything:** price, power, reach, facing and the
+  draw. The prompts show the price before anyone pays.
+- **Replays and the protocol.** Perks and upgrades enter the replay checksum.
+  The new snapshot fields bump the protocol.
+
+**Tests.**
+
+- Upgraded stats as a pure function, and prediction: a client that fires an
+  upgraded gun predicts the same ammo and cadence as the server.
+- Through the `Harness`: machines and the bench refuse before the power is
+  on; the perk limit holds; going down loses the newest perk; the crate's
+  draw is the same for the same tick and player, and it moves after its
+  uses.
+- A replay with perks, upgrades and crate draws plays back with the same
+  checksum.
+
+**Verify.** A run to round 15 on M128's map with two clients, one at
+`--fake-latency 150`, with no misprediction corrections when firing upgraded
+guns. Screenshots of each machine, the bench and the crate.
+
+**Split point.** Power and perks first; the bench and the crate second.
+
+**Not this milestone.** Weapons found only in Zombies, attachments on
+upgraded guns, and perks that carry over between runs.
+
+---
+
+## M131 — Zombie models, animations and sounds
+
+**Goal.** Zombies look and sound like zombies: animated models from a CC0
+kit in several variants, readable attacks, and a soundscape that tells
+players where the horde is. Drawing a horde costs little enough for the
+browser.
+
+**Today.**
+
+- **Every character is one generated mesh:** 10 boxes on a 12-joint rig with
+  nine clips (`tools/gen_character.py`). M109 plans real players and guns
+  from a CC0 kit: rigged glTF, its own clips, and the loader and ragdoll
+  changes that needs. Until then M126's zombies are that character,
+  hunched and tinted.
+- **Characters are drawn one at a time.** Every character's joints are
+  uploaded to one shared float texture before its draw, in every pass:
+  shadow, ambient-occlusion depth and lit (`game/client/main.cpp`,
+  `engine/rendering/joint_texture.cpp`). There is no instancing for
+  characters (only particles), no culling by frustum or distance, and no
+  cheaper animation far away. No frame time with even 16 characters on
+  screen has been recorded.
+- **Ragdolls** take one slot per player and last 10 seconds
+  (`game/client/ragdolls.h`).
+- **Sounds are synthesised** by `tools/gen_sounds.py`: 34 WAVs of guns,
+  steps, explosions and interface beeps. There are no creature sounds.
+  Nothing limits how many sounds play at once. `SoundKind` (Other,
+  Footstep, Gunfire) drives the on-screen sound cues. M114 plans handles
+  that loop and fade, volume groups and a limiter on the final mix.
+- **Candidate kits,** to check before use: the
+  [Quaternius Zombie Apocalypse Kit](https://quaternius.com/packs/zombieapocalypsekit.html)
+  (glTF, with zombies and animations; confirm its licence is CC0) and
+  [Kenney Animated Characters 3](https://kenney-assets.itch.io/animated-characters-3)
+  (CC0, with zombie skins).
+
+**Build.**
+
+- **Models.** Pick a CC0 kit with zombie models and animations, and keep its
+  licence and source beside the files under `assets/`, as AGENTS.md requires.
+  Load them through M109's path. Give each kind from M129 its own model or
+  skin and scale, and a few variants of the common zombie.
+- **Animations:** walk, run, attack wind-up and strike, hit reactions, death,
+  and climbing through a window. Pick each zombie's animation from the state
+  M126 sends, so nothing new crosses the wire for it.
+- **Draw a horde cheaply.**
+  - Put every zombie's joints in one texture, and draw each kind once per
+    pass with instancing.
+  - Skip zombies outside the view, and leave far ones out of the shadow
+    pass.
+  - Update far zombies' animation less often.
+  - Measure the frame time with 48 zombies on screen, natively and in the
+    browser, before and after.
+- **Deaths:** death animations, or a small pool of ragdolls that reuses the
+  oldest. Bodies fade within a few seconds.
+- **Sounds.** Groans that change with a zombie's state, attack swipes, hits,
+  deaths, boards torn from windows, the specials' cues and round-change
+  stingers. Synthesise them in `tools/gen_sounds.py`, or take them from a
+  CC0 pack with its licence. Play only the nearest few zombies' sounds at
+  once, and add a zombie kind to `SoundKind` so the sound cues show the
+  horde. Use M114's handles and limiter if it has landed.
+- **Budget.** Models, animations and sounds together add at most 4 MB to
+  the web download. State the real figure in the PR.
+
+**Tests.**
+
+- Animation state from the snapshot state, as a pure function.
+- The sound limit keeps the nearest zombies and drops the rest.
+- Packing many zombies' joints into the texture, and its limit.
+- Headless screenshots with zombies in view, from `--screenshot`.
+
+**Verify.** The browser smoke test, screenshots of each kind, and frame times
+with 48 zombies on screen at each quality level.
+
+**Split point.** Models, animations and instanced drawing first; sounds
+second.
+
+**Not this milestone.** Gore and dismemberment, facial animation, and
+voiced characters.
+
+---
+
+## M132 — Bot teammates and solo zombies
+
+**Goal.** Zombies is fun alone or with too few friends. Bots join as
+teammates who fight, revive, buy and repair, a player can run a solo match
+offline, and friends can join a run already in progress.
+
+**Today.**
+
+- **Bots sense only players.** Their targets and line-of-sight checks cover
+  player slots (`game/server/server_bots.cpp`), so they can't see M126's
+  zombies.
+- **Bots never revive,** in Survival or anywhere. They use Use only to plant
+  and defuse, and stand still while they hold it (`game/shared/bot.cpp`).
+- **Bots buy only in Search & Destroy.** Survival's allies never shop.
+- **Survival refuses to change bot counts:** `set_bot_count` returns false
+  there because "wave composition belongs to the simulation"
+  (`game/server/server_game.cpp`).
+- **Offline matches** run the server's code in the client through
+  `LocalMatch` (`game/client/local_match.cpp`), with a mode, a bot count and
+  a bot skill.
+- **Challenges** are listed in `game/shared/challenge_catalog.inc`, and
+  include Survival's waves 5, 10 and 20.
+
+**Build.**
+
+- **Bot teammates.** In private rooms and offline, the host adds up to three
+  bot teammates, which count toward the eight seats. Public rooms keep them
+  out.
+- **What bots do:**
+  - target zombies by threat and distance, and keep moving rather than
+    stand and be surrounded;
+  - revive a downed player when no zombie is close, and leave it if one
+    comes;
+  - spend their own points on ammo and better wall weapons, and rebuild
+    windows between fights;
+  - stay near the nearest human, and never open barriers or buy perks on
+    their own.
+- **Solo.** Zombies is in the offline menu, alone or with bots. A solo player
+  gets one self-revive per run, so a single mistake doesn't end it.
+- **Joining in progress.** A player who joins mid-run comes in at the next
+  round, with the points of the poorest player on the team.
+- **Challenges** for rounds 10, 20 and 30, and for reviving teammates.
+- **Determinism.** Bot decisions use `game/shared/rng.h` like every other bot
+  decision, so replays still play back.
+
+**Tests.**
+
+- Through the `Harness`: a bot revives a downed human and abandons the
+  revive when a zombie closes in; a bot buys ammo when low and has the
+  points; a bot rebuilds a window; the seat limit counts bots.
+- A late joiner starts at the next round with the right points.
+- A replay of a run with bots plays back with the same checksum.
+
+**Verify.** A solo offline run in the browser to round 10 with three bots,
+and a live server where a second client joins a run in progress.
+
+**Split point.** Fighting and reviving first; buying, repairing, solo and
+joining in progress second.
+
+**Not this milestone.** Ordering bots around, bots that use perks or the
+crate, and matchmaking for Zombies.
+
+---
+
+## M133 — Power, traps and a way out
+
+**Goal.** A run can end in a win. Paid traps let players turn the map
+against the horde, and from round 15 players can call for an escape and hold
+out until it arrives.
+
+**Today.**
+
+- **A run ends only in defeat.** In Survival the winner is always the enemy
+  team, so the win bonus in XP is never paid (`game/shared/profile.cpp`).
+  M126's Zombies is the same: the run ends when everyone is down.
+- **M130's power switch** turns machines on. Nothing else uses it.
+- **Hazards today** are `kill_height` and M129's acid patches. Breakables
+  (M99) show how map state changes for everyone.
+- **M128's map** leaves room for traps and a landing zone.
+
+**Build.**
+
+- **Traps** at `trap_N` box markers, each with a lever. Once the power is on,
+  a player pays to run a trap for a few seconds. It hurts every zombie in
+  its box, and players too, then cools down. Give each trap a clear look
+  and sound, and show when it is ready. Points for zombies it kills go to
+  whoever paid.
+- **The way out.** From round 15, a `beacon` marker lets players pay a large
+  sum to call for an escape. The horde surges until it arrives, about 90
+  seconds later, at an `exfil` box marker. Everyone inside the zone then
+  wins; anyone outside is left behind and loses. Announce the call to
+  everyone, and count down on the HUD.
+- **Scores.** An escape is a win: it pays the XP win bonus and enters its own
+  leaderboard, ranked by the earliest round. Add challenges for a first
+  escape and an escape with every teammate.
+- **Map.** Add traps, the beacon and the landing zone to M128's map, and
+  teach `marker_error` and `tools/gen_kit_map.py` the new markers.
+- **Replays and the protocol.** Traps and the escape enter the replay
+  checksum. The new state bumps the protocol.
+
+**Tests.**
+
+- Through the `Harness`: a trap refuses before the power is on and while
+  cooling down, and hurts what's in its box and nothing outside it; the
+  beacon refuses before round 15; at the landing, players inside the zone
+  win and the rest lose.
+- XP pays the win bonus for an escape.
+- A replay of an escape plays back with the same checksum.
+
+**Verify.** A run with two clients and two bots that escapes at round 15 on
+M128's map, with screenshots of a trap and the landing.
+
+**Split point.** Traps first; the escape second.
+
+**Not this milestone.** Story quests with many steps, cutscenes, and a
+second zombies map.

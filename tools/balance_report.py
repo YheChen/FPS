@@ -23,6 +23,16 @@ else:
 
 MAPS = Path(__file__).resolve().parents[1] / "assets" / "maps"
 LABEL = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+# Each supported GLB has a flat scene with collision instances rotated about Y.
+GLB_GENERATORS = {
+    "breakwater": "fps gen_kit_map.py",
+    "twinspan": "fps gen_kit_map.py",
+    "drydock": "fps gen_kit_map.py",
+    "dust2": "fps gen_kit_map.py",
+    "nuketown": "fps gen_kit_map.py",
+    "mirage": "fps gen_kit_map.py",
+    "pool": "fps-engine gen_arena.py",
+}
 
 
 @dataclass
@@ -208,15 +218,15 @@ def corners(box):
         yield cx + x, cy + y, cz + z
 
 
-def kit_shapes(path):
-    """Project gen_kit_map.py's flat collision instances rotated about Y."""
+def glb_shapes(path):
+    """Project the collision bounds of a supported generated arena."""
     with path.open("rb") as source:
         header = source.read(20)
         check(header[:8] == b"glTF\x02\0\0\0" and header[16:] == b"JSON")
         size = int.from_bytes(header[12:16], "little")
         check(0 < size <= 1024 * 1024)
         scene = json.loads(source.read(size))
-    check(scene["asset"]["generator"] == "fps gen_kit_map.py")
+    check(scene["asset"]["generator"] == GLB_GENERATORS[path.stem])
     check(len(scene["nodes"]) <= 4096)
     for node in scene["nodes"]:
         check(isinstance(node["name"], str))
@@ -236,8 +246,8 @@ def kit_shapes(path):
 
 
 def layout(path):
-    if path.stem in ("breakwater", "twinspan", "drydock", "dust2", "nuketown", "mirage") and not path.exists():
-        shapes = list(kit_shapes(path.with_suffix(".glb")))
+    if path.stem in GLB_GENERATORS and not path.exists():
+        shapes = list(glb_shapes(path.with_suffix(".glb")))
     else:
         with path.open("rb") as source:
             data = source.read(65537)

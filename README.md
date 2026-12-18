@@ -45,6 +45,8 @@ server, the build and the deployment pipeline are the project.
   The school bus shields the crossing at the south end of the street.
 - **[Mirage](docs/maps.md#mirage)** — drop from Palace onto A, push B
   through Apartments or take Mid and split at Connector and Short.
+- **[Pool](docs/maps.md#pool)** — drop into the water to fight for B,
+  flank through the red and blue locker rooms or slip across the back hall.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -494,7 +496,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,022 Catch2 test cases (1,019 with client off) + a shell test suite
+tests/            1,027 Catch2 test cases (1,024 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -517,6 +519,9 @@ Run `python3 tools/gen_kit_map.py dust2` to rebuild Dust II and its plan
 from [its layout](tools/dust2.py). Use `python3 tools/gen_kit_map.py nuketown`
 for [Nuketown](tools/nuketown.py). Use `python3 tools/gen_kit_map.py mirage`
 for [Mirage](tools/mirage.py).
+
+Run `python3 tools/gen_arena.py --map pool` to rebuild Pool and its plan
+from [the tile layout](tools/pool.py).
 
 For an editable copy, run `python3 tools/gen_arena.py --json`. The four
 examples under `assets/maps` use the same coordinates as the GLBs. Each
@@ -589,6 +594,11 @@ To play Dust II locally with five bots, run
 `./build/debug/game/fps_client --map maps/dust2.glb --mode search --bots 5`.
 A dedicated server takes the same map and mode flags. Hold Use (`E`)
 at the site to plant or defuse. The map uses the existing controls and protocol 42.
+
+To play Pool, select **Play vs Bots → pool** or run
+`./build/debug/game/fps_client --map maps/pool.glb --mode domination --bots 7`.
+Walk up either set of pool steps with the usual movement keys. To host it,
+use the same map and mode flags on the dedicated server.
 
 For a local objective rotation, start the server with
 `--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
@@ -767,8 +777,8 @@ progress across server restarts.
 
 Collect public games with `--balance-dir PATH` on the dedicated server.
 Run `python3 tools/balance_report.py PATH --out build/balance` and open
-`build/balance/report.md`. Heatmaps cover all ten arenas, using the
-generated GLBs for kit maps. Add `--exclude-bots` for human play. The
+`build/balance/report.md`. Heatmaps cover all eleven arenas, using the
+generated GLBs for Pool and the kit maps. Add `--exclude-bots` for human play. The
 [operator guide](docs/balance.md) explains retention, metrics and the
 optional `fps_balance_sim` target.
 
@@ -883,8 +893,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,022 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,019, omitting just the three Opus codec tests. Coverage includes
+**1,027 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,024, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -983,6 +993,9 @@ The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 Dust II and Mirage adapt supplied top-down plans. Their crates, barrels
 and palms come from [Kenney's Pirate Kit 2.1](tools/kits/kenney-pirate-kit/)
 under [CC0](tools/kits/kenney-pirate-kit/License.txt).
+
+Pool adapts a supplied overhead layout. Its geometry and textures are
+generated in this repository.
 
 ## Scope
 
@@ -1112,6 +1125,9 @@ Mirage adapts a supplied overhead plan for Search & Destroy. Short crosses
 above Underpass and Window overlooks Mid. Its three Hardpoints are Mid, A
 and B. It also supports FFA, TDM and CTF. There are no Domination points.
 
+Pool has two walkable basins. Water is visual and leaves movement,
+weapons and bot navigation unchanged.
+
 Bot navigation supports stacked floors with standing clearance. Stair
 links obey the controller's step limit. Bots still need a walking route.
 
@@ -1128,7 +1144,7 @@ Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
 This project supports sixteen players per room and twelve match modes
-across ten arenas. The first three arenas and Twinspan have eight
+across eleven arenas. The first three arenas, Twinspan and Pool have eight
 pickups each. Breakwater and Nuketown each have six. Arena04, Drydock,
 Dust II and Mirage rely on the Search buy phase for supplies. New maps
 can define objectives and up to 16 pickups without a C++ change.

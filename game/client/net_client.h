@@ -206,6 +206,8 @@ public:
     bool talking(std::uint8_t id) const { return voice_->talking(id); }
     void send_voice(const VoiceFrameMsg& frame);
     void toggle_mute(std::uint8_t id);
+    void send_ping(Callout callout);
+    std::vector<PingMsg> take_pings() { return std::exchange(pings_, {}); }
 
     // Team scores come off the wire rather than being summed from scores():
     // a team keeps the kills of players who have since disconnected, and the
@@ -336,6 +338,7 @@ private:
     float flash_peak_ = 0.0f;
     bool self_cooking_ = false;
     std::vector<ChatLine> chat_lines_;
+    std::vector<PingMsg> pings_;
     std::optional<std::string> pending_map_change_;
     std::vector<FireEventMsg> fire_events_;
     std::vector<HitConfirmMsg> hit_confirms_;

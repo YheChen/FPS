@@ -2192,3 +2192,28 @@ improvements when one side wins every match.
 - No changes to aim accuracy or reaction time presets.
 - The mixed-skill benchmark used a temporary harness. Live rooms still
   use a single difficulty setting.
+
+## M86 — mark a target for teammates and direct bots with a ping ✅
+
+Two reliable messages carry a callout to the server and a resolved
+marker back to the team. The sender cannot choose a world position
+or an enemy ID. The server tests its latest eye ray against solid
+geometry, visible opponents, pickups and objectives. Enemy sightings
+expire after three seconds, other markers after eight. A rolling request
+budget applies even to misses. Location orders stay useful to friendly
+bots for 15 seconds. The wheel uses existing middle mouse and Z inputs.
+
+**What went wrong.** The first live probe used a one-message smoke reader
+that discarded additional WebSocket frames from the same read.
+Reading exactly one frame at a time preserved the teammate's replies.
+
+**Measured results.** All 709 headless and 712 client-enabled tests passed.
+In a live four-bot TDM room, three WebSocket clients received 3, 0
+and 3 markers for a four-request burst. Only the sender and ally saw
+the callout. The server sustained 60.0 ticks/s. Native screenshots and
+the browser smoke test passed.
+
+**Not done, deliberately**
+
+- No minimap, tracking of moving enemies or identification through walls.
+- Team pings are disabled in free-for-all and Gun Game.

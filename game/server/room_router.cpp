@@ -295,7 +295,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             if (room.owner == peer)
                 room.owner.reset();
         }
-        if (type == MessageType::VoiceFrame && room.muted.contains(peer))
+        if ((type == MessageType::VoiceFrame || type == MessageType::PingRequest) &&
+            room.muted.contains(peer))
             return;
         if (type == MessageType::ChatSend && handle_chat(room, event, view))
             return;

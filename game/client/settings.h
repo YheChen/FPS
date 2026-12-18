@@ -48,6 +48,8 @@ enum class Action : std::uint8_t {
     Flash,
     PushToTalk,
     NextClass,
+    Ping,
+    PingAlt,
     Count,
 };
 

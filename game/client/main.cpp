@@ -70,6 +70,8 @@
 #include "game/client/net_client.h"
 #include "game/client/objective_models.h"
 #include "game/client/pickup_items.h"
+#include "game/client/ping.h"
+#include "game/client/ping_hud.h"
 #include "game/client/practice_range.h"
 #include "game/client/ragdolls.h"
 #include "game/client/rocket_view.h"
@@ -1966,6 +1968,8 @@ int main(int argc, char** argv) {
     float last_reconcile_error = 0.0f;
     eng::NetSimConfig sim_config = args.net_sim;
     std::deque<KillFeedEntry> kill_feed;
+    game::PingWheel ping_wheel;
+    game::PingMarkers ping_markers;
     game::HitFeedback hit_feedback;
     // Where each player was last hit, so a death can be reported as a headshot.
     std::array<game::HitZone, game::kMaxPlayers> last_damage_zone{};
@@ -2012,6 +2016,8 @@ int main(int argc, char** argv) {
         recent_commands.clear();
         remote_render_tick = -1.0;
         kill_feed.clear();
+        ping_wheel = {};
+        ping_markers = {};
     };
 
     float view_yaw = 0.0f;
@@ -2095,6 +2101,8 @@ int main(int argc, char** argv) {
         remote_animations.clear();
         replay_animations.clear();
         kill_feed.clear();
+        ping_wheel = {};
+        ping_markers = {};
         recent_commands.clear();
         remote_render_tick = -1.0;
         sync_cursor();
@@ -2258,6 +2266,21 @@ int main(int argc, char** argv) {
             chat_input[0] = '\0';
         }
 
+        auto ping_input = game::read_ping_input(input, settings);
+#if !defined(__EMSCRIPTEN__)
+        if (args.auto_ping && first_frame_elapsed >= 0.0) {
+            const auto elapsed = clock.elapsed() - first_frame_elapsed;
+            const bool held = elapsed >= 1.0 && elapsed < 3.0;
+            ping_input = {held, held, {64, 0}};
+        }
+#endif
+        const bool ping_enabled = online && !blocked && !chat_open && !fly_mode &&
+                                  !highlight.active() && !touch.scoreboard &&
+                                  !settings.held(input, game::Action::Scoreboard) &&
+                                  game::can_ping(*net);
+        if (const auto request = ping_wheel.update(ping_input, clock.elapsed(), ping_enabled))
+            net->send_ping(*request);
+
         // Mouse deltas never enter the aim-assist path. Only a fresh stick
         // motion or trigger press hands the camera back to a controller.
         const bool mouse_input = input.mouse_dx() != 0 || input.mouse_dy() != 0 ||
@@ -2271,7 +2294,8 @@ int main(int argc, char** argv) {
         } else {
             const float seconds = static_cast<float>(std::min(dt, 0.1));
             pad.update(input, settings, seconds);
-            if (mouse_input || touch.look != glm::vec2{} || !input.gamepad_connected()) {
+            if (ping_wheel.captures_look() || mouse_input || touch.look != glm::vec2{} ||
+                !input.gamepad_connected()) {
                 pad_view = false;
             } else if (pad.look != glm::vec2{} || settings.pressed(input, game::PadAction::Aim) ||
                        settings.pressed(input, game::PadAction::Fire)) {
@@ -2280,9 +2304,10 @@ int main(int argc, char** argv) {
             const auto cycle = pad.cycle || touch.cycle ? 1
                                : mouse_ready            ? -input.mouse_wheel()
                                                         : 0;
-            if (cycle && (!online ||
-                          (!net->search_frozen() && net->match_phase() != game::MatchPhase::Ended &&
-                           !settings.held(input, game::Action::Scoreboard)))) {
+            if (!ping_wheel.captures_look() && cycle &&
+                (!online ||
+                 (!net->search_frozen() && net->match_phase() != game::MatchPhase::Ended &&
+                  !settings.held(input, game::Action::Scoreboard)))) {
                 const auto owned = online ? net->owned() : loadout.owned;
                 desired_slot = game::cycle_weapon(desired_slot, cycle, owned);
             }
@@ -2291,13 +2316,15 @@ int main(int argc, char** argv) {
                 game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
             const float aim_scale =
                 zoom * game::ads_lerp(settings.ads_multiplier, loadout.ads_fraction);
-            if (mouse_ready) {
+            if (mouse_ready && !ping_wheel.captures_look()) {
                 const float sensitivity = settings.sensitivity * aim_scale;
                 view_yaw += input.mouse_dx() * sensitivity;
                 view_pitch += (settings.invert_y ? 1.0f : -1.0f) * input.mouse_dy() * sensitivity;
             }
-            view_yaw += touch.look.x * aim_scale;
-            view_pitch += (settings.invert_y ? -1.0f : 1.0f) * touch.look.y * aim_scale;
+            if (!ping_wheel.captures_look()) {
+                view_yaw += touch.look.x * aim_scale;
+                view_pitch += (settings.invert_y ? -1.0f : 1.0f) * touch.look.y * aim_scale;
+            }
             if (pad_view && pad.active && (!online || net->self_alive())) {
                 game::AssistTargets candidates;
                 std::span<const game::SmokeCloud> clouds;
@@ -2332,8 +2359,14 @@ int main(int argc, char** argv) {
             if (local.active())
                 local.advance(dt);
             const bool was_connecting = connecting();
+            const auto previous_phase = net->match_phase();
             net->advance_effects(static_cast<float>(dt));
             net->poll();
+            if (net->match_phase() != previous_phase ||
+                (net->search_frozen() && net->round().phase == game::RoundPhase::Result)) {
+                ping_wheel = {};
+                ping_markers = {};
+            }
             if (const auto info = net->take_room_info()) {
                 reconnect.hello.room = info->code;
                 menu.update_room(*info, game::invite_link(info->code, menu_ip));
@@ -3130,9 +3163,6 @@ int main(int argc, char** argv) {
                                      headshot,
                                      {},
                                      death.source});
-                if (kill_feed.size() > 5) {
-                    kill_feed.pop_front();
-                }
                 if (death.victim == net->my_id()) {
                     sound("death.wav", 0.9f);
                 }
@@ -3145,10 +3175,24 @@ int main(int argc, char** argv) {
                                      5.0f,
                                      false,
                                      game::objective_event_text(event, player_name(event.player))});
-                if (kill_feed.size() > 5) {
-                    kill_feed.pop_front();
-                }
             }
+            ping_markers.advance(dt);
+            const auto pings = net->take_pings();
+            if (!pings.empty())
+                sound("hit.wav", 0.65f, 0.55f);
+            for (const auto& ping : pings) {
+                ping_markers.add(ping);
+                kill_feed.push_back({game::kNoPlayer,
+                                     game::kNoPlayer,
+                                     {},
+                                     {},
+                                     5.0f,
+                                     false,
+                                     std::format("{}: {}", player_name(ping.player),
+                                                 game::ping_label(ping.callout, ping.kind))});
+            }
+            while (kill_feed.size() > 5)
+                kill_feed.pop_front();
             for (KillFeedEntry& entry : kill_feed) {
                 entry.ttl -= static_cast<float>(dt);
             }
@@ -4289,8 +4333,10 @@ int main(int argc, char** argv) {
                 if (!chat_open && !show_debug)
                     game::draw_class_picker(*net, settings, touch_enabled,
                                             input.gamepad_connected());
-                if (!kill_cam_active)
+                if (!kill_cam_active) {
                     game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
+                    game::draw_ping_markers(camera, ping_markers);
+                }
                 net->voice().draw_mic();
             }
             game::draw_match_panels(*net, kill_feed, scores_open);
@@ -4405,6 +4451,8 @@ int main(int argc, char** argv) {
         glDisable(GL_FRAMEBUFFER_SRGB);
 #endif
         if (online && !in_menu && !showing_highlight) {
+            if (!scores_open && game::can_ping(*net))
+                game::draw_ping_wheel(ping_wheel);
             game::draw_flash(net->flash_strength());
         }
         if (touch_enabled && !in_menu && !scores_open && !showing_highlight && !fly_mode &&

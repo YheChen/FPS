@@ -92,6 +92,14 @@ std::optional<GrenadeKind> read_grenade_kind(eng::ByteReader& r) {
     return static_cast<GrenadeKind>(*kind);
 }
 
+std::optional<Callout> read_callout(eng::ByteReader& r) {
+    const auto callout = r.u8();
+    if (!callout || *callout > static_cast<std::uint8_t>(Callout::OnMyWay)) {
+        return std::nullopt;
+    }
+    return static_cast<Callout>(*callout);
+}
+
 std::optional<MatchMode> read_mode(eng::ByteReader& r) {
     const auto mode = r.u8();
     if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Hardpoint)) {
@@ -846,6 +854,19 @@ void write(eng::ByteWriter& w, const ChatMessageMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::ChatMessage));
     w.u8(m.sender);
     w.str(m.text);
+}
+
+void write(eng::ByteWriter& w, const PingRequestMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::PingRequest));
+    w.u8(static_cast<std::uint8_t>(m.callout));
+}
+
+void write(eng::ByteWriter& w, const PingMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::Ping));
+    w.u8(m.player);
+    w.u8(static_cast<std::uint8_t>(m.callout));
+    w.u8(static_cast<std::uint8_t>(m.kind));
+    write_position(w, m.position);
 }
 
 void write(eng::ByteWriter& w, const VoiceFrameMsg& m) {
@@ -1740,6 +1761,26 @@ std::optional<ChatMessageMsg> read_chat_message(eng::ByteReader& r) {
         return std::nullopt;
     }
     return ChatMessageMsg{*sender, *text};
+}
+
+std::optional<PingRequestMsg> read_ping_request(eng::ByteReader& r) {
+    const auto callout = read_callout(r);
+    if (!callout || !r.finished()) {
+        return std::nullopt;
+    }
+    return PingRequestMsg{*callout};
+}
+
+std::optional<PingMsg> read_ping(eng::ByteReader& r) {
+    const auto player = r.u8();
+    const auto callout = read_callout(r);
+    const auto kind = r.u8();
+    const auto position = read_position(r);
+    if (!player || *player >= kMaxPlayers || !callout || !kind ||
+        *kind > static_cast<std::uint8_t>(PingKind::Objective) || !position || !r.finished()) {
+        return std::nullopt;
+    }
+    return PingMsg{*player, *callout, static_cast<PingKind>(*kind), *position};
 }
 
 std::optional<VoiceFrameMsg> read_voice_frame(eng::ByteReader& r) {

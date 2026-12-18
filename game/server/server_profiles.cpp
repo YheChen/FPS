@@ -68,6 +68,7 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
     player.selected = saved.selected;
     player.perk = saved.perk;
     player.last_class_choice = saved.last_class_choice;
+    player.ping_budget = saved.ping_budget;
     player.loadout = saved.loadout;
     player.health = saved.health;
     player.alive = saved.alive;

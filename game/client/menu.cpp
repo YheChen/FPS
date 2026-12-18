@@ -464,9 +464,9 @@ struct Column {
         constexpr Action player[]{
             Action::Forward, Action::Back,   Action::Left,       Action::Right, Action::Jump,
             Action::Sprint,  Action::Crouch, Action::Scoreboard, Action::Chat,  Action::NextClass};
-        constexpr Action combat[]{Action::Fire,    Action::Aim,       Action::Reload,
-                                  Action::Grenade, Action::Tactical,  Action::Use,
-                                  Action::Streak,  Action::PushToTalk};
+        constexpr Action combat[]{
+            Action::Fire, Action::Aim,    Action::Reload,     Action::Grenade, Action::Tactical,
+            Action::Use,  Action::Streak, Action::PushToTalk, Action::Ping,    Action::PingAlt};
         constexpr Action weapons[]{
             Action::Weapon1, Action::Weapon2, Action::Weapon3, Action::Weapon4, Action::Weapon5,
             Action::Weapon6, Action::Weapon7, Action::Weapon8, Action::Smoke,   Action::Flash};

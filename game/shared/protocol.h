@@ -24,7 +24,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 30;
+inline constexpr std::uint16_t kProtocolVersion = 31;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -103,6 +103,8 @@ enum class MessageType : std::uint8_t {
     ProfileProgress = 36,  // server -> room, reliable on join and at match end
     RocketExploded = 37,   // server -> everyone, reliable on impact
     ClassChoice = 38,      // client -> server, reliable for the next spawn
+    PingRequest = 39,      // client -> server, reliable
+    Ping = 40,             // server -> sender's team, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -117,7 +119,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::ClassChoice;
+inline constexpr MessageType kLastMessageType = MessageType::Ping;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -176,6 +178,27 @@ struct ChatMessageMsg {
     std::uint8_t sender = kNoPlayer;
     std::string text;
 };
+
+// The player chooses the words. Only the server resolves the target and
+// position, even for the "Enemy here" callout.
+enum class Callout : std::uint8_t { Auto, Enemy, Defend, Help, OnMyWay };
+enum class PingKind : std::uint8_t { Location, Enemy, Pickup, Objective };
+inline constexpr std::size_t kMaxLivePings = 3;  // Per sender.
+
+struct PingRequestMsg {
+    Callout callout = Callout::Auto;
+};
+
+struct PingMsg {
+    std::uint8_t player = 0;  // Sender. An enemy ping never identifies its target.
+    Callout callout = Callout::Auto;
+    PingKind kind = PingKind::Location;
+    glm::vec3 position{0.0f};
+};
+
+constexpr std::uint32_t ping_duration_ticks(PingKind kind) {
+    return kind == PingKind::Enemy ? 3u * 60u : 8u * 60u;
+}
 
 // Strips what must never reach a renderer or a log, and truncates to the cap.
 // Returns an empty string when nothing printable survives -- the caller drops
@@ -788,6 +811,8 @@ void write(eng::ByteWriter& w, const RtcAnswerMsg& m);
 void write(eng::ByteWriter& w, const RtcCandidateMsg& m);
 void write(eng::ByteWriter& w, const ChatSendMsg& m);
 void write(eng::ByteWriter& w, const ChatMessageMsg& m);
+void write(eng::ByteWriter& w, const PingRequestMsg& m);
+void write(eng::ByteWriter& w, const PingMsg& m);
 void write(eng::ByteWriter& w, const VoiceFrameMsg& m);
 void write(eng::ByteWriter& w, const VoiceMuteMsg& m);
 void write(eng::ByteWriter& w, const MapChangeMsg& m);
@@ -829,6 +854,8 @@ std::optional<RtcAnswerMsg> read_rtc_answer(eng::ByteReader& r);
 std::optional<RtcCandidateMsg> read_rtc_candidate(eng::ByteReader& r);
 std::optional<ChatSendMsg> read_chat_send(eng::ByteReader& r);
 std::optional<ChatMessageMsg> read_chat_message(eng::ByteReader& r);
+std::optional<PingRequestMsg> read_ping_request(eng::ByteReader& r);
+std::optional<PingMsg> read_ping(eng::ByteReader& r);
 std::optional<VoiceFrameMsg> read_voice_frame(eng::ByteReader& r);
 std::optional<VoiceMuteMsg> read_voice_mute(eng::ByteReader& r);
 std::optional<MapChangeMsg> read_map_change(eng::ByteReader& r);

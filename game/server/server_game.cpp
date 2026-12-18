@@ -156,6 +156,11 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 handle_input(*players_[*player_id], reader, net);
             } else if (*type == MessageType::ClassChoice && player_id) {
                 handle_class_choice(*players_[*player_id], reader, net);
+            } else if (*type == MessageType::PingRequest && player_id) {
+                if (const auto request = read_ping_request(reader))
+                    handle_ping(*player_id, request->callout, net);
+                else if (++players_[*player_id]->bad_messages > kMaxBadMessages)
+                    net.disconnect(event.peer);
             } else if (*type == MessageType::ChatSend && player_id) {
                 handle_chat(*player_id, reader, net);
             } else if (*type == MessageType::VoteCast && player_id) {
@@ -614,8 +619,11 @@ void ServerGame::tick(eng::IServerTransport& net) {
     for (auto& slot : players_) {
         if (!slot)
             continue;
-        if (!slot->is_bot)
+        if (!slot->is_bot) {
             slot->voice.advance();
+            if (slot->blind_ticks > 0)
+                --slot->blind_ticks;
+        }
         slot->damaged = false;
         if (phase_ == MatchPhase::Playing && slot->alive) {
             ++slot->life_ticks;
@@ -1410,10 +1418,9 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
             const float intensity = flash_intensity(eye, forward, grenade.position, blocked);
             if (intensity <= 0.0f)
                 continue;
-            if (slot->is_bot) {
-                const auto ticks = static_cast<std::uint32_t>(std::ceil(intensity * kFlashTicks));
-                slot->blind_ticks = std::max(slot->blind_ticks, ticks);
-            } else {
+            const auto ticks = static_cast<std::uint32_t>(std::ceil(intensity * kFlashTicks));
+            slot->blind_ticks = std::max(slot->blind_ticks, ticks);
+            if (!slot->is_bot) {
                 net.send(slot->peer, encode(FlashedMsg{intensity}), eng::NetChannel::Reliable,
                          true);
             }
@@ -1850,6 +1857,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
     if (before == RoundPhase::Result) {
         if (round_.ticks != 0)
             return;
+        rally_ = {};
         bomb_spotted_ = false;
         start_round(round_, static_cast<std::uint8_t>(round_.number + 1));
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
@@ -2149,6 +2157,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     strikes_ = {};
     sentries_ = {};
     gun_winner_ = kNoPlayer;
+    rally_ = {};
     bomb_spotted_ = false;
     if (!rotate || !advance_map(net)) {
         objectives_.reset(mode(), markers_.objectives);
@@ -2165,6 +2174,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         player.observing = false;
         player.streak = {};
         player.stats = {};
+        player.ping_budget = {};
         player.damage_dealt = 0;
         player.vote.reset();
         player.last_command = {};

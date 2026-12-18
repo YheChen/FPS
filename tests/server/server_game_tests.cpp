@@ -4056,3 +4056,116 @@ TEST_CASE("a critically hurt bot out of sight reaches the nearest health pickup"
     REQUIRE(after);
     CHECK(after->health == before->health + 50);
 }
+
+namespace {
+void request_ping(Harness& h, std::uint32_t peer, game::Callout callout = game::Callout::Auto) {
+    eng::ByteWriter writer;
+    game::write(writer, game::PingRequestMsg{callout});
+    h.net.queue_message(peer, {writer.data().begin(), writer.data().end()});
+    h.pump();
+}
+}  // namespace
+
+TEST_CASE("the server pings only the enemy seen by the sender and informs allies",
+          "[server][ping]") {
+    Harness h(25, {{0, 0.1f, 0}, {8, 0.1f, 0}, {0, 0.1f, 4}});
+    const auto d = set_up_duel(h);
+    REQUIRE(h.join(3, "ally") == 2);
+    h.drive_tick(d.shooter_peer, d.hold_still);
+    h.net.clear();
+    for (int i = 0; i < 4; ++i)
+        request_ping(h, d.shooter_peer);
+    CHECK(h.net.count_to(2, MsgType::Ping) == 0);
+    CHECK(h.net.count_to(1, MsgType::Ping) == 3);
+    const auto heard = decode_to(h.net.sent, 3, MsgType::Ping, game::read_ping);
+    REQUIRE(heard.size() == 3);
+    CHECK(heard.front().kind == game::PingKind::Enemy);
+    CHECK(heard.front().callout == game::Callout::Auto);
+    CHECK(heard.front().player == 0);
+    CHECK(heard.front().position.x > 7.0f);
+    CHECK(heard.front().position.x < 8.0f);
+    // No position updates or new pings after the sighting expires
+    // until this sender's oldest request leaves the five-second window.
+    h.tick(299);
+    request_ping(h, 1);
+    CHECK(h.net.count_to(3, MsgType::Ping) == 3);
+    h.tick();
+    request_ping(h, 1, game::Callout::Help);
+    CHECK(h.net.count_to(3, MsgType::Ping) == 4);
+    CHECK(h.net.count_to(2, MsgType::Ping) == 0);
+}
+
+TEST_CASE("a callout cannot tag through cover or exceed three active locations", "[server][ping]") {
+    auto meshes = test::floor(25);
+    meshes.push_back(test::box({4, 2, 0}, {1, 4, 4}));
+    Harness h(std::move(meshes), default_spawns());
+    const auto d = set_up_duel(h);
+    h.drive_tick(1, d.hold_still);
+    h.net.clear();
+    request_ping(h, 1, game::Callout::Enemy);
+    request_ping(h, 1, game::Callout::Defend);
+    request_ping(h, 1, game::Callout::OnMyWay);
+    const auto messages = decode_to(h.net.sent, 1, MsgType::Ping, game::read_ping);
+    REQUIRE(messages.size() == 3);
+    CHECK(messages.front().kind == game::PingKind::Location);
+    CHECK(messages.front().position.x < 4.0f);
+    CHECK(messages.front().callout == game::Callout::Enemy);
+    CHECK(messages.back().callout == game::Callout::OnMyWay);
+    h.tick(479);
+    request_ping(h, 1);
+    CHECK(h.net.count(MsgType::Ping) == 3);
+    h.tick();
+    request_ping(h, 1);
+    CHECK(h.net.count(MsgType::Ping) == 4);
+}
+
+TEST_CASE("team pings require a living player and a valid team mode", "[server][ping]") {
+    auto map = box_map(test::floor(25), default_spawns());
+    SECTION("free for all") {
+        map.mode = game::MatchMode::Ffa;
+    }
+    SECTION("gun game") {
+        map.mode = game::MatchMode::GunGame;
+    }
+    SECTION("dead sender") {}
+    Harness h(map);
+    const auto d = set_up_duel(h);
+    // Aim at the floor in every case, where a live team ping would resolve.
+    game::InputCommand down;
+    down.pitch = -1.2f;
+    h.drive_tick(2, down);
+    if (map.mode == game::MatchMode::Tdm)
+        REQUIRE(h.drive_until(1, d.fire, MsgType::PlayerDied, 45) > 0);
+    request_ping(h, 2);
+    CHECK(h.net.count(MsgType::Ping) == 0);
+}
+
+TEST_CASE("a human location directs a friendly bot beyond the marker lifetime",
+          "[server][bot][ping]") {
+    auto map = box_map(test::floor(26), {{0, 0.1f, 0}, {0, 0.1f, -20}, {4, 0.1f, 0}});
+    map.markers.pickups.clear();
+    Harness h(map);
+    REQUIRE(h.join(1, "leader") == 0);
+    REQUIRE(h.join(2, "opponent") == 1);
+    REQUIRE(h.game.add_bot("support"));
+    auto config = game::bot_config_for(game::BotSkill::Easy);
+    config.sight_range = 0;
+    h.game.set_bot_config(config);
+    h.tick(15);
+    const auto self = h.observed(1, 0);
+    REQUIRE(self);
+    const glm::vec3 location{8, 0, 8};
+    h.drive_tick(1, aim_at(self->position, location, false, 0.0f));
+    request_ping(h, 1, game::Callout::Defend);
+    const auto messages = decode_to(h.net.sent, 1, MsgType::Ping, game::read_ping);
+    REQUIRE(messages.size() == 1);
+    CHECK(messages.front().kind == game::PingKind::Location);
+    h.tick(12 * 60);
+    const auto bot = h.observed(1, 2);
+    REQUIRE(bot);
+    CHECK(glm::distance(bot->position, location) < 1.5f);
+    h.tick(8 * 60);
+    const auto released = h.observed(1, 2);
+    REQUIRE(released);
+    CHECK(glm::distance(released->position, location) > 2.0f);
+}

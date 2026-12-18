@@ -31,6 +31,7 @@
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
 #include "game/shared/pickups.h"
+#include "game/shared/ping_budget.h"
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -242,6 +243,7 @@ private:
         std::uint32_t last_chat_tick = 0;
         bool has_chatted = false;
         VoiceState voice;
+        PingBudget ping_budget;
     };
 
     // Disconnected players leave the world, objectives and visibility
@@ -272,6 +274,7 @@ private:
     void open_vote();
     void handle_vote(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_chat(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
+    void handle_ping(std::uint8_t sender, Callout callout, eng::IServerTransport& net);
     void handle_voice(std::uint8_t sender, MessageType type, eng::ByteReader& reader,
                       eng::IServerTransport& net);
     void handle_input(Player& player, eng::ByteReader& reader, eng::IServerTransport& net);
@@ -353,6 +356,11 @@ private:
     Arsenal arsenal_;
     std::array<std::optional<Player>, kMaxPlayers> players_;
     BotConfig bot_config_;
+    struct RallyPoint {
+        glm::vec3 position;
+        std::uint32_t tick;
+    };
+    std::array<std::optional<RallyPoint>, 2> rally_{};
     StatsStore* stats_ = nullptr;
     ReplayRecorder recorder_;
     HighlightRecorder highlight_;

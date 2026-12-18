@@ -8,7 +8,6 @@
 
 #include "engine/net/byte_buffer.h"
 #include "game/shared/challenges.h"
-#include "game/shared/duel.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/profile.h"
 
@@ -77,7 +76,7 @@ void ServerGame::expire_reservations() {
     }
 }
 
-void ServerGame::restore_player(Player& player, Reservation& entry) {
+void ServerGame::restore_player(Player& player, Reservation& entry, std::uint8_t id) {
     // Restore gameplay state only. The connection starts with a fresh input
     // sequence, voice budget, visibility history and prediction baseline.
     const auto& saved = *entry.saved;
@@ -113,17 +112,14 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
         player.state.position = pick_spawn(player.team);
         player.cooking = false;
         player.health = {};
+        player.health.max = player.health.current = 100.0f * rules_.health_scale;
+        // A duel's weapon belongs to this round, not to the saved life.
+        if (mode() == MatchMode::Duel)
+            set_spawn_loadout(player, id);
         player.alive = round_.phase == RoundPhase::Buy;
         player.observing = !player.alive;
         if (!player.alive)
             player.health.current = 0;
-        // A duel's weapon belongs to the round, not to the saved life.
-        if (mode() == MatchMode::Duel) {
-            const auto weapon = arsenal_.clamp_slot(duel_weapon(round_.number));
-            reset_loadout(player.loadout, arsenal_);
-            player.loadout.owned = player.wallet.owned = duel_owned(weapon);
-            player.loadout.slot = weapon;
-        }
     }
     entry = {};
 }

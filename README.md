@@ -51,6 +51,8 @@ server, the build and the deployment pipeline are the project.
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
   share its four-letter code or send friends an invite link.
+- **House rules** — customize private games and Play vs Bots. Try low gravity,
+  hardcore, snipers only or one shot, one kill, then fine-tune the settings.
 - **Server updates** — finish the current match, then return to Quick Play
   automatically. A server message warns everyone before the restart.
 - **Moderation** — mute another player's chat, voice and pings, start a kick vote
@@ -205,7 +207,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 43.
+  Currently protocol 44.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -498,7 +500,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,035 Catch2 test cases (1,032 with client off) + a shell test suite
+tests/            1,061 Catch2 test cases (1,058 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -595,7 +597,7 @@ controls or map metadata are required.
 To play Dust II locally with five bots, run
 `./build/debug/game/fps_client --map maps/dust2.glb --mode search --bots 5`.
 A dedicated server takes the same map and mode flags. Hold Use (`E`)
-at the site to plant or defuse. The map uses the existing controls and protocol 42.
+at the site to plant or defuse. The map uses the existing Search controls.
 
 To play Pool, select **Play vs Bots → pool** or run
 `./build/debug/game/fps_client --map maps/pool.glb --mode domination --bots 7`.
@@ -735,6 +737,13 @@ Type `suspects` in the server console for the current and previous
 match in each room. Check `evidence.txt` and `match.replay` under
 `<replay-dir>/reviews/<id>/`. Keep the directory private. See the
 [console guide](docs/deploy.md#server-console) for playback.
+
+As host, open **Session → HOUSE** during warmup or between games. In
+**Play vs Bots**, choose **HOUSE** before starting. Set the clock and goal,
+adjust gravity, speed, jump height, health and damage, or choose the allowed
+weapons. A single weapon gives everyone the same gun. Headshots only,
+grenades, killstreaks and a reduced hardcore HUD have separate switches.
+Applying new rules rebuilds the private game for everyone.
 
 In a private match, open Session with Esc. On the host's RULES tab,
 choose ready-up, series length, Search overtime and team pauses, then
@@ -898,8 +907,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,035 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,032, omitting just the three Opus codec tests. Coverage includes
+**1,061 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,058, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -974,7 +983,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 9 includes party modes, cover changes, teams, pauses and overtime.** A fresh server consumes the
+- **Replay version 10 includes house rules, party modes, cover changes, teams, pauses and overtime.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -1003,6 +1012,11 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Public games always use the original rules. Private and offline games award
+no ratings or challenge progress. Gun Game, Infected and One in the Chamber
+keep the weapons that define those modes. Search and Duel use round targets.
+Only modes with a standard five-minute clock offer a different match length.
 
 Sniper zoom still takes 0.35 seconds. An aimed shot hits before recoil
 moves the camera. Switching, sprinting, reloading and the bolt cycle

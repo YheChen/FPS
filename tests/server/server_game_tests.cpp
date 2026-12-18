@@ -26,6 +26,7 @@
 #include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
+#include "engine/physics/physics_world.h"
 #include "engine/rendering/mesh_data.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
@@ -35,12 +36,14 @@
 #include "game/shared/challenges.h"
 #include "game/shared/duel.h"
 #include "game/shared/grenade.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/party.h"
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/prediction.h"
 #include "game/shared/protocol.h"
 #include "game/shared/rating.h"
 #include "game/shared/replay.h"
@@ -206,8 +209,8 @@ struct Harness {
     game::ServerGame game;
 
     explicit Harness(const game::MapGeometry& map, game::Arsenal arsenal = test_arsenal(),
-                     bool warmup = false)
-        : game(map, std::move(arsenal), warmup) {}
+                     bool warmup = false, game::HouseRules rules = {})
+        : game(map, std::move(arsenal), warmup, rules) {}
 
     explicit Harness(float floor_half_extent = 60.0f,
                      std::vector<glm::vec3> spawns = default_spawns())
@@ -301,7 +304,10 @@ struct Harness {
     // Where the server last told `peer` that `player_id` was: the only view
     // of world state a client actually has.
     std::optional<game::SnapshotPlayer> observed(std::uint32_t peer, std::uint8_t player_id) const {
-        const auto snapshots = decode_to(net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        const auto snapshots =
+            decode_to(net.sent, peer, MsgType::Snapshot, [&](eng::ByteReader& reader) {
+                return game::read_snapshot_delta(reader, {}, game::kNoPlayer, game.rules());
+            });
         if (snapshots.empty()) {
             return std::nullopt;
         }
@@ -425,6 +431,241 @@ Duel set_up_duel(Harness& h, bool profiles = false, game::PlayerClass choice = {
 }
 
 }  // namespace
+
+TEST_CASE("House rules bound a timed match from its first tick and reset on restart",
+          "[server][house]") {
+    const auto map = box_map(flat_floor(30), default_spawns());
+    game::HouseRules rules;
+    rules.time_limit = 11;
+    Harness h(map, test_arsenal(), false, rules);
+    REQUIRE(h.join(1, "host"));
+    const auto states = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(states.empty());
+    CHECK(states.back().seconds_remaining == 11);
+    for (int match = 0; match < 2; ++match) {
+        h.tick(11 * 60 - 1);
+        REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+        h.tick();
+        REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+        h.tick(20 * 60);
+    }
+    rules.time_limit = 9;
+    CHECK_THROWS_AS(Harness(map, test_arsenal(), false, rules), std::invalid_argument);
+    rules.time_limit = 30;
+    rules.weapons = 1u << game::kSniperSlot;
+    CHECK_FALSE(game::ServerGame::supports_rules(rules, map.mode, 0));
+}
+
+TEST_CASE("A private frag target ends TDM and FFA without career progress", "[server][house]") {
+    game::HouseRules rules;
+    rules.score_limit = 1;
+    rules.health_scale = 1.5f;
+    rules.damage_scale = 3.0f;
+    for (const auto mode : {game::MatchMode::Tdm, game::MatchMode::Ffa}) {
+        auto map = box_map(flat_floor(30), default_spawns());
+        map.mode = mode;
+        game::StatsStore stats;
+        Harness h(map, test_arsenal(), false, rules);
+        h.game.set_stats(&stats);
+        const auto duel = set_up_duel(h, true);
+        REQUIRE(h.observed(2, duel.victim_id));
+        CHECK(h.observed(2, duel.victim_id)->health == 150);
+        h.net.clear();
+        h.drive_tick(1, duel.fire);
+        const auto hits = decode_to(h.net.sent, 2, MsgType::PlayerDamaged, [&](eng::ByteReader& r) {
+            return game::read_player_damaged_for_rules(r, rules);
+        });
+        REQUIRE(hits.size() == 1);
+        CHECK(hits.front().health == 75.0f);
+        CHECK(h.game.phase() == game::MatchPhase::Playing);
+        REQUIRE(h.drive_until(1, duel.fire, MsgType::MatchSummary, 20) > 0);
+        CHECK(h.game.phase() == game::MatchPhase::Ended);
+        CHECK(h.game.team_winner() == 0);
+        CHECK(stats.size() == 0);
+    }
+}
+
+TEST_CASE("Headshots only discards body damage and hit feedback", "[server][house]") {
+    game::HouseRules rules;
+    rules.headshots_only = true;
+    Harness h(box_map(flat_floor(30), default_spawns()), test_arsenal(), false, rules);
+    const auto duel = set_up_duel(h);
+    h.net.clear();
+    h.drive_tick(1, duel.fire);
+    h.drive(1, duel.hold_still, 60);
+    CHECK(h.net.count_to(1, MsgType::FireEvent) == 1);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    CHECK(h.net.count(MsgType::HitConfirm) == 0);
+    h.drive_tick(1, aim_at({0, 0, 0}, {8, 0, 0}, true, 1.66f));
+    const auto hits = decode_to(h.net.sent, 2, MsgType::PlayerDamaged, game::read_player_damaged);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().zone == game::HitZone::Head);
+    CHECK(hits.front().health == 50.0f);
+}
+
+TEST_CASE("A forced weapon survives disallowed class changes, input and respawn",
+          "[server][house]") {
+    game::HouseRules rules;
+    rules.weapons = 1u << game::kSniperSlot;
+    rules.grenades = false;
+    rules.killstreaks = false;
+    Harness h(box_map(flat_floor(30), default_spawns()), test_arsenal(), false, rules);
+    const auto duel = set_up_duel(h);
+    eng::ByteWriter writer;
+    game::write(writer, game::ClassChoiceMsg{game::kDefaultClasses[1]});
+    h.net.queue_message(2, {writer.data().begin(), writer.data().end()});
+    h.pump();
+    auto grenade = duel.hold_still;
+    game::set_button(grenade, game::Button::Tactical, true);
+    h.drive_tick(1, grenade);
+    game::set_button(grenade, game::Button::Grenade, true);
+    h.drive_tick(1, grenade);
+    // The attacker also requests the banned rifle on every tick.
+    REQUIRE(h.drive_until(1, duel.fire, MsgType::PlayerDied, 60) > 0);
+    h.drive(1, duel.hold_still, 205);
+    const auto shots = decode_to(h.net.sent, 1, MsgType::FireEvent, game::read_fire_event);
+    REQUIRE_FALSE(shots.empty());
+    for (const auto& shot : shots)
+        CHECK(shot.slot == game::kSniperSlot);
+    CHECK(h.net.count(MsgType::GrenadeState) == 0);
+    const auto statuses = decode_to(h.net.sent, 2, MsgType::WeaponStatus, [&](eng::ByteReader& r) {
+        return game::read_weapon_status_for_rules(r, rules);
+    });
+    REQUIRE(statuses.size() >= 2);
+    for (const auto& status : statuses) {
+        CHECK(status.slot == game::kSniperSlot);
+        CHECK(status.owned == rules.weapons);
+        CHECK(status.quickdraw);  // The refused SMG class would have changed this.
+        CHECK(status.grenades == 0);
+        CHECK(status.tactical == game::GrenadeKind::Frag);
+    }
+    const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, [&](eng::ByteReader& r) {
+        return game::read_snapshot_delta(r, {}, duel.shooter_id, rules);
+    });
+    REQUIRE_FALSE(frames.empty());
+    CHECK(frames.back().streak == 0);
+    CHECK(frames.back().rewards == 0);
+}
+
+TEST_CASE("Search rejects forbidden purchases without charging the wallet", "[server][house]") {
+    auto map = box_map(flat_floor(30), default_spawns());
+    map.mode = game::MatchMode::Search;
+    game::HouseRules rules;
+    rules.weapons = (1u << game::kKnifeSlot) | (1u << game::kRifleSlot);
+    rules.grenades = false;
+    Harness h(map, test_arsenal(), false, rules);
+    REQUIRE(h.join(1, "buyer"));
+    REQUIRE(h.join(2, "other"));
+    const auto purchase = [&](game::BuyItem item) {
+        game::InputCommand buy;
+        game::set_buy_item(buy, item);
+        h.drive(1, buy, 3);
+        const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, [&](eng::ByteReader& r) {
+            return game::read_snapshot_delta(r, {}, 0, rules);
+        });
+        REQUIRE_FALSE(frames.empty());
+        return frames.back();
+    };
+    for (auto item : {game::BuyItem::Grenade, game::BuyItem::Flash, game::BuyItem::Smoke,
+                      game::BuyItem::Pistol}) {
+        const auto frame = purchase(item);
+        CHECK(frame.money == 3000);
+        CHECK(frame.owned == (1u << game::kKnifeSlot));
+    }
+    const auto frame = purchase(game::BuyItem::Rifle);
+    CHECK(frame.money == 3000 - game::price(game::BuyItem::Rifle));
+    CHECK(frame.owned == rules.weapons);
+}
+
+TEST_CASE(
+    "A client using only the welcome predicts a jump through 150 ms of delayed server snapshots",
+    "[server][house][prediction]") {
+    const auto map = box_map(flat_floor(60), default_spawns());
+    for (const auto& rules :
+         {game::HouseRules{}, game::HouseRules{.gravity_scale = 0.5f, .speed_scale = 1.5f}}) {
+        Harness h(map, test_arsenal(), false, rules);
+        REQUIRE(h.join(1, "jumper") == 0);
+        const auto welcome =
+            decode_to(h.net.sent, 1, MsgType::ServerWelcome, game::read_server_welcome);
+        REQUIRE(welcome.size() == 1);
+        const auto announced = welcome.front().rules;
+        eng::PhysicsWorld world;
+        game::add_map_collision(world, map.meshes);
+        h.tick(60);
+        const auto start = h.observed(1, 0);
+        REQUIRE(start);
+        game::Prediction client(world, start->position, map.markers.traversal,
+                                game::move_config(announced));
+        client.reconcile(start->position, start->velocity, true, 0);
+        std::vector<game::Snapshot> frames;
+        std::size_t received = 0;
+        for (std::uint32_t seq = 1; seq <= 180; ++seq) {
+            game::InputCommand cmd;
+            cmd.sequence = seq;
+            game::set_button(cmd, game::Button::Forward, true);
+            game::set_button(cmd, game::Button::Jump, seq == 30);
+            client.tick(cmd);
+            h.net.clear();
+            h.drive_tick(1, cmd);
+            if (seq % game::kSnapshotDivisor != 0)
+                continue;
+            const auto packets = decode_to(
+                h.net.sent, 1, MsgType::Snapshot,
+                [&](eng::ByteReader& r) { return game::read_snapshot_delta(r, {}, 0, announced); });
+            REQUIRE(packets.size() == 1);
+            frames.push_back(packets.front());
+            if (seq <= 9)
+                continue;
+            const auto& frame = frames.at(received++);
+            REQUIRE(frame.last_processed_input == seq - 9);
+            REQUIRE(frame.players.size() == 1);
+            const auto& sp = frame.players.front();
+            const game::PlayerState state{sp.position,
+                                          sp.velocity,
+                                          (sp.flags & game::kFlagOnGround) != 0,
+                                          (sp.flags & game::kFlagCrouching) != 0,
+                                          (sp.flags & game::kFlagSprinting) != 0,
+                                          sp.tech};
+            const auto result = client.reconcile(state, frame.last_processed_input, sp.yaw);
+            CAPTURE(seq, rules.gravity_scale, result.error_meters);
+            REQUIRE_FALSE(result.corrected);
+            CHECK(result.replayed == 9);
+        }
+        CHECK(received == 57);
+    }
+}
+
+TEST_CASE("House rules replay the same gravity, health, loadout and inputs",
+          "[server][house][replay]") {
+    game::HouseRules rules;
+    rules.gravity_scale = 0.5f;
+    rules.speed_scale = 1.5f;
+    rules.health_scale = 1.5f;
+    rules.weapons = 1u << game::kSniperSlot;
+    const auto map = box_map(flat_floor(30), default_spawns());
+    Harness h(map, test_arsenal(), false, rules);
+    REQUIRE(h.join(1, "pilot"));
+    REQUIRE(h.join(2, "target"));
+    TempDir dir;
+    const auto path = dir.file("house.replay");
+    h.game.start_recording(path);
+    h.tick(60);
+    h.drive_tick(1, aim_at({0, 0, 0}, {8, 0, 0}, true));
+    REQUIRE(h.net.count_to(2, MsgType::PlayerDamaged) == 1);
+    game::InputCommand move;
+    game::set_button(move, game::Button::Jump, true);
+    game::set_button(move, game::Button::Forward, true);
+    h.drive(1, move, 40);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    REQUIRE(replay->rules == rules);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.game().rules() == rules);
+    CHECK(playback.checksum() == h.game.replay_checksum());
+}
 
 // --- joining ----------------------------------------------------------------
 
@@ -4757,6 +4998,37 @@ TEST_CASE("Only the returning profile receives earned XP and a level up", "[serv
     CHECK_FALSE(h.game.leaderboard_json().contains(profile));
 }
 
+TEST_CASE("Headshots only excludes rocket splash from damage and accuracy",
+          "[server][house][rocket]") {
+    auto arsenal = search_arsenal();
+    auto& launcher = arsenal.weapons[game::kRocketSlot];
+    launcher.rocket = true;
+    launcher.magazine_size = 1;
+    game::HouseRules rules;
+    rules.time_limit = 15;
+    rules.headshots_only = true;
+    Harness h(box_map(test::floor(30), default_spawns()), std::move(arsenal), false, rules);
+    auto duel = set_up_duel(h, false, {game::kRifleSlot, game::kRocketSlot});
+    duel.hold_still.weapon_slot = game::kRocketSlot;
+    duel.fire.weapon_slot = game::kRocketSlot;
+    h.drive(1, duel.hold_still, 60);
+    h.net.clear();
+    h.drive_tick(1, duel.fire);
+    h.drive(1, duel.hold_still, 24);
+    REQUIRE(h.net.count_to(1, MsgType::RocketExploded) == 1);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    h.tick(15 * 60);
+    const auto summary = decode_to(h.net.sent, 1, MsgType::MatchSummary, game::read_match_summary);
+    REQUIRE(summary.size() == 1);
+    REQUIRE(summary.front().rows.size() == 2);
+    for (const auto& row : summary.front().rows) {
+        CHECK(row.hits == 0);
+        CHECK(row.damage == 0);
+        if (row.id == duel.shooter_id)
+            CHECK(row.shots == 1);
+    }
+}
+
 TEST_CASE("An authoritative rocket has flight time and explodes on a player", "[server][rocket]") {
     auto arsenal = search_arsenal();
     auto& launcher = arsenal.weapons[game::kRocketSlot];
@@ -5613,6 +5885,26 @@ int win_duel_round(Harness& h, const Duel& d) {
 }
 
 }  // namespace
+
+TEST_CASE("A one-round Duel equips the same forced weapon and ends on elimination",
+          "[server][house][duel]") {
+    game::HouseRules rules;
+    rules.score_limit = 1;
+    rules.weapons = 1u << game::kSniperSlot;
+    Harness h(duel_map(), duel_arsenal(), false, rules);
+    const auto duel = set_up_duel(h);
+    for (const auto peer : {1u, 2u}) {
+        const auto statuses = decode_to(
+            h.net.sent, peer, MsgType::WeaponStatus,
+            [&](eng::ByteReader& r) { return game::read_weapon_status_for_rules(r, rules); });
+        REQUIRE_FALSE(statuses.empty());
+        CHECK(statuses.front().owned == rules.weapons);
+        CHECK(statuses.front().slot == game::kSniperSlot);
+    }
+    h.tick(game::kDuelFreezeTicks);
+    REQUIRE(win_duel_round(h, duel) != 0);
+    CHECK(h.game.phase() == game::MatchPhase::Ended);
+}
 
 TEST_CASE("A duel freezes the start, scores the survivor and arms both with the next gun",
           "[server][duel]") {

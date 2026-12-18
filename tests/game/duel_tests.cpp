@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -35,6 +36,16 @@ TEST_CASE("Duel rounds cycle every weapon from a pistol opener, never the launch
     CHECK(game::owns_weapon(owned, game::kKnifeSlot));
     CHECK(game::owns_weapon(owned, game::kPistolSlot));
     CHECK_FALSE(game::owns_weapon(owned, game::kRocketSlot));
+}
+
+TEST_CASE("Custom duels cycle permitted weapons and use their own target", "[house][duel]") {
+    constexpr std::uint8_t allowed = (1u << game::kSniperSlot) | (1u << game::kKnifeSlot);
+    CHECK(game::duel_weapon(1, allowed) == game::kSniperSlot);
+    CHECK(game::duel_weapon(2, allowed) == game::kKnifeSlot);
+    CHECK(game::duel_weapon(3, allowed) == game::kSniperSlot);
+    CHECK(game::duel_weapon(2, 1u << game::kRocketSlot) == game::kRocketSlot);
+    CHECK_FALSE(game::duel_finished(7, 7, 10));
+    CHECK(game::duel_finished(8, 10, 10));
 }
 
 TEST_CASE("A duel freeze waits for an opponent, then counts down into a live round", "[duel]") {

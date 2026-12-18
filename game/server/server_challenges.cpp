@@ -21,8 +21,10 @@ std::uint32_t ServerGame::utc_day() {
 }
 
 void ServerGame::set_stats(StatsStore* store) {
-    stats_ = store;
-    challenge_day_ = store ? utc_day() : 0;
+    // Practice matches can never earn career progress, ratings or challenges,
+    // even if a caller accidentally supplies a public store.
+    stats_ = rules_ == HouseRules{} ? store : nullptr;
+    challenge_day_ = stats_ ? utc_day() : 0;
 }
 
 void ServerGame::send_challenges(std::uint8_t id, eng::IServerTransport& net,

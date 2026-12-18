@@ -10,6 +10,57 @@
 #include "game/shared/weapon.h"
 #include "tests/game/arena_markers.h"
 
+TEST_CASE("Custom objective limits replace both the scoring cap and win condition",
+          "[house][objectives]") {
+    using enum game::MatchMode;
+    CHECK(game::default_score_limit(Tdm) == 0);
+    CHECK(game::default_score_limit(Ffa) == 0);
+    CHECK(game::default_score_limit(Ctf) == 3);
+    CHECK(game::default_score_limit(Domination) == 200);
+    CHECK(game::default_score_limit(KillConfirmed) == 30);
+    CHECK(game::default_score_limit(Hardpoint) == 150);
+    CHECK(game::default_score_limit(Search) == 7);
+    CHECK(game::default_score_limit(Duel) == 7);
+
+    game::Objectives match;
+    match.reset(Domination, test::arena01_markers().objectives, 201);
+    match.scores[0] = 200;
+    CHECK_FALSE(match.won());
+    for (auto& point : match.state.points)
+        point.owner = 0;
+    for (int i = 0; i < 60; ++i)
+        match.advance({});
+    CHECK(match.scores[0] == 201);
+    CHECK(match.won());
+
+    match.reset(KillConfirmed, {}, 1);
+    game::Contestants players{};
+    players[0] = {game::Team::A, {0, 0, 0}, true};
+    match.drop_tag(game::Team::B, players[0].position);
+    match.drop_tag(game::Team::B, players[0].position);
+    CHECK(match.advance(players).size() == 1);
+    CHECK(match.scores[0] == 1);
+    CHECK(match.won());
+}
+
+TEST_CASE("Custom Search halves change sides before paired overtime", "[house][search]") {
+    game::RoundView round;
+    game::start_round(round, 2, 3);
+    CHECK(round.attackers == game::Team::A);
+    game::start_round(round, 3, 3);
+    CHECK(round.attackers == game::Team::B);
+    game::start_round(round, 5, 3);
+    CHECK(round.attackers == game::Team::B);
+    game::start_round(round, 6, 3);
+    CHECK(round.attackers == game::Team::A);
+    CHECK(game::search_finished(3, 1, true, 3));
+    CHECK_FALSE(game::search_finished(3, 2, true, 3));
+    CHECK(game::search_finished(3, 2, false, 3));
+    CHECK_FALSE(game::search_finished(3, 3, true, 3));
+    CHECK(game::search_finished(4, 2, true, 3));
+    CHECK(game::search_finished(1, 0, true, 1));
+}
+
 TEST_CASE("new match names and aliases select the advertised rules", "[objectives]") {
     using enum game::MatchMode;
     CHECK(game::match_mode_from_name("gungame") == GunGame);

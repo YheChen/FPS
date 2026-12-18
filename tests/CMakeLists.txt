@@ -69,6 +69,8 @@ add_executable(engine_tests
     game/player_movement_tests.cpp
     game/prediction_tests.cpp
     game/replay_tests.cpp
+    game/house_rules_tests.cpp
+    client/house_presets_tests.cpp
     game/spectator_view_tests.cpp
     game/theater_tests.cpp
     game/rocket_tests.cpp

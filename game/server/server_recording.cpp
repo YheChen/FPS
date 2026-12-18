@@ -70,6 +70,7 @@ void ServerGame::begin_replay(bool restarted) {
     replay.end_tick = replay.start_tick;
     replay.arsenal = arsenal_;
     replay.bots = bot_config_;
+    replay.rules = rules_;
     replay.next_spawn = next_spawn_;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id])

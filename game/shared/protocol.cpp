@@ -70,7 +70,10 @@ std::optional<PlayerClass> read_class(eng::ByteReader& r) {
 
 // WeaponStatus has no mode and must accept every valid inventory. Survival
 // starts with a class and may add purchases, even to a launcher loadout.
-bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
+bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode, const HouseRules& rules) {
+    // A private loadout can omit the knife. Every owned slot still has to be allowed.
+    if (rules.weapons != 0xff)
+        return mask != 0 && (mask & rules.weapons) == mask;
     if (mode == MatchMode::GunGame) {
         return std::has_single_bit(mask);
     }
@@ -87,13 +90,14 @@ bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
 
 // A delta can change a team flag while inheriting health or the private
 // inventory. Check them together after reconstructing every player row.
-bool valid_player_state(const Snapshot& m, std::uint8_t owner) {
+bool valid_player_state(const Snapshot& m, std::uint8_t owner, const HouseRules& rules) {
     const auto mode = m.objectives.mode;
     const bool no_classes = mode == MatchMode::GunGame || mode == MatchMode::Oitc;
     bool infected_owner = false;
     for (const auto& player : m.players) {
         const bool infected = mode == MatchMode::Infected && (player.flags & kFlagTeamB);
-        if (player.health > (infected ? kInfectedHealth : 100) ||
+        if (player.health > std::ceil((infected ? static_cast<float>(kInfectedHealth) : 100.0f) *
+                                      rules.health_scale) ||
             (player.light_step && (infected || no_classes))) {
             return false;
         }
@@ -113,7 +117,7 @@ bool valid_player_state(const Snapshot& m, std::uint8_t owner) {
                m.uav_ticks <= infection_reveal(0);
     if (mode == MatchMode::Oitc)
         return m.owned == kChamberWeapons && m.perk == Perk::None && m.rockets.empty();
-    return valid_ownership(m.owned, mode) &&
+    return valid_ownership(m.owned, mode, rules) &&
            (mode == MatchMode::GunGame || mode == MatchMode::Duel ? m.perk == Perk::None
                                                                   : valid_perk(m.perk));
 }
@@ -123,6 +127,7 @@ void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.u8(static_cast<std::uint8_t>(m.mode));
     w.u8(m.bots);
     w.u8(m.skill);
+    write_house_rules(w, m.rules);
     w.u8(m.spectators ? 1u : 0u);
     w.u8(m.ready_up ? 1u : 0u);
     w.u8(m.best_of);
@@ -452,7 +457,7 @@ void write_round(eng::ByteWriter& w, const Snapshot& m) {
     w.u16(m.money);
 }
 
-bool read_round(eng::ByteReader& r, Snapshot& m) {
+bool read_round(eng::ByteReader& r, Snapshot& m, const HouseRules& rules) {
     constexpr std::array<std::uint16_t, 4> max_ticks{600, 6900, 2400, 180};
     const auto phase = r.u8();
     const auto reason = r.u8();
@@ -466,8 +471,10 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
     if (!phase || *phase >= max_ticks.size() || !reason ||
         *reason > static_cast<std::uint8_t>(last_reason) || !attackers || !winner || *winner > 1 ||
         !number || *number == 0 ||
-        *attackers != static_cast<std::uint8_t>(round_attackers(*number)) || !ticks ||
-        *ticks > max_ticks[*phase]) {
+        *attackers != static_cast<std::uint8_t>(round_attackers(
+                          *number, m.objectives.mode == MatchMode::Search ? rules.score_limit
+                                                                          : std::uint16_t{0})) ||
+        !ticks || *ticks > max_ticks[*phase]) {
         return false;
     }
     const auto carrier = r.u8();
@@ -912,6 +919,45 @@ void write(eng::ByteWriter& w, const ClassChoiceMsg& m) {
     write_class(w, m.choice);
 }
 
+void write_house_rules(eng::ByteWriter& w, const HouseRules& rules) {
+    w.u16(rules.time_limit);
+    w.u16(rules.score_limit);
+    w.f32(rules.gravity_scale);
+    w.f32(rules.speed_scale);
+    w.f32(rules.jump_scale);
+    w.f32(rules.health_scale);
+    w.f32(rules.damage_scale);
+    w.u8(rules.weapons);
+    w.u8(rules.headshots_only);
+    w.u8(rules.grenades);
+    w.u8(rules.killstreaks);
+    w.u8(rules.hardcore);
+}
+
+std::optional<HouseRules> read_house_rules(eng::ByteReader& r, MatchMode mode) {
+    const auto time = r.u16();
+    const auto score = r.u16();
+    const auto gravity = r.f32();
+    const auto speed = r.f32();
+    const auto jump = r.f32();
+    const auto health = r.f32();
+    const auto damage = r.f32();
+    const auto weapons = r.u8();
+    const auto heads = r.u8();
+    const auto grenades = r.u8();
+    const auto streaks = r.u8();
+    const auto hardcore = r.u8();
+    if (!time || !score || !gravity || !speed || !jump || !health || !damage || !weapons ||
+        !heads || *heads > 1 || !grenades || *grenades > 1 || !streaks || *streaks > 1 ||
+        !hardcore || *hardcore > 1)
+        return std::nullopt;
+    HouseRules rules{*time,   *score,   *gravity,    *speed,         *jump,         *health,
+                     *damage, *weapons, *heads != 0, *grenades != 0, *streaks != 0, *hardcore != 0};
+    if (!valid_rules(rules, mode))
+        return std::nullopt;
+    return rules;
+}
+
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::RoomSettings));
     write_room_settings_body(w, m);
@@ -972,6 +1018,8 @@ void write(eng::ByteWriter& w, const ServerWelcome& m) {
     w.u32(m.server_tick);
     w.str(m.map);
     w.u8(static_cast<std::uint8_t>(m.team));
+    w.u8(static_cast<std::uint8_t>(m.mode));
+    write_house_rules(w, m.rules);
 }
 
 void write(eng::ByteWriter& w, const ServerReject& m) {
@@ -1522,20 +1570,23 @@ std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r) {
     const auto mode = read_mode(r);
     const auto bots = r.u8();
     const auto skill = r.u8();
+    if (!mode)
+        return std::nullopt;
+    const auto rules = read_house_rules(r, *mode);
     const auto spectators = r.u8();
     const auto ready_up = r.u8();
     const auto best_of = r.u8();
     const auto overtime = r.u8();
     const auto pauses = r.u8();
-    if (!map || !mode || !bots || *bots >= kMaxPlayers || !skill ||
+    if (!map || !rules || !bots || *bots >= kMaxPlayers || !skill ||
         *skill > static_cast<std::uint8_t>(BotSkill::Deadly) || !spectators || *spectators > 1 ||
         !ready_up || *ready_up > 1 || !best_of ||
         (*best_of != 0 && !valid_series_length(*best_of)) || !overtime || *overtime > 1 ||
         !pauses || *pauses > 1 || !r.finished()) {
         return std::nullopt;
     }
-    return RoomSettingsMsg{*map,           *mode,    *bots,          *skill,      *spectators != 0,
-                           *ready_up != 0, *best_of, *overtime != 0, *pauses != 0};
+    return RoomSettingsMsg{*map,           *mode,    *bots,          *skill,       *spectators != 0,
+                           *ready_up != 0, *best_of, *overtime != 0, *pauses != 0, *rules};
 }
 
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
@@ -1682,8 +1733,13 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
     const auto tick = r.u32();
     const auto map = r.str(64);
     const auto team = r.u8();
-    if (!id || !valid_player_or_none(*id) || !tick_rate || *tick_rate == 0 || !snapshot_rate ||
-        *snapshot_rate == 0 || !tick || !map || !team || *team > 1 || !r.finished()) {
+    const auto mode = read_mode(r);
+    if (!mode)
+        return std::nullopt;
+    const auto rules = read_house_rules(r, *mode);
+    if (!rules || !id || !valid_player_or_none(*id) || !tick_rate || *tick_rate == 0 ||
+        !snapshot_rate || *snapshot_rate == 0 || !tick || !map || !team || *team > 1 ||
+        !r.finished()) {
         return std::nullopt;
     }
     m.player_id = *id;
@@ -1692,6 +1748,8 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
     m.server_tick = *tick;
     m.map = *map;
     m.team = static_cast<Team>(*team);
+    m.mode = *mode;
+    m.rules = *rules;
     return m;
 }
 
@@ -1762,7 +1820,7 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
 }
 
 std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
-                                            std::uint8_t recipient) {
+                                            std::uint8_t recipient, const HouseRules& rules) {
     const auto tick = r.u32();
     const auto last_input = r.u32();
     const auto base_tick = r.u32();
@@ -1888,11 +1946,11 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
             return std::nullopt;
         }
     }
-    if (!valid_player_state(m, *owner)) {
+    if (!valid_player_state(m, *owner, rules)) {
         return std::nullopt;
     }
     if (sections & kRound) {
-        if ((round_mode(mode) && !read_round(r, m)) ||
+        if ((round_mode(mode) && !read_round(r, m, rules)) ||
             (mode == MatchMode::Survival && !read_survival(r, m))) {
             return std::nullopt;
         }
@@ -1974,15 +2032,20 @@ std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r) {
 }
 
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r) {
+    return read_player_damaged_for_rules(r, {});
+}
+
+std::optional<PlayerDamagedMsg> read_player_damaged_for_rules(eng::ByteReader& r,
+                                                              const HouseRules& rules) {
     const auto victim = r.u8();
     const auto attacker = r.u8();
     const auto health = r.f32();
     const auto amount = r.f32();
     const auto zone = r.u8();
     if (!victim || *victim >= kMaxPlayers || !attacker || !valid_player_or_none(*attacker) ||
-        !health || *health < 0.0f || *health > kInfectedHealth || !amount || *amount < 0.0f ||
-        *amount > 1000.0f || !zone || *zone > static_cast<std::uint8_t>(HitZone::Leg) ||
-        !r.finished()) {
+        !health || *health < 0.0f || *health > kInfectedHealth * rules.health_scale || !amount ||
+        *amount < 0.0f || *amount > 1000.0f || !zone ||
+        *zone > static_cast<std::uint8_t>(HitZone::Leg) || !r.finished()) {
         return std::nullopt;
     }
     return PlayerDamagedMsg{*victim, *attacker, *health, *amount, static_cast<HitZone>(*zone)};
@@ -2318,6 +2381,11 @@ std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r) {
 }
 
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
+    return read_weapon_status_for_rules(r, {});
+}
+
+std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
+                                                            const HouseRules& rules) {
     const auto ammo = r.u8();
     const auto reloading = r.u8();
     const auto slot = r.u8();
@@ -2374,12 +2442,13 @@ std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
     const auto owned = r.u8();
     if (!tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
         *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !quickdraw ||
-        *quickdraw > 1 || !owned || !valid_ownership(*owned, std::nullopt) ||
+        *quickdraw > 1 || !owned || !valid_ownership(*owned, std::nullopt, rules) ||
+        (!rules.grenades && (*grenades || *cooking || *tactical != GrenadeKind::Frag)) ||
         !owns_weapon(*owned, *slot) || !r.finished()) {
         return std::nullopt;
     }
-    // Only Gun Game can omit the knife. A knife alone could also be a Search wallet.
-    if (!owns_weapon(*owned, kKnifeSlot) &&
+    // Without a restricted list only Gun Game can omit the knife.
+    if (rules.weapons == 0xff && !owns_weapon(*owned, kKnifeSlot) &&
         (*quickdraw || *grenades || *cooking || *tactical != GrenadeKind::Frag)) {
         return std::nullopt;
     }

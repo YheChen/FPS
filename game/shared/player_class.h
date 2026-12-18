@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstddef>
 #include <cstdint>
 
+#include "game/shared/house_rules.h"
 #include "game/shared/rng.h"
 #include "game/shared/weapon.h"
 
@@ -44,6 +47,37 @@ constexpr bool valid_class(PlayerClass choice) {
                kSecondarySlots.end() &&
            (choice.tactical == GrenadeKind::Smoke || choice.tactical == GrenadeKind::Flash) &&
            valid_perk(choice.perk);
+}
+
+constexpr bool allowed_primary(const PlayerClass& choice, const HouseRules& rules) {
+    return owns_weapon(rules.weapons, choice.primary);
+}
+
+struct SpawnWeapons {
+    std::uint8_t owned;
+    std::uint8_t slot;
+};
+
+// Start with the actual class, shop or duel inventory. A restricted class
+// keeps only allowed weapons. Give it a usable primary if the selected one
+// is banned, including when only one weapon is allowed for everyone.
+constexpr SpawnWeapons restricted_weapons(std::uint8_t owned, std::uint8_t slot,
+                                          const HouseRules& rules,
+                                          std::size_t weapon_count = kMaxWeapons) {
+    if (rules.weapons == 0xff)
+        return {owned, slot};
+    const auto loaded = (1u << std::clamp<std::size_t>(weapon_count, 1, kMaxWeapons)) - 1u;
+    const auto allowed = static_cast<std::uint8_t>(rules.weapons & loaded);
+    owned &= allowed;
+    if (!owns_weapon(owned, slot) && allowed != 0) {
+        const auto primary = std::find_if(kPrimarySlots.begin(), kPrimarySlots.end(),
+                                          [allowed](auto id) { return owns_weapon(allowed, id); });
+        slot = primary != kPrimarySlots.end()
+                   ? *primary
+                   : static_cast<std::uint8_t>(std::countr_zero(allowed));
+        owned |= static_cast<std::uint8_t>(1u << slot);
+    }
+    return {owned, slot};
 }
 
 constexpr std::uint8_t class_weapons(PlayerClass choice) {

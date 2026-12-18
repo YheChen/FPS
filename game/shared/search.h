@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 
 #include "game/shared/health.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
@@ -24,18 +25,20 @@ struct Interaction {
     bool holding() const { return use && !moved && !damaged; }
 };
 
-// Regulation is first to seven. At 6-6 teams in overtime must both
-// finish an attacking round before a lead can decide the match.
-constexpr bool search_finished(std::uint16_t a, std::uint16_t b, bool overtime) {
-    if (a < 7 && b < 7)
+// When regulation ties (normally 6-6), finish a pair of attacking
+// rounds before a lead can decide overtime. First to one is sudden death.
+constexpr bool search_finished(std::uint16_t a, std::uint16_t b, bool overtime,
+                               std::uint16_t score_limit = 0) {
+    const auto goal = score_limit ? score_limit : default_score_limit(MatchMode::Search);
+    if (a < goal && b < goal)
         return false;
-    return !overtime || a + b <= 12 || ((a + b) % 2 == 0 && a != b);
+    return !overtime || goal == 1 || a + b <= 2 * (goal - 1) || ((a + b) % 2 == 0 && a != b);
 }
 
-inline void start_round(RoundView& round, std::uint8_t number) {
+inline void start_round(RoundView& round, std::uint8_t number, std::uint16_t score_limit = 0) {
     round = {};
     round.number = number;
-    round.attackers = round_attackers(number);
+    round.attackers = round_attackers(number, score_limit);
 }
 
 // Called after damage and movement. Only living players can hold Use. The
@@ -236,6 +239,14 @@ constexpr std::optional<std::uint8_t> purchase_slot(BuyItem item) {
         default:
             return std::nullopt;
     }
+}
+
+constexpr bool allowed_purchase(BuyItem item, const HouseRules& rules) {
+    if (const auto slot = purchase_slot(item))
+        return owns_weapon(rules.weapons, *slot);
+    return item == BuyItem::Armor ||
+           (rules.grenades &&
+            (item == BuyItem::Grenade || item == BuyItem::Smoke || item == BuyItem::Flash));
 }
 
 // The server gates on Buy phase. Payment and inventory changes then succeed

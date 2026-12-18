@@ -31,6 +31,7 @@ private:
     struct Frame {
         std::uint32_t tick = 0;
         std::string map;
+        MatchMode mode = MatchMode::Tdm;
         std::array<Packet, kMaxPlayers> names;
         std::array<Packet, kMaxPlayers> scores, profiles;
         Packet match, summary, snapshot, grenades, competition;

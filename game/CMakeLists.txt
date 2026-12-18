@@ -63,6 +63,7 @@ add_library(game_shared STATIC
     shared/profile.cpp
     shared/profile.h
     shared/secure_random.h
+    shared/house_rules.cpp
     shared/protocol.cpp
     shared/protocol.h
     shared/rating.cpp

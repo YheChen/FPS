@@ -129,6 +129,7 @@ public:
     }
     bool take_room_reset() { return std::exchange(room_reset_, false); }
     void apply_room_settings(const RoomSettingsMsg& settings);
+    const HouseRules& rules() const { return rules_; }
     const RoomSettingsMsg& room_settings() const { return room_settings_; }
     bool room_owner() const { return room_owner_; }
     const CompetitionStateMsg& competition() const { return competition_; }
@@ -352,6 +353,7 @@ private:
     std::optional<PlayerClass> pending_class_;
     std::optional<std::uint32_t> last_class_tick_;
     bool room_owner_ = false;
+    HouseRules rules_{};
     RoomSettingsMsg room_settings_;
     CompetitionStateMsg competition_;
     bool pause_reset_ = false;

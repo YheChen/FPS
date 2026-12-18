@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 43, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 44, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -25,14 +25,14 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | Type | Name | Dir | Ch | Frequency | Max size | Notes |
 |------|------|-----|----|-----------|----------|-------|
 | 1  | ClientHello     | C→S | R | once | 52 B | version, name, room action, optional room code and profile secret, initial class, spectator flag and public room ID |
-| 2  | ServerWelcome   | S→C | R | join or private room reset | 74 B | id, rates, tick, map, team |
+| 2  | ServerWelcome   | S→C | R | join or private room reset | 104 B | id, rates, tick, map, team, mode and house rules |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join or team reassignment | 21 B | id, name, team, bot (u8, 0 or 1) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
 | 7  | Snapshot        | S→C | U | 20/s | 2,623 B | full or delta against this recipient's acknowledged snapshot |
 | 8  | FireEvent       | S→C | R | on attack | 21 + 13·pellets B | shooter, weapon slot, **input sequence**, origin, pellet count, one ray (endpoint + victim) per pellet, stab flag |
-| 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after (0–150), damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
+| 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after (0–150 times the health scale), damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
@@ -57,8 +57,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 31 | Highlight       | S→C | R | at most once at match end, before the summary | 53,450 B | one Play of the Game clip |
 | 32 | VoiceFrame      | C↔S | U | 50/s while talking | 105 B | one Opus packet, speaker ID set by the server |
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
-| 34 | RoomSettings    | C→S | R | up to once per second | 74 B | private room creator requests map, mode, bots, spectator access and competitive rules |
-| 35 | RoomInfo        | S→C | R | private join or settings reply | 80 B | code, recipient's ownership and settings |
+| 34 | RoomSettings    | C→S | R | up to once per second | 103 B | creator requests map, mode, bots, house rules, spectator access and competitive rules |
+| 35 | RoomInfo        | S→C | R | private join or settings reply | 109 B | code, recipient's ownership and settings |
 | 36 | ProfileProgress | S→C | R | join, challenge or achievement reward and match end | 11 B | player id, career XP, level-up flag, best Survival wave, rank tier and badge |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
@@ -152,6 +152,12 @@ even for players outside the recipient's visibility set.
 | server_tick      | u32  | client seeds its tick estimate from this |
 | map_name         | string ≤ 64 | map to load for the assigned room |
 | team             | u8   | 0 = A, 1 = B, ignored for spectators |
+| mode             | u8   | same enum as RoomSettings |
+| rules            | 29 B | authoritative house rules, including for spectators |
+
+Clients install the rules from the reliable welcome before simulating the
+first input or rebuilding a previous session. This also covers offline play,
+late joins and changes that keep the same map.
 
 ### Spectator stream (M94, extended in M97 and M102, protocol 41)
 
@@ -226,7 +232,7 @@ profiles by descending skill rating and rejects Unranked rows. Each
 list can contain players absent from the other. The client can switch
 between the two orders without learning any exact rating.
 
-### Private rooms (M79, extended in M96, protocol 37)
+### Private rooms (M79, extended in M96 and M119, protocol 44)
 
 The server accepts **RoomSettings** only from the creator's connection,
 at most once per second. Changes to the map, mode, bots or competitive rules
@@ -240,10 +246,11 @@ and whether the bots fit alongside the human players.
 | mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the Chamber, 11 Duel |
 | bots  | u8 | 0–15. The server requires 0 in Survival and reserves at least one slot for wave enemies. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
+| rules | 29 B | house rules in the order below |
 | spectators | u8 | 0 = disabled, 1 = allowed (default) |
 | ready_up | u8 | 0 = ordinary warmup, 1 = wait for every human player to ready |
 | best_of | u8 | 0 = single match, 1, 3 or 5 = series length limit |
-| overtime | u8 | 0 = ordinary finish, 1 = play pairs of rounds at 6–6 in Search |
+| overtime | u8 | 0 = ordinary finish, 1 = play pairs of rounds at one win below the target on each side (normally 6–6) in Search |
 | pauses | u8 | 0 = disabled, 1 = allow team pauses and automatic pauses on disconnect |
 
 The last four fields default to zero. The server limits series to team
@@ -251,9 +258,27 @@ matches on rotation maps, excluding Survival and Infected. It accepts
 overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
+**House rules** have the same format in a welcome, a settings request,
+the settings in a room reply and a version 10 replay. The replay stores
+them immediately after the bot weapon slot. Earlier replays are rejected.
+
+| Fields in wire order | Type | Validation |
+|---|---|---|
+| time limit | u16 | 10–1,800 seconds in FFA, TDM, CTF, Domination, Kill Confirmed and Hardpoint. Other modes require the default 300 and keep their own clocks. |
+| score limit | u16 | 0 selects the original goal. The timed modes also accept 1–1,000, Search and Duel 1–15. |
+| gravity, speed, jump height | 3 × f32 | finite multipliers, 0.5–2 each |
+| health, damage | 2 × f32 | finite multipliers of 0.1–1.5 and 0.25–10 respectively |
+| weapon slots | u8 | nonzero bit mask, bit 0 = rifle through bit 7 = rocket. Gun Game, Infected and One in the Chamber require 255. |
+| headshots only, grenades, killstreaks, hardcore | 4 × u8 | each 0 or 1, defaults 0, 1, 1, 0. Headshots only excludes Gun Game, rocket-only games and Duel launcher rounds without an allowed pistol or knife. |
+
+With a restricted weapon list the owned mask must be a nonempty subset
+of the allowed slots. The raised weapon must be owned. Health in a snapshot
+is bounded by the ceiling of the scaled maximum. Disabling grenades clears
+both grenade slots and cooking. No preset ID travels over the network.
+
 **RoomInfo** starts with a `string` code using the same alphabet and length
 as `ClientHello`, followed by a `u8` owner flag (1 for the creator, 0 for
-everyone else) and the nine fields above in order, without another type
+everyone else) and the ten fields above in order, without another type
 byte. The server sends it only to players in that private room.
 
 A change to spectator access alone is allowed during play and leaves the
@@ -432,7 +457,7 @@ zero. Each update gives an absolute replacement value.
 | 7 | pitch | radians within ±π/2 |
 | 8 | state flags | u8, bit 0 on ground, 1 alive, 2 crouching, 3 team B, 4 sprinting, 5 Light Step, other bits zero |
 | 9 | movement | slide ticks (u8, 0–36), slide cooldown (u8, 0–90), mantle ticks (u8, 0–12), packed jump and teleport state (u8, bit 0 jump held, bits 1–5 teleport cooldown 0–30, bits 6–7 zero), then a finite 3×f32 target only while mantling |
-| 10 | health | u8, 0–150 for team B in Infected, 0–100 otherwise |
+| 10 | health | u8, maximum 150 for team B in Infected and 100 otherwise, scaled by the announced rules |
 | 11 | armor | u8, 0–100 |
 
 For the recipient, bits 0–7 carry finite f32 values for exact reconciliation.
@@ -464,7 +489,7 @@ mode cannot change in a delta. Only Search & Destroy and Survival use bit 6.
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
 | 6 | round or wave, including private funds | 26 B in Search & Destroy, 12 + 4·downed B in Survival |
 
-The owner's class mask has exactly one primary, one secondary and the knife.
+With unrestricted gear, the owner's class mask has exactly one primary, one secondary and the knife.
 Search snapshots also accept a shop mask with a knife and any subset of
 the purchasable guns.
 Both forms are legal there because Search warmup uses classes and the
@@ -588,7 +613,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 9 uses
+team flags even when a delta inherits those fields. Replay version 10 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -784,7 +809,7 @@ transition on the next input.
 Protocol 29 includes Quickdraw and weapon ownership in the reliable
 correction so the client can replay pending inputs with the right switch
 and aim timing even if the first snapshot of a new life is lost. Protocol
-30 also accepts Gun Game's single weapon. A mask without a knife can only
+30 also accepts Gun Game's single weapon. With unrestricted gear a mask without a knife can only
 come from Gun Game and requires Quickdraw, grenades, cooking and tactical
 to be zero. A knife alone is also legal in Search and Infected. The pistol
 and knife together can be a Search purchase or the One in the Chamber loadout.

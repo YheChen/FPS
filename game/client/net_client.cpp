@@ -261,14 +261,19 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 }
                 my_id_ = welcome->player_id;
                 loadout_reset_pending_ = true;
-                owned_ = class_weapons(hello_.player_class);
+                const auto spawn = restricted_weapons(class_weapons(hello_.player_class),
+                                                      hello_.player_class.primary, welcome->rules);
+                owned_ = spawn.owned;
                 perk_ = hello_.player_class.perk;
                 quickdraw_ = perk_ == Perk::Quickdraw;
-                self_slot_ = hello_.player_class.primary;
+                self_slot_ = spawn.slot;
                 snapshots_ = {};
                 latest_server_tick_ = welcome->server_tick;
                 server_map_ = welcome->map;
                 my_team_ = welcome->team;
+                match_mode_ = welcome->mode;
+                rules_ = welcome->rules;
+                self_health_ = 100.0f * rules_.health_scale;
                 state_ = State::InGame;
                 if (!spectator()) {
                     players_[my_id_].name = hello_.name;
@@ -474,7 +479,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::Snapshot: {
             if (state_ != State::InGame)
                 return;
-            auto snapshot = read_snapshot_delta(reader, snapshots_.frames(), my_id_);
+            auto snapshot = read_snapshot_delta(reader, snapshots_.frames(), my_id_, rules_);
             // A pause freezes the tick. Allow repeated frames for players
             // joining or leaving, including our first pose after a reconnect.
             if (!snapshot || snapshot->server_tick < latest_server_tick_ ||
@@ -599,7 +604,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::PlayerDamaged: {
-            if (const auto m = read_player_damaged(reader)) {
+            if (const auto m = read_player_damaged_for_rules(reader, rules_)) {
                 if (m->victim == my_id_) {
                     self_health_ = m->health;
                 }
@@ -639,7 +644,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     pending_self_ack_.reset();
                     self_alive_ = true;
                     flash_left_ = 0;
-                    self_health_ = infected() ? static_cast<float>(kInfectedHealth) : 100.0f;
+                    self_health_ = (infected() ? static_cast<float>(kInfectedHealth) : 100.0f) *
+                                   rules_.health_scale;
                     self_armor_ = 0;
                     kill_cam_.clear();
                     kill_cam_killer_ = kNoPlayer;
@@ -720,7 +726,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::WeaponStatus: {
-            if (const auto m = read_weapon_status(reader)) {
+            if (const auto m = read_weapon_status_for_rules(reader, rules_)) {
                 owned_ = m->owned;
                 quickdraw_ = m->quickdraw;
                 weapon_sequence_ = m->input_sequence;

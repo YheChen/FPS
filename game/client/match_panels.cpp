@@ -736,7 +736,8 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
     } else if (scores_open) {
         draw_scores(draw, net, rating_order, touch_scores);
     } else {
-        draw_feed(draw, net, feed, notice ? &*notice : nullptr);
+        if (net.spectator() || !net.rules().hardcore)
+            draw_feed(draw, net, feed, notice ? &*notice : nullptr);
         if (!net.spectator() && !net.self_alive() && !net.uses_team_camera()) {
             draw_death(draw, net);
         }

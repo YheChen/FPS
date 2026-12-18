@@ -34,11 +34,11 @@ inline FootfallClip footfall_clip(FootfallBank surface, const FootstepEvent& eve
 }
 
 inline float footfall_range(const FootstepEvent& event, const glm::vec3& velocity, bool crouching,
-                            bool light_step) {
+                            bool light_step, const MoveConfig& movement = kMove) {
     if (event.landed)
         return landing_hearing_range(event.land_gain, light_step);
     return footstep_hearing_range(glm::length(glm::vec2{velocity.x, velocity.z}), crouching,
-                                  light_step);
+                                  light_step, movement);
 }
 
 }  // namespace game

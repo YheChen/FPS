@@ -8,6 +8,7 @@
 #include <numbers>
 
 #include "game/shared/grenade.h"
+#include "game/shared/hitscan.h"
 #include "game/shared/rng.h"
 #include "game/shared/weapon.h"
 
@@ -31,7 +32,9 @@ float horizontal_distance(const glm::vec3& a, const glm::vec3& b) {
 std::uint8_t available_weapon(const BotSenses& senses,
                               std::initializer_list<std::uint8_t> preferences) {
     const auto available = [&](std::uint8_t slot) {
-        return slot < senses.weapon_count && owns_weapon(senses.owned, slot);
+        // Blasts cannot score a headshot, even with a direct hit.
+        return (!senses.target_head_height || slot != kRocketSlot) && slot < senses.weapon_count &&
+               owns_weapon(senses.owned, slot);
     };
     for (const auto slot : preferences) {
         if (available(slot))
@@ -244,6 +247,11 @@ std::optional<BotSkill> bot_skill_from_name(std::string_view name) {
     return std::nullopt;
 }
 
+float bot_head_height(bool crouching, const MoveConfig& movement) {
+    const float height = crouching ? movement.crouch_height : movement.stand_height;
+    return height * (1.0f + kHitZoneShape.head_fraction) * 0.5f;
+}
+
 float yaw_towards(const glm::vec3& from, const glm::vec3& to) {
     const glm::vec3 delta = to - from;
     // Matches view_direction(): x = sin(yaw), z = -cos(yaw).
@@ -259,7 +267,7 @@ float shortest_angle_delta(float current, float target) {
 }
 
 InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& config, float dt,
-                    std::uint32_t seed) {
+                    std::uint32_t seed, const MoveConfig& movement) {
     if (senses.on_ground) {
         state.pad_flight = false;
     }
@@ -301,7 +309,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         const auto offset = senses.target_position - senses.position;
         command.yaw = yaw_towards(senses.position, senses.target_position);
         command.pitch = std::clamp(
-            std::atan2(offset.y - kMove.eye_height, glm::length(glm::vec2{offset.x, offset.z})),
+            std::atan2(offset.y - movement.eye_height, glm::length(glm::vec2{offset.x, offset.z})),
             -1.55f, 1.55f);
         return command;
     }
@@ -318,7 +326,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     const auto goal = senses.objective || !investigate ? senses.objective : senses.heard;
     const glm::vec3 destination =
         senses.has_waypoint ? senses.waypoint : goal.value_or(senses.position);
-    const bool holding = goal && std::abs(goal->y - senses.position.y) < kMove.stand_height &&
+    const bool holding = goal && std::abs(goal->y - senses.position.y) < movement.stand_height &&
                          horizontal_distance(senses.position, *goal) <= senses.objective_radius;
 
     // A route with nothing to shoot at is walked facing where it goes. The
@@ -368,9 +376,9 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     } else if (engaging) {
         true_yaw = yaw_towards(senses.position, senses.target_position);
         // A rocket that misses low still explodes beside the target.
-        const glm::vec3 aim_point =
-            senses.target_position + glm::vec3{0.0f, launcher ? 0.0f : 1.1f, 0.0f};
-        const glm::vec3 eye = senses.position + glm::vec3{0.0f, 1.6f, 0.0f};
+        const float height = senses.target_head_height.value_or(launcher ? 0.0f : 1.1f);
+        const glm::vec3 aim_point = senses.target_position + glm::vec3{0.0f, height, 0.0f};
+        const glm::vec3 eye = senses.position + glm::vec3{0.0f, senses.eye_height, 0.0f};
         const float horizontal = glm::length(glm::vec2{aim_point.x - eye.x, aim_point.z - eye.z});
         true_pitch = horizontal > 0.01f ? std::atan2(aim_point.y - eye.y, horizontal) : 0.0f;
     }
@@ -598,7 +606,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
     }
 
     const bool can_throw = engaging && senses.target_visible && reacted && senses.has_grenade &&
-                           distance >= config.grenade_min_range &&
+                           !senses.target_head_height && distance >= config.grenade_min_range &&
                            grenade_launch_pitch(distance).has_value();
     if (can_throw && unit_random(seed, 0x2545f491u) < config.grenade_chance_per_second * dt) {
         // Half the throws are not cooked at all -- the pin comes out and it
@@ -645,7 +653,8 @@ std::optional<glm::vec3> pursuit_goal(BotState& state, const BotSenses& senses,
 std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const glm::vec3& position,
                                   const std::optional<glm::vec3>& chase, const BotConfig& config,
                                   float dt, std::uint32_t seed,
-                                  std::span<const glm::vec3> teammates) {
+                                  std::span<const glm::vec3> teammates,
+                                  const MoveConfig& movement) {
     BotRoute& route = state.route;
     if (state.pad_flight) {
         // While aloft there may be no walkable cell under the bot.
@@ -672,7 +681,7 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
         // Stacked destinations can have identical X/Z. A storey has at
         // least standing clearance, so an ordinary jump keeps the route.
         const bool stale = route.roaming || route.repath_timer <= 0.0f ||
-                           std::abs(chase->y - route.goal.y) >= kMove.stand_height ||
+                           std::abs(chase->y - route.goal.y) >= movement.stand_height ||
                            horizontal_distance(*chase, route.goal) > 3.0f;
         if (stale) {
             plan(*chase, /*roaming=*/false);
@@ -713,7 +722,7 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
             route.entering_link = true;
             break;
         }
-        if (std::abs(position.y - point.y) >= kMove.stand_height ||
+        if (std::abs(position.y - point.y) >= movement.stand_height ||
             horizontal_distance(position, point) > config.route_waypoint_radius) {
             break;
         }

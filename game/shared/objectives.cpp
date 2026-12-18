@@ -123,8 +123,9 @@ std::optional<MatchMode> match_mode_from_name(std::string_view name) {
     return std::nullopt;
 }
 
-void Objectives::reset(MatchMode mode, const ObjectiveLayout& markers) {
+void Objectives::reset(MatchMode mode, const ObjectiveLayout& markers, std::uint16_t score_limit) {
     *this = {};
+    goal = score_limit ? score_limit : default_score_limit(mode);
     layout = markers;
     state.mode = mode;
     for (std::size_t i = 0; i < state.flags.size(); ++i)
@@ -138,11 +139,7 @@ void Objectives::reset(MatchMode mode, const ObjectiveLayout& markers) {
 }
 
 bool Objectives::won() const {
-    const auto best = std::max(scores[0], scores[1]);
-    return (state.mode == MatchMode::Ctf && best >= 3) ||
-           (state.mode == MatchMode::Domination && best >= 200) ||
-           (state.mode == MatchMode::KillConfirmed && best >= kConfirmGoal) ||
-           (state.mode == MatchMode::Hardpoint && best >= kHardpointGoal);
+    return goal != 0 && std::max(scores[0], scores[1]) >= goal;
 }
 
 void Objectives::drop_tag(Team victim, glm::vec3 position) {
@@ -223,7 +220,7 @@ std::vector<ObjectiveEventMsg> Objectives::advance(const Contestants& players) {
             auto& point = state.points[i];
             if (point.owner != kNoPlayer && ++held_ticks[i] == 60) {
                 held_ticks[i] = 0;
-                if (scores[point.owner] < 200) {
+                if (scores[point.owner] < goal) {
                     ++scores[point.owner];
                 }
             }

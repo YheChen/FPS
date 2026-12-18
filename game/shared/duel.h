@@ -25,7 +25,7 @@
 // movement and combat, exactly as Search does.
 namespace game {
 
-inline constexpr std::uint16_t kDuelRoundsToWin = 7;
+inline constexpr std::uint16_t kDuelRoundsToWin = default_score_limit(MatchMode::Duel);
 inline constexpr std::uint16_t kDuelFreezeTicks = 3 * 60;
 inline constexpr std::uint16_t kDuelRoundTicks = 60 * 60;
 inline constexpr std::uint16_t kDuelResultTicks = 3 * 60;
@@ -37,9 +37,21 @@ inline constexpr std::uint16_t kDuelResultTicks = 3 * 60;
 inline constexpr std::array<std::uint8_t, 6> kDuelWeapons{kPistolSlot, kRifleSlot,   kSniperSlot,
                                                           kSmgSlot,    kShotgunSlot, kLmgSlot};
 
-constexpr std::uint8_t duel_weapon(std::uint8_t round) {
+constexpr std::uint8_t duel_weapon(std::uint8_t round, std::uint8_t allowed = 0xff) {
     const std::size_t index = round == 0 ? 0u : static_cast<std::size_t>(round - 1);
-    return kDuelWeapons[index % kDuelWeapons.size()];
+    if (allowed == 0xff)
+        return kDuelWeapons[index % kDuelWeapons.size()];
+    // Preserve the normal order of the guns that remain. A host may also
+    // explicitly choose a knife or launcher duel.
+    std::array<std::uint8_t, kMaxWeapons> cycle{};
+    std::size_t count = 0;
+    for (const auto slot : kDuelWeapons)
+        if (owns_weapon(allowed, slot))
+            cycle[count++] = slot;
+    for (const auto slot : {kKnifeSlot, kRocketSlot})
+        if (owns_weapon(allowed, slot))
+            cycle[count++] = slot;
+    return count ? cycle[index % count] : kPistolSlot;
 }
 
 // The round weapon plus a knife and the pistol as a sidearm.
@@ -47,8 +59,9 @@ constexpr std::uint8_t duel_owned(std::uint8_t weapon) {
     return static_cast<std::uint8_t>((1u << weapon) | (1u << kKnifeSlot) | (1u << kPistolSlot));
 }
 
-constexpr bool duel_finished(std::uint16_t a, std::uint16_t b) {
-    return a >= kDuelRoundsToWin || b >= kDuelRoundsToWin;
+constexpr bool duel_finished(std::uint16_t a, std::uint16_t b, std::uint16_t score_limit = 0) {
+    const auto goal = score_limit ? score_limit : kDuelRoundsToWin;
+    return a >= goal || b >= goal;
 }
 
 // Only an elimination with a survivor is worth a point.

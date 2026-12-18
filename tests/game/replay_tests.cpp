@@ -240,6 +240,23 @@ TEST_CASE("bad magic, movement-only files and a different protocol are rejected"
     CHECK_FALSE(game::decode_replay(bytes));
 }
 
+TEST_CASE("replays preserve house rules and refuse an invalid setup", "[replay][rules]") {
+    auto replay = small_replay();
+    replay.rules = {120, 4, 0.5f, 1.5f, 2.0f, 1.25f, 0.75f, 8, true, false, false, true};
+    const auto bytes = game::encode_replay(replay);
+    const auto decoded = game::decode_replay(bytes);
+    REQUIRE(decoded);
+    CHECK(decoded->rules == replay.rules);
+    replay.rules.weapons = 0;
+    CHECK(game::encode_replay(replay).empty());
+    replay.rules.weapons = 128;
+    replay.arsenal.weapons.resize(1);
+    CHECK(game::encode_replay(replay).empty());
+    auto old = bytes;
+    old[4] = 9;
+    CHECK_FALSE(game::decode_replay(old));
+}
+
 TEST_CASE("a corrupt setup or oversized event count fails before playback", "[replay]") {
     auto bytes = game::encode_replay(empty_replay());
     const auto mode = 9 + empty_replay().map_path.size();

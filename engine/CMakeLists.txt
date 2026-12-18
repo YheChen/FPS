@@ -17,6 +17,7 @@ add_library(engine STATIC
     assets/gltf_loader.h
     assets/paths.cpp
     assets/paths.h
+    assets/surface.h
     core/assert.h
     core/log.cpp
     core/log.h
@@ -69,7 +70,7 @@ target_include_directories(engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 target_link_libraries(engine
     PUBLIC glm::glm
-    PRIVATE cgltf stb Jolt enet
+    PRIVATE cgltf stb Jolt enet fps_json
 )
 if(WIN32)
     # WebSocketHost uses Winsock directly.

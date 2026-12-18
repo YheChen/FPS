@@ -2,8 +2,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <fstream>
 #include <limits>
 #include <span>
 #include <string>
@@ -13,8 +15,54 @@
 #include "engine/assets/gltf_loader.h"
 #include "engine/assets/paths.h"
 #include "tests/game/arena_markers.h"
+#include "tests/server/temp_dir.h"
 
 namespace {
+
+TEST_CASE("glTF materials read only the top-level surface tag with or without textures",
+          "[assets][gltf]") {
+    const test::TempDir dir;
+    const auto path = dir.file("surfaces.gltf");
+    std::ofstream{path} << R"({"asset":{"version":"2.0"},"materials":[
+        {"name":"mat_pillar","pbrMetallicRoughness":{"metallicFactor":1}},
+        {"extras":{"nested":{"surface":"unknown"}}},
+        {"extras":[{"surface":"unknown"}]},
+        {"extras":{"surface":"default"}},
+        {"extras":{"other":123,"surface":"metal"}},
+        {"extras":{"surface":"concrete"}},
+        {"extras":{"surface":"brick"}},
+        {"extras":{"surface":"wo\u006fd"}},
+        {"extras":{"surface":"glass"}},
+        {"extras":{"surface":"dirt"}}
+    ]})";
+    using eng::Surface;
+    constexpr std::array expected{
+        Surface::Default,  Surface::Default, Surface::Default, Surface::Default, Surface::Metal,
+        Surface::Concrete, Surface::Brick,   Surface::Wood,    Surface::Glass,   Surface::Dirt};
+    for (bool decode_images : {false, true}) {
+        const auto model = eng::load_gltf(path, decode_images);
+        REQUIRE(model);
+        REQUIRE(model->materials.size() == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            CAPTURE(i);
+            CHECK(model->materials[i].surface == expected[i]);
+        }
+    }
+}
+
+TEST_CASE("glTF rejects unknown, malformed and duplicate material surfaces", "[assets][gltf]") {
+    const test::TempDir dir;
+    const auto path = dir.file("invalid.gltf");
+    for (const auto* tag : {R"("stone")", R"("Metal")", R"("metal\u0000x")", "null", "42",
+                            R"(["wood"])", R"("metal","surface":"dirt")"}) {
+        CAPTURE(tag);
+        std::ofstream out{path};
+        out << R"({"asset":{"version":"2.0"},"materials":[{"extras":{"surface":)" << tag << "}}]}";
+        out.close();
+        REQUIRE(out.good());
+        CHECK_FALSE(eng::load_gltf(path, false));
+    }
+}
 
 TEST_CASE("shipped map markers exactly reproduce the original arena layouts", "[markers][assets]") {
     const auto root = eng::find_assets_root();
@@ -46,6 +94,62 @@ TEST_CASE("shipped map markers exactly reproduce the original arena layouts", "[
     check("arena02.glb", test::arena02_markers());
 }
 
+TEST_CASE("Breakwater has markers for every match mode and its own kill height",
+          "[markers][assets][arena]") {
+    const auto arena = test::load_arena("breakwater.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    CHECK(markers.objectives.kill_height == -6.0f);
+    // The spawn-to-objective routes must include the roof at point B.
+    CHECK(markers.objectives.points[1] == glm::vec3(0.0f, 4.2f, 0.0f));
+    using enum game::MatchMode;
+    for (const auto mode : {Ffa, Tdm, Ctf, Domination, Search}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+}
+
+TEST_CASE("Twinspan mirrors the two teams' spawns, flags and control points",
+          "[markers][assets][arena][ctf][dom]") {
+    const auto arena = test::load_arena("twinspan.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    using enum game::MatchMode;
+    for (const auto mode : {Ffa, Tdm, Ctf, Domination}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+    CHECK(game::marker_error(markers, Search));
+    const auto mirror = [](glm::vec3 p) { return glm::vec3{-p.x, p.y, p.z}; };
+    const auto& [west, east] = markers.objectives.bases;
+    CHECK(west.x < 0.0f);
+    CHECK(mirror(west) == east);
+    const auto& points = markers.objectives.points;
+    CHECK(mirror(points[0]) == points[2]);
+    CHECK(points[1].x == 0.0f);
+    for (const auto& spawn : markers.spawns) {
+        CAPTURE(spawn.x, spawn.z);
+        CHECK(spawn.x != 0.0f);
+        CHECK(std::ranges::find(markers.spawns, mirror(spawn)) != markers.spawns.end());
+    }
+}
+
+TEST_CASE("Drydock has two bomb sites and flag bases for the Search side swap",
+          "[markers][assets][arena][ctf][search]") {
+    const auto arena = test::load_arena("drydock.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    using enum game::MatchMode;
+    for (const auto mode : {Ffa, Tdm, Ctf, Search}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+    CHECK(game::marker_error(markers, Domination));
+    CHECK(markers.objectives.bases[0].x < 0.0f);
+    CHECK(markers.objectives.bases[1].x > 0.0f);
+    CHECK(markers.sites[0] != markers.sites[1]);
+}
+
 eng::GltfNode marker(std::string name, glm::vec3 position = {}) {
     eng::GltfNode node;
     node.name = std::move(name);
@@ -59,6 +163,7 @@ TEST_CASE("markers use world transforms and numeric indices, independent of node
                            marker("spawn_1", {1, 3, 6}),
                            marker("point_1"),
                            marker("wall_north"),
+                           marker("kill_height", {9, -7.5f, 4}),
                            marker("flag_b", {2, 3, -1}),
                            marker("spawn_0", {0, 1, 2}),
                            marker("pickup_large_health_0"),
@@ -73,6 +178,7 @@ TEST_CASE("markers use world transforms and numeric indices, independent of node
     CHECK(m->pickups[0].kind == game::PickupKind::LargeHealth);
     CHECK(m->pickups[1].position == glm::vec3(4, 0, 0));
     CHECK(m->objectives.bases[1] == glm::vec3(2, 3, -1));
+    CHECK(m->objectives.kill_height == -7.5f);
     CHECK_FALSE(game::marker_error(*m, game::MatchMode::Ffa));
     CHECK_FALSE(game::marker_error(*m, game::MatchMode::Tdm));
     const auto ctf = game::marker_error(*m, game::MatchMode::Ctf);
@@ -96,6 +202,7 @@ TEST_CASE("a map needs a spawn and only the objective markers used by its mode",
     const auto m = game::parse_map_markers(nodes, error);
     REQUIRE(m);
     CHECK_FALSE(game::marker_error(*m, game::MatchMode::Search));
+    CHECK(m->objectives.kill_height == -20.0f);
     CHECK(m->pickups.empty());
     CHECK(game::marker_error({}, game::MatchMode::Tdm));
     CHECK(game::marker_error(*m, game::MatchMode::Domination));
@@ -103,7 +210,8 @@ TEST_CASE("a map needs a spawn and only the objective markers used by its mode",
 
 TEST_CASE("duplicate markers fail even when two different pickup kinds share an index",
           "[markers]") {
-    for (const auto* name : {"spawn_0", "flag_a", "flag_b", "point_2", "site_b", "pickup_ammo_0"}) {
+    for (const auto* name :
+         {"spawn_0", "flag_a", "flag_b", "point_2", "site_b", "pickup_ammo_0", "kill_height"}) {
         CAPTURE(name);
         const std::array nodes{marker(name), marker(name, {2, 0, 0})};
         std::string error;
@@ -122,9 +230,13 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
     CHECK(gap_error.contains("spawn_1"));
 
     std::vector<eng::GltfNode> bad{
+        marker("kill_height", {0, std::numeric_limits<float>::quiet_NaN(), 0}),
         marker("flag_a", {0, std::numeric_limits<float>::infinity(), 0}),
-        marker("spawn_0", {0, 0, std::numeric_limits<float>::quiet_NaN()}), marker("site_a")};
-    bad.back().mesh = 0;
+        marker("spawn_0", {0, 0, std::numeric_limits<float>::quiet_NaN()})};
+    for (const auto* name : {"site_a", "kill_height"}) {
+        bad.push_back(marker(name));
+        bad.back().mesh = 0;
+    }
     for (const auto* name :
          {"flag_c", "flag_A", "point_3", "point_-1", "point_01", "site_", "spawn_", "spawn_1",
           "spawn_0bad", "spawn_00", "spawn_999999999999999999999", "pickup_ammo_1",

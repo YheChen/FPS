@@ -2,31 +2,9 @@
 
 #include <string_view>
 
-#include <glm/vec3.hpp>
-
 namespace game {
 
-// Distances in metres, extinction and vertical falloff in inverse metres.
-// Keep the first few metres clear so nearby opponents retain full contrast.
-struct Atmosphere {
-    float density = 0.011f;
-    float start = 6.0f;
-    float falloff = 0.17f;
-    glm::vec3 horizon{0.38f, 0.44f, 0.54f};
-    glm::vec3 zenith{0.09f, 0.18f, 0.40f};
-};
-
-inline Atmosphere atmosphere_for(std::string_view path) {
-    const auto name = path.substr(path.find_last_of('/') + 1);
-    if (name == "arena02.glb")
-        return {0.009f, 7.0f, 0.14f, {0.50f, 0.41f, 0.34f}, {0.16f, 0.21f, 0.36f}};
-    if (name == "arena03.glb")
-        return {0.007f, 9.0f, 0.12f, {0.35f, 0.44f, 0.48f}, {0.07f, 0.21f, 0.34f}};
-    if (name == "arena04.glb")
-        return {0.0045f, 12.0f, 0.10f, {0.46f, 0.44f, 0.51f}, {0.17f, 0.17f, 0.39f}};
-    return {};
-}
-
+// The map stores distances in metres and the two rates in inverse metres.
 constexpr std::string_view kFogGlsl = R"(
 uniform int u_fog_quality;
 uniform vec3 u_fog_color;

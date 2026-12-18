@@ -263,6 +263,30 @@ TEST_CASE("a dropped flag can be stolen again and returns after exactly twenty s
     CHECK(game.state.flags[1].position == game.layout.bases[1]);
 }
 
+TEST_CASE("a dropped flag returns immediately below the map's kill height", "[objectives]") {
+    auto layout = test::arena01_markers().objectives;
+    layout.kill_height = -4.0f;
+    game::Objectives game;
+    game.reset(game::MatchMode::Ctf, layout);
+    game::Contestants players{};
+    players[0] = {game::Team::A, layout.bases[1], true};
+    game.advance(players);
+    SECTION("at the limit") {
+        REQUIRE(game.drop(0, {0, -4, 0}));
+        CHECK(game.advance({}).empty());
+        CHECK(game.state.flags[1].status == game::FlagStatus::Dropped);
+    }
+    SECTION("below the limit") {
+        REQUIRE(game.drop(0, {0, -5, 0}));
+        const auto events = game.advance({});
+        REQUIRE(events.size() == 1);
+        CHECK(events.front().kind == game::ObjectiveKind::Returned);
+        CHECK(events.front().player == game::kNoPlayer);
+        CHECK(game.state.flags[1].status == game::FlagStatus::Home);
+        CHECK(game.state.flags[1].position == layout.bases[1]);
+    }
+}
+
 TEST_CASE("third capture ends CTF", "[objectives]") {
     game::Objectives game;
     game.reset(game::MatchMode::Ctf, test::arena02_markers().objectives);

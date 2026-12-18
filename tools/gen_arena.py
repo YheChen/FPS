@@ -480,6 +480,20 @@ def showcase_materials(builder, images, textures, materials):
                    "bufferView": builder.add_view(wire_png())})
 
 
+# Keep the near field clear and reduce haze as sightlines get longer.
+# Colours are linear RGB, distance is in metres and rates are per metre.
+ARENA_LIGHTING = {
+    "arena01": {"fog_density": .011, "fog_start": 6, "fog_falloff": .17,
+                "horizon_color": [.38, .44, .54], "zenith_color": [.09, .18, .40]},
+    "arena02": {"fog_density": .009, "fog_start": 7, "fog_falloff": .14,
+                "horizon_color": [.50, .41, .34], "zenith_color": [.16, .21, .36]},
+    "arena03": {"fog_density": .007, "fog_start": 9, "fog_falloff": .12,
+                "horizon_color": [.35, .44, .48], "zenith_color": [.07, .21, .34]},
+    "arena04": {"fog_density": .0045, "fog_start": 12, "fog_falloff": .10,
+                "horizon_color": [.46, .44, .51], "zenith_color": [.17, .17, .39]},
+}
+
+
 def showcase_lights(gltf):
     scene = gltf["scenes"][0]
     scene["extras"] = {"lighting": {
@@ -613,6 +627,8 @@ def build_glb(texture_dir: Path, map_name: str):
 
     if map_name == "showcase":
         showcase_lights(gltf)
+    elif map_name in ARENA_LIGHTING:
+        gltf["scenes"][0]["extras"] = {"lighting": ARENA_LIGHTING[map_name]}
     json_bytes = bytearray(json.dumps(gltf, separators=(",", ":")).encode())
     while len(json_bytes) % 4 != 0:
         json_bytes += b" "

@@ -19,8 +19,10 @@ namespace game {
 class MapRenderer {
 public:
     glm::mat4 load(const eng::GltfModel& model, eng::Sky::Params& sky);
-    void shadows(const eng::Shader& shader, const eng::Shader& masked,
-                 const glm::mat4& light_matrix, const eng::Texture2D& white) const;
+    // Render opaque and cutout depth from the sun or the camera. Only the
+    // sun pass has front-face culling enabled on entry.
+    int depth(const eng::Shader& shader, const eng::Shader& masked, const glm::mat4& depth_matrix,
+              const eng::Texture2D& white, bool cull_front) const;
     int opaque(const eng::Shader& shader, const std::optional<eng::Shader>& cutout,
                const glm::mat4& view_projection, const glm::vec3& camera,
                const eng::Texture2D& white, const eng::Texture2D& flat);

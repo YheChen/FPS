@@ -126,6 +126,9 @@ struct GltfLighting {
     glm::vec3 zenith_color{0.09f, 0.18f, 0.40f};
     glm::vec3 ground_color{0.13f, 0.13f, 0.14f};
     glm::vec3 sky_sun_color{1.0f, 0.94f, 0.82f};
+    float fog_density = 0.011f;  // extinction per metre at ground level
+    float fog_start = 6.0f;      // clear distance in metres
+    float fog_falloff = 0.17f;   // density falloff per metre of height
 };
 
 // One world-space instance per node, even when nodes share a light definition.

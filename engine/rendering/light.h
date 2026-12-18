@@ -33,12 +33,15 @@ struct Bounds {
 
 // View-projection matrix a directional light uses to render a shadow map
 // that covers `bounds`. The projection is orthographic (a directional light
-// has no position) and fitted tightly to the bounds, which is what keeps
-// texel density usable: a shadow map stretched over more world than it
-// needs to cover is the usual cause of blocky shadows.
+// has no position). Its rotation around the light direction is chosen per
+// map to minimise the area covered by the shadow texture.
 //
 // `light_direction` points the way the light travels (down, for a sun); it
 // need not be normalized. An empty `bounds` yields the identity matrix.
 glm::mat4 directional_light_view_projection(const glm::vec3& light_direction, const Bounds& bounds);
+
+// Converts a UV distance into a depth bias for the fitted orthographic
+// projection. Multiply by 1 / resolution for one texel along the wider axis.
+float shadow_depth_scale(const glm::mat4& light_view_projection);
 
 }  // namespace eng

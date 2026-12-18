@@ -105,6 +105,51 @@ TEST_CASE("light projection is fitted, not merely covering", "[light]") {
     CHECK(max_abs_y == Catch::Approx(1.0f).margin(1e-4f));
 }
 
+TEST_CASE("large arenas use most of the shadow map at the gameplay sun angle", "[light]") {
+    // Outer walls plus headroom for players, with a nonzero world origin.
+    const glm::vec3 sizes[] = {{62.0f, 9.5f, 38.0f}, {98.0f, 11.5f, 130.0f}};
+    for (const glm::vec3& size : sizes) {
+        eng::Bounds bounds;
+        bounds.min = {-23.0f, -1.0f, 7.0f};
+        bounds.max = bounds.min + size;
+        const glm::mat4 matrix =
+            eng::directional_light_view_projection({-0.4f, -1.0f, -0.3f}, bounds);
+        for (const glm::vec3& corner : bounds.corners()) {
+            CHECK(inside_ndc(to_ndc(matrix, corner)));
+        }
+
+        // The projected floor is a parallelogram in the 2x2 NDC square.
+        // A fixed world-up projection leaves over half the texture unused.
+        const glm::vec2 x = glm::vec2(matrix[0]) * size.x;
+        const glm::vec2 z = glm::vec2(matrix[2]) * size.z;
+        const float coverage = std::abs(x.x * z.y - x.y * z.x) / 4.0f;
+        CHECK(coverage > 0.8f);
+    }
+}
+
+TEST_CASE("shadow bias tracks world texel size and the fitted depth range", "[light]") {
+    eng::Bounds bounds;
+    bounds.expand({-10.0f, -2.0f, -20.0f});
+    bounds.expand({10.0f, 3.0f, 20.0f});
+    const glm::vec3 sun{0.0f, -1.0f, 0.0f};
+    const glm::mat4 shallow = eng::directional_light_view_projection(sun, bounds);
+    CHECK(eng::shadow_depth_scale(shallow) == Catch::Approx(40.0f / 5.0f));
+
+    bounds.max.y += 5.0f;
+    const glm::mat4 deep = eng::directional_light_view_projection(sun, bounds);
+    CHECK(eng::shadow_depth_scale(deep) == Catch::Approx(40.0f / 10.0f));
+}
+
+TEST_CASE("a flat receiver still has a finite light projection", "[light]") {
+    eng::Bounds floor = arena_like();
+    floor.max.y = floor.min.y;
+    const glm::mat4 matrix = eng::directional_light_view_projection({0.0f, -1.0f, 0.0f}, floor);
+    for (const glm::vec3& corner : floor.corners()) {
+        CHECK(inside_ndc(to_ndc(matrix, corner)));
+    }
+    CHECK(std::isfinite(eng::shadow_depth_scale(matrix)));
+}
+
 TEST_CASE("a point above the bounds still projects inside the map", "[light]") {
     // Players stand on top of the geometry, so the caster volume has to
     // include headroom the static bounds do not.

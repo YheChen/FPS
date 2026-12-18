@@ -124,14 +124,14 @@ which is the check to re-run if either side ever moves.
   black in a frame means the sky pass did not run, rather than "that is the
   background".
 
-### No distance fog
+### Distance and height fog (M88)
 
-Considered and rejected. Both arenas are sealed boxes with 4 m walls: the
-longest sight line in arena01 is the 56 m diagonal, and the horizon is never
-visible from inside one, so fog has nothing to blend the geometry into. Fog
-weak enough not to touch a 30 m duel would be invisible; fog strong enough
-to see would be lifting the darkest pixels of an enemy silhouette at exactly
-the ranges where targets are acquired. Readability wins.
+Each arena sets its sky gradient, clear radius, density and height falloff
+together in [scene lighting](maps.md#materials-and-lighting). Fog follows the current horizon
+colour, including live edits in the debug panel. Low samples density at
+the midpoint of the hazy section of the ray. High integrates it with
+Simpson's rule. Both cap coverage at 48% to preserve silhouettes on the
+longest sightlines. The viewmodel and HUD stay clear.
 
 ## Particles (M14)
 
@@ -223,34 +223,33 @@ Everything here is **render-clock cosmetic** and must never feed the fixed
 tick — the same rule particles follow. Recoil deliberately does not move the
 camera: aim punch would change where bullets go, which is simulation.
 
-## Shadows (M13)
+## Ambient occlusion and shadows (M13, M88)
 
-One directional light, one 2048² depth map, no cascades. The arena is ~45 m
-across, so a single tightly fitted projection gives roughly 2 cm per texel;
-cascades only pay for their complexity on maps too large for one projection.
+All three geometry passes share a `DrawItem` list and joint poses for
+actors. The map renderer uploads static batches once per map load.
+Each pass tests their bounds against its own frustum, so an offscreen
+caster can still shade the player. Both depth passes use the same alpha
+cutoff as the colour pass. Blended glass leaves depth untouched.
 
-Actors share one `DrawItem` list between passes. The map renderer
-uploads static batches once per map load. Each pass tests their bounds
-against its own frustum, so an offscreen caster can still shade the player.
-
-1. **Depth pass** — draw opaque casters from the sun and apply the same
-   alpha cutoff to masked fragments as in the lit pass.
-2. **Lit pass** — draw opaque and masked surfaces with the sun, ambient and
-   up to eight nearby lamps, then the sky and back-to-front glass. Blended
-   pieces leave depth untouched and cast no shadows.
-
-`directional_light_view_projection` (in `engine/rendering/light.h`, headless
-and unit-tested) fits an orthographic box to the scene bounds as seen from
-the light. It is the part worth testing, so it lives in `engine` rather than
-`engine_platform`: the tests assert that every corner of the bounds lands
-inside NDC *and* that the fit is tight, which a merely-covering projection
-would fail.
+1. With shadows enabled, render casters from the sun into a 1024² (Low)
+   or 2048² (High) comparison texture. Project each map's bounds along
+   three possible pairs of light-space axes and pick the smallest area.
+2. With ambient occlusion enabled, render camera depth into the scene's
+   nearest-filtered 24-bit depth texture. Reconstruct view positions and
+   normals at half resolution, sampling six (Low) or twelve (High)
+   neighbours within a metre. A 3×3 bilateral blur rejects depth breaks.
+   These passes borrow bloom's two buffers until the lit draw finishes.
+3. Clear depth and draw opaque and masked surfaces with the sun, ambient
+   and up to eight nearby lamps, then the sky and back-to-front glass.
+   Only the ambient term receives occlusion. The sun shadow affects direct
+   sunlight alone. The viewmodel receives shadows but uses a separate
+   projection and skips screen-space occlusion.
 
 ### Acne, and what fixes it here
 
 Three mitigations, because no single one is enough:
 
-- **Front-face culling in the depth pass.** The recorded depth is the
+- **Front-face culling for opaque sun casters.** The recorded depth is the
   caster's back face, so self-shadowing errors land on surfaces already
   facing away from the light.
 - **Slope-scaled bias.** Surfaces edge-on to the light span more depth per
@@ -258,12 +257,9 @@ Three mitigations, because no single one is enough:
   large enough for grazing angles causes visible peter-panning everywhere
   else.
 - **Hardware comparison sampling** (`GL_COMPARE_REF_TO_TEXTURE` +
-  `sampler2DShadow`), which gives 2×2 filtering for free; the shader adds a
-  3×3 PCF kernel on top.
-
-Ambient light is deliberately **not** shadowed — only the sun's direct
-contribution is occluded. Shadowed areas stay readable instead of going
-black, which matters in a game where players hide in them.
+  `sampler2DShadow`). Low averages four rotated samples. High uses nine
+  bilinear lookups to implement a weighted 5×5 kernel. Bias scales with
+  texel size and the fitted depth range.
 
 ### WebGL 2 notes
 

@@ -1,6 +1,8 @@
 #include "engine/rendering/light.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -36,31 +38,40 @@ glm::mat4 directional_light_view_projection(const glm::vec3& light_direction,
     }
     const glm::vec3 direction = light_direction / length;
 
-    // lookAt degenerates when `up` is parallel to the view direction, which
-    // is exactly the common case here (a sun pointing straight down).
-    const glm::vec3 up =
-        std::abs(direction.y) > 0.99f ? glm::vec3{0.0f, 0.0f, 1.0f} : glm::vec3{0.0f, 1.0f, 0.0f};
-
-    const glm::vec3 center = bounds.center();
-    const glm::mat4 view = glm::lookAt(center, center + direction, up);
-
-    // Fit the projection to the bounds as seen from the light. Anything
-    // looser wastes shadow-map resolution.
-    glm::vec3 light_min{std::numeric_limits<float>::max()};
-    glm::vec3 light_max{std::numeric_limits<float>::lowest()};
-    for (const glm::vec3& corner : bounds.corners()) {
-        const glm::vec3 in_light_space = glm::vec3(view * glm::vec4(corner, 1.0f));
-        light_min = glm::min(light_min, in_light_space);
-        light_max = glm::max(light_max, in_light_space);
+    // A fixed +Y up vector leaves empty triangles at the corners of a
+    // rectangular arena. The minimum-area rectangle enclosing the projected
+    // box has a side parallel to one of its edges. Try each edge direction
+    // once at map load, skipping any that collapse to a point.
+    constexpr glm::vec3 axes[] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    float best_area = std::numeric_limits<float>::max();
+    glm::mat4 best{1.0f};
+    for (const glm::vec3& up : axes) {
+        if (std::abs(glm::dot(direction, up)) > 0.99999f) {
+            continue;
+        }
+        const glm::mat4 view =
+            glm::translate(glm::lookAt(glm::vec3{0.0f}, direction, up), -bounds.center());
+        Bounds projected;
+        projected.expand(bounds, view);
+        const glm::vec3 size = projected.extent();
+        const float area = size.x * size.y;
+        if (area >= best_area) {
+            continue;
+        }
+        best_area = area;
+        // The light looks down -Z from the centre. Negative near distances
+        // keep the casters behind the eye. Give a flat map nonzero depth.
+        const glm::vec3 half = glm::max(size * 0.5f, glm::vec3{0.001f});
+        best = glm::ortho(-half.x, half.x, -half.y, half.y, -half.z, half.z) * view;
     }
+    return best;
+}
 
-    // The view looks down -Z, so the near plane is at -light_max.z. The eye
-    // sits at the center of the bounds, which puts half the box behind it;
-    // a negative near distance is fine for an orthographic projection (the
-    // mapping is affine) and avoids clipping casters on the light's side.
-    return glm::ortho(light_min.x, light_max.x, light_min.y, light_max.y, -light_max.z,
-                      -light_min.z) *
-           view;
+float shadow_depth_scale(const glm::mat4& light_view_projection) {
+    // The rotation preserves length. Each row therefore has length 2 / span
+    // along that light-space axis, independent of how the arena is oriented.
+    const glm::mat3 rows = glm::transpose(glm::mat3(light_view_projection));
+    return glm::length(rows[2]) / std::min(glm::length(rows[0]), glm::length(rows[1]));
 }
 
 }  // namespace eng

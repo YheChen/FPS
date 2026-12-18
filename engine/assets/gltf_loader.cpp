@@ -105,20 +105,28 @@ bool read_lighting(yyjson_val* block, GltfLighting& out) {
         }
         return true;
     };
-    if (auto* intensity = yyjson_obj_get(block, "sun_intensity")) {
+    const auto scalar = [&](const char* name, float& value) {
+        auto* field = yyjson_obj_get(block, name);
+        if (field == nullptr)
+            return true;
         ++fields;
-        const double number = yyjson_get_num(intensity);
-        if (!yyjson_is_num(intensity) || !std::isfinite(number) || number < 0 ||
-            number > kMaxIntensity)
+        if (!yyjson_is_num(field))
             return false;
-        out.sun_intensity = static_cast<float>(number);
-    }
+        const double number = yyjson_get_num(field);
+        if (!std::isfinite(number) || number < 0 || number > kMaxIntensity)
+            return false;
+        value = static_cast<float>(number);
+        return true;
+    };
     // Counting the recognized fields also rejects duplicate keys and typos.
     return vector("sun_direction", out.sun_direction, true) &&
            usable_direction(out.sun_direction) && vector("sun_color", out.sun_color) &&
            vector("ambient", out.ambient) && vector("horizon_color", out.horizon_color) &&
            vector("zenith_color", out.zenith_color) && vector("ground_color", out.ground_color) &&
-           vector("sky_sun_color", out.sky_sun_color) && fields == yyjson_obj_size(block);
+           vector("sky_sun_color", out.sky_sun_color) &&
+           scalar("sun_intensity", out.sun_intensity) && scalar("fog_density", out.fog_density) &&
+           scalar("fog_start", out.fog_start) && scalar("fog_falloff", out.fog_falloff) &&
+           fields == yyjson_obj_size(block);
 }
 
 std::optional<GltfLamp> read_lamp(const cgltf_light& light, const glm::mat4& world) {

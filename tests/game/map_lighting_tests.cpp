@@ -58,6 +58,9 @@ TEST_CASE("maps without lighting retain the original sun, ambient and sky", "[gl
     CHECK(light.zenith_color == glm::vec3(0.09f, 0.18f, 0.40f));
     CHECK(light.ground_color == glm::vec3(0.13f, 0.13f, 0.14f));
     CHECK(light.sky_sun_color == glm::vec3(1.0f, 0.94f, 0.82f));
+    CHECK(light.fog_density == 0.011f);
+    CHECK(light.fog_start == 6.0f);
+    CHECK(light.fog_falloff == 0.17f);
     CHECK(model->lamps.empty());
 
     const auto partial = load_scene(R"("scenes":[{"extras":{"lighting":{"sun_intensity":0}}}])");
@@ -72,7 +75,8 @@ TEST_CASE("glTF lighting comes from the selected scene", "[gltf][map]") {
         {"extras":{"other":42,"lighting":{
             "sun_direction":[2,-3,0],"sun_color":[1,0.75,0],"sun_intensity":2.25,
             "ambient":[0,0.25,0.5],"horizon_color":[1,0.25,0.5],"zenith_color":[0,0,1],
-            "ground_color":[0,0.25,0],"sky_sun_color":[1,0,0]
+            "ground_color":[0,0.25,0],"sky_sun_color":[1,0,0],
+            "fog_density":0,"fog_start":13,"fog_falloff":0.125
         }}}
     ])");
     REQUIRE(model);
@@ -85,16 +89,34 @@ TEST_CASE("glTF lighting comes from the selected scene", "[gltf][map]") {
     CHECK(light.zenith_color == glm::vec3(0, 0, 1));
     CHECK(light.ground_color == glm::vec3(0.0f, 0.25f, 0.0f));
     CHECK(light.sky_sun_color == glm::vec3(1, 0, 0));
+    CHECK(light.fog_density == 0.0f);
+    CHECK(light.fog_start == 13.0f);
+    CHECK(light.fog_falloff == 0.125f);
 }
 
 TEST_CASE("glTF rejects ambiguous, malformed or out-of-range lighting", "[gltf][map]") {
-    for (const auto* block :
-         {"null", "[]", R"({},"lighting":{})", R"({"sun_intensity":1,"sun_intensity":2})",
-          R"({"snu_color":[1,1,1]})", R"({"sun_direction":[0,0,0]})",
-          R"({"sun_direction":[0,1e30,0]})", R"({"sun_direction":[1,2]})",
-          R"({"sun_intensity":-1})", R"({"sun_intensity":1e100})", R"({"sun_intensity":false})",
-          R"({"ambient":[1,"0",1]})", R"({"zenith_color":[1,0,0,1]})",
-          R"({"sky_sun_color":[1.01,0,1]})", R"({"ground_color":[0,0,-1]})"}) {
+    for (const auto* block : {"null",
+                              "[]",
+                              R"({},"lighting":{})",
+                              R"({"sun_intensity":1,"sun_intensity":2})",
+                              R"({"snu_color":[1,1,1]})",
+                              R"({"sun_direction":[0,0,0]})",
+                              R"({"sun_direction":[0,1e30,0]})",
+                              R"({"sun_direction":[1,2]})",
+                              R"({"sun_intensity":-1})",
+                              R"({"sun_intensity":1e100})",
+                              R"({"sun_intensity":false})",
+                              R"({"fog_density":-1})",
+                              R"({"fog_start":-10})",
+                              R"({"fog_falloff":-1})",
+                              R"({"fog_density":"0"})",
+                              R"({"fog_start":1e80})",
+                              R"({"fog_falloff":false})",
+                              R"({"fog_density":0.5,"fog_density":0})",
+                              R"({"ambient":[1,"0",1]})",
+                              R"({"zenith_color":[1,0,0,1]})",
+                              R"({"sky_sun_color":[1.01,0,1]})",
+                              R"({"ground_color":[0,0,-1]})"}) {
         CAPTURE(block);
         CHECK_FALSE(load_scene(std::string{R"("scenes":[{"extras":{"lighting":)"} + block + "}}]"));
     }

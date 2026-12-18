@@ -23,9 +23,8 @@ std::optional<ShadowMap> ShadowMap::create(int resolution) {
                  GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    // Clamp to a border of "fully lit": anything outside the light's
-    // frustum must not be reported as shadowed. GLES has no border color,
-    // so clamp to edge and rely on the shader's range check instead.
+    // Keep filter taps at the edge from wrapping across the arena. The
+    // shader handles receivers outside the frustum on both GL and WebGL.
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     // Hardware comparison: sampling returns the filtered pass/fail result,

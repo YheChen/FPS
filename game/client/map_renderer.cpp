@@ -83,31 +83,39 @@ const eng::Texture2D& MapRenderer::texture(int index, const eng::Texture2D& fall
                : fallback;
 }
 
-void MapRenderer::shadows(const eng::Shader& shader, const eng::Shader& masked,
-                          const glm::mat4& light_matrix, const eng::Texture2D& white) const {
+int MapRenderer::depth(const eng::Shader& shader, const eng::Shader& masked,
+                       const glm::mat4& depth_matrix, const eng::Texture2D& white,
+                       bool cull_front) const {
+    int calls = 0;
     static_geometry(shader);
     for (const auto& batch : batches_) {
-        if (batch.material.alpha_mode == eng::AlphaMode::Opaque &&
-            in_view(light_matrix, batch.bounds))
-            batch.mesh.draw();
+        if (batch.material.alpha_mode != eng::AlphaMode::Opaque ||
+            !in_view(depth_matrix, batch.bounds))
+            continue;
+        batch.mesh.draw();
+        ++calls;
     }
     if (masked_.empty())
-        return;
+        return calls;
     masked.bind();
     static_geometry(masked);
-    masked.set_mat4("u_light_view_projection", light_matrix);
+    masked.set_mat4("u_light_view_projection", depth_matrix);
     masked.set_int("u_base_color", 0);
-    // Cutouts may consist of just one sheet facing away from the sun.
-    glDisable(GL_CULL_FACE);
+    // Fences are single sheets. Keep both sides for the sun and camera.
+    if (cull_front)
+        glDisable(GL_CULL_FACE);
     for (const auto* batch : masked_) {
-        if (!in_view(light_matrix, batch->bounds))
+        if (!in_view(depth_matrix, batch->bounds))
             continue;
         texture(batch->material.base_color_image, white).bind(0);
         masked.set_vec2("u_coverage", coverage(batch->material));
         batch->mesh.draw();
+        ++calls;
     }
-    glEnable(GL_CULL_FACE);
+    if (cull_front)
+        glEnable(GL_CULL_FACE);
     shader.bind();
+    return calls;
 }
 
 void MapRenderer::draw(const Batch& batch, const eng::Shader& shader, const eng::Texture2D& white,
@@ -191,6 +199,7 @@ void bind_lighting(const eng::Shader& shader, const eng::GltfModel& arena, glm::
     shader.set_vec3("u_light_direction", glm::normalize(light.sun_direction));
     shader.set_vec3("u_light_color", light.sun_color * light.sun_intensity);
     shader.set_vec3("u_ambient", light.ambient);
+    shader.set_vec3("u_fog_params", {light.fog_density, light.fog_start, light.fog_falloff});
     const auto lamps = eng::nearest_lamps(arena.lamps, camera);
     static_assert(eng::kMaxLamps == 8);  // GLSL array length
     for (std::size_t i = 0; i < lamps.size(); ++i) {

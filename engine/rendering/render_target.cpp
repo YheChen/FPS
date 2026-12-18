@@ -14,8 +14,7 @@ namespace {
 // Builds the attachments for one attempt at a given colour format. Returns
 // false (after cleaning up) if the framebuffer is not complete.
 bool try_build(std::uint32_t& framebuffer, std::uint32_t& color_texture,
-               std::uint32_t& depth_renderbuffer, int width, int height, bool hdr,
-               bool with_depth) {
+               std::uint32_t& depth_texture, int width, int height, bool hdr, bool with_depth) {
     glGenTextures(1, &color_texture);
     glBindTexture(GL_TEXTURE_2D, color_texture);
     glTexImage2D(GL_TEXTURE_2D, 0, hdr ? GL_RGBA16F : GL_RGBA8, width, height, 0, GL_RGBA,
@@ -33,12 +32,19 @@ bool try_build(std::uint32_t& framebuffer, std::uint32_t& color_texture,
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color_texture, 0);
 
     if (with_depth) {
-        glGenRenderbuffers(1, &depth_renderbuffer);
-        glBindRenderbuffer(GL_RENDERBUFFER, depth_renderbuffer);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
-                                  depth_renderbuffer);
-        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        // This format/type pair is core on both WebGL 2 and desktop GL.
+        // Depth must stay unfiltered: interpolating across a silhouette
+        // would invent a surface between the foreground and the sky.
+        glGenTextures(1, &depth_texture);
+        glBindTexture(GL_TEXTURE_2D, depth_texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT,
+                     GL_UNSIGNED_INT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth_texture,
+                               0);
     }
 
     const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -51,12 +57,10 @@ bool try_build(std::uint32_t& framebuffer, std::uint32_t& color_texture,
 
     glDeleteFramebuffers(1, &framebuffer);
     glDeleteTextures(1, &color_texture);
-    if (depth_renderbuffer != 0) {
-        glDeleteRenderbuffers(1, &depth_renderbuffer);
-    }
+    glDeleteTextures(1, &depth_texture);
     framebuffer = 0;
     color_texture = 0;
-    depth_renderbuffer = 0;
+    depth_texture = 0;
     return false;
 }
 
@@ -69,8 +73,8 @@ std::optional<RenderTarget> RenderTarget::create(int width, int height, bool hdr
     target.width_ = width;
     target.height_ = height;
 
-    if (hdr && try_build(target.framebuffer_, target.color_texture_, target.depth_renderbuffer_,
-                         width, height, true, with_depth)) {
+    if (hdr && try_build(target.framebuffer_, target.color_texture_, target.depth_texture_, width,
+                         height, true, with_depth)) {
         target.hdr_ = true;
         return target;
     }
@@ -80,8 +84,8 @@ std::optional<RenderTarget> RenderTarget::create(int width, int height, bool hdr
             "(bloom will clip at 1.0)",
             width, height);
     }
-    if (try_build(target.framebuffer_, target.color_texture_, target.depth_renderbuffer_, width,
-                  height, false, with_depth)) {
+    if (try_build(target.framebuffer_, target.color_texture_, target.depth_texture_, width, height,
+                  false, with_depth)) {
         target.hdr_ = false;
         return target;
     }
@@ -97,15 +101,15 @@ RenderTarget::~RenderTarget() {
     if (color_texture_ != 0) {
         glDeleteTextures(1, &color_texture_);
     }
-    if (depth_renderbuffer_ != 0) {
-        glDeleteRenderbuffers(1, &depth_renderbuffer_);
+    if (depth_texture_ != 0) {
+        glDeleteTextures(1, &depth_texture_);
     }
 }
 
 RenderTarget::RenderTarget(RenderTarget&& other) noexcept
     : framebuffer_(std::exchange(other.framebuffer_, 0u)),
       color_texture_(std::exchange(other.color_texture_, 0u)),
-      depth_renderbuffer_(std::exchange(other.depth_renderbuffer_, 0u)),
+      depth_texture_(std::exchange(other.depth_texture_, 0u)),
       width_(other.width_),
       height_(other.height_),
       hdr_(other.hdr_) {}
@@ -118,12 +122,12 @@ RenderTarget& RenderTarget::operator=(RenderTarget&& other) noexcept {
         if (color_texture_ != 0) {
             glDeleteTextures(1, &color_texture_);
         }
-        if (depth_renderbuffer_ != 0) {
-            glDeleteRenderbuffers(1, &depth_renderbuffer_);
+        if (depth_texture_ != 0) {
+            glDeleteTextures(1, &depth_texture_);
         }
         framebuffer_ = std::exchange(other.framebuffer_, 0u);
         color_texture_ = std::exchange(other.color_texture_, 0u);
-        depth_renderbuffer_ = std::exchange(other.depth_renderbuffer_, 0u);
+        depth_texture_ = std::exchange(other.depth_texture_, 0u);
         width_ = other.width_;
         height_ = other.height_;
         hdr_ = other.hdr_;
@@ -139,6 +143,12 @@ void RenderTarget::bind() const {
 void RenderTarget::bind_color(std::uint32_t unit) const {
     glActiveTexture(GL_TEXTURE0 + unit);
     glBindTexture(GL_TEXTURE_2D, color_texture_);
+}
+
+void RenderTarget::bind_depth(std::uint32_t unit) const {
+    ENG_ASSERT(depth_texture_ != 0, "cannot sample depth on a colour-only target");
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_2D, depth_texture_);
 }
 
 }  // namespace eng

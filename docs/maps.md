@@ -63,10 +63,19 @@ The direction must be nonzero. The sun intensity scales the direct light.
     "horizon_color": [0.38, 0.44, 0.54],
     "zenith_color": [0.09, 0.18, 0.40],
     "ground_color": [0.13, 0.13, 0.14],
-    "sky_sun_color": [1.0, 0.94, 0.82]
+    "sky_sun_color": [1.0, 0.94, 0.82],
+    "fog_density": 0.011,
+    "fog_start": 6.0,
+    "fog_falloff": 0.17
   }
 }
 ```
+
+Fog takes its colour from the horizon. `fog_start` keeps the first few
+metres clear. `fog_density` sets ground-level extinction per metre and
+`fog_falloff` controls how fast that density drops with height, also per
+metre. Set density to zero for a clear sky. All three values must be
+numbers in [0, 65504]. See [rendering](rendering.md#distance-and-height-fog-m88).
 
 Use `KHR_lights_punctual` point and spot lights for fixtures. Spots point
 along local −Z. Each frame uses the eight nearest lamps, breaking ties in

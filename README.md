@@ -73,6 +73,9 @@ server, the build and the deployment pipeline are the project.
 - **Sixteen-player rooms** — every arena has sixteen separate starts.
   The scoreboard shows all sixteen rows and the free-for-all palette
   gives every slot a distinct colour.
+- **Arena lighting** — corners pick up soft contact shadows. Each map has
+  a distinct sky and matching haze that thins with height. Set ambient
+  occlusion, shadows and fog separately under Graphics.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -436,7 +439,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            769 Catch2 test cases (766 with client off) + a shell test suite
+tests/            776 Catch2 test cases (773 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -571,6 +574,9 @@ Use `--bots 15` for a full local match. Hold Tab and press 1–8 for mute
 slots 1–8 or Shift+1–8 for slots 9–16. Native `--scoreboard` keeps
 standings visible when capturing screenshots.
 
+Use `--quality off|low|high` or `?quality=low` to try all three effects
+together without overwriting your saved graphics settings.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -632,8 +638,8 @@ to move. Push beyond 90% to sprint and press crouch to slide. Drag on the
 right or from the fire button to turn. Tap the sight to toggle aim, hold
 **USE** to plant or defuse and hold the chart to see scores. The Controls
 page explains the icons. Adjust touch sensitivity under Settings. The first
-touch session uses 70% render scale with shadows, bloom and FXAA off. Later
-changes are saved.
+touch session uses 70% render scale with ambient occlusion, shadows and fog
+on Low. Bloom and FXAA start off. Later changes are saved.
 
 **Voice chat** works during online play. Hold `V` to speak. The first
 press in a browser requests microphone permission on HTTPS or localhost.
@@ -673,8 +679,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**769 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 766, omitting just the three Opus codec tests. Coverage includes
+**776 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 773, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -770,6 +776,9 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Graphics quality is local to each player. Desktop defaults to High.
+Phones start at Low and keep existing shadow choices.
 
 Rooms now hold sixteen players, including bots. Each recipient gets
 a private snapshot history with exact local movement and compressed

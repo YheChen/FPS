@@ -13,6 +13,7 @@ namespace {
 
 using game::Action;
 using game::PadAction;
+using game::Quality;
 using game::Settings;
 
 TEST_CASE("all eight weapons and the Search shop have distinct usable controls", "[settings]") {
@@ -122,11 +123,14 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.colourblind = true;
     game::apply_touch_defaults(s);
     CHECK(s.touch_configured);
-    CHECK(s.shadows == game::ShadowQuality::Off);
+    CHECK(s.ao == Quality::Low);
+    CHECK(s.shadows == Quality::Low);
+    CHECK(s.fog == Quality::Low);
     CHECK(s.render_scale == 0.7f);
     CHECK_FALSE(s.bloom);
     CHECK_FALSE(s.fxaa);
-    s.shadows = game::ShadowQuality::Low;
+    s.ao = Quality::High;
+    s.shadows = Quality::Off;
     s.render_scale = 0.75f;
     s.pad_sensitivity = 267.0f;
     s.pad_curve = 2.1f;
@@ -137,6 +141,47 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.bindings[static_cast<std::size_t>(Action::Fire)] = eng::Key::V;
     s.bindings[static_cast<std::size_t>(Action::Sprint)] = eng::MouseButton::X1;
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+}
+
+TEST_CASE("graphics quality is independent per effect and resets for the device", "[settings]") {
+    auto s = game::parse_settings("ao=0\nshadows=1\nfog=2");
+    CHECK(s.ao == Quality::Off);
+    CHECK(s.shadows == Quality::Low);
+    CHECK(s.fog == Quality::High);
+    CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+    game::reset_preferences(s, true);
+    CHECK(s.ao == Quality::Low);
+    CHECK(s.shadows == Quality::Low);
+    CHECK(s.fog == Quality::Low);
+    game::reset_preferences(s, false);
+    CHECK(s.ao == Quality::High);
+    CHECK(s.shadows == Quality::High);
+    CHECK(s.fog == Quality::High);
+}
+
+TEST_CASE("old saves keep shadows and use device defaults for missing effects", "[settings]") {
+    const auto desktop = game::parse_settings("shadows=0");
+    CHECK(desktop.ao == Quality::High);
+    CHECK(desktop.shadows == Quality::Off);
+    CHECK(desktop.fog == Quality::High);
+    const auto phone = game::parse_settings("shadows=0\ntouch_configured=1");
+    CHECK(phone.ao == Quality::Low);
+    CHECK(phone.shadows == Quality::Off);
+    CHECK(phone.fog == Quality::Low);
+    const auto custom = game::parse_settings("ao=2\nao=3\nfog=0\nfog=-1\ntouch_configured=1");
+    CHECK(custom.ao == Quality::High);
+    CHECK(custom.shadows == Quality::Low);
+    CHECK(custom.fog == Quality::Off);
+    CHECK(game::parse_settings(game::serialize_settings(custom)) == custom);
+}
+
+TEST_CASE("graphics overrides accept only the three named presets", "[settings]") {
+    CHECK(game::parse_quality("off") == Quality::Off);
+    CHECK(game::parse_quality("low") == Quality::Low);
+    CHECK(game::parse_quality("high") == Quality::High);
+    CHECK_FALSE(game::parse_quality(""));
+    CHECK_FALSE(game::parse_quality("highx"));
+    CHECK_FALSE(game::parse_quality("1"));
 }
 
 TEST_CASE("first run creates one profile and preference resets preserve it",

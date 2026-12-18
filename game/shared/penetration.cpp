@@ -1,9 +1,9 @@
 #include "game/shared/penetration.h"
 
-#include <algorithm>
 #include <cmath>
-#include <cstdint>
-#include <vector>
+#include <cstddef>
+
+#include "engine/assets/surface.h"
 
 namespace game {
 namespace {
@@ -24,6 +24,26 @@ MaterialBudget material_budget(const WeaponConfig& config) {
     if (config.name == "shotgun")
         return {0.25f, 0.35f, 1};
     return {};
+}
+
+// Metres of default cover charged per metre travelled inside the solid.
+float penetration_cost(eng::Surface surface) {
+    switch (surface) {
+        case eng::Surface::Concrete:
+            return 12.0f;
+        case eng::Surface::Brick:
+            return 8.0f;
+        case eng::Surface::Dirt:
+            return 2.0f;
+        case eng::Surface::Wood:
+            return 0.6f;
+        case eng::Surface::Glass:
+            return 0.2f;
+        case eng::Surface::Metal:  // Existing metal cover was balanced at unit cost.
+        case eng::Surface::Default:
+            return 1.0f;
+    }
+    return 1.0f;
 }
 }  // namespace
 
@@ -62,15 +82,20 @@ ShotTrace trace_shot(const eng::PhysicsWorld& world, glm::vec3 origin, glm::vec3
         while (j < hits.size() &&
                (hits[j].body != entry.body || glm::dot(hits[j].normal, direction) <= 0.0f))
             ++j;
-        // Open meshes and solids extending past the end of the ray block.
-        if (result.count >= budget.surfaces || j == hits.size() ||
-            hits[j].distance - entry.distance > budget.thickness) {
-            result.distance = entry.distance;
-            result.normal = entry.normal;
-            break;
+        if (result.count < budget.surfaces && j < hits.size()) {
+            const float thickness = hits[j].distance - entry.distance;
+            const float cost =
+                thickness * penetration_cost(static_cast<eng::Surface>(entry.material));
+            if (cost <= budget.thickness) {
+                budget.thickness -= cost;
+                result.exits[result.count++] = hits[j].distance;
+                continue;
+            }
         }
-        budget.thickness -= hits[j].distance - entry.distance;
-        result.exits[result.count++] = hits[j].distance;
+        // Open meshes and solids extending past the end of the ray block too.
+        result.distance = entry.distance;
+        result.normal = entry.normal;
+        break;
     }
     return result;
 }

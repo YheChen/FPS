@@ -93,6 +93,9 @@ void ServerGame::restore_player(Player& player, Reservation& entry, std::uint8_t
     player.perk = saved.perk;
     player.last_class_choice = saved.last_class_choice;
     player.ping_budget = saved.ping_budget;
+    player.last_equip = saved.last_equip;
+    player.last_spray_attempt = saved.last_spray_attempt;
+    player.last_spray = saved.last_spray;
     player.loadout = saved.loadout;
     player.health = saved.health;
     player.alive = saved.alive;
@@ -124,20 +127,29 @@ void ServerGame::restore_player(Player& player, Reservation& entry, std::uint8_t
     entry = {};
 }
 
+ProfileProgressMsg ServerGame::profile_progress(std::uint8_t id, bool level_up) const {
+    const auto* record = cosmetic_store_->find_profile(players_[id]->profile);
+    if (!record)
+        return ProfileProgressMsg{id};
+    return {id,
+            record->xp,
+            level_up,
+            record->best_wave,
+            rank_tier(record->rating),
+            challenge_badge(record->challenges),
+            record->equipped,
+            record->owned};
+}
+
 void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const {
-    if (!stats_)
+    if (!cosmetic_store_)
         return;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         const auto& player = players_[id];
         if (!player || player->profile.empty())
             continue;
-        const auto* record = stats_->find_profile(player->profile);
         eng::ByteWriter writer;
-        write(writer,
-              ProfileProgressMsg{id, record ? record->xp : 0u, false,
-                                 record ? record->best_wave : std::uint16_t{0},
-                                 record ? rank_tier(record->rating) : RankTier::Unranked,
-                                 record ? challenge_badge(record->challenges) : std::uint8_t{0}});
+        write(writer, profile_progress(id));
         for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
             if ((id == newcomer || recipient == newcomer) && players_[recipient] &&
                 !players_[recipient]->is_bot)
@@ -175,10 +187,7 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
         stats_->record_match(player.name, player.profile, award, wave);
         if (const auto* updated = stats_->find_profile(player.profile)) {
             eng::ByteWriter writer;
-            write(writer,
-                  ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level,
-                                     updated->best_wave, rank_tier(updated->rating),
-                                     challenge_badge(updated->challenges)});
+            write(writer, profile_progress(row.id, profile_level(updated->xp) > level));
             broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
         }
     }

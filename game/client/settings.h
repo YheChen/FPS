@@ -51,6 +51,7 @@ enum class Action : std::uint8_t {
     NextClass,
     Ping,
     PingAlt,
+    Spray,
     Count,
 };
 

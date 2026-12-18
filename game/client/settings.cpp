@@ -64,6 +64,7 @@ constexpr ActionInfo<Binding> kActions[] = {
     {"next_class", "Next class", Key::C},
     {"ping", "Ping / hold for wheel", MouseButton::Middle},
     {"ping_alt", "Ping (alternate)", Key::Z},
+    {"spray", "Spray", Key::X},
 };
 static_assert(std::size(kActions) == kActionCount);
 

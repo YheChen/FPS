@@ -210,6 +210,7 @@ RoomRouter::Room* RoomRouter::select_room(const ClientHello& hello, std::uint32_
         room.settings = {rotation_.front().name, rotation_.front().mode};
         // Private rooms have local operator review, no public archive or stats.
         room.game = std::make_unique<ServerGame>(rotation_.front(), arsenal_);
+        room.game->set_cosmetic_store(stats_);
         if (review_sink_)
             room.game->set_review_sink(review_sink_);
         return &room;
@@ -334,6 +335,7 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     }
     geometry.mode = settings.mode;
     auto replacement = std::make_unique<ServerGame>(geometry, arsenal_, true, settings.rules);
+    replacement->set_cosmetic_store(stats_);
     replacement->set_competition(settings);
     replacement->hold_intermission(settings.best_of != 0);
     replacement->set_bot_config(bot_config_for(static_cast<BotSkill>(settings.skill)));
@@ -499,7 +501,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 room.upload = {};
             }
         }
-        if ((type == MessageType::VoiceFrame || type == MessageType::PingRequest) &&
+        if ((type == MessageType::VoiceFrame || type == MessageType::PingRequest ||
+             type == MessageType::SprayRequest) &&
             room.muted.contains(peer))
             return;
         if (type == MessageType::ChatSend && handle_chat(room, event, view))

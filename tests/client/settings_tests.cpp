@@ -170,6 +170,21 @@ TEST_CASE("a CLI weapon override uses a legal class without changing the save",
     CHECK(s == Settings{});
 }
 
+TEST_CASE("Spray accepts a distinct key press and a saved alternative", "[settings][cosmetics]") {
+    eng::InputState input;
+    const Settings defaults;
+    CHECK_FALSE(defaults.conflict(Action::Spray));
+    input.apply_key(eng::Key::X, true);
+    CHECK(defaults.pressed(input, Action::Spray));
+    input.begin_frame();
+    CHECK_FALSE(defaults.pressed(input, Action::Spray));
+    const auto custom = game::parse_settings("bind.spray=P");
+    input.apply_key(eng::Key::P, true);
+    CHECK(custom.pressed(input, Action::Spray));
+    CHECK(game::parse_settings(game::serialize_settings(custom)) == custom);
+    CHECK(game::parse_settings("bind.jump=X").conflict(Action::Spray) == Action::Jump);
+}
+
 TEST_CASE("settings preserve every preference and binding across a save", "[settings]") {
     Settings s;
     s.sensitivity = 0.00346f;

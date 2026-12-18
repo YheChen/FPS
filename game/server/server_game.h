@@ -26,6 +26,7 @@
 #include "game/shared/break_collision.h"
 #include "game/shared/breakables.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
 #include "game/shared/highlight.h"
@@ -151,6 +152,8 @@ public:
     // feature from being a new way for the server to fail to start.
     // The process owns a single store for all public rooms.
     void set_stats(StatsStore* store);
+    // Private rooms may show and equip existing rewards but cannot award XP.
+    void set_cosmetic_store(StatsStore* store) { cosmetic_store_ = store; }
     // Calendar time is supplied outside the simulation. Only the public
     // stats store sees it. Playback and prediction never use it.
     static std::uint32_t utc_day();
@@ -306,6 +309,10 @@ private:
         bool has_chatted = false;
         VoiceState voice;
         PingBudget ping_budget;
+        bool cosmetic_dirty = false;
+        std::optional<std::uint32_t> last_equip;
+        std::optional<std::uint32_t> last_spray_attempt;
+        std::optional<std::uint32_t> last_spray;
         SnapshotHistory snapshots;
     };
 
@@ -336,6 +343,9 @@ private:
     void forfeit(std::uint8_t id);
     void expire_reservations();
     void restore_player(Player& player, Reservation& reservation, std::uint8_t id);
+    ProfileProgressMsg profile_progress(std::uint8_t id, bool level_up = false) const;
+    void handle_equip(std::uint8_t id, Cosmetics choice, eng::IServerTransport& net);
+    void handle_spray(std::uint8_t id, eng::IServerTransport& net);
     void send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const;
     void credit_profiles(eng::IServerTransport& net);
     std::uint32_t challenge_day_ = 0;
@@ -483,6 +493,7 @@ private:
     };
     std::array<std::optional<RallyPoint>, 2> rally_{};
     StatsStore* stats_ = nullptr;
+    StatsStore* cosmetic_store_ = nullptr;
     friend class SpectatorStream;
     // Enabled only for routed rooms. The stream drains these after each
     // tick. It owns the delay queue so no live peer can select it as a baseline.

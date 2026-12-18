@@ -16,6 +16,7 @@
 
 #include "engine/core/sha1.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/protocol.h"
 #include "game/shared/rating.h"
 #include "tests/server/temp_dir.h"
@@ -26,6 +27,9 @@ using test::TempDir;
 
 // v5 appends 1 day, 6 + 40 counts and 40 dates to each profile.
 constexpr std::size_t kChallengeStateBytes = 256;
+// v6 adds a u16 ownership mask and three equipped IDs after the challenges.
+constexpr std::size_t kCosmeticBytes = 5;
+constexpr std::size_t kAfterRating = kChallengeStateBytes + kCosmeticBytes;
 
 void write_bytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -186,7 +190,7 @@ TEST_CASE("v3 profiles start placements from zero and preserve exact skill acros
     CHECK(player->xp == 500);
     CHECK(player->best_wave == 11);
     CHECK(player->rating == rating);
-    CHECK(loaded.serialize()[8] == 5);
+    CHECK(loaded.serialize()[8] == 6);
 
     bytes.back() = 0xff;
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
@@ -200,8 +204,8 @@ TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats
     store.record_rating("name", profile, rating);
     // A one-profile v4 file ends immediately after its rating.
     auto bytes = store.serialize();
-    REQUIRE(bytes.size() > kChallengeStateBytes);
-    bytes.resize(bytes.size() - kChallengeStateBytes);
+    REQUIRE(bytes.size() > kAfterRating);
+    bytes.resize(bytes.size() - kAfterRating);
     bytes[8] = 4;
     const auto loaded = game::StatsStore::deserialize(bytes);
     REQUIRE(loaded);
@@ -212,6 +216,74 @@ TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats
     CHECK(player->best_wave == 12);
     CHECK(player->challenges == game::ChallengeProgress{});
     CHECK(loaded->serialize() == store.serialize());
+}
+
+TEST_CASE("v5 profiles unlock cosmetics from past XP and keep equipped art after a restart",
+          "[stats][cosmetics]") {
+    const auto profile = eng::sha1_hex("veteran");
+    const game::SkillRating rating{1540.5, 100.25, 12};
+    game::ChallengeProgress state;
+    state.day = 20'000;
+    state.challenges[1] = 1;
+    game::StatsStore original;
+    original.record_kill("legacy");
+    original.record_match("veteran", profile, 3899, 11);
+    original.record_rating("veteran", profile, rating);
+    original.apply_challenges("veteran", profile, state, 100);
+    auto bytes = original.serialize();
+    REQUIRE(bytes.size() > kCosmeticBytes);
+    bytes.resize(bytes.size() - kCosmeticBytes);
+    bytes[8] = 5;
+    TempDir dir;
+    const auto path = dir.file("v5.bin");
+    write_bytes(path, bytes);
+    auto store = game::StatsStore::open(path);
+    REQUIRE(store.healthy());
+    REQUIRE(store.find("legacy"));
+    const auto* loaded = store.find_profile(profile);
+    REQUIRE(loaded);
+    CHECK(loaded->xp == 3999);
+    CHECK(loaded->rating == rating);
+    CHECK(loaded->best_wave == 11);
+    CHECK(loaded->challenges == state);
+    CHECK(loaded->owned == game::earned_cosmetics(3999));
+    CHECK(loaded->equipped == game::Cosmetics{});
+    CHECK_FALSE(store.equip_cosmetics("", {1, 0, 0}));
+    CHECK_FALSE(store.equip_cosmetics(profile, {1, 2, 1}));
+    CHECK_FALSE(store.equip_cosmetics(profile, {255, 1, 1}));
+    CHECK(store.serialize() == original.serialize());
+    state.challenges[2] = 1;
+    store.apply_challenges("veteran", profile, state, 1);
+    CHECK(loaded->owned == game::earned_cosmetics(4000));
+    const game::Cosmetics choice{1, 2, 2};
+    REQUIRE(store.equip_cosmetics(profile, choice));
+    REQUIRE(store.save());
+    const auto restarted = game::StatsStore::open(path);
+    REQUIRE(restarted.healthy());
+    REQUIRE(restarted.find_profile(profile));
+    CHECK(restarted.find_profile(profile)->equipped == choice);
+    CHECK(restarted.serialize() == store.serialize());
+}
+
+TEST_CASE("stats files reject forged inventories, unearned choices and truncated equipment",
+          "[stats][cosmetics]") {
+    game::StatsStore store;
+    const auto profile = eng::sha1_hex("new");
+    store.record_match("new", profile, 1000);
+    REQUIRE(store.equip_cosmetics(profile, {1, 1, 1}));
+    const auto bytes = store.serialize();
+    REQUIRE(bytes.size() > kCosmeticBytes);
+    const auto start = bytes.size() - kCosmeticBytes;
+    for (std::size_t index = start; index < bytes.size(); ++index) {
+        auto bad = bytes;
+        bad[index] = 2;
+        CHECK_FALSE(game::StatsStore::deserialize(bad));
+        bad.resize(index);
+        CHECK_FALSE(game::StatsStore::deserialize(bad));
+    }
+    auto forged = bytes;
+    forged[start] |= 2;  // An extra earned bit must agree with XP even if unused.
+    CHECK_FALSE(game::StatsStore::deserialize(forged));
 }
 
 TEST_CASE("challenge rewards survive restart, pay once and saturate career XP",
@@ -261,7 +333,7 @@ TEST_CASE("invalid challenge counters and dates cannot update a profile or load 
     game::StatsStore store;
     store.record_match("player", profile, 120);
     const auto bytes = store.serialize();
-    REQUIRE(bytes.size() > kChallengeStateBytes);
+    REQUIRE(bytes.size() > kAfterRating);
     game::ChallengeProgress state;
     state.day = 20'000;
     store.apply_challenges("player", "", state, 100);
@@ -270,7 +342,7 @@ TEST_CASE("invalid challenge counters and dates cannot update a profile or load 
     store.apply_challenges("renamed", profile, state, 100);
     CHECK(store.serialize() == bytes);
 
-    const auto start = bytes.size() - kChallengeStateBytes;
+    const auto start = bytes.size() - kAfterRating;
     auto bad = bytes;
     bad[start + 4] = 1;  // A challenge count with no rotation date.
     CHECK_FALSE(game::StatsStore::deserialize(bad));
@@ -280,10 +352,10 @@ TEST_CASE("invalid challenge counters and dates cannot update a profile or load 
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
     bad[start] = 1;
-    bad.back() = 1;  // Achievement date beyond the rotation date.
+    bad[start + kChallengeStateBytes - 1] = 1;  // Achievement date beyond the rotation date.
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     for (std::size_t cut = 1; cut <= kChallengeStateBytes; ++cut) {
-        bad.resize(bytes.size() - cut);
+        bad.resize(bytes.size() - kCosmeticBytes - cut);
         CHECK_FALSE(game::StatsStore::deserialize(bad));
     }
 }
@@ -300,16 +372,16 @@ TEST_CASE("invalid skills cannot change a profile or enter through the stats fil
     CHECK(store.serialize() == bytes);
 
     // Mean and deviation as f64s, then a u32 match count, precede the v5 counters.
-    REQUIRE(bytes.size() > kChallengeStateBytes + 20);
+    REQUIRE(bytes.size() > kAfterRating + 20);
     auto bad = bytes;
-    std::fill_n(bad.end() - kChallengeStateBytes - 20, 8, 0xff);  // NaN
+    std::fill_n(bad.end() - kAfterRating - 20, 8, 0xff);  // NaN
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
-    std::fill_n(bad.end() - kChallengeStateBytes - 12, 8, 0);  // zero deviation
+    std::fill_n(bad.end() - kAfterRating - 12, 8, 0);  // zero deviation
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
     for (std::size_t missing = 1; missing <= 20; ++missing) {
-        bad.resize(bytes.size() - kChallengeStateBytes - missing);
+        bad.resize(bytes.size() - kAfterRating - missing);
         CHECK_FALSE(game::StatsStore::deserialize(bad));
     }
 }

@@ -200,6 +200,17 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                     handle_ping(*player_id, request->callout, net);
                 else if (++players_[*player_id]->bad_messages > kMaxBadMessages)
                     net.disconnect(event.peer);
+            } else if (*type == MessageType::EquipCosmetics && player_id) {
+                if (const auto request = read_equip_cosmetics(reader);
+                    event.channel == eng::NetChannel::Reliable && request)
+                    handle_equip(*player_id, request->equipped, net);
+                else if (++players_[*player_id]->bad_messages > kMaxBadMessages)
+                    net.disconnect(event.peer);
+            } else if (*type == MessageType::SprayRequest && player_id) {
+                if (event.channel == eng::NetChannel::Reliable && read_spray_request(reader))
+                    handle_spray(*player_id, net);
+                else if (++players_[*player_id]->bad_messages > kMaxBadMessages)
+                    net.disconnect(event.peer);
             } else if (*type == MessageType::ChatSend && player_id) {
                 handle_chat(*player_id, reader, net);
             } else if (*type == MessageType::VoteCast && player_id) {
@@ -631,6 +642,9 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     if (phase_ == MatchPhase::Playing && stats_ && players_[player_id] &&
         !players_[player_id]->is_bot) {
         save_stats();
+    } else if (cosmetic_store_ && players_[player_id]->cosmetic_dirty) {
+        // Also persist choices made during warmup or in a private room.
+        cosmetic_store_->save();
     }
     if (auto dropped = objectives_.drop(player_id, players_[player_id]->state.position)) {
         balance_objective(*dropped);

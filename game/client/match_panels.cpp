@@ -16,11 +16,13 @@
 #include "game/client/challenge_feed.h"
 #include "game/client/challenge_ui.h"
 #include "game/client/competition_hud.h"
+#include "game/client/cosmetic_art.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/scoreboard.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/objectives.h"
 #include "game/shared/party.h"
 #include "game/shared/player_color.h"
@@ -94,6 +96,12 @@ void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, NameCard
              kTitleColor, badge_name(card.badge), false, true);
         pos.x += 58 * s;
         width -= 58 * s;
+    }
+    if (card.emblem) {
+        ui::draw_cosmetic_art(draw, {pos.x + 9 * s, pos.y}, 18 * s, CosmeticKind::Emblem,
+                              card.emblem, mine ? ui::accent : ui::white);
+        pos.x += 23 * s;
+        width -= 23 * s;
     }
     cell(draw, pos, width, 18 * s, mine ? ui::accent : ui::white, name, false, level != 0);
 }
@@ -521,8 +529,12 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
                     [](const auto& entry) { return entry.second.tier != RankTier::Unranked; });
     const bool titles = std::any_of(net.players().begin(), net.players().end(),
                                     [](const auto& entry) { return entry.second.badge != 0; });
+    const bool emblems =
+        std::any_of(net.players().begin(), net.players().end(),
+                    [](const auto& entry) { return entry.second.equipped.emblem != 0; });
     const float roster_width = (mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f) +
-                               (ranks ? 58.0f : 0.0f) + (titles ? 58.0f : 0.0f);
+                               (ranks ? 58.0f : 0.0f) + (titles ? 58.0f : 0.0f) +
+                               (emblems ? 23.0f : 0.0f);
     const bool survival = net.match_mode() == MatchMode::Survival;
     const float career_width = survival || rated ? 487.0f : 420.0f;
     const float both_width = roster_width + 60 + career_width;
@@ -648,24 +660,33 @@ void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeed
         } else {
             const auto tag = entry.headshot ? "HEADSHOT" : "killed";
             const float gap = ui::measure(14 * s, tag, true).x + 20 * s;
-            const float space = (max_width - gap - 48 * s) * 0.5f;
+            const float first_icon = entry.killer_emblem ? 20 * s : 0.0f;
+            const float second_icon = entry.victim_emblem ? 20 * s : 0.0f;
+            const float fixed = gap + 48 * s + first_icon + second_icon;
+            const float space = (max_width - fixed) * 0.5f;
             const float killer = std::min(space, ui::measure(size, entry.killer_name).x);
             const float victim = std::min(space, ui::measure(size, entry.victim_name).x);
-            const float left = right - killer - victim - gap - 48 * s;
-            const float second = left + 24 * s + killer + gap;
+            const float left = right - killer - victim - fixed;
+            const float second = left + 24 * s + first_icon + killer + gap;
             draw->AddRectFilled({left, y}, {right, y + 30 * s}, fade(ui::panel, alpha));
-            const auto name = [&](float x, std::uint8_t id, const std::string& text, float width) {
+            const auto name = [&](float x, std::uint8_t id, const std::string& text, float width,
+                                  std::uint8_t emblem) {
                 chip(draw, {x + 4 * s, cy}, s, match_player_color(net, id), alpha);
-                cell(draw, {x + 14 * s, cy}, width, size,
-                     fade(id == net.my_id() ? ui::accent : ui::white, alpha), text);
+                const auto color = fade(id == net.my_id() ? ui::accent : ui::white, alpha);
+                if (emblem) {
+                    ui::draw_cosmetic_art(draw, {x + 22 * s, cy}, 16 * s, CosmeticKind::Emblem,
+                                          emblem, color);
+                    x += 20 * s;
+                }
+                cell(draw, {x + 14 * s, cy}, width, size, color, text);
             };
-            name(left + 10 * s, entry.killer, entry.killer_name, killer);
+            name(left + 10 * s, entry.killer, entry.killer_name, killer, entry.killer_emblem);
             if (!draw_kill_source(entry.source, alpha, draw, {second - gap * 0.5f, cy}, 18 * s)) {
                 ui::text(draw, {second - gap * 0.5f, cy}, 14 * s,
                          fade(entry.headshot ? ui::accent : ui::muted, alpha), tag, {0.5f, 0.5f},
                          true);
             }
-            name(second, entry.victim, entry.victim_name, victim);
+            name(second, entry.victim, entry.victim_name, victim, entry.victim_emblem);
         }
         y += 34 * s;
     }

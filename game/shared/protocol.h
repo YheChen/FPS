@@ -13,6 +13,7 @@
 
 #include "engine/net/byte_buffer.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
@@ -28,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 44;
+inline constexpr std::uint16_t kProtocolVersion = 45;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -115,6 +116,9 @@ enum class MessageType : std::uint8_t {
     CompetitionAction = 42,  // private room player -> server, reliable
     CompetitionState = 43,   // server -> private room members, reliable
     ChallengeProgress = 44,  // server -> profile owner, reliable
+    EquipCosmetics = 45,     // player -> server, reliable
+    SprayRequest = 46,       // player -> server, reliable, uses last authoritative aim
+    SprayPlaced = 47,        // server -> nearby clients, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -129,7 +133,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::ChallengeProgress;
+inline constexpr MessageType kLastMessageType = MessageType::SprayPlaced;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -529,6 +533,20 @@ struct ProfileProgressMsg {
     std::uint16_t best_wave = 0;
     RankTier tier = RankTier::Unranked;
     std::uint8_t badge = 0;
+    Cosmetics equipped{};
+    std::uint16_t owned = 0;
+};
+
+struct EquipCosmeticsMsg {
+    Cosmetics equipped{};
+};
+
+struct SprayRequestMsg {};
+
+struct SprayPlacedMsg {
+    std::uint8_t spray = 0;
+    glm::vec3 position{0.0f};
+    glm::vec3 normal{0.0f};
 };
 
 struct ChallengeProgressMsg {
@@ -961,6 +979,9 @@ void write(eng::ByteWriter& w, const VoteCastMsg& m);
 void write(eng::ByteWriter& w, const VoteTallyMsg& m);
 void write(eng::ByteWriter& w, const LeaderboardMsg& m);
 void write(eng::ByteWriter& w, const ProfileProgressMsg& m);
+void write(eng::ByteWriter& w, const EquipCosmeticsMsg& m);
+void write(eng::ByteWriter& w, const SprayRequestMsg& m);
+void write(eng::ByteWriter& w, const SprayPlacedMsg& m);
 void write(eng::ByteWriter& w, const ChallengeProgressMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const HighlightMsg& m);
@@ -1013,6 +1034,9 @@ std::optional<VoteCastMsg> read_vote_cast(eng::ByteReader& r);
 std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r);
 std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r);
 std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r);
+std::optional<EquipCosmeticsMsg> read_equip_cosmetics(eng::ByteReader& r);
+std::optional<SprayRequestMsg> read_spray_request(eng::ByteReader& r);
+std::optional<SprayPlacedMsg> read_spray_placed(eng::ByteReader& r);
 std::optional<ChallengeProgressMsg> read_challenge_progress(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);

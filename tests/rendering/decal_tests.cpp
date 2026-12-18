@@ -10,6 +10,21 @@ using Catch::Approx;
 using eng::DecalKind;
 constexpr glm::vec3 kNormal{0, 0, 1};
 
+TEST_CASE("Spray tiles use upright wall axes and stay inside the atlas", "[decals][cosmetics]") {
+    eng::DecalPool pool;
+    pool.add_tile(4, {}, kNormal, 1.0f);
+    CHECK(pool.alive() == 0);
+    pool.add_tile(0, {}, kNormal, 1.0f);
+    pool.add_tile(1, {}, kNormal, 1.0f);
+    pool.add_tile(2, {}, kNormal, 1.0f);
+    REQUIRE(pool.alive() == 3);
+    CHECK(pool[0].right == glm::vec3(1, 0, 0));
+    CHECK(pool[0].up == glm::vec3(0, 1, 0));
+    CHECK(pool[0].atlas_origin == glm::vec2(0.0f));
+    CHECK(pool[1].atlas_origin == glm::vec2(0.5f, 0.0f));
+    CHECK(pool[2].atlas_origin == glm::vec2(0.0f, 0.5f));
+}
+
 TEST_CASE("Decals overwrite the oldest impact and stay in draw order", "[decals]") {
     eng::DecalPool pool;
     for (std::size_t i = 0; i < 513; ++i) {

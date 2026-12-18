@@ -24,6 +24,8 @@ public:
     DecalRenderer& operator=(const DecalRenderer&) = delete;
 
     void draw(const DecalPool& pool, const glm::mat4& view_projection);
+    // Borrowed by ImGui for atlas previews.
+    std::uint32_t atlas_id() const { return atlas_.id(); }
 
 private:
     DecalRenderer(Shader shader, Texture2D atlas);

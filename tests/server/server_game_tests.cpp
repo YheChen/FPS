@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -28,12 +29,14 @@
 #include "engine/net/transport.h"
 #include "engine/physics/physics_world.h"
 #include "engine/rendering/mesh_data.h"
+#include "game/server/spectator_stream.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
 #include "game/shared/break_collision.h"
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/duel.h"
 #include "game/shared/grenade.h"
 #include "game/shared/house_rules.h"
@@ -5522,6 +5525,180 @@ TEST_CASE("a critically hurt bot out of sight reaches the nearest health pickup"
     const auto after = h.observed(3, 1);
     REQUIRE(after);
     CHECK(after->health == before->health + 50);
+}
+
+namespace {
+void cosmetic_request(Harness& h, std::uint32_t peer, const auto& message,
+                      eng::NetChannel channel = eng::NetChannel::Reliable) {
+    eng::ByteWriter writer;
+    game::write(writer, message);
+    CHECK_FALSE(game::valid_replay_message(writer.data()));
+    h.net.queue_message(peer, {writer.data().begin(), writer.data().end()}, channel);
+    h.pump();
+}
+}  // namespace
+
+TEST_CASE("Only the owner can equip earned cosmetics and the room sees the server's choice",
+          "[server][cosmetics]") {
+    const auto profile = eng::sha1_hex(code_a);
+    game::StatsStore store;
+    store.record_match("artist", profile, 1000);
+    Harness h;
+    h.game.set_stats(&store);
+    REQUIRE(h.join(1, "artist", code_a) == 0);
+    REQUIRE(h.join(2, "other", code_b) == 1);
+    h.net.clear();
+    cosmetic_request(h, 1, game::EquipCosmeticsMsg{{1, 2, 1}});
+    cosmetic_request(h, 2, game::EquipCosmeticsMsg{{1, 1, 1}});
+    const auto denied =
+        decode_to(h.net.sent, 1, MsgType::ProfileProgress, game::read_profile_progress);
+    REQUIRE(denied.size() == 1);
+    CHECK(denied.front().equipped == game::Cosmetics{});
+    CHECK(denied.front().owned == game::earned_cosmetics(1000));
+    CHECK(store.size() == 1);
+    CHECK(store.find_profile(profile)->equipped == game::Cosmetics{});
+    h.tick(15);
+    h.net.clear();
+    const game::Cosmetics choice{1, 1, 1};
+    cosmetic_request(h, 1, game::EquipCosmeticsMsg{choice}, eng::NetChannel::Sequenced);
+    CHECK(h.net.count(MsgType::ProfileProgress) == 0);
+    cosmetic_request(h, 1, game::EquipCosmeticsMsg{choice});
+    cosmetic_request(h, 1, game::EquipCosmeticsMsg{});
+    REQUIRE(h.join(3, "guest") == 2);
+    cosmetic_request(h, 3, game::EquipCosmeticsMsg{choice});
+    CHECK(store.find_profile(profile)->equipped == choice);
+    for (std::uint32_t peer = 1; peer <= 3; ++peer) {
+        const auto updates =
+            decode_to(h.net.sent, peer, MsgType::ProfileProgress, game::read_profile_progress);
+        REQUIRE_FALSE(updates.empty());
+        CHECK(updates.front().player_id == 0);
+        CHECK(updates.front().equipped == choice);
+        CHECK(updates.front().xp == 1000);
+    }
+    h.tick(15);
+    cosmetic_request(h, 1, game::EquipCosmeticsMsg{});
+    CHECK(store.find_profile(profile)->equipped == game::Cosmetics{});
+}
+
+TEST_CASE(
+    "A spray uses the server's wall ray, reaches only nearby players and survives rejoin cooldown",
+    "[server][cosmetics][spray]") {
+    auto meshes = test::floor(60);
+    meshes.push_back(test::box({0, 2, -3}, {8, 4, 1}));
+    Harness h(std::move(meshes), {{0, 0.1f, 0}, {40, 0.1f, 0}, {2, 0.1f, 0}});
+    game::StatsStore store;
+    const auto profile = eng::sha1_hex(code_a);
+    store.record_match("artist", profile, 4000);
+    REQUIRE(store.equip_cosmetics(profile, {0, 0, 2}));
+    h.game.set_stats(&store);
+    REQUIRE(h.join(1, "artist", code_a) == 0);
+    REQUIRE(h.join(2, "far") == 1);
+    REQUIRE(h.join(3, "near") == 2);
+    h.tick(30);
+    const auto far_view = h.observed(2, 1);
+    const auto near_view = h.observed(3, 2);
+    REQUIRE(far_view);
+    REQUIRE(near_view);
+    REQUIRE(far_view->position.x > 32.0f);
+    REQUIRE(near_view->position.x < 4.0f);
+    h.net.clear();
+    cosmetic_request(h, 3, game::SprayRequestMsg{});
+    cosmetic_request(h, 1, game::SprayRequestMsg{}, eng::NetChannel::Sequenced);
+    CHECK(h.net.count(MsgType::SprayPlaced) == 0);
+    cosmetic_request(h, 1, game::SprayRequestMsg{});
+    cosmetic_request(h, 1, game::SprayRequestMsg{});
+    CHECK(h.net.count_to(1, MsgType::SprayPlaced) == 1);
+    CHECK(h.net.count_to(2, MsgType::SprayPlaced) == 0);
+    const auto seen = decode_to(h.net.sent, 3, MsgType::SprayPlaced, game::read_spray_placed);
+    REQUIRE(seen.size() == 1);
+    CHECK(seen.front().spray == 2);
+    CHECK(std::abs(seen.front().position.z + 2.5f) < 0.01f);
+    CHECK(seen.front().normal.z > 0.99f);
+    h.net.queue_disconnect(1);
+    h.pump();
+    REQUIRE(h.join(4, "renamed", code_a) == 0);
+    h.tick(299);
+    cosmetic_request(h, 4, game::SprayRequestMsg{});
+    CHECK(h.net.count_to(4, MsgType::SprayPlaced) == 0);
+    h.tick();
+    cosmetic_request(h, 4, game::SprayRequestMsg{});
+    CHECK(h.net.count_to(4, MsgType::SprayPlaced) == 1);
+}
+
+TEST_CASE("Spectator cosmetics follow the delayed frame and never the current profile",
+          "[server][cosmetics][spectator]") {
+    auto meshes = test::floor(30);
+    meshes.push_back(test::box({0, 2, -3}, {8, 4, 1}));
+    Harness h(std::move(meshes), default_spawns());
+    game::StatsStore store;
+    store.record_match("artist", eng::sha1_hex(code_a), 4000);
+    h.game.set_stats(&store);
+    REQUIRE(h.join(1, "artist", code_a) == 0);
+    game::SpectatorStream stream;
+    std::set<std::uint32_t> viewers{42};
+    const auto step = [&] {
+        h.tick();
+        stream.tick(viewers, h.game, h.net);
+    };
+    step();
+    const game::Cosmetics first{1, 1, 1};
+    cosmetic_request(h, 1, game::EquipCosmeticsMsg{first});
+    cosmetic_request(h, 1, game::SprayRequestMsg{});
+    REQUIRE(h.net.count_to(1, MsgType::SprayPlaced) == 1);
+    for (std::uint32_t tick = 0; tick < game::SpectatorStream::kDelay; ++tick) {
+        if (tick == 20)
+            cosmetic_request(h, 1, game::EquipCosmeticsMsg{{2, 2, 2}});
+        step();
+    }
+    CHECK(h.net.count_to(42, MsgType::SprayPlaced) == 0);
+    CHECK(h.net.count_to(42, MsgType::ProfileProgress) == 0);
+    step();
+    CHECK(h.net.count_to(42, MsgType::SprayPlaced) == 1);
+    step();
+    viewers.insert(43);
+    step();
+    const auto late =
+        decode_to(h.net.sent, 43, MsgType::ProfileProgress, game::read_profile_progress);
+    REQUIRE_FALSE(late.empty());
+    CHECK(late.back().equipped == first);
+}
+
+TEST_CASE("Sprays reject sky, floor, ceiling, distant walls and exposed edges in warmup",
+          "[server][cosmetics][spray]") {
+    auto meshes = test::floor(30);
+    meshes.push_back(test::box({0, 2, -3}, {6, 4, 1}));
+    meshes.push_back(test::box({0, 2, 6}, {8, 4, 1}));
+    meshes.push_back(test::box({2, 2, 0}, {0.4f, 4, 0.4f}));
+    SECTION("open sky") {}
+    SECTION("low ceiling") {
+        meshes.push_back(test::box({0, 4.5f, 0}, {20, 1, 20}));
+    }
+    const auto map = box_map(std::move(meshes), default_spawns());
+    Harness h(map, test_arsenal(), true);
+    game::StatsStore store;
+    const auto profile = eng::sha1_hex(code_a);
+    store.record_match("artist", profile, 1000);
+    REQUIRE(store.equip_cosmetics(profile, {0, 0, 1}));
+    h.game.set_stats(&store);
+    REQUIRE(h.join(1, "artist", code_a) == 0);
+    h.tick(30);
+    const auto spray = [&](float yaw, float pitch) {
+        game::InputCommand cmd;
+        cmd.yaw = yaw;
+        cmd.pitch = pitch;
+        h.drive(1, cmd, 6);
+        cosmetic_request(h, 1, game::SprayRequestMsg{});
+    };
+    spray(0.0f, 1.5f);
+    CHECK(h.net.count(MsgType::SprayPlaced) == 0);
+    spray(0.0f, -1.5f);
+    CHECK(h.net.count(MsgType::SprayPlaced) == 0);
+    spray(3.14f, 0.0f);
+    CHECK(h.net.count(MsgType::SprayPlaced) == 0);
+    spray(1.57f, 0.0f);
+    CHECK(h.net.count(MsgType::SprayPlaced) == 0);
+    spray(0.0f, 0.0f);
+    CHECK(h.net.count(MsgType::SprayPlaced) == 1);
 }
 
 namespace {

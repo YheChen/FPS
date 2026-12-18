@@ -18,6 +18,7 @@
 #include "engine/core/sha1.h"
 #include "game/shared/box_map.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/duel.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_class.h"
@@ -351,10 +352,15 @@ TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
           "[protocol][profile]") {
     constexpr auto type = game::MessageType::ProfileProgress;
     constexpr auto read = game::read_profile_progress;
-    for (const auto& message :
-         {game::ProfileProgressMsg{0, 0, false},
-          game::ProfileProgressMsg{7, std::numeric_limits<std::uint32_t>::max(), true,
-                                   game::kMaxSurvivalWave, game::RankTier::Diamond, 4}}) {
+    for (const auto& message : {game::ProfileProgressMsg{0, 0, false},
+                                game::ProfileProgressMsg{7,
+                                                         std::numeric_limits<std::uint32_t>::max(),
+                                                         true,
+                                                         game::kMaxSurvivalWave,
+                                                         game::RankTier::Diamond,
+                                                         4,
+                                                         {3, 1, 2},
+                                                         game::kAllCosmetics}}) {
         check_framing(message, type, read);
         const auto decoded = decode(encode(message), type, read);
         REQUIRE(decoded);
@@ -364,9 +370,17 @@ TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
         CHECK(decoded->best_wave == message.best_wave);
         CHECK(decoded->tier == message.tier);
         CHECK(decoded->badge == message.badge);
+        CHECK(decoded->equipped == message.equipped);
+        CHECK(decoded->owned == message.owned);
     }
     auto bytes = encode(game::ProfileProgressMsg{1, 500, true});
-    REQUIRE(bytes.size() == 11);
+    REQUIRE(bytes.size() == 16);
+    bytes[11] = 1;
+    CHECK_FALSE(decode(bytes, type, read));  // locked choice
+    bytes[11] = 0;
+    bytes[15] = 2;
+    CHECK_FALSE(decode(bytes, type, read));  // unknown ownership bit
+    bytes[15] = 0;
     bytes[1] = game::kMaxPlayers;
     CHECK_FALSE(decode(bytes, type, read));
     bytes[1] = 1;
@@ -381,6 +395,57 @@ TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
     bytes[9] = 0;
     bytes[10] = 5;
     CHECK_FALSE(decode(bytes, type, read));
+}
+
+TEST_CASE("cosmetic requests contain only a checked choice or a spray edge",
+          "[protocol][cosmetics]") {
+    constexpr auto equip = game::MessageType::EquipCosmetics;
+    const game::EquipCosmeticsMsg choice{{1, 2, 3}};
+    check_framing(choice, equip, game::read_equip_cosmetics);
+    auto bytes = encode(choice);
+    REQUIRE(bytes.size() == 4);
+    CHECK(bytes.front() == 45);
+    const auto decoded = decode(bytes, equip, game::read_equip_cosmetics);
+    REQUIRE(decoded);
+    CHECK(decoded->equipped == choice.equipped);
+    for (std::size_t i = 1; i < bytes.size(); ++i) {
+        auto bad = bytes;
+        bad[i] = 4;
+        CHECK_FALSE(decode(bad, equip, game::read_equip_cosmetics));
+    }
+    check_framing(game::SprayRequestMsg{}, game::MessageType::SprayRequest,
+                  game::read_spray_request);
+    CHECK(encode(game::SprayRequestMsg{}) == std::vector<std::uint8_t>{46});
+}
+
+TEST_CASE("spray events require known artwork, finite coordinates and a unit wall normal",
+          "[protocol][cosmetics]") {
+    constexpr auto type = game::MessageType::SprayPlaced;
+    constexpr auto read = game::read_spray_placed;
+    const game::SprayPlacedMsg spray{2, {1.25f, -4.0f, 8.0f}, {0.6f, 0.0f, 0.8f}};
+    check_framing(spray, type, read);
+    const auto bytes = encode(spray);
+    REQUIRE(bytes.size() == 26);
+    CHECK(bytes.front() == 47);
+    const auto decoded = decode(bytes, type, read);
+    REQUIRE(decoded);
+    CHECK(decoded->spray == spray.spray);
+    CHECK(decoded->position == spray.position);
+    CHECK(decoded->normal == spray.normal);
+    auto bad = spray;
+    bad.spray = 0;
+    CHECK_FALSE(decode(encode(bad), type, read));
+    bad.spray = 4;
+    CHECK_FALSE(decode(encode(bad), type, read));
+    bad = spray;
+    bad.position.z = std::numeric_limits<float>::infinity();
+    CHECK_FALSE(decode(encode(bad), type, read));
+    for (const auto normal : {glm::vec3{0, 0, 0}, glm::vec3{0, 1, 0}, glm::vec3{2, 0, 0},
+                              glm::vec3{std::numeric_limits<float>::quiet_NaN(), 0, 0}}) {
+        bad = spray;
+        bad.normal = normal;
+        CHECK_FALSE(decode(encode(bad), type, read));
+    }
 }
 
 TEST_CASE("challenge progress separates saved completions from new notices",

@@ -3325,3 +3325,43 @@ Generating twice reproduced the same 6,275-byte PNG and palette table.
 - No uploads, purchases, trading or character skins.
 - Saved input replays keep stock appearances. Cosmetics never affect
   movement, damage, collision or team colours.
+
+## M121 — Reports and remote admin ✅
+
+**Shipped.** Open Players from the scoreboard or pause menu to report a
+human, review pending evidence or administer the server with an authorized
+profile. A kicked or banned player sees a reason. Operators can also use
+`reports`, `admin add`, `admin remove`, `banprofile` and `unban`.
+
+**Design.** Protocol 46 adds four reliable messages. PlayerJoined and
+ReportPlayer bind a room slot to its connection ID. The server supplies
+both profile hashes, room, map, time, the target's last three filtered
+lines and the available public replay reference. The newest 128 unresolved
+reports and up to 256 explicit grants persist alongside bans. Only the
+console changes roles. The server checks each request against the current
+grant, limits its rate and logs actions. Four-row pages omit addresses and
+truncate hashes. A profile ban can leave other players behind the same
+router connected.
+
+**What went wrong.** A slot alone could identify a replacement player
+after a disconnect. A regression sends the previous occupant's report
+after reuse and verifies its rejection. Ban browsing originally formatted
+the entire store for each request. The server now formats just the page
+of active bans. Public games can also finish after the report arrives, so
+the archive replaces a pending reference when it closes.
+
+**Measured results.** 1,090 server-only and 1,093 client-enabled tests passed
+with warnings as errors. GCC checked 196 and 242 translation units.
+Header and clang-format 22.1.8 checks passed. The browser smoke test
+averaged 13.3 FPS. Native capture produced a 2560 × 1440 frame and
+six-bot CTF sustained 60 ticks per second over a minute. Three local
+WebSocket clients verified denied access, console grant, evidence, repeat
+throttling, ban reason, persistence after restart, unban, rejoin and
+resolution.
+
+**Not done, deliberately**
+
+- No automatic penalties, appeals, external dashboard or cross-server bans.
+- Private games and warmups have no public replay. Expired recordings stay
+  subject to normal retention. Chat capture is limited to reported evidence.
+- Desktop ENet is still unencrypted at this milestone.

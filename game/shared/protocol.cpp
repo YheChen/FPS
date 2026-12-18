@@ -1034,6 +1034,7 @@ void write(eng::ByteWriter& w, const PlayerJoined& m) {
     w.str(m.name);
     w.u8(static_cast<std::uint8_t>(m.team));
     w.u8(m.bot ? 1u : 0u);
+    w.u32(m.peer);
 }
 
 void write(eng::ByteWriter& w, const PlayerLeft& m) {
@@ -1273,6 +1274,54 @@ void write(eng::ByteWriter& w, const SprayPlacedMsg& m) {
     w.u8(m.spray);
     write_position(w, m.position);
     write_position(w, m.normal);
+}
+
+std::string_view report_reason_name(ReportReason reason) {
+    switch (reason) {
+        case ReportReason::Cheating:
+            return "Cheating";
+        case ReportReason::Abuse:
+            return "Abuse";
+        case ReportReason::OffensiveName:
+            return "Offensive name";
+        case ReportReason::Other:
+            return "Other";
+    }
+    return "Unknown";
+}
+
+void write(eng::ByteWriter& w, const ReportPlayerMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ReportPlayer));
+    w.u8(m.player_id);
+    w.u8(static_cast<std::uint8_t>(m.reason));
+    w.u32(m.peer);
+}
+
+void write(eng::ByteWriter& w, const AdminRequestMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::AdminRequest));
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.u32(m.target);
+    w.u8(static_cast<std::uint8_t>(m.reason));
+    w.u16(m.minutes);
+}
+
+void write(eng::ByteWriter& w, const AdminPageMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::AdminPage));
+    w.u8(static_cast<std::uint8_t>(m.page));
+    w.u32(m.index);
+    w.u8(m.more ? 1u : 0u);
+    w.u8(static_cast<std::uint8_t>(m.items.size()));
+    for (const auto& item : m.items) {
+        w.u32(item.id);
+        w.str(item.title);
+        w.long_str(item.detail);
+    }
+}
+
+void write(eng::ByteWriter& w, const ModerationNoticeMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ModerationNotice));
+    w.u8(static_cast<std::uint8_t>(m.kind));
+    w.u8(static_cast<std::uint8_t>(m.reason));
 }
 
 void write_challenge_state(eng::ByteWriter& w, const ChallengeProgress& state) {
@@ -1806,11 +1855,12 @@ std::optional<PlayerJoined> read_player_joined(eng::ByteReader& r) {
     const auto name = r.str(kMaxNameLength);
     const auto team = r.u8();
     const auto bot = r.u8();
-    if (!id || *id >= kMaxPlayers || !name || !team || *team > 1 || !bot || *bot > 1 ||
-        !r.finished()) {
+    const auto peer = r.u32();
+    if (!id || *id >= kMaxPlayers || !name || !team || *team > 1 || !bot || *bot > 1 || !peer ||
+        ((*bot != 0) != (*peer == 0)) || !r.finished()) {
         return std::nullopt;
     }
-    return PlayerJoined{*id, *name, static_cast<Team>(*team), *bot != 0};
+    return PlayerJoined{*id, *name, static_cast<Team>(*team), *bot != 0, *peer};
 }
 
 std::optional<PlayerLeft> read_player_left(eng::ByteReader& r) {
@@ -2199,6 +2249,107 @@ std::optional<SprayPlacedMsg> read_spray_placed(eng::ByteReader& r) {
         !r.finished())
         return std::nullopt;
     return SprayPlacedMsg{*spray, *position, *normal};
+}
+
+namespace {
+
+std::optional<ReportReason> read_report_reason(eng::ByteReader& r) {
+    const auto value = r.u8();
+    if (!value || *value > static_cast<std::uint8_t>(ReportReason::Other))
+        return std::nullopt;
+    return static_cast<ReportReason>(*value);
+}
+
+bool admin_text(std::string_view text) {
+    return std::ranges::none_of(text, [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte < 0x20 || byte == 0x7f;
+    });
+}
+
+// The same length prefix as long_str, but this field may be empty.
+std::optional<std::string> read_admin_detail(eng::ByteReader& r) {
+    const auto length = r.u16();
+    if (!length || *length > 600 || *length > r.remaining())
+        return std::nullopt;
+    std::string text(*length, ' ');
+    for (char& c : text) {
+        const auto byte = r.u8();
+        if (!byte)
+            return std::nullopt;
+        c = static_cast<char>(*byte);
+    }
+    return text;
+}
+}  // namespace
+
+std::optional<ReportPlayerMsg> read_report_player(eng::ByteReader& r) {
+    const auto id = r.u8();
+    const auto reason = read_report_reason(r);
+    const auto peer = r.u32();
+    if (!id || *id >= kMaxPlayers || !reason || !peer || *peer == 0 || !r.finished())
+        return std::nullopt;
+    return ReportPlayerMsg{*id, *reason, *peer};
+}
+
+std::optional<AdminRequestMsg> read_admin_request(eng::ByteReader& r) {
+    const auto value = r.u8();
+    const auto target = r.u32();
+    const auto reason = read_report_reason(r);
+    const auto minutes = r.u16();
+    if (!value || *value > static_cast<std::uint8_t>(RemoteAction::Resolve) || !target || !reason ||
+        !minutes || !r.finished())
+        return std::nullopt;
+    const auto action = static_cast<RemoteAction>(*value);
+    const bool ban = action == RemoteAction::Ban || action == RemoteAction::BanProfile;
+    const bool explained = ban || action == RemoteAction::Warn || action == RemoteAction::Kick;
+    if ((!explained && *reason != ReportReason::Other) ||
+        (ban ? (*minutes == 0 || *minutes > 10080) : *minutes != 0) ||
+        (action <= RemoteAction::Maps && *target > kLastAdminPage) ||
+        ((action == RemoteAction::Resolve || action == RemoteAction::Unban) && *target == 0))
+        return std::nullopt;
+    return AdminRequestMsg{action, *target, *reason, *minutes};
+}
+
+std::optional<AdminPageMsg> read_admin_page(eng::ByteReader& r) {
+    const auto value = r.u8();
+    const auto index = r.u32();
+    const auto more = r.u8();
+    const auto count = r.u8();
+    if (!value || *value > static_cast<std::uint8_t>(RemoteAction::Maps) || !index ||
+        *index > kLastAdminPage || !more || *more > 1 || !count || *count > kAdminPageSize ||
+        (*more && (*index == kLastAdminPage || *count == 0)))
+        return std::nullopt;
+    AdminPageMsg result{static_cast<RemoteAction>(*value), *index, *more != 0, {}};
+    for (std::size_t i = 0; i < *count; ++i) {
+        const auto id = r.u32();
+        auto title = r.str(64);
+        auto detail = read_admin_detail(r);
+        if (!id ||
+            ((*id == 0) &&
+             (result.page == RemoteAction::Reports || result.page == RemoteAction::Bans)) ||
+            !title || !admin_text(*title) || !detail || !admin_text(*detail) ||
+            std::ranges::any_of(result.items,
+                                [&](const AdminItem& item) { return item.id == *id; }))
+            return std::nullopt;
+        result.items.push_back({*id, std::move(*title), std::move(*detail)});
+    }
+    if (!r.finished())
+        return std::nullopt;
+    return result;
+}
+
+std::optional<ModerationNoticeMsg> read_moderation_notice(eng::ByteReader& r) {
+    const auto value = r.u8();
+    const auto reason = read_report_reason(r);
+    if (!value || *value > static_cast<std::uint8_t>(ModerationKind::SlowDown) || !reason ||
+        !r.finished())
+        return std::nullopt;
+    const auto kind = static_cast<ModerationKind>(*value);
+    if ((kind < ModerationKind::Reported || kind > ModerationKind::Banned) &&
+        *reason != ReportReason::Other)
+        return std::nullopt;
+    return ModerationNoticeMsg{kind, *reason};
 }
 
 std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r) {

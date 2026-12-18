@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -55,6 +56,10 @@ public:
     void disconnect(std::uint32_t peer) override {
         if (peers_.contains(peer))
             net_.disconnect(peer);
+    }
+    void disconnect_after_send(std::uint32_t peer) override {
+        if (peers_.contains(peer))
+            net_.disconnect_after_send(peer);
     }
     std::uint32_t rtt_ms(std::uint32_t peer) const override {
         return peers_.contains(peer) ? net_.rtt_ms(peer) : 0;
@@ -156,8 +161,7 @@ RoomRouter::Room& RoomRouter::open_public(const std::optional<std::filesystem::p
     room.game->set_stats(stats_);
     room.game->set_balance_sink(balance_sink_);
     room.game->set_bot_config(config_);
-    if (replay_sink_)
-        room.game->set_replay_sink(replay_sink_);
+    bind_archive(room);
     if (review_sink_)
         room.game->set_review_sink(review_sink_);
     if (record)
@@ -359,6 +363,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     RoomTransport view{net, room.peers};
     replacement->resume_players(*room.game, view);
     room.game = std::move(replacement);
+    room.recent_chat.clear();
+    grant_admins(room, net);
     if (!continue_series)
         room.stream.reset();
     eng::log::info("Private room {} changed to '{}' with {} humans and {} bots", room.number,
@@ -372,8 +378,14 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         awaiting_hello_.insert(peer);
         return;
     }
-    if (event.type == eng::NetEvent::Type::Disconnected)
+    if (event.type == eng::NetEvent::Type::Disconnected) {
         awaiting_hello_.erase(peer);
+        removing_.erase(peer);
+        feedback_limits_.erase(peer);
+    } else if (removing_.contains(peer)) {
+        // A queued packet must not authorize anything after a kick or ban.
+        return;
+    }
     eng::ByteReader reader{event.data};
     const auto type = read_message_type(reader);
     if (type == MessageType::ClientHello) {
@@ -401,7 +413,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             return;
         }
         const auto profile = hello->secret.empty() ? std::string{} : eng::sha1_hex(hello->secret);
-        if (bans_.banned(address, wall_seconds(), profile)) {
+        if (const auto ban = bans_.ban_reason(address, wall_seconds(), profile)) {
+            notice(peer, ModerationKind::Banned, net, *ban);
             reject(peer, RejectReason::Banned, net);
             return;
         }
@@ -447,6 +460,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             room->spectator_names.emplace(peer, hello->name);
             room->send_map(peer, net);
             room->stream.join(peer);
+            if (reports_.admin(profile))
+                notice(peer, ModerationKind::AdminGranted, net);
             return;
         }
         if (room->owner == peer)
@@ -463,6 +478,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         write(writer, *hello);
         room->game->handle_event(
             {event.type, peer, event.channel, {writer.data().begin(), writer.data().end()}}, view);
+        if (reports_.admin(profile))
+            notice(peer, ModerationKind::AdminGranted, net);
         if (hello->name != requested_name)
             room->game->send_identity(peer, view);
         if (!room->code.empty()) {
@@ -476,6 +493,22 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
     }
 
     for (auto& room : rooms_) {
+        // Only admitted connections can ask. Use the process transport for
+        // authorized cross-room actions, never a room's restricted view.
+        if (type == MessageType::AdminRequest || type == MessageType::ReportPlayer) {
+            if (!room.spectators.contains(peer) && !room.peers.contains(peer))
+                continue;
+            if (event.channel != eng::NetChannel::Reliable || room.closed)
+                return;
+            if (type == MessageType::AdminRequest) {
+                if (const auto msg = read_admin_request(reader))
+                    handle_admin(room, peer, *msg, net);
+            } else if (room.peers.contains(peer)) {
+                if (const auto msg = read_report_player(reader))
+                    handle_report(room, peer, *msg, net);
+            }
+            return;
+        }
         if (room.spectators.contains(peer)) {
             if (event.type == eng::NetEvent::Type::Disconnected)
                 room.leave_spectator(peer);
@@ -491,6 +524,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             if (!room.code.empty())
                 room.drop_competitor(peer, view);
             room.names.erase(peer);
+            room.recent_chat.erase(peer);
             room.profiles.erase(peer);
             room.last_command.erase(peer);
             room.muted.erase(peer);
@@ -551,6 +585,7 @@ void RoomRouter::close_for_update(Room& room, eng::IServerTransport& net) {
         return;
     eng::log::info("Room {} closed for update", room.number);
     room.closed = true;
+    finish_reports(room);
     // Ended matches already saved their results. An interrupted match keeps
     // earned stats, without manufacturing a winner or a forfeit on shutdown.
     if (room.game->phase() == MatchPhase::Playing)
@@ -595,6 +630,14 @@ void RoomRouter::tick(eng::IServerTransport& net) {
         return;
     if (draining())
         ++*drain_ticks_;
+    ++moderation_tick_;
+    if (moderation_tick_ % 60 == 0) {
+        const auto expired = [&](const auto& entry) { return entry.second <= moderation_tick_; };
+        std::erase_if(report_limits_, expired);
+        std::erase_if(page_limits_, expired);
+        std::erase_if(action_limits_, expired);
+        std::erase_if(feedback_limits_, expired);
+    }
     const auto today = ServerGame::utc_day();
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         if (it->closed) {
@@ -603,6 +646,7 @@ void RoomRouter::tick(eng::IServerTransport& net) {
         }
         if (it != rooms_.begin() && it->peers.empty() && ++it->empty_ticks >= kEmptyTicks) {
             eng::log::info("Room {} closed after 60 seconds without human players", it->number);
+            finish_reports(*it);
             it->game->forfeit_absentees();
             it->game->flush_review();
             it->game->flush_balance();
@@ -617,6 +661,15 @@ void RoomRouter::tick(eng::IServerTransport& net) {
             it->game->refresh_challenges(today, view);
         const auto before = it->game->phase();
         it->game->tick(view);
+        if (before != it->game->phase()) {
+            if (it->game->phase() == MatchPhase::Ended)
+                finish_reports(*it);
+            if (before == MatchPhase::Ended) {
+                it->recent_chat.clear();
+                if (it->archived_replay)
+                    it->archived_replay->clear();
+            }
+        }
         if (!it->code.empty())
             it->update_competition(before, view);
         it->stream.tick(it->spectators, *it->game, net);

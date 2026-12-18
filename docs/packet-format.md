@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 45, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 46, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -27,7 +27,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 1  | ClientHello     | C→S | R | once | 52 B | version, name, room action, optional room code and profile secret, initial class, spectator flag and public room ID |
 | 2  | ServerWelcome   | S→C | R | join or private room reset | 104 B | id, rates, tick, map, team, mode and house rules |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
-| 4  | PlayerJoined    | S→C | R | on join or team reassignment | 21 B | id, name, team, bot (u8, 0 or 1) |
+| 4  | PlayerJoined    | S→C | R | on join or team reassignment | 25 B | id, name, team, bot (u8, 0 or 1), peer (u32) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
 | 7  | Snapshot        | S→C | U | 20/s | 2,623 B | full or delta against this recipient's acknowledged snapshot |
@@ -71,6 +71,10 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 45 | EquipCosmetics | C→S | R | up to four per second | 4 B | skin, emblem and spray IDs |
 | 46 | SprayRequest | C→S | R | five-second placement cooldown | 1 B | no payload |
 | 47 | SprayPlaced | S→C | R | successful placement | 26 B | spray ID, world point and surface normal |
+| 48 | ReportPlayer | C→S | R | once per 30 seconds | 7 B | room slot, reason, peer (u32) |
+| 49 | AdminRequest | C→S | R | list every 100 ms, command every second | 9 B | action, target, reason, duration |
+| 50 | AdminPage | S→admin | R | on request | 2,692 B | up to four rows for one list |
+| 51 | ModerationNotice | S→C | R | on change or response | 3 B | notice kind and reason |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -166,8 +170,8 @@ late joins and changes that keep the same map.
 
 Each room has 16 spectator places independent of its 16 player slots.
 Spectators have no team, vote or player ID. The client checks that the
-welcome matches the role it requested. The room accepts only `ChatSend`
-from a spectator after the handshake. Spectator traffic stays out of replays.
+welcome matches the role it requested. The room accepts spectator chat and authorized admin requests
+after the handshake. Spectator traffic stays out of replays.
 
 The server holds full, unfiltered snapshots and gameplay events for at
 least 1,800 ticks (30 seconds at 60 Hz). Roster, score, profile tiers, badges and
@@ -240,6 +244,49 @@ Joining or rotating sends zero notice bits so reconnecting
 does not repeat a celebration. Stats version 5 saves the same 256-byte
 state per profile without the notice bits. An all-zero state on disk
 means the profile has no progress yet, including profiles from older files.
+
+### Reports and remote administration (M121, protocol 46, reliable)
+
+All reasons use a single byte. Values 0–3 mean cheating, abuse, offensive
+name and other. Fields without a reason must carry 3.
+
+**ReportPlayer** carries a room slot (u8, 0–15), reason (u8) and the
+nonzero peer ID (u32) from that player's `PlayerJoined` entry. The server
+requires the slot and peer to match another human in the same room, so an
+in-flight report cannot follow a reused slot. The server derives the
+identities, map, time, recent chat and replay reference itself. Only the
+reporter receives the acknowledgement.
+
+**AdminRequest** carries an action (u8), target (u32), reason and duration
+in minutes (u16). The server checks the current connection's profile
+against its admin list for every request. A client cannot grant itself a role.
+
+| Action | Target | Other fields |
+|--------|--------|--------------|
+| 0 players, 1 reports, 2 bans, 3 maps | zero-based page, 0–65,535 | other, 0 |
+| 4 warn, 5 kick | server peer ID | reason, 0 |
+| 6 toggle mute | server peer ID | other, 0 |
+| 7 ban address and associated profile, 8 ban profile | server peer ID | reason, 1–10,080 |
+| 9 unban | nonzero ban ID | other, 0 |
+| 10 change map | zero-based rotation index | other, 0 |
+| 11 resolve report | nonzero report ID | other, 0 |
+
+**AdminPage** carries a list action (u8, 0–3), page index (u32, 0–65,535),
+more (u8, 0 or 1), row count (u8, 0–4), then that many rows. An empty
+page or the final possible page cannot have more rows. Each row carries a
+distinct ID (u32), title (u8 length, 1–64 bytes) and detail (u16 length,
+0–600 bytes). Neither text field accepts ASCII control characters or DEL.
+Report and ban IDs are nonzero. Rows use the target IDs above, without
+addresses or full profile keys.
+
+**ModerationNotice** carries a kind (u8) and reason. Kinds 0–8 are admin
+granted, admin revoked, reported, warned, kicked, banned, done, denied
+and slow down. Only kinds 2–5 carry a reason other than 3. A removal notice
+precedes disconnect. An active ban on a new connection sends the notice
+before the ordinary banned rejection.
+
+Desktop ENet connections currently send profile secrets and moderation
+traffic in clear text. Use a trusted connection for administration.
 
 ### Leaderboard (M29, extended in M91 and M97, protocol 38, S→C, reliable)
 

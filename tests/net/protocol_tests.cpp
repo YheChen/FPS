@@ -145,10 +145,21 @@ TEST_CASE("hello/welcome/joined/left round-trip", "[protocol]") {
         CHECK(m->name == "bob");
         CHECK(m->team == game::Team::B);
         CHECK(m->bot);
-        bytes.back() = 2;
-        CHECK_FALSE(decode(bytes, game::MessageType::PlayerJoined, game::read_player_joined));
-        bytes.pop_back();
-        CHECK_FALSE(decode(bytes, game::MessageType::PlayerJoined, game::read_player_joined));
+        CHECK(m->peer == 0);
+        constexpr auto type = game::MessageType::PlayerJoined;
+        constexpr auto read = game::read_player_joined;
+        bytes[bytes.size() - 5] = 2;
+        CHECK_FALSE(decode(bytes, type, read));
+        CHECK_FALSE(
+            decode(encode(game::PlayerJoined{5, "bob", game::Team::B, true, 1}), type, read));
+        CHECK_FALSE(
+            decode(encode(game::PlayerJoined{5, "bob", game::Team::B, false, 0}), type, read));
+        const game::PlayerJoined human{5, "bob", game::Team::B, false, 0x81000005u};
+        check_framing(human, type, read);
+        const auto joined = decode(encode(human), type, read);
+        REQUIRE(joined);
+        CHECK_FALSE(joined->bot);
+        CHECK(joined->peer == human.peer);
     }
     {
         const auto bytes = encode(game::PlayerLeft{2});
@@ -205,8 +216,9 @@ TEST_CASE("a spectator welcome is slotless and reserved player ids stay invalid"
     CHECK(packet->player_id == game::kNoPlayer);
     welcome.player_id = game::kMaxPlayers;
     CHECK_FALSE(decode(encode(welcome), type, game::read_server_welcome));
-    CHECK_FALSE(decode(encode(game::PlayerJoined{game::kNoPlayer, "alice"}),
-                       game::MessageType::PlayerJoined, game::read_player_joined));
+    CHECK_FALSE(
+        decode(encode(game::PlayerJoined{game::kNoPlayer, "alice", game::Team::A, false, 1}),
+               game::MessageType::PlayerJoined, game::read_player_joined));
 }
 
 TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]") {
@@ -446,6 +458,135 @@ TEST_CASE("spray events require known artwork, finite coordinates and a unit wal
         bad.normal = normal;
         CHECK_FALSE(decode(encode(bad), type, read));
     }
+}
+
+TEST_CASE("ReportPlayer carries a room slot, a bounded reason and a nonzero connection ID",
+          "[protocol][moderation]") {
+    constexpr auto type = game::MessageType::ReportPlayer;
+    constexpr auto read = game::read_report_player;
+    using Reason = game::ReportReason;
+    for (const auto reason :
+         {Reason::Cheating, Reason::Abuse, Reason::OffensiveName, Reason::Other}) {
+        const game::ReportPlayerMsg msg{game::kMaxPlayers - 1, reason, 0x81000002u};
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        REQUIRE(bytes.size() == 7);
+        CHECK(bytes.front() == 48);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->player_id == msg.player_id);
+        CHECK(decoded->reason == msg.reason);
+        CHECK(decoded->peer == msg.peer);
+        CHECK(game::report_reason_name(reason) != "Unknown");
+    }
+    CHECK_FALSE(
+        decode(encode(game::ReportPlayerMsg{game::kMaxPlayers, Reason::Other, 1}), type, read));
+    CHECK_FALSE(decode(encode(game::ReportPlayerMsg{0, static_cast<Reason>(4), 1}), type, read));
+    CHECK_FALSE(decode(encode(game::ReportPlayerMsg{0, Reason::Other, 0}), type, read));
+}
+
+TEST_CASE("AdminRequest validates each action, target, reason and duration",
+          "[protocol][moderation]") {
+    constexpr auto type = game::MessageType::AdminRequest;
+    constexpr auto read = game::read_admin_request;
+    using Action = game::RemoteAction;
+    using Reason = game::ReportReason;
+    using Request = game::AdminRequestMsg;
+    for (const auto& msg :
+         {Request{Action::Players}, Request{Action::Reports, 65535}, Request{Action::Bans, 2},
+          Request{Action::Maps, 1}, Request{Action::Warn, 0, Reason::Abuse},
+          Request{Action::Kick, 72, Reason::OffensiveName}, Request{Action::Mute, 55},
+          Request{Action::Ban, 123, Reason::Other, 1},
+          Request{Action::BanProfile, 456, Reason::Cheating, 10080}, Request{Action::Unban, 54321},
+          Request{Action::Map, 0}, Request{Action::Resolve, 4}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        REQUIRE(bytes.size() == 9);
+        CHECK(bytes.front() == 49);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->action == msg.action);
+        CHECK(decoded->target == msg.target);
+        CHECK(decoded->reason == msg.reason);
+        CHECK(decoded->minutes == msg.minutes);
+    }
+    for (const auto& invalid :
+         {Request{static_cast<Action>(12)}, Request{Action::Players, 65536},
+          Request{Action::Ban, 1, static_cast<Reason>(4), 2}, Request{Action::Ban, 1},
+          Request{Action::BanProfile, 1, Reason::Other, 10081},
+          Request{Action::Warn, 1, Reason::Other, 1}, Request{Action::Mute, 2, Reason::Abuse},
+          Request{Action::Unban, 0}, Request{Action::Resolve, 0}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+}
+
+TEST_CASE("AdminPage bounds evidence text and rejects ambiguous rows", "[protocol][moderation]") {
+    using Action = game::RemoteAction;
+    using Page = game::AdminPageMsg;
+    constexpr auto type = game::MessageType::AdminPage;
+    constexpr auto read = game::read_admin_page;
+    const Page full{Action::Reports,
+                    42,
+                    true,
+                    {{1, "A", "one"},
+                     {2, "B", ""},
+                     {3, "C", "three"},
+                     {4, std::string(64, 'D'), std::string(600, 'x')}}};
+    for (const auto& msg : {full, Page{Action::Players, 0, false, {{0, "zero", ""}}},
+                            Page{Action::Bans}, Page{Action::Maps, 65535}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 50);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->page == msg.page);
+        CHECK(decoded->index == msg.index);
+        CHECK(decoded->more == msg.more);
+        CHECK(decoded->items == msg.items);
+    }
+    auto bytes = encode(full);
+    bytes[6] = 2;
+    CHECK_FALSE(decode(bytes, type, read));
+    auto oversized = full;
+    oversized.items.push_back({5, "extra", ""});
+    CHECK_FALSE(decode(encode(oversized), type, read));
+    for (const auto& invalid :
+         {Page{Action::Map}, Page{Action::Reports, 65536}, Page{Action::Players, 0, true},
+          Page{Action::Bans, 0, false, {{0, "invalid", ""}}},
+          Page{Action::Reports, 0, false, {{1, "A", ""}, {1, "B", ""}}},
+          Page{Action::Players, 0, false, {{9, "", "empty"}}},
+          Page{Action::Players, 0, false, {{9, "A\nB", "bad"}}},
+          Page{Action::Players, 0, false, {{9, "name", "bad\x7f"}}},
+          Page{Action::Maps, 0, false, {{0, std::string(65, 'x'), ""}}},
+          Page{Action::Reports, 0, false, {{2, "title", std::string(601, 'x')}}}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+}
+
+TEST_CASE("ModerationNotice keeps reasons only for reports, warnings and removals",
+          "[protocol][moderation]") {
+    using Kind = game::ModerationKind;
+    using Reason = game::ReportReason;
+    using Notice = game::ModerationNoticeMsg;
+    constexpr auto type = game::MessageType::ModerationNotice;
+    constexpr auto read = game::read_moderation_notice;
+    for (const auto msg :
+         {Notice{Kind::AdminGranted}, Notice{Kind::AdminRevoked},
+          Notice{Kind::Reported, Reason::Cheating}, Notice{Kind::Warned, Reason::Abuse},
+          Notice{Kind::Kicked, Reason::OffensiveName}, Notice{Kind::Banned, Reason::Abuse},
+          Notice{Kind::Done}, Notice{Kind::Denied}, Notice{Kind::SlowDown}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        REQUIRE(bytes.size() == 3);
+        CHECK(bytes.front() == 51);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->kind == msg.kind);
+        CHECK(decoded->reason == msg.reason);
+    }
+    CHECK_FALSE(decode(encode(Notice{static_cast<Kind>(9)}), type, read));
+    CHECK_FALSE(decode(encode(Notice{Kind::Banned, static_cast<Reason>(4)}), type, read));
+    CHECK_FALSE(decode(encode(Notice{Kind::AdminGranted, Reason::Cheating}), type, read));
 }
 
 TEST_CASE("challenge progress separates saved completions from new notices",

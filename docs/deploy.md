@@ -164,7 +164,10 @@ For read-only monitoring, use `docker logs -f fps-server`.
 | `suspects` | Print aim review evidence from this and the previous match in each room. No player action is taken. |
 | `kick <id>` | Disconnect the player. They can reconnect immediately. |
 | `ban <id> [minutes]` | Disconnect the player and block their IP and profile server-wide. Omit the duration for a permanent ban. |
-| `unban <address>` | Remove the ban for an IPv4 or IPv6 address and its linked profiles. |
+| `banprofile <id> [minutes]` | Ban only a connected player's profile. Omit minutes for a permanent ban. |
+| `unban <address or profile hash>` | Remove an address and its linked profiles, or lift just the profile restriction. |
+| `admin add <id>`, `admin remove <id>` | Grant or revoke in-game administration for a connected profile. |
+| `reports` | Print the open reports, including recent chat and available replay references. |
 | `mute <id>` | Toggle the player's chat and voice for everyone in the room. |
 | `say <text>` | Send an announcement to every room. |
 | `map <map> [mode]` | Switch the first public room to a configured map and optional mode. |
@@ -193,10 +196,25 @@ recording's start tick from a reported tick and divide by 60 for seconds.
 Review the whole exchange before deciding whether to act. Latency, short
 sightlines and a player's control setup can affect the measurements.
 
-The server adds profile hashes to the address entry for each ban. A
+Keep `fps_admins.txt` and `fps_reports.txt` private beside the bans file.
+The admin list holds up to 256 profile hashes. Changes from the console
+take effect immediately. Every in-game action requires a current admin
+profile. The server logs actions and limits list requests to ten per
+second and mutations to one per second. Only the local console grants
+roles. Treat admin recovery codes as credentials. ENet is unencrypted,
+so use the browser through WSS for remote administration.
+
+The newest 128 open reports keep the room, time, map, reason, available
+profile hashes and up to 360 bytes of recent filtered chat. When a public
+match is archived, the server replaces its pending reference with the
+archive filename. Replay retention still applies. Private and warmup
+games have no public recording. Resolving a report removes its evidence
+from the queue. Neither file is served by the HTTP endpoints.
+
+The server adds profile hashes to the address entry for each address ban. A
 profile remains blocked if its owner changes networks. The ban file
 also accepts older address-only rows. Back up the stats volume before
-upgrading. After the first save, stats use version 2 and older servers
+upgrading. After the first save, stats use version 6 and older servers
 cannot load the file. Existing name-only records stay on the leaderboard.
 
 Address bans include everyone sharing the same public IP. Check `status`

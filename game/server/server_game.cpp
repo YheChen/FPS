@@ -273,7 +273,8 @@ void ServerGame::resume_players(const ServerGame& previous, eng::IServerTranspor
 void ServerGame::send_identity(std::uint32_t peer, eng::IServerTransport& net) const {
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (players_[i] && !players_[i]->is_bot && players_[i]->peer == peer) {
-            net.send(peer, encode(PlayerJoined{i, players_[i]->name, players_[i]->team}),
+            net.send(peer,
+                     encode(PlayerJoined{i, players_[i]->name, players_[i]->team, false, peer}),
                      eng::NetChannel::Reliable, true);
             return;
         }
@@ -355,13 +356,13 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     // Tell them about everyone already here, and everyone about them.
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (players_[i] && i != slot) {
-            net.send(
-                peer,
-                encode(PlayerJoined{i, players_[i]->name, players_[i]->team, players_[i]->is_bot}),
-                eng::NetChannel::Reliable, true);
+            net.send(peer,
+                     encode(PlayerJoined{i, players_[i]->name, players_[i]->team,
+                                         players_[i]->is_bot, players_[i]->peer}),
+                     eng::NetChannel::Reliable, true);
         }
     }
-    const auto joined = encode(PlayerJoined{slot, name, players_[slot]->team});
+    const auto joined = encode(PlayerJoined{slot, name, players_[slot]->team, false, peer});
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
         if (players_[i] && i != slot && !players_[i]->is_bot) {
             net.send(players_[i]->peer, joined, eng::NetChannel::Reliable, true);
@@ -2154,7 +2155,8 @@ void ServerGame::infect(std::uint8_t id, eng::IServerTransport& net) {
     player.health.current = 0;
     player.weapon_sequence = player.last_processed_input;
     forget_visibility(id);
-    broadcast_reliable(encode(PlayerJoined{id, player.name, player.team, player.is_bot}), net);
+    broadcast_reliable(
+        encode(PlayerJoined{id, player.name, player.team, player.is_bot, player.peer}), net);
     send_weapon_status(player, net);
 }
 
@@ -2179,7 +2181,8 @@ void ServerGame::start_party(eng::IServerTransport& net) {
         player.health = {};
         set_spawn_loadout(player, id);
         player.weapon_sequence = player.last_processed_input;
-        broadcast_reliable(encode(PlayerJoined{id, player.name, player.team, player.is_bot}), net);
+        broadcast_reliable(
+            encode(PlayerJoined{id, player.name, player.team, player.is_bot, player.peer}), net);
         send_weapon_status(player, net);
     }
 }

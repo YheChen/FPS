@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 45;
+inline constexpr std::uint16_t kProtocolVersion = 46;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -119,6 +119,10 @@ enum class MessageType : std::uint8_t {
     EquipCosmetics = 45,     // player -> server, reliable
     SprayRequest = 46,       // player -> server, reliable, uses last authoritative aim
     SprayPlaced = 47,        // server -> nearby clients, reliable
+    ReportPlayer = 48,       // player -> server, reliable
+    AdminRequest = 49,       // admin -> server, reliable
+    AdminPage = 50,          // server -> requesting admin, reliable
+    ModerationNotice = 51,   // server -> affected player, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -133,7 +137,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::SprayPlaced;
+inline constexpr MessageType kLastMessageType = MessageType::ModerationNotice;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -549,6 +553,73 @@ struct SprayPlacedMsg {
     glm::vec3 normal{0.0f};
 };
 
+enum class ReportReason : std::uint8_t { Cheating, Abuse, OffensiveName, Other };
+std::string_view report_reason_name(ReportReason reason);
+
+struct ReportPlayerMsg {
+    std::uint8_t player_id = 0;
+    ReportReason reason = ReportReason::Other;
+    std::uint32_t peer = 0;  // Identity from PlayerJoined. Room slots can be reused.
+};
+
+enum class RemoteAction : std::uint8_t {
+    Players,
+    Reports,
+    Bans,
+    Maps,
+    Warn,
+    Kick,
+    Mute,
+    Ban,
+    BanProfile,
+    Unban,
+    Map,
+    Resolve
+};
+
+struct AdminRequestMsg {
+    RemoteAction action = RemoteAction::Players;
+    // Lists use a page index. Commands use a peer, ban, map or report ID from that list.
+    std::uint32_t target = 0;
+    ReportReason reason = ReportReason::Other;
+    std::uint16_t minutes = 0;
+};
+
+inline constexpr std::size_t kAdminPageSize = 4;
+inline constexpr std::uint32_t kLastAdminPage = 65535;
+
+struct AdminItem {
+    std::uint32_t id = 0;
+    std::string title{};
+    std::string detail{};
+
+    bool operator==(const AdminItem&) const = default;
+};
+
+struct AdminPageMsg {
+    RemoteAction page = RemoteAction::Players;
+    std::uint32_t index = 0;
+    bool more = false;
+    std::vector<AdminItem> items{};
+};
+
+enum class ModerationKind : std::uint8_t {
+    AdminGranted,
+    AdminRevoked,
+    Reported,
+    Warned,
+    Kicked,
+    Banned,
+    Done,
+    Denied,
+    SlowDown
+};
+
+struct ModerationNoticeMsg {
+    ModerationKind kind = ModerationKind::Denied;
+    ReportReason reason = ReportReason::Other;
+};
+
 struct ChallengeProgressMsg {
     ChallengeProgress progress{};
     // Newly completed only. Bits 0–5 are challenges, 6–45 are achievements.
@@ -618,6 +689,7 @@ struct PlayerJoined {
     std::string name;
     Team team = Team::A;
     bool bot = false;
+    std::uint32_t peer = 0;  // Zero only for bots.
 };
 
 struct PlayerLeft {
@@ -982,6 +1054,10 @@ void write(eng::ByteWriter& w, const ProfileProgressMsg& m);
 void write(eng::ByteWriter& w, const EquipCosmeticsMsg& m);
 void write(eng::ByteWriter& w, const SprayRequestMsg& m);
 void write(eng::ByteWriter& w, const SprayPlacedMsg& m);
+void write(eng::ByteWriter& w, const ReportPlayerMsg& m);
+void write(eng::ByteWriter& w, const AdminRequestMsg& m);
+void write(eng::ByteWriter& w, const AdminPageMsg& m);
+void write(eng::ByteWriter& w, const ModerationNoticeMsg& m);
 void write(eng::ByteWriter& w, const ChallengeProgressMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const HighlightMsg& m);
@@ -1037,6 +1113,10 @@ std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r);
 std::optional<EquipCosmeticsMsg> read_equip_cosmetics(eng::ByteReader& r);
 std::optional<SprayRequestMsg> read_spray_request(eng::ByteReader& r);
 std::optional<SprayPlacedMsg> read_spray_placed(eng::ByteReader& r);
+std::optional<ReportPlayerMsg> read_report_player(eng::ByteReader& r);
+std::optional<AdminRequestMsg> read_admin_request(eng::ByteReader& r);
+std::optional<AdminPageMsg> read_admin_page(eng::ByteReader& r);
+std::optional<ModerationNoticeMsg> read_moderation_notice(eng::ByteReader& r);
 std::optional<ChallengeProgressMsg> read_challenge_progress(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);

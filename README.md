@@ -57,7 +57,8 @@ server, the build and the deployment pipeline are the project.
   automatically. A server message warns everyone before the restart.
 - **Moderation** — mute another player's chat, voice and pings, start a kick vote
   or remove a guest from your own private room. Operators have a local
-  console, persistent bans and a configurable word filter.
+  console, persistent bans and a configurable word filter. Report a player
+  from the scoreboard. Trusted admins can review reports in the game.
 - **Profiles** — take your recovery code to another device, earn XP in
   public matches and unlock name-card colours up to level 50. Rejoin a
   running match within 60 seconds to reclaim your slot, team and equipment.
@@ -206,10 +207,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 51 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 45.
+  Currently protocol 46.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -502,7 +503,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,075 Catch2 test cases (1,072 with client off) + a shell test suite
+tests/            1,093 Catch2 test cases (1,090 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -635,6 +636,21 @@ room creator can remove a guest immediately. Both block rejoining for
 ten minutes. Use the [server console](docs/deploy.md#server-console) for
 `status`, `kick`, `ban`, `unban`, `mute`, `say`, `map`, `bots` and `drain`.
 Edit `assets/moderation.txt` and restart to change the filtered words.
+
+Hold the scoreboard open and press `R`, or open **Esc → Players**.
+Pick another human and a reason, then select **Send Report**. Reports
+are limited to one every 30 seconds. Up to three recent filtered chat
+lines from the reported player and a public replay reference, when
+available, accompany the report. An operator can see open reports with
+`reports` and grant or revoke access with `admin add <id>` or
+`admin remove <id>`. Use the server-wide ID from `status`.
+
+Admins can open **Players → Admin** to review and resolve reports, warn,
+kick, mute, issue timed bans, lift a ban or change the first public room's
+map. A profile-only ban leaves other players at the same address alone.
+Kicked and banned players see a reason. The desktop ENet connection
+carries profile secrets and admin actions in clear text. Use the browser
+over trusted WSS for remote administration.
 
 **Settings → Profile** lets you reveal or copy your private 32-digit hex
 recovery code. In the lobby, enter that code on another device to replace
@@ -915,8 +931,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,075 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,072, omitting just the three Opus codec tests. Coverage includes
+**1,093 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,090, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -1020,6 +1036,9 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Reports and admin roles stay on this server. Reports never trigger an
+automatic penalty. The operator is responsible for reviewing the evidence.
 
 Cosmetic items belong to the server profile. They change no attributes
 and never replace team colours. Replays omit cosmetics. Offline players

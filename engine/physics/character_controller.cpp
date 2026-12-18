@@ -3,6 +3,7 @@
 #include "engine/physics/physics_internal.h"
 
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -15,6 +16,9 @@
 namespace eng {
 
 namespace {
+
+// Every controller query sees the whole static tree, including player clips.
+const JPH::SpecifiedBroadPhaseLayerFilter kCharacterLayers{phys_internal::bp_layers::kNonMoving};
 
 // Capsule centered at half height, so the character's position is its feet.
 JPH::RefConst<JPH::Shape> make_capsule(float height, float radius) {
@@ -91,10 +95,8 @@ bool CharacterController::standing_path_clear(PhysicsWorld& world, const glm::ve
         JPH::RShapeCast::sFromWorldTransform(impl_->standing.GetPtr(), JPH::Vec3::sReplicate(1.0f),
                                              JPH::RMat44::sTranslation(start), to_jolt(to - from));
     JPH::AnyHitCollisionCollector<JPH::CastShapeCollector> hits;
-    JPH::PhysicsSystem& system = world.impl().system;
-    system.GetNarrowPhaseQuery().CastShape(
-        cast, {}, JPH::RVec3::sZero(), hits,
-        system.GetDefaultBroadPhaseLayerFilter(phys_internal::layers::kMoving));
+    world.impl().system.GetNarrowPhaseQuery().CastShape(cast, {}, JPH::RVec3::sZero(), hits,
+                                                        kCharacterLayers);
     return !hits.HadHit();
 }
 
@@ -103,25 +105,17 @@ void CharacterController::set_crouched(PhysicsWorld& world, bool crouched) {
         return;
     }
     world.optimize();
-    JPH::PhysicsSystem& system = world.impl().system;
     // FLT_MAX max-penetration: the swap always succeeds. Refusing to stand up
     // under a ceiling is game logic (a headroom check in game/shared), not a
     // physics failure, which keeps this call deterministic.
-    impl_->character->SetShape(
-        crouched ? impl_->crouching : impl_->standing, FLT_MAX,
-        system.GetDefaultBroadPhaseLayerFilter(phys_internal::layers::kMoving),
-        system.GetDefaultLayerFilter(phys_internal::layers::kMoving), {}, {},
-        world.impl().temp_allocator);
+    impl_->character->SetShape(crouched ? impl_->crouching : impl_->standing, FLT_MAX,
+                               kCharacterLayers, {}, {}, {}, world.impl().temp_allocator);
     crouched_ = crouched;
 }
 
 void CharacterController::refresh_ground(PhysicsWorld& world) {
     world.optimize();
-    JPH::PhysicsSystem& system = world.impl().system;
-    impl_->character->RefreshContacts(
-        system.GetDefaultBroadPhaseLayerFilter(phys_internal::layers::kMoving),
-        system.GetDefaultLayerFilter(phys_internal::layers::kMoving), {}, {},
-        world.impl().temp_allocator);
+    impl_->character->RefreshContacts(kCharacterLayers, {}, {}, {}, world.impl().temp_allocator);
 }
 
 void CharacterController::update(PhysicsWorld& world, float dt, const glm::vec3& gravity) {
@@ -131,12 +125,8 @@ void CharacterController::update(PhysicsWorld& world, float dt, const glm::vec3&
     settings.mStickToFloorStepDown = JPH::Vec3(0.0f, -config_.step_height, 0.0f);
     settings.mWalkStairsStepUp = JPH::Vec3(0.0f, config_.step_height, 0.0f);
 
-    JPH::PhysicsSystem& system = world.impl().system;
-    impl_->character->ExtendedUpdate(
-        dt, to_jolt(gravity), settings,
-        system.GetDefaultBroadPhaseLayerFilter(phys_internal::layers::kMoving),
-        system.GetDefaultLayerFilter(phys_internal::layers::kMoving), {}, {},
-        world.impl().temp_allocator);
+    impl_->character->ExtendedUpdate(dt, to_jolt(gravity), settings, kCharacterLayers, {}, {}, {},
+                                     world.impl().temp_allocator);
 }
 
 }  // namespace eng

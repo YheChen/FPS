@@ -29,6 +29,8 @@ void RoomRouter::enable_moderation(const std::filesystem::path& bans,
     bans_ = BanStore(bans);
     reports_ = ReportStore(bans.parent_path());
     filter_ = WordFilter(words);
+    library_ = MapLibrary(bans.parent_path() / "maps");
+    refresh_featured();
 }
 
 void RoomRouter::announce(const std::set<std::uint32_t>& audience, eng::IServerTransport& net,
@@ -132,7 +134,7 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
     replacement->set_stats(stats_);
     replacement->set_balance_sink(balance_sink_);
     replacement->set_bot_config(config_);
-    if (rotation_.size() > 1) {
+    {
         // The game matches its initial map by name. A rotation may list the
         // same map in multiple modes, so put the chosen pair first.
         auto rotation = rotation_;
@@ -142,8 +144,7 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
         replacement->set_map_rotation(std::move(rotation));
     }
     finish_reports(room);
-    if (review_sink_)
-        replacement->set_review_sink(review_sink_);
+    replacement->set_featured_maps(featured_);
     const auto count = map.mode == MatchMode::Survival || room.game->mode() == MatchMode::Survival
                            ? 0u
                            : room.game->player_count() - room.peers.size();
@@ -151,8 +152,10 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
         replacement->add_bot("bot" + std::to_string(i + 1));
     replacement->resume_players(*room.game, net);
     room.game = std::move(replacement);
+    room.retired = false;
     room.recent_chat.clear();
     bind_archive(room);
+    bind_review(room);
     grant_admins(room, net);
     room.stream.reset();
     return true;

@@ -105,7 +105,8 @@ server, the build and the deployment pipeline are the project.
   rocket boss every fifth wave. Public profiles rank by best wave.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
-  Share a compressed code or send the map to a private room.
+  Share a compressed code, send the map to a private room or publish
+  a slot to the server's map library. Browse previews and play with bots.
 - **Live spectating** — choose WATCH on a room. See every player,
   switch cameras or fly around, and chat with other viewers. The
   broadcast runs 30 seconds behind the match.
@@ -207,10 +208,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 51 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 46.
+  Currently protocol 47.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -504,7 +505,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,093 Catch2 test cases (1,090 with client off) + a shell test suite
+tests/            1,114 Catch2 test cases (1,111 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -737,6 +738,17 @@ in the working directory, or browser localStorage. Copy a code to share
 a draft. In a private match, the host can choose SEND EDITOR MAP during
 warmup or between matches. Choose a mode enabled on that draft.
 
+To publish, save a slot, choose **Files & Share → Publish Slot**, and
+confirm **Publish** on the selected server. Choose **Map Library** from
+the lobby to open a private room and browse by **Newest** or **Most Votes**.
+Select a map for an overhead preview, pick a supported mode and choose
+**Leave & Play Offline** or **Play in This Room**. In a private room
+choose **Ready** on the team screen. Share the room code to invite friends.
+
+Press `U` on the results screen or choose **Upvote** on the map after
+finishing an online match. A profile can vote once per map. Use **Report**
+to flag a map. Admins can feature, unfeature and remove maps.
+
 Choose RECENT MATCHES in the lobby. The browser loads the selected
 server's archive. Native clients look in `./replays` or open a file
 with `--replay PATH`. Space pauses. Use Q/E to change players, 1/2/3
@@ -932,8 +944,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,093 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,090, omitting just the three Opus codec tests. Coverage includes
+**1,114 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,111, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -1116,7 +1128,12 @@ of the recording. Reconnects use aliases local to that match.
 
 Editor maps can contain up to 400 boxes and 128 markers within a
 200 × 200 m footprint and 64 KiB file. Validation checks enclosure and
-reachability on every layer of the bot grid. Public rooms use built-in maps.
+reachability on every layer of the bot grid. Each server stores at most
+128 published maps, eight per profile, with up to 4,096 voters per map.
+Admins can add up to three featured entries to public rotation and the
+map vote. Removal stops new selections. Matches already in play can
+finish. Public replay downloads exclude library games because a removed
+layout would leave the recording unplayable.
 
 Survival supports 1–15 allies. A room keeps at least one enemy slot.
 Regroup on small maps if enemies cannot spawn unseen at least 15 m away.

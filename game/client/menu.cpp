@@ -572,8 +572,9 @@ struct Column {
             return MenuAction::None;
         }
 
-        const auto map = rules.map.starts_with(kCustomMapPrefix) ? "Editor map"
-                                                                 : competition_ui::arena(rules.map);
+        const auto custom = net.custom_map(rules.map);
+        const std::string_view map =
+            custom ? std::string_view(custom->name) : competition_ui::arena(rules.map);
         line_text(289, 25, white, std::format("{}   /   {}", map, mode_display(rules.mode).menu));
         if (state.stage == SeriesStage::Playing)
             line_text(323, 18, muted,
@@ -982,6 +983,8 @@ const char* Menu::page_name(bool paused) const {
             return "classes";
         case Page::Cosmetics:
             return "cosmetics";
+        case Page::Library:
+            return "library";
         case Page::Players:
             return players_.admin_open() ? "admin" : "report";
         case Page::Confirm:
@@ -1227,6 +1230,23 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             last_tier_.reset();
     } else if (page_ == Page::Classes) {
         body.classes(settings, status.net);
+    } else if (page_ == Page::Library && status.context == MenuContext::Match && status.net) {
+        switch (library_.draw(body.at(0, 0), s, *status.net)) {
+            case LibraryChoice::Back:
+                reset();
+                break;
+            case LibraryChoice::Bots:
+                action = MenuAction::LibraryBots;
+                break;
+            case LibraryChoice::Private:
+                draft_ = library_.setup();
+                feedback_ = Feedback::Pending;
+                reset();
+                action = MenuAction::ApplySettings;
+                break;
+            case LibraryChoice::None:
+                break;
+        }
     } else if (page_ == Page::Players && players_tab) {
         players_.draw(body.at(0, 0), s, *status.net);
     } else if (page_ == Page::Cosmetics) {
@@ -1292,7 +1312,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             action = MenuAction::Join;
         if (body.button(415, "CREATE PRIVATE MATCH", Icon::Server, false, 48))
             action = MenuAction::CreateRoom;
-        if (body.button(471, "JOIN WITH CODE", Icon::Server, false, 48)) {
+        if (body.half_button(471, true, "MAP LIBRARY"))
+            action = MenuAction::Library;
+        if (body.half_button(471, false, "JOIN WITH CODE")) {
             page_ = Page::JoinRoom;
             action = MenuAction::CancelRetry;
         }
@@ -1409,7 +1431,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const char* resume = status.phase == MatchPhase::Ended ? "VIEW RESULTS"
                              : status.net->paused()            ? "BACK TO MATCH"
                                                                : "RESUME";
-        if (body.button(565, resume, Icon::Play, true))
+        if (body.half_button(565, true, "MAP LIBRARY"))
+            open_library(*status.net);
+        if (body.half_button(565, false, resume))
             action = MenuAction::Resume;
         if (body.button(628, "RETURN TO LOBBY", Icon::Back, false, 44))
             page_ = Page::Confirm;
@@ -1432,6 +1456,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             challenges_ = {};
             page_ = Page::Challenges;
         }
+        if (live && status.net &&
+            body.button(has_challenges ? 588.0f : 519.0f, "MAP LIBRARY", Icon::Server))
+            open_library(*status.net);
         if (body.button(has_challenges ? 519.0f : 450.0f,
                         status.testing ? "RETURN TO EDITOR" : "RETURN TO LOBBY", Icon::Back)) {
             page_ = Page::Confirm;
@@ -1471,7 +1498,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const bool gamepad = input.gamepad_connected();
         if (status.touch) {
             text(draw, footer.at(0, 31), 19 * s, muted,
-                 (page_ == Page::Challenges || page_ == Page::Players)
+                 (page_ == Page::Challenges || page_ == Page::Players || page_ == Page::Library)
                      ? "Tap Session to go back"
                      : "Left side to move    /    Right side to look",
                  kMiddle);

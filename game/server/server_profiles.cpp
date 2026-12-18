@@ -32,6 +32,29 @@ std::size_t ServerGame::reservation_count() const {
                       [](const Reservation& entry) { return entry.saved != nullptr; }));
 }
 
+// Apply the same capacity to incoming players and operator-added bots.
+// A vote already shown to the room must still be playable at handover.
+std::size_t ServerGame::roster_limit() const {
+    const auto offered = [&](MatchMode candidate) {
+        return phase_ == MatchPhase::Ended &&
+               std::ranges::any_of(tally_.choices,
+                                   [&](const auto& choice) { return choice.mode == candidate; });
+    };
+    if (mode() == MatchMode::Duel || offered(MatchMode::Duel))
+        return 2;
+    // A featured map can disappear at any tick. If all permanent choices
+    // have a seat limit, leave room for an invader on the Survival fallback.
+    if (offered(MatchMode::Survival) ||
+        (shared_json_ && operator_maps_ != 0 &&
+         std::all_of(rotation_.begin(),
+                     rotation_.begin() + static_cast<std::ptrdiff_t>(operator_maps_),
+                     [](const auto& entry) {
+                         return entry.mode == MatchMode::Survival || entry.mode == MatchMode::Duel;
+                     })))
+        return kMaxPlayers - 1;
+    return kMaxPlayers;
+}
+
 std::uint8_t ServerGame::next_slot(std::string_view profile) const {
     if (!profile.empty()) {
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
@@ -46,13 +69,7 @@ std::uint8_t ServerGame::next_slot(std::string_view profile) const {
         if (static_cast<std::size_t>(allies) + reservation_count() >= kMaxPlayers - 1)
             return kNoPlayer;
     }
-    // A duel seats exactly two. Anyone else who follows the link can watch.
-    if (mode() == MatchMode::Duel && player_count() + reservation_count() >= 2)
-        return kNoPlayer;
-    // An already advertised Survival option still needs a seat for enemies.
-    if (phase_ == MatchPhase::Ended && player_count() >= kMaxPlayers - 1 &&
-        std::any_of(tally_.choices.begin(), tally_.choices.end(),
-                    [](const auto& choice) { return choice.mode == MatchMode::Survival; }))
+    if (player_count() + reservation_count() >= roster_limit())
         return kNoPlayer;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
         if (!players_[id] && !held_[id].saved)

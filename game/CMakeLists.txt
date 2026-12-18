@@ -127,10 +127,13 @@ if(NOT EMSCRIPTEN)
         server/room_router.cpp server/room_router.h
         server/moderation.cpp
         server/report_store.cpp
+        server/map_library.cpp
+        server/map_library.h
         server/report_store.h server/moderation.h
         server/vote_kick.cpp server/vote_kick.h
         server/room_admin.cpp
-        server/room_reports.cpp)
+        server/room_reports.cpp
+        server/room_library.cpp)
     if(WIN32)
         target_link_libraries(game_server PRIVATE bcrypt)
     endif()
@@ -169,6 +172,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/cosmetic_picker.h
         client/moderation_state.cpp
         client/moderation_state.h
+        client/library_state.cpp
+        client/library_state.h
         client/challenge_feed.cpp
         client/touch.cpp
         client/touch.h
@@ -227,6 +232,9 @@ add_executable(fps_client
     client/cosmetic_ui.cpp
     client/moderation_ui.cpp
     client/moderation_ui.h
+    client/library_ui.cpp
+    client/library_ui.h
+    client/menu_panel.h
     client/cosmetic_ui.h
     client/cosmetic_art.cpp
     client/cosmetic_art.h

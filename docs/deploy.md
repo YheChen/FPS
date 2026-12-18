@@ -196,6 +196,13 @@ recording's start tick from a reported tick and divide by 60 for seconds.
 Review the whole exchange before deciding whether to act. Latency, short
 sightlines and a player's control setup can affect the measurements.
 
+Keep the `maps/` directory beside the stats file private. Each `.fpsmap`
+contains the validated editor JSON, the publisher's profile hash, voter
+hashes, play count and featured flag. The server checks the filename against
+the JSON digest and revalidates the map on restart. Back up the directory
+along with the profiles. Players receive only public metadata and JSON over
+the game connection. Use the in-game map library to remove a publication.
+
 Keep `fps_admins.txt` and `fps_reports.txt` private beside the bans file.
 The admin list holds up to 256 profile hashes. Changes from the console
 take effect immediately. Every in-game action requires a current admin

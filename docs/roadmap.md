@@ -105,7 +105,7 @@ built outside this list.
 | [x] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
 | [x] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
 | [x] | [M121 — Reports and remote admin](#m121--reports-and-remote-admin) | L | — |
-| [ ] | [M122 — Share maps with everyone](#m122--share-maps-with-everyone) | L | M92, M121 |
+| [x] | [M122 — Share maps with everyone](#m122--share-maps-with-everyone) | L | M92, M121 |
 | [ ] | [M123 — Encrypted connections for the desktop game](#m123--encrypted-connections-for-the-desktop-game) | L | — |
 | [ ] | [M124 — Fuzz testing every parser in CI](#m124--fuzz-testing-every-parser-in-ci) | M | — |
 | [ ] | [M125 — Downloadable releases](#m125--downloadable-releases) | M | M123 helps |

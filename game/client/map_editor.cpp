@@ -515,7 +515,7 @@ void MapEditor::properties() {
     }
 }
 
-void MapEditor::files() {
+bool MapEditor::files() {
     ImGui::SliderInt("Slot", &slot_, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp);
 #if defined(__EMSCRIPTEN__)
     ImGui::TextDisabled("Browser storage   /   fps.map.%d", slot_);
@@ -563,12 +563,43 @@ void MapEditor::files() {
     }
     ImGui::TextWrapped(
         "Save replaces this slot. Undo restores the previous draft after Load, New or Paste.");
+    ImGui::SeparatorText("Map library");
+    if (ImGui::Button("PUBLISH SLOT")) {
+        const auto data = load_map(slot_);
+        if (!data) {
+            status_ = "Save a map to this slot first.";
+        } else if (auto saved = read_box_map(*data, status_)) {
+            problems_ = validate_box_map(*saved);
+            if (problems_.empty()) {
+                publication_ = std::move(saved);
+                ImGui::OpenPopup("Publish saved map?");
+            } else {
+                status_ = "Fix the saved slot before publishing.";
+            }
+        }
+    }
+    ImGui::TextWrapped("Publish the saved slot to the lobby server. Unsaved edits stay here.");
+    bool publish = false;
+    if (ImGui::BeginPopupModal("Publish saved map?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Slot %d   /   %s", slot_, publication_->name.c_str());
+        ImGui::Text("By %s", publication_->author.c_str());
+        ImGui::TextUnformatted("Everyone on this server can play it.");
+        if (ImGui::Button("PUBLISH")) {
+            publish = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("CANCEL"))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     ImGui::SeparatorText("Share code");
     if (ImGui::Button("COPY CODE"))
         save(true);
     ImGui::SameLine();
     if (ImGui::Button("PASTE CODE"))
         load(0);
+    return publish;
 }
 
 EditorAction MapEditor::draw() {
@@ -654,7 +685,8 @@ EditorAction MapEditor::draw() {
         }
         if (ImGui::BeginTabItem("FILES & SHARE")) {
             const auto prior = revision();
-            files();
+            if (files())
+                action = EditorAction::Publish;
             file_action = revision() != prior;
             ImGui::EndTabItem();
         }

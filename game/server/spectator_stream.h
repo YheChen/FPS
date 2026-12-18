@@ -3,9 +3,11 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "engine/net/transport.h"
@@ -20,7 +22,7 @@ class SpectatorStream {
 public:
     static constexpr std::uint32_t kDelay = 30 * 60;
     void tick(const std::set<std::uint32_t>& spectators, ServerGame& game,
-              eng::IServerTransport& net);
+              eng::IServerTransport& net, std::string_view private_layout = {});
     void competition(const CompetitionStateMsg& state) { competition_ = state; }
     void reset() { *this = {}; }
     void join(std::uint32_t peer) { welcomed_.erase(peer); }
@@ -31,6 +33,9 @@ private:
     struct Frame {
         std::uint32_t tick = 0;
         std::string map;
+        // Share the exact validated bytes across frames and retain them for
+        // late viewers even if a moderator removes the map during the delay.
+        std::shared_ptr<const std::string> shared_json;
         MatchMode mode = MatchMode::Tdm;
         std::array<Packet, kMaxPlayers> names;
         std::array<Packet, kMaxPlayers> scores, profiles;

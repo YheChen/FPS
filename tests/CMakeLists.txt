@@ -30,6 +30,7 @@ add_executable(engine_tests
     client/challenge_feed_tests.cpp
     client/cosmetic_picker_tests.cpp
     client/moderation_state_tests.cpp
+    client/library_state_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp
     core/input_tests.cpp
@@ -110,6 +111,7 @@ if(NOT EMSCRIPTEN)
         server/room_router_tests.cpp
         server/spectator_stream_tests.cpp
         server/moderation_tests.cpp
+        server/map_library_tests.cpp
         server/vote_kick_tests.cpp
         server/server_game_tests.cpp
         server/balance_archive_tests.cpp

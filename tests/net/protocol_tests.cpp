@@ -589,6 +589,143 @@ TEST_CASE("ModerationNotice keeps reasons only for reports, warnings and removal
     CHECK_FALSE(decode(encode(Notice{Kind::AdminGranted, Reason::Cheating}), type, read));
 }
 
+TEST_CASE("LibraryRequest distinguishes browsing from actions on an exact JSON digest",
+          "[protocol][library]") {
+    using Action = game::LibraryAction;
+    using Reason = game::ReportReason;
+    using Request = game::LibraryRequestMsg;
+    constexpr auto type = game::MessageType::LibraryRequest;
+    constexpr auto read = game::read_library_request;
+    const auto path = game::custom_map_path("map");
+    for (const auto& msg :
+         {Request{Action::Newest}, Request{Action::Popular, {}, 31}, Request{Action::Publish, path},
+          Request{Action::Download, path}, Request{Action::Vote, path},
+          Request{Action::Report, path, 0, Reason::OffensiveName}, Request{Action::Remove, path},
+          Request{Action::Feature, path}, Request{Action::Unfeature, path}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 52);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->action == msg.action);
+        CHECK(decoded->map == msg.map);
+        CHECK(decoded->page == msg.page);
+        CHECK(decoded->reason == msg.reason);
+    }
+    for (const auto& invalid :
+         {Request{static_cast<Action>(9), path}, Request{Action::Newest, path},
+          Request{Action::Popular, {}, 32}, Request{Action::Publish},
+          Request{Action::Download, path, 1}, Request{Action::Vote, path, 0, Reason::Abuse},
+          Request{Action::Report, path, 0, static_cast<Reason>(4)},
+          Request{Action::Remove, "maps/arena01.glb"},
+          Request{Action::Feature, "maps/custom-" + std::string(40, 'A') + ".json"},
+          Request{Action::Download, "../" + path.substr(3)},
+          Request{Action::Download, path.substr(1)},
+          Request{Action::Download, path.substr(0, 52) + ".jsonx"},
+          Request{Action::Download, path.substr(0, 52) + ".jpeg"}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+}
+
+TEST_CASE("LibraryPage checks labels, unique paths and modes, counters and flags",
+          "[protocol][library]") {
+    using Action = game::LibraryAction;
+    using Mode = game::MatchMode;
+    using Page = game::LibraryPageMsg;
+    constexpr auto type = game::MessageType::LibraryPage;
+    constexpr auto read = game::read_library_page;
+    const game::LibraryEntry entry{game::custom_map_path("a"),
+                                   std::string(48, 'a'),
+                                   "Maker",
+                                   {Mode::Ctf, Mode::Tdm},
+                                   100000,
+                                   3,
+                                   true,
+                                   true};
+    const Page single{Action::Newest, 31, false, {entry}};
+    auto full = Page{Action::Popular, 2, true, {entry}};
+    for (const auto key : {"b", "c", "d"})
+        full.items.push_back({game::custom_map_path(key), "Map", "Author", {Mode::Ffa}});
+    for (const auto& msg : {Page{}, full, single}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 53);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->order == msg.order);
+        CHECK(decoded->page == msg.page);
+        CHECK(decoded->more == msg.more);
+        CHECK(decoded->items == msg.items);
+    }
+    const auto bytes = encode(single);
+    for (const std::size_t field :
+         std::array<std::size_t, 3>{4, bytes.size() - 2, bytes.size() - 1}) {
+        auto invalid = bytes;
+        invalid[field] = 2;
+        CHECK_FALSE(decode(invalid, type, read));
+    }
+    auto overflow = full;
+    overflow.items.push_back(entry);
+    auto last = full;
+    last.page = 31;
+    for (const auto& invalid :
+         {Page{Action::Publish}, Page{Action::Newest, 32}, Page{Action::Newest, 0, true},
+          Page{Action::Popular, 0, false, {entry, entry}}, overflow, last}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+    const auto reject = [&](auto mutate) {
+        auto bad = single;
+        mutate(bad.items.front());
+        CHECK_FALSE(decode(encode(bad), type, read));
+    };
+    reject([](auto& row) { row.map = "maps/arena01.glb"; });
+    reject([](auto& row) { row.name.clear(); });
+    reject([](auto& row) { row.name += 'b'; });
+    reject([](auto& row) { row.author = "  "; });
+    reject([](auto& row) { row.author = "a\nb"; });
+    reject([](auto& row) { row.author.assign(49, 'x'); });
+    reject([](auto& row) { row.modes.clear(); });
+    reject([](auto& row) { row.modes.push_back(Mode::Ctf); });
+    reject([](auto& row) { row.modes.push_back(kUnknownMode); });
+    reject([](auto& row) { row.modes.resize(17); });
+    reject([](auto& row) { row.votes = 0; });
+}
+
+TEST_CASE("LibraryResult uses a map for actions and no map for listing errors",
+          "[protocol][library]") {
+    using Action = game::LibraryAction;
+    using Result = game::LibraryResultMsg;
+    using Status = game::LibraryStatus;
+    constexpr auto type = game::MessageType::LibraryResult;
+    constexpr auto read = game::read_library_result;
+    const auto path = game::custom_map_path("sample");
+    for (const auto& msg :
+         {Result{Action::Popular, Status::SlowDown}, Result{Action::Newest, Status::StorageError},
+          Result{Action::Download, Status::Ok, path}, Result{Action::Report, Status::Missing, path},
+          Result{Action::Publish, Status::Invalid, path},
+          Result{Action::Publish, Status::Filtered, path},
+          Result{Action::Publish, Status::Full, path}, Result{Action::Publish, Status::Limit, path},
+          Result{Action::Vote, Status::Duplicate, path},
+          Result{Action::Remove, Status::Denied, path}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 54);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->action == msg.action);
+        CHECK(decoded->status == msg.status);
+        CHECK(decoded->map == msg.map);
+    }
+    for (const auto& invalid :
+         {Result{Action::Popular, Status::Ok}, Result{Action::Newest, Status::SlowDown, path},
+          Result{Action::Publish, Status::Invalid},
+          Result{Action::Vote, Status::Ok, "maps/test.glb"},
+          Result{Action::Remove, static_cast<Status>(10), path},
+          Result{static_cast<Action>(9), Status::Denied, path}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+}
+
 TEST_CASE("challenge progress separates saved completions from new notices",
           "[protocol][challenges]") {
     constexpr auto type = game::MessageType::ChallengeProgress;

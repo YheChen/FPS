@@ -82,6 +82,7 @@ struct MapGeometry {
     MapMarkers markers;
     MatchMode mode = MatchMode::Tdm;
     std::shared_ptr<const BoxMap> custom = {};
+    std::shared_ptr<const std::string> shared_json = {};
 };
 
 class ServerGame {
@@ -100,6 +101,9 @@ public:
     // Fewer than two entries means no rotation, which is the default and what
     // every existing deployment does.
     void set_map_rotation(std::vector<MapGeometry> rotation);
+    // Replace only the library entries. Keep the active world loaded until handover.
+    void set_featured_maps(std::vector<MapGeometry> featured, eng::IServerTransport* net = nullptr);
+    const std::string& shared_json() const;
     const std::string& map_name() const { return map_name_; }
 
     // The room router has checked that the new roster fits. Keep the
@@ -374,6 +378,7 @@ private:
     // player's controller in it, and tells the clients. Returns false when
     // there is no rotation to advance.
     bool advance_map(eng::IServerTransport& net);
+    std::size_t roster_limit() const;
     void open_vote();
     void handle_vote(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_chat(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
@@ -482,7 +487,9 @@ private:
     void restore_cover();
     void explode_cover(glm::vec3 origin, float radius, float damage, float contact_radius = 0.0f);
     std::string map_name_;
+    std::shared_ptr<const std::string> shared_json_;
     std::vector<MapGeometry> rotation_;
+    std::size_t operator_maps_ = 0;  // Featured maps follow this permanent prefix.
     std::size_t rotation_index_ = 0;
     Arsenal arsenal_;
     std::array<std::optional<Player>, kMaxPlayers> players_;

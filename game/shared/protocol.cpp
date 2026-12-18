@@ -1324,6 +1324,41 @@ void write(eng::ByteWriter& w, const ModerationNoticeMsg& m) {
     w.u8(static_cast<std::uint8_t>(m.reason));
 }
 
+void write(eng::ByteWriter& w, const LibraryRequestMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::LibraryRequest));
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.str(m.map);
+    w.u16(m.page);
+    w.u8(static_cast<std::uint8_t>(m.reason));
+}
+
+void write(eng::ByteWriter& w, const LibraryPageMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::LibraryPage));
+    w.u8(static_cast<std::uint8_t>(m.order));
+    w.u16(m.page);
+    w.u8(m.more ? 1u : 0u);
+    w.u8(static_cast<std::uint8_t>(m.items.size()));
+    for (const auto& item : m.items) {
+        w.str(item.map);
+        w.str(item.name);
+        w.str(item.author);
+        w.u8(static_cast<std::uint8_t>(item.modes.size()));
+        for (auto mode : item.modes)
+            w.u8(static_cast<std::uint8_t>(mode));
+        w.u32(item.plays);
+        w.u32(item.votes);
+        w.u8(item.featured ? 1u : 0u);
+        w.u8(item.voted ? 1u : 0u);
+    }
+}
+
+void write(eng::ByteWriter& w, const LibraryResultMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::LibraryResult));
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.u8(static_cast<std::uint8_t>(m.status));
+    w.str(m.map);
+}
+
 void write_challenge_state(eng::ByteWriter& w, const ChallengeProgress& state) {
     w.u32(state.day);
     for (const auto count : state.challenges)
@@ -2260,7 +2295,7 @@ std::optional<ReportReason> read_report_reason(eng::ByteReader& r) {
     return static_cast<ReportReason>(*value);
 }
 
-bool admin_text(std::string_view text) {
+bool printable_text(std::string_view text) {
     return std::ranges::none_of(text, [](char c) {
         const auto byte = static_cast<unsigned char>(c);
         return byte < 0x20 || byte == 0x7f;
@@ -2328,7 +2363,7 @@ std::optional<AdminPageMsg> read_admin_page(eng::ByteReader& r) {
         if (!id ||
             ((*id == 0) &&
              (result.page == RemoteAction::Reports || result.page == RemoteAction::Bans)) ||
-            !title || !admin_text(*title) || !detail || !admin_text(*detail) ||
+            !title || !printable_text(*title) || !detail || !printable_text(*detail) ||
             std::ranges::any_of(result.items,
                                 [&](const AdminItem& item) { return item.id == *id; }))
             return std::nullopt;
@@ -2350,6 +2385,114 @@ std::optional<ModerationNoticeMsg> read_moderation_notice(eng::ByteReader& r) {
         *reason != ReportReason::Other)
         return std::nullopt;
     return ModerationNoticeMsg{kind, *reason};
+}
+
+namespace {
+constexpr std::uint16_t kLastLibraryPage = 31;
+
+std::optional<LibraryAction> read_library_action(eng::ByteReader& r) {
+    const auto value = r.u8();
+    if (!value || *value > static_cast<std::uint8_t>(LibraryAction::Unfeature))
+        return std::nullopt;
+    return static_cast<LibraryAction>(*value);
+}
+
+std::optional<std::string> read_library_path(eng::ByteReader& r, bool listing) {
+    if (listing) {
+        // Listings have a zero-length string. ByteReader::str requires a nonempty value.
+        if (r.u8() != 0)
+            return std::nullopt;
+        return std::string{};
+    }
+    constexpr auto length = kCustomMapPrefix.size() + 40 + 5;
+    auto path = r.str(length);
+    if (!path || path->size() != length || !path->starts_with(kCustomMapPrefix) ||
+        !path->ends_with(".json") ||
+        std::string_view(*path).substr(kCustomMapPrefix.size(), 40).find_first_not_of(kHexDigits) !=
+            std::string_view::npos)
+        return std::nullopt;
+    return path;
+}
+
+std::optional<std::string> read_library_label(eng::ByteReader& r) {
+    auto label = r.str(kBoxNameBytes);
+    if (!label || label->find_first_not_of(' ') == std::string::npos || !printable_text(*label))
+        return std::nullopt;
+    return label;
+}
+}  // namespace
+
+std::optional<LibraryRequestMsg> read_library_request(eng::ByteReader& r) {
+    const auto action = read_library_action(r);
+    if (!action)
+        return std::nullopt;
+    const bool listing = *action <= LibraryAction::Popular;
+    auto path = read_library_path(r, listing);
+    const auto page = r.u16();
+    const auto reason = read_report_reason(r);
+    if (!path || !page || (listing ? *page > kLastLibraryPage : *page != 0) || !reason ||
+        (*action != LibraryAction::Report && *reason != ReportReason::Other) || !r.finished())
+        return std::nullopt;
+    return LibraryRequestMsg{*action, std::move(*path), *page, *reason};
+}
+
+std::optional<LibraryPageMsg> read_library_page(eng::ByteReader& r) {
+    const auto order = read_library_action(r);
+    const auto page = r.u16();
+    const auto more = r.u8();
+    const auto count = r.u8();
+    if (!order || *order > LibraryAction::Popular || !page || *page > kLastLibraryPage || !more ||
+        *more > 1 || !count || *count > kLibraryPageSize ||
+        (*more && (*page == kLastLibraryPage || *count != kLibraryPageSize)))
+        return std::nullopt;
+    LibraryPageMsg result{*order, *page, *more != 0, {}};
+    for (std::size_t i = 0; i < *count; ++i) {
+        auto path = read_library_path(r, false);
+        auto name = read_library_label(r);
+        auto author = read_library_label(r);
+        const auto modes = r.u8();
+        if (!path || !name || !author || !modes || *modes == 0 ||
+            *modes > static_cast<unsigned>(kLastMatchMode) + 1 ||
+            std::ranges::any_of(result.items, [&](const auto& item) { return item.map == *path; }))
+            return std::nullopt;
+        auto& entry = result.items.emplace_back();
+        entry.map = std::move(*path);
+        entry.name = std::move(*name);
+        entry.author = std::move(*author);
+        for (std::size_t j = 0; j < *modes; ++j) {
+            const auto mode = read_mode(r);
+            if (!mode || std::ranges::find(entry.modes, *mode) != entry.modes.end())
+                return std::nullopt;
+            entry.modes.push_back(*mode);
+        }
+        const auto plays = r.u32();
+        const auto votes = r.u32();
+        const auto featured = r.u8();
+        const auto voted = r.u8();
+        if (!plays || !votes || !featured || *featured > 1 || !voted || *voted > 1 ||
+            (*voted && !*votes))
+            return std::nullopt;
+        entry.plays = *plays;
+        entry.votes = *votes;
+        entry.featured = *featured != 0;
+        entry.voted = *voted != 0;
+    }
+    if (!r.finished())
+        return std::nullopt;
+    return result;
+}
+
+std::optional<LibraryResultMsg> read_library_result(eng::ByteReader& r) {
+    const auto action = read_library_action(r);
+    const auto value = r.u8();
+    if (!action || !value || *value > static_cast<std::uint8_t>(LibraryStatus::StorageError))
+        return std::nullopt;
+    const auto status = static_cast<LibraryStatus>(*value);
+    const bool listing = *action <= LibraryAction::Popular;
+    auto path = read_library_path(r, listing);
+    if (!path || (listing && status == LibraryStatus::Ok) || !r.finished())
+        return std::nullopt;
+    return LibraryResultMsg{*action, status, std::move(*path)};
 }
 
 std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r) {

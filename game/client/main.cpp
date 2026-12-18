@@ -67,6 +67,7 @@
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
 #include "game/client/impact_decals.h"
+#include "game/client/library_ui.h"
 #include "game/client/local_match.h"
 #include "game/client/map_editor.h"
 #include "game/client/map_preview.h"
@@ -1852,6 +1853,7 @@ int main(int argc, char** argv) {
     std::unordered_map<std::uint8_t, CharacterAnimation> replay_animations;
     Mode mode = Mode::Menu;
     bool testing_draft = false;
+    auto library_intent = game::MenuAction::None;
     std::string menu_error;
 
     // --- chat (M50) -------------------------------------------------------
@@ -2123,6 +2125,7 @@ int main(int argc, char** argv) {
         online = false;
         mode = testing_draft ? Mode::Editor : Mode::Menu;
         testing_draft = false;
+        library_intent = game::MenuAction::None;
         session_menu = false;
         show_debug = false;
         fly_mode = false;
@@ -2305,6 +2308,10 @@ int main(int argc, char** argv) {
         if (input.was_pressed(eng::Key::F3)) {
             draw_physics = !draw_physics;
         }
+        if (online && !local.active() && !observing() && !blocked && !chat_open &&
+            !highlight.active() && net->match_phase() == game::MatchPhase::Ended &&
+            input.was_pressed(eng::Key::U) && net->library().can_vote(net->server_map()))
+            net->request_library({game::LibraryAction::Vote, net->server_map()});
         if (online && !blocked && !chat_open && !highlight.active() && scoreboard_held &&
             net->match_phase() != game::MatchPhase::Ended && input.was_pressed(eng::Key::L))
             rating_order = !rating_order;
@@ -2490,6 +2497,15 @@ int main(int argc, char** argv) {
             if (const auto info = net->take_room_info()) {
                 reconnect.hello.room = info->code;
                 menu.update_room(*info, game::invite_link(info->code, menu_ip));
+            }
+            if (library_intent != game::MenuAction::None &&
+                net->state() == game::NetClient::State::InGame && net->room_owner()) {
+                const auto intent = std::exchange(library_intent, game::MenuAction::None);
+                menu.open_library(
+                    *net, intent == game::MenuAction::Publish ? &editor.publication() : nullptr,
+                    true);
+                session_menu = true;
+                sync_cursor();
             }
             if (net->take_room_reset()) {
                 // A new simulation can start on the same map. Keep command
@@ -4477,6 +4493,8 @@ int main(int argc, char** argv) {
                 const auto selected = editor.draw();
                 if (selected == game::EditorAction::Back)
                     action = MenuAction::Leave;
+                if (selected == game::EditorAction::Publish)
+                    action = MenuAction::Publish;
                 if (selected == game::EditorAction::Play)
                     action = MenuAction::TestMap;
             }
@@ -4562,7 +4580,8 @@ int main(int argc, char** argv) {
                     return menu.bots().map;
                 if (action == MenuAction::Replay)
                     return theater.replay_map();
-                if (action == MenuAction::TestMap || action == MenuAction::Tutorial ||
+                if (action == MenuAction::LibraryBots || action == MenuAction::TestMap ||
+                    action == MenuAction::Tutorial ||
                     (action == MenuAction::Practice && active_boxes))
                     return "maps/arena01.glb";
                 return {};
@@ -4590,6 +4609,17 @@ int main(int argc, char** argv) {
                 if (load_arena("maps/editor.json", std::make_shared<game::BoxMap>(editor.map())) &&
                     start_bots(map_path, editor.play_mode(), 5, game::BotSkill::Normal)) {
                     testing_draft = true;
+                    start_session(Mode::Online);
+                }
+            } else if (action == MenuAction::LibraryBots && online) {
+                // Retain the verified download across teardown of its online session.
+                const auto setup = menu.library_setup();
+                const auto preview = net->library().preview(setup.map);
+                reconnect.stop_waiting();
+                leave_session();
+                if (!preview || !load_arena("maps/library.json", preview)) {
+                    menu_error = "The shared map is no longer available.";
+                } else if (start_bots(map_path, setup.mode, setup.bots, game::BotSkill::Normal)) {
                     start_session(Mode::Online);
                 }
             } else if (action == MenuAction::UploadMap) {
@@ -4646,15 +4676,21 @@ int main(int argc, char** argv) {
             } else if (action == MenuAction::ApplySettings) {
                 net->apply_room_settings(menu.room_settings());
             } else if (action == MenuAction::Join || action == MenuAction::JoinRoom ||
-                       action == MenuAction::CreateRoom) {
+                       action == MenuAction::CreateRoom || action == MenuAction::Library ||
+                       action == MenuAction::Publish) {
                 reconnect.stop_waiting();
                 reconnect.port = args.port;
                 reconnect.host = game::server_host(menu_ip, reconnect.port);
+                const bool library = action == MenuAction::Library || action == MenuAction::Publish;
                 reconnect.hello = {settings.name,
                                    action == MenuAction::JoinRoom ? menu.room_code() : "",
-                                   action == MenuAction::CreateRoom};
-                if (connect())
+                                   action == MenuAction::CreateRoom || library};
+                if (connect()) {
+                    library_intent = library ? action : MenuAction::None;
                     start_session(Mode::Online);
+                } else if (action == MenuAction::Publish) {
+                    mode = Mode::Menu;
+                }
             }
 #if defined(__EMSCRIPTEN__)
             if (action == MenuAction::Reload) {
@@ -4928,6 +4964,8 @@ int main(int argc, char** argv) {
                 game::draw_touch_hud(touch);
             }
         }
+        if (online && !local.active() && !in_menu)
+            game::draw_library_feedback(*net);
         if (online && !local.active())
             game::draw_moderation_feedback(net->moderation(), in_menu);
         imgui->end_frame();

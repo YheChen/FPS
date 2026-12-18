@@ -13,6 +13,7 @@
 #include "engine/rendering/texture.h"
 #include "game/client/challenge_ui.h"
 #include "game/client/cosmetic_ui.h"
+#include "game/client/library_ui.h"
 #include "game/client/moderation_ui.h"
 #include "game/client/profile_ui.h"
 #include "game/client/settings.h"
@@ -31,6 +32,9 @@ enum class MenuAction {
     CreateRoom,
     ApplySettings,
     UploadMap,
+    Library,
+    Publish,
+    LibraryBots,
     Edit,
     TestMap,
     Practice,
@@ -70,6 +74,11 @@ public:
         capture_.reset();
         pad_capture_.reset();
     }
+    void open_library(NetClient& net, const BoxMap* publish = nullptr, bool new_room = false) {
+        library_.open(net, publish, new_room);
+        page_ = Page::Library;
+    }
+    const RoomSettingsMsg& library_setup() const { return library_.setup(); }
     void open_players() {
         players_ = {};
         page_ = Page::Players;
@@ -98,6 +107,7 @@ private:
         Classes,
         Cosmetics,
         Players,
+        Library,
         Confirm,
         Bots,
         JoinRoom,
@@ -125,6 +135,7 @@ private:
     ChallengeScreen challenges_;
     CosmeticScreen cosmetics_;
     ModerationScreen players_;
+    LibraryScreen library_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     int preferences_ = 0;
     int controls_ = 0;

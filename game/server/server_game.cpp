@@ -101,6 +101,7 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup, Hou
     : rules_(rules),
       markers_(map.markers),
       map_name_(map.name),
+      shared_json_(map.shared_json),
       arsenal_(std::move(arsenal)),
       warmup_enabled_(warmup),
       phase_(warmup ? MatchPhase::Warmup : MatchPhase::Playing) {
@@ -559,8 +560,7 @@ bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
     for (const auto& p : players_)
         if (p && p->is_bot)
             ++bots;
-    if (player_count() + reservation_count() - bots + count > kMaxPlayers ||
-        (mode() == MatchMode::Duel && player_count() + reservation_count() - bots + count > 2))
+    if (count > kMaxPlayers || player_count() + reservation_count() - bots + count > roster_limit())
         return false;
     for (std::uint8_t i = kMaxPlayers; i > 0 && bots > count; --i) {
         const auto slot = static_cast<std::uint8_t>(i - 1);
@@ -574,7 +574,7 @@ bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
     }
     while (bots < count) {
         const auto slot = next_slot();
-        if (!add_bot("bot" + std::to_string(bots + 1)))
+        if (slot == kNoPlayer || !add_bot("bot" + std::to_string(bots + 1)))
             return false;
         const auto& bot = *players_[slot];
         broadcast_reliable(encode(PlayerJoined{slot, bot.name, bot.team, true}), net);
@@ -586,14 +586,8 @@ bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
 }
 
 bool ServerGame::add_bot(std::string name) {
-    std::optional<std::uint8_t> slot;
-    for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
-        if (!players_[i] && !held_[i].saved) {
-            slot = i;
-            break;
-        }
-    }
-    if (!slot || (mode() == MatchMode::Duel && next_slot() == kNoPlayer)) {
+    const auto slot = next_slot();
+    if (slot == kNoPlayer) {
         eng::log::warn("Cannot add bot '{}': server full", name);
         return false;
     }
@@ -601,7 +595,7 @@ bool ServerGame::add_bot(std::string name) {
     Player player;
     player.peer = 0;  // never used: send() is skipped for bots
     player.is_bot = true;
-    player.selected = bot_class(*slot);
+    player.selected = bot_class(slot);
     if (bot_config_.weapon_slot) {
         // A test pin replaces the matching class slot, never the knife.
         const auto pinned = *bot_config_.weapon_slot;
@@ -617,8 +611,8 @@ bool ServerGame::add_bot(std::string name) {
     const glm::vec3 spawn = pick_spawn(player.team);
     player.state.position = spawn;
     player.controller = std::make_unique<eng::CharacterController>(world_, spawn);
-    objectives_.state.rungs[*slot] = 0;
-    set_spawn_loadout(player, *slot);
+    objectives_.state.rungs[slot] = 0;
+    set_spawn_loadout(player, slot);
     party_join(player);
     if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup)
         prepare_search_player(player, false);
@@ -628,12 +622,12 @@ bool ServerGame::add_bot(std::string name) {
         player.alive = false;
         player.health.current = 0.0f;
     }
-    players_[*slot] = std::move(player);
-    reset_aim(*slot, true);
+    players_[slot] = std::move(player);
+    reset_aim(slot, true);
     if (recording_)
-        record_event({tick_, {}, players_[*slot]->name});
+        record_event({tick_, {}, players_[slot]->name});
 
-    eng::log::info("Bot {} '{}' added", *slot, players_[*slot]->name);
+    eng::log::info("Bot {} '{}' added", slot, players_[slot]->name);
     return true;
 }
 
@@ -2488,11 +2482,24 @@ void ServerGame::open_vote() {
         tally_.choices.push_back({map_name_, mode(), 0});
         return;
     }
-    for (const auto index : vote_options(rotation_.size(), rotation_index_, tick_)) {
+    const auto current = std::min(rotation_index_, rotation_.size() - 1);
+    auto options = vote_options(rotation_.size(), current, tick_);
+    const bool full = std::all_of(players_.begin(), players_.end(),
+                                  [](const auto& p) { return p && !p->is_bot; });
+    const bool fits_duel = player_count() + reservation_count() <= 2;
+    const auto eligible = [&](std::size_t i) {
+        return (rotation_[i].mode != MatchMode::Survival || !full) &&
+               (rotation_[i].mode != MatchMode::Duel || fits_duel);
+    };
+    // Preserve the rotation's default winner. Give a featured map one of the
+    // other two places even when a large operator rotation would crowd it out.
+    const auto featured = std::ranges::find_if(
+        options, [&](std::size_t i) { return i >= operator_maps_ && eligible(i); });
+    if (featured != options.end() && featured != options.begin())
+        std::iter_swap(options.begin() + 1, featured);
+    for (const auto index : options) {
         const auto& entry = rotation_[index];
-        if (entry.mode == MatchMode::Survival &&
-            std::all_of(players_.begin(), players_.end(),
-                        [](const auto& p) { return p && !p->is_bot; }))
+        if (!eligible(index))
             continue;
         const auto duplicate = [&](const VoteChoice& choice) {
             return choice.map == entry.name && choice.mode == entry.mode;
@@ -2685,6 +2692,7 @@ void ServerGame::set_map_rotation(std::vector<MapGeometry> rotation) {
         objectives_.reset(rotation[current].mode, markers_.objectives, rules_.score_limit);
     }
     rotation_ = std::move(rotation);
+    operator_maps_ = rotation_.size();
     rotation_index_ = current;
     rotation_nav_.clear();
     for (MapGeometry& geometry : rotation_) {
@@ -2701,8 +2709,75 @@ void ServerGame::set_map_rotation(std::vector<MapGeometry> rotation) {
     }
 }
 
+const std::string& ServerGame::shared_json() const {
+    static const std::string empty;
+    return shared_json_ ? *shared_json_ : empty;
+}
+
+void ServerGame::set_featured_maps(std::vector<MapGeometry> featured, eng::IServerTransport* net) {
+    // A public game always has a permanent operator rotation, even for one arena.
+    if (!operator_maps_)
+        return;
+    rotation_.resize(operator_maps_);
+    rotation_nav_.resize(operator_maps_);
+    // A Duel-only room has no unrestricted map to return to after a
+    // larger match. Retain its two-seat rotation when the library changes.
+    if (std::ranges::all_of(rotation_,
+                            [](const auto& entry) { return entry.mode == MatchMode::Duel; }))
+        return;
+    for (auto& entry : featured) {
+        // MapLibrary validated the geometry at publication. This particular room
+        // may still have different weapon availability or movement rules.
+        if (!entry.custom || !entry.shared_json || entry.shared_json->empty() ||
+            entry.shared_json->size() > kBoxMapBytes ||
+            custom_map_path(*entry.shared_json) != entry.name || entry.mode == MatchMode::Duel ||
+            !supports_rules(rules_, entry.mode, arsenal_.size()) ||
+            marker_error(entry.markers, entry.mode) ||
+            std::ranges::find(entry.custom->modes, entry.mode) == entry.custom->modes.end() ||
+            ((entry.mode == MatchMode::GunGame || party_mode(entry.mode)) &&
+             arsenal_.size() < kMaxWeapons))
+            continue;
+        configure_jump_pads(entry.markers.traversal, move_);
+        rotation_nav_.push_back(
+            build_nav(entry.meshes, entry.name, entry.markers.traversal, move_));
+        rotation_.push_back(std::move(entry));
+    }
+
+    // Never replace the live world or its byte payload mid-match. If the current
+    // feature disappeared, the sentinel means the next map is the first operator
+    // arena, even when that arena is now the only entry.
+    if (shared_json_) {
+        rotation_index_ = operator_maps_;
+        while (rotation_index_ < rotation_.size() && rotation_[rotation_index_].name != map_name_)
+            ++rotation_index_;
+    }
+    if (phase_ != MatchPhase::Ended || series_)
+        return;
+
+    // Votes are indices on the wire. Remap ballots by map and mode so removal
+    // never transfers votes to the next row or leaves a dangling player index.
+    auto previous = std::move(tally_.choices);
+    open_vote();
+    for (auto& slot : players_) {
+        if (!slot || !slot->vote)
+            continue;
+        const auto& old = previous[*slot->vote];
+        slot->vote.reset();
+        for (std::size_t i = 0; i < tally_.choices.size(); ++i) {
+            auto& choice = tally_.choices[i];
+            if (choice.map == old.map && choice.mode == old.mode) {
+                slot->vote = static_cast<std::uint8_t>(i);
+                ++choice.votes;
+                break;
+            }
+        }
+    }
+    if (net)
+        broadcast_reliable(encode(tally_), *net);
+}
+
 bool ServerGame::advance_map(eng::IServerTransport& net) {
-    if (rotation_.size() < 2) {
+    if (rotation_.empty() || (rotation_.size() == 1 && rotation_index_ == 0)) {
         return false;
     }
     rotation_index_ = vote_maps_[winning_option(tally_)];
@@ -2722,6 +2797,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
 
     markers_ = next.markers;
     map_name_ = next.name;
+    shared_json_ = next.shared_json;
     objectives_.reset(next.mode, markers_.objectives, rules_.score_limit);
     next_spawn_ = 0;
 
@@ -2748,6 +2824,9 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     // Told BEFORE any snapshot of the new arena: a client that stepped its
     // prediction through the old collision using new positions would fall
     // through the floor.
+    if (shared_json_)
+        for (const auto& chunk : map_chunks(*shared_json_))
+            broadcast_reliable(encode(chunk), net);
     broadcast_reliable(encode(MapChangeMsg{map_name_}), net);
     eng::log::info("Map rotated to '{}'", map_name_);
     return true;

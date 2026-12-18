@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 46;
+inline constexpr std::uint16_t kProtocolVersion = 47;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -112,7 +112,7 @@ enum class MessageType : std::uint8_t {
     ClassChoice = 38,        // client -> server, reliable for the next spawn
     PingRequest = 39,        // client -> server, reliable
     Ping = 40,               // server -> sender's team, reliable
-    MapChunk = 41,           // private creator -> server -> room, reliable
+    MapChunk = 41,           // custom map upload or download, reliable
     CompetitionAction = 42,  // private room player -> server, reliable
     CompetitionState = 43,   // server -> private room members, reliable
     ChallengeProgress = 44,  // server -> profile owner, reliable
@@ -123,6 +123,9 @@ enum class MessageType : std::uint8_t {
     AdminRequest = 49,       // admin -> server, reliable
     AdminPage = 50,          // server -> requesting admin, reliable
     ModerationNotice = 51,   // server -> affected player, reliable
+    LibraryRequest = 52,     // player -> server, reliable
+    LibraryPage = 53,        // server -> requesting player, reliable
+    LibraryResult = 54,      // server -> requesting player, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -137,7 +140,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::ModerationNotice;
+inline constexpr MessageType kLastMessageType = MessageType::LibraryResult;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -479,7 +482,7 @@ struct CompetitionStateMsg {
 };
 
 // Keep the largest map below per-message transport limits, including
-// framing. RoomSettings or ServerWelcome commits the ordered chunks.
+// framing. The next room or library message identifies the completed file.
 inline constexpr std::size_t kMapChunkBytes = 8192;
 inline constexpr std::string_view kCustomMapPrefix = "maps/custom-";
 struct MapChunkMsg {
@@ -618,6 +621,61 @@ enum class ModerationKind : std::uint8_t {
 struct ModerationNoticeMsg {
     ModerationKind kind = ModerationKind::Denied;
     ReportReason reason = ReportReason::Other;
+};
+
+enum class LibraryAction : std::uint8_t {
+    Newest,
+    Popular,
+    Publish,
+    Download,
+    Vote,
+    Report,
+    Remove,
+    Feature,
+    Unfeature
+};
+enum class LibraryStatus : std::uint8_t {
+    Ok,
+    Missing,
+    Invalid,
+    Filtered,
+    Full,
+    Limit,
+    Duplicate,
+    Denied,
+    SlowDown,
+    StorageError
+};
+
+struct LibraryRequestMsg {
+    LibraryAction action = LibraryAction::Newest;
+    std::string map{};  // Exact custom map path for all actions except listings.
+    std::uint16_t page = 0;
+    ReportReason reason = ReportReason::Other;
+};
+
+struct LibraryEntry {
+    std::string map{}, name{}, author{};
+    std::vector<MatchMode> modes{};
+    std::uint32_t plays = 0, votes = 0;
+    bool featured = false, voted = false;
+
+    bool operator==(const LibraryEntry&) const = default;
+};
+
+inline constexpr std::size_t kLibraryPageSize = 4;
+
+struct LibraryPageMsg {
+    LibraryAction order = LibraryAction::Newest;
+    std::uint16_t page = 0;
+    bool more = false;
+    std::vector<LibraryEntry> items{};
+};
+
+struct LibraryResultMsg {
+    LibraryAction action = LibraryAction::Newest;
+    LibraryStatus status = LibraryStatus::Denied;
+    std::string map{};
 };
 
 struct ChallengeProgressMsg {
@@ -1058,6 +1116,9 @@ void write(eng::ByteWriter& w, const ReportPlayerMsg& m);
 void write(eng::ByteWriter& w, const AdminRequestMsg& m);
 void write(eng::ByteWriter& w, const AdminPageMsg& m);
 void write(eng::ByteWriter& w, const ModerationNoticeMsg& m);
+void write(eng::ByteWriter& w, const LibraryRequestMsg& m);
+void write(eng::ByteWriter& w, const LibraryPageMsg& m);
+void write(eng::ByteWriter& w, const LibraryResultMsg& m);
 void write(eng::ByteWriter& w, const ChallengeProgressMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const HighlightMsg& m);
@@ -1117,6 +1178,9 @@ std::optional<ReportPlayerMsg> read_report_player(eng::ByteReader& r);
 std::optional<AdminRequestMsg> read_admin_request(eng::ByteReader& r);
 std::optional<AdminPageMsg> read_admin_page(eng::ByteReader& r);
 std::optional<ModerationNoticeMsg> read_moderation_notice(eng::ByteReader& r);
+std::optional<LibraryRequestMsg> read_library_request(eng::ByteReader& r);
+std::optional<LibraryPageMsg> read_library_page(eng::ByteReader& r);
+std::optional<LibraryResultMsg> read_library_result(eng::ByteReader& r);
 std::optional<ChallengeProgressMsg> read_challenge_progress(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);

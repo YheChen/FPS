@@ -16,6 +16,7 @@
 
 #include "engine/net/client_transport.h"
 #include "game/client/challenge_feed.h"
+#include "game/client/library_state.h"
 #include "game/client/moderation_state.h"
 #include "game/client/rocket_view.h"
 #include "game/client/voice_chat.h"
@@ -146,6 +147,9 @@ public:
     // Latch both edges, even if a short pause and resume arrive in one poll.
     bool take_pause_reset() { return std::exchange(pause_reset_, false); }
     // The map identifier is derived from the upload, never from settings.map.
+    const LibraryState& library() const { return library_; }
+    bool request_library(const LibraryRequestMsg& request);
+    bool publish_map(const BoxMap& map);
     bool upload_map(const BoxMap& map, const RoomSettingsMsg& settings);
     std::shared_ptr<const BoxMap> custom_map(std::string_view path) const {
         return path == server_map_ ? custom_map_ : nullptr;
@@ -362,6 +366,9 @@ private:
     explicit NetClient(std::unique_ptr<eng::IClientTransport> transport)
         : transport_(std::move(transport)) {}
 
+    void send_map_chunks(std::string_view json);
+    void send_library_request(const LibraryRequestMsg& request);
+    bool install_map(std::string_view path);
     void handle_message(const std::vector<std::uint8_t>& data);
 
     std::unique_ptr<eng::IClientTransport> transport_;
@@ -386,6 +393,7 @@ private:
     std::optional<std::uint64_t> broken_;
     std::string server_map_;
     MapTransfer download_;
+    LibraryState library_;
     std::shared_ptr<const BoxMap> custom_map_;
     LeaderboardMsg leaderboard_;
     ChallengeFeed challenges_;

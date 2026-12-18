@@ -3464,6 +3464,9 @@ covers that case along with an untrusted certificate and a wrong host.
 The Linux Release smoke build also exposed an unchecked audio graph
 during filter attachment. Rejecting a missing engine or graph before
 node allocation keeps the desktop build clean under GCC optimization.
+A hosted Mac passed the TLS probe but missed the in-game welcome on a
+later run. The desktop smoke now allows 30 seconds for startup, uses
+the lowest graphics setting and reports connection diagnostics on failure.
 
 **Measured results.** 1,115 headless tests and 1,122 client-enabled checks
 passed, including the separate local TLS fixture. GCC checked 203 and

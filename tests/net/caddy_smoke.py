@@ -30,11 +30,32 @@ def require(condition, message):
 
 def checked(command, directory, **env):
     result = subprocess.run(command, cwd=directory, env={**os.environ, **env},
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=75)
     output = result.stdout.replace(TOKEN, b"[test profile]").replace(TOKEN.hex().encode(), b"[test profile]")
     require(result.returncode == 0, f"{command[0]} failed ({result.returncode})\n"
             + output[-1500:].decode(errors="replace"))
     return output
+
+
+def desktop_join(build, work, url, *, spectator):
+    # A hosted Mac may draw only a few frames per second while compiling
+    # shaders. Keep pumping the real desktop connection past its initial
+    # 12-second handshake deadline, including time to process the welcome.
+    command = [build / "game/fps_client", "--connect", url, "--quality", "off",
+               "--no-vsync", "--run-seconds", "30"]
+    env = dict(FPS_USER_DATA_DIR=str(work), SDL_AUDIO_DRIVER="dummy", LIBGL_ALWAYS_SOFTWARE="1")
+    if spectator:
+        command.extend(["--watch", "1", "--name", "Guest"])
+    else:
+        (work / "fps_settings.cfg").write_text(f"profile_secret={TOKEN.hex()}\n")
+        command.extend(["--name", "Loopback"])
+        env["SSL_CERT_FILE"] = str(work / "cert.pem")
+    output = checked(command, work, **env)
+    expected = b"Welcome: player 255 " if spectator else b"Welcome: player "
+    if expected not in output:
+        lines = [line for line in output.decode(errors="replace").splitlines()
+                 if any(word in line for word in ("WebSocket", "WARN", "ERROR", "Welcome", "connect", "quitting"))]
+        raise RuntimeError("desktop client did not join\n" + "\n".join(lines[-16:]))
 
 
 def free_port():
@@ -191,12 +212,7 @@ https://:{port} {{
                         "expected refusal during TLS, before the WebSocket upgrade")
                 checked([probe, url, "--ca", cert], work)
                 if desktop:
-                    (work / "fps_settings.cfg").write_text(f"profile_secret={TOKEN.hex()}\n")
-                    output = checked([build / "game/fps_client", "--connect", url, "--name", "Loopback",
-                                      "--quality", "low", "--no-vsync", "--run-seconds", "12"],
-                                     work, SSL_CERT_FILE=str(cert), SDL_AUDIO_DRIVER="dummy",
-                                     LIBGL_ALWAYS_SOFTWARE="1")
-                    require(b"Welcome: player " in output, "desktop client did not join")
+                    desktop_join(build, work, url, spectator=False)
     count = 2 if desktop else 1
     require(len(plain) == count and len(records) == count + 1, "unexpected connection count")
     for encrypted, forwarded in zip(records[1:], plain):
@@ -221,11 +237,7 @@ def main():
             if args.desktop and b"ServerWelcome" in result:
                 work = Path(tmp)
                 (work / "assets").symlink_to(ROOT / "assets", target_is_directory=True)
-                output = checked([build / "game/fps_client", "--connect", LIVE, "--watch", "1",
-                                  "--name", "Guest", "--quality", "low", "--no-vsync",
-                                  "--run-seconds", "15"], work, FPS_USER_DATA_DIR=str(work),
-                                 SDL_AUDIO_DRIVER="dummy", LIBGL_ALWAYS_SOFTWARE="1")
-                require(b"Welcome: player 255 " in output, "live desktop spectator did not join")
+                desktop_join(build, work, LIVE, spectator=True)
                 print("Desktop spectator joined over WSS")
         else:
             local(build, Path(tmp), args.desktop)

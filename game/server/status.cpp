@@ -122,7 +122,7 @@ std::string leaderboard_json(const StatsStore& stats) {
 }
 
 std::string ServerGame::leaderboard_json() const {
-    return game::leaderboard_json(stats_);
+    return stats_ ? game::leaderboard_json(*stats_) : "[]";
 }
 
 }  // namespace game

@@ -426,7 +426,11 @@ async function checkUi(cdp, sessionId, waitFor, read) {
     await expect('controls');
     await click(258, 40);
     await expect('play', 'lobby');
-    await click(232, 541);
+    await click(232, 471);
+    await expect('join-room');
+    await escape();
+    await expect('room-back', 'lobby');
+    await click(232, 583);
     await expect('practice');
     await escape();
     await expect('pause');
@@ -438,7 +442,7 @@ async function checkUi(cdp, sessionId, waitFor, read) {
     await expect('confirm');
     await click(232, 450);
     await expect('return', 'lobby');
-    await click(232, 476);
+    await click(232, 527);
     await expect('bots');
     await click(232, 510);
     await expect('local-match', 'match');

@@ -156,6 +156,8 @@ def build_client_hello(name, version):
     encoded = name.encode()
     out.append(len(encoded))
     out += encoded
+    if version >= 25:
+        out.append(0)  # Quick Play
     return bytes(out)
 
 

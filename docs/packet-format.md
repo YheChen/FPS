@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 24, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 25, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -24,8 +24,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 
 | Type | Name | Dir | Ch | Frequency | Max size | Notes |
 |------|------|-----|----|-----------|----------|-------|
-| 1  | ClientHello     | C→S | R | once | 20 B | protocol version + name |
-| 2  | ServerWelcome   | S→C | R | once | 74 B | id, rates, tick, map, team |
+| 1  | ClientHello     | C→S | R | once | 26 B | version, name, room action and optional code |
+| 2  | ServerWelcome   | S→C | R | join or private room reset | 74 B | id, rates, tick, map, team |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join | 20 B | id, name, team |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
@@ -57,15 +57,31 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 31 | Highlight       | S→C | R | at most once at match end, before the summary | 32,746 B | one Play of the Game clip |
 | 32 | VoiceFrame      | C↔S | U | 50/s while talking | 105 B | one Opus packet, speaker ID set by the server |
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
+| 34 | RoomSettings    | C→S | R | between matches | 69 B | private room creator requests map, mode and bots |
+| 35 | RoomInfo        | S→C | R | private join or settings reply | 75 B | code, recipient's ownership and settings |
 
 ### ClientHello (C→S, reliable, once)
 
 | Field            | Type   | Validation |
 |------------------|--------|------------|
 | protocol_version | u16    | must equal server's, else ServerReject(version) |
-| player_name      | string | 1–16 bytes after trim; printable UTF-8; else reject |
+| player_name      | string | 1–16 bytes |
+| room_action      | u8     | 0 = Quick Play, 1 = join by code, 2 = create private match |
+| room_code        | string | only for action 1, exactly four uppercase ASCII letters excluding I and O |
 
-### ServerWelcome (S→C, reliable, once)
+Protocol 25 (M79) adds the action and optional code. The server checks the
+version first so a protocol 24 hello, which ends after the name, gets a
+version mismatch. Quick Play and creation end immediately after the action
+byte. The server rejects unknown actions, invalid codes and trailing bytes.
+It never redirects a failed private join to a public match.
+
+### ServerReject (S→C, reliable, once)
+
+The single `u8` reason is 1 for a version mismatch, 2 for a full room or
+server, 3 for an invalid name, or 4 for a malformed room request or an
+unknown code.
+
+### ServerWelcome (S→C, reliable)
 
 | Field            | Type | Notes |
 |------------------|------|-------|
@@ -73,8 +89,32 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | tick_rate        | u8   | 60 |
 | snapshot_rate    | u8   | 20 |
 | server_tick      | u32  | client seeds its tick estimate from this |
-| map_name         | string ≤ 64 | the client refuses a server on a different map |
+| map_name         | string ≤ 64 | map to load for the assigned room |
 | team             | u8   | 0 = A, 1 = B; anything else rejects the message |
+
+### Private rooms (M79, protocol 25)
+
+The server accepts **RoomSettings** only from the creator's connection
+during warmup or after the match ends, at most once per second. It checks
+that the map and mode are available and the bots fit alongside the human players.
+
+| Field | Type | Validation |
+|-------|------|------------|
+| map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
+| mode  | u8 | 0 = FFA, 1 = TDM, 2 = CTF, 3 = Domination, 4 = Search & Destroy |
+| bots  | u8 | 0–7 |
+| skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
+
+**RoomInfo** starts with a `string` code using the same alphabet and length
+as `ClientHello`, followed by a `u8` owner flag (1 for the creator, 0 for
+everyone else) and the four fields above in order, without another type
+byte. The server sends it only to members of that private room.
+
+An accepted settings change restarts the match. Each member receives a new
+`ServerWelcome`, roster and `RoomInfo` on the same connection. Player IDs
+can change. The tick and input sequence numbers continue across the reset.
+If the server declines a creator's request, it sends that player the current
+`RoomInfo` without a reset.
 
 ### InputCommand (C→S, unreliable, 60/s)
 

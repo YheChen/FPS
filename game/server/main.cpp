@@ -2,6 +2,8 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -26,8 +28,10 @@
 #endif
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
+#include "game/server/room_router.h"
 #include "game/server/server_game.h"
 #include "game/server/signalling_router.h"
+#include "game/server/stats_store.h"
 #include "game/shared/bot.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
@@ -48,8 +52,9 @@ struct ServerArgs {
     bool verbose = false;
     std::optional<std::string> record_path;  // --record: write a replay
     std::optional<std::string> replay_path;  // --replay: re-simulate one and exit
-    int bots = 0;                            // --bots N: fill N slots with AI
-    std::string map = "maps/arena01.glb";    // --map: which arena to host
+    std::size_t max_rooms = 4;
+    int bots = 0;                          // --bots N: fill N slots with AI
+    std::string map = "maps/arena01.glb";  // --map: which arena to host
     // --maps a.glb,b.glb: rotate at match end. The first entry is where the
     // server starts; --map is ignored when this is given.
     game::MatchMode mode = game::MatchMode::Tdm;
@@ -115,6 +120,15 @@ ServerArgs parse_args(int argc, char** argv) {
         } else if (arg == "--replay") {
             if (i + 1 < argc) {
                 args.replay_path = argv[++i];
+            }
+        } else if (arg == "--max-rooms") {
+            const auto value = next_value();
+            args.max_rooms = 0;
+            if (value) {
+                const auto end = value->data() + value->size();
+                const auto result = std::from_chars(value->data(), end, args.max_rooms);
+                if (result.ec != std::errc{} || result.ptr != end)
+                    args.max_rooms = 0;
             }
         } else if (arg == "--bots") {
             if (const auto value = next_value()) {
@@ -291,6 +305,10 @@ int main(int argc, char** argv) try {
     eng::log::info("FPS dedicated server starting (engine v{})", eng::version_string());
 
     const ServerArgs args = parse_args(argc, argv);
+    if (args.max_rooms == 0 || args.max_rooms > 64) {
+        eng::log::error("--max-rooms must be between 1 and 64");
+        return 1;
+    }
     if (args.verbose) {
         eng::log::set_level(eng::log::Level::Debug);
     }
@@ -361,24 +379,29 @@ int main(int argc, char** argv) try {
 
     // Validate every mode before opening a listener, including a mode
     // that will only be played after the first match.
-    game::ServerGame server{rotation.front(), std::move(arsenal)};
-    if (rotation.size() > 1) {
-        server.set_map_rotation(std::move(rotation));
-    } else {
-        rotation.clear();
-    }
+    game::BotConfig bot_config = game::bot_config_for(args.bot_skill);
+    bot_config.weapon_slot = args.bot_weapon_slot;
+    if (args.bots > 0)
+        eng::log::info("Bot skill: {}", game::bot_skill_name(args.bot_skill));
+    std::optional<game::StatsStore> stats;
+    if (args.stats_path)
+        stats = game::StatsStore::open(*args.stats_path);
+    game::RoomRouter server(std::move(rotation), std::move(arsenal), args.max_rooms, args.bots,
+                            bot_config, stats ? &*stats : nullptr, args.record_path);
+    // One spare handshake gets a reasoned rejection even when games are full.
+    const auto capacity = args.max_rooms * game::kMaxPlayers + 1;
 
     // --- transports: ENet (native) and/or WebSocket (browser) -------------
     std::vector<std::unique_ptr<eng::IServerTransport>> transports;
     if (args.enet) {
-        auto host = eng::NetHost::create_server(args.port, game::kMaxPlayers);
+        auto host = eng::NetHost::create_server(args.port, capacity);
         if (!host) {
             return 1;
         }
         transports.push_back(std::make_unique<eng::NetHost>(std::move(*host)));
     }
     if (args.ws_port) {
-        auto host = eng::WebSocketHost::create_server(*args.ws_port, game::kMaxPlayers);
+        auto host = eng::WebSocketHost::create_server(*args.ws_port, capacity);
         if (!host) {
             return 1;
         }
@@ -388,7 +411,7 @@ int main(int argc, char** argv) try {
             if (path == "/status.json")
                 return server.status_json();
             if (path == "/leaderboard.json")
-                return server.leaderboard_json();
+                return server.first().leaderboard_json();
             return std::nullopt;
         });
         transports.push_back(std::make_unique<eng::WebSocketHost>(std::move(*host)));
@@ -402,7 +425,7 @@ int main(int argc, char** argv) try {
             eng::log::error("--webrtc needs --ws-port: signalling rides the WebSocket connection");
             return 1;
         }
-        auto host = eng::WebRtcHost::create({.max_peers = game::kMaxPlayers, .ice_servers = {}});
+        auto host = eng::WebRtcHost::create({.max_peers = capacity, .ice_servers = {}});
         if (!host) {
             return 1;
         }
@@ -433,24 +456,6 @@ int main(int argc, char** argv) try {
         signalling.emplace(*signalling_host);
     }
 #endif
-
-    game::BotConfig bot_config = game::bot_config_for(args.bot_skill);
-    bot_config.weapon_slot = args.bot_weapon_slot;
-    server.set_bot_config(bot_config);
-    if (args.stats_path) {
-        server.set_stats_path(*args.stats_path);
-    }
-    if (args.bots > 0) {
-        eng::log::info("Bot skill: {}", game::bot_skill_name(args.bot_skill));
-    }
-    if (args.record_path) {
-        server.start_recording(*args.record_path);
-    }
-    for (int i = 0; i < args.bots; ++i) {
-        if (!server.add_bot("bot" + std::to_string(i + 1))) {
-            break;
-        }
-    }
 
     // --- fixed-tick headless loop ------------------------------------------
     eng::Clock clock;
@@ -490,11 +495,11 @@ int main(int argc, char** argv) try {
         const double elapsed = clock.elapsed();
         if (elapsed - last_stats_log >= 5.0) {
             const double tick_rate =
-                (server.current_tick() - ticks_at_last_log) / (elapsed - last_stats_log);
+                (server.first().current_tick() - ticks_at_last_log) / (elapsed - last_stats_log);
             eng::log::info("tick {} ({:.1f}/s) | players {} | rx {} B tx {} B",
-                           server.current_tick(), tick_rate, server.player_count(),
+                           server.first().current_tick(), tick_rate, server.player_count(),
                            net.stats().bytes_received, net.stats().bytes_sent);
-            ticks_at_last_log = server.current_tick();
+            ticks_at_last_log = server.first().current_tick();
             last_stats_log = elapsed;
         }
 
@@ -509,12 +514,13 @@ int main(int argc, char** argv) try {
     // a clean shutdown would drop everything since the last flush, which is
     // most of what happened. Found by playing a match and getting an empty
     // file, not by reasoning about it.
-    server.save_stats();
+    if (stats)
+        stats->save();
 
     // Written on the way out rather than incrementally: a match is a few
     // hundred KB of inputs, and a partial file would decode to a truncated
     // match that looks legitimate.
-    if (!server.write_replay()) {
+    if (!server.first().write_replay()) {
         eng::log::error("Failed to write the replay");
         return 1;
     }

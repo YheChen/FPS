@@ -65,6 +65,12 @@ add_library(game_server STATIC
     server/status.cpp
     server/status.h
 )
+if(NOT EMSCRIPTEN)
+    target_sources(game_server PRIVATE server/room_router.cpp server/room_router.h)
+    if(WIN32)
+        target_link_libraries(game_server PRIVATE bcrypt)
+    endif()
+endif()
 add_library(fps::game_server ALIAS game_server)
 # PUBLIC: ServerGame's headers expose engine and shared-game types, so
 # anything linking game_server needs both anyway -- and must NOT name
@@ -102,6 +108,8 @@ fps_enable_sanitizers(game_voice_codec)
 
 add_executable(fps_client
     client/main.cpp
+    client/client_args.cpp
+    client/client_args.h
     client/local_match.cpp
     client/local_match.h
     client/map_renderer.cpp
@@ -137,6 +145,9 @@ target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_c
     fps::game_server stb game_voice_codec)
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
+if(FPS_CLIENT_URL AND NOT EMSCRIPTEN)
+    target_compile_definitions(fps_client PRIVATE FPS_CLIENT_URL="${FPS_CLIENT_URL}")
+endif()
 
 if(EMSCRIPTEN)
     # The landing page can fetch before wasm starts. Derive its endpoint

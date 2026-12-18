@@ -179,6 +179,7 @@ inline std::vector<std::uint8_t> hello_bytes(std::uint16_t version, std::string_
     writer.u8(static_cast<std::uint8_t>(game::MessageType::ClientHello));
     writer.u16(version);
     writer.str(name);
+    writer.u8(0);  // Quick Play
     return {writer.data().begin(), writer.data().end()};
 }
 

@@ -23,7 +23,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 24;
+inline constexpr std::uint16_t kProtocolVersion = 25;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -95,8 +95,10 @@ enum class MessageType : std::uint8_t {
     VoteTally = 29,
     Flashed = 30,
     Highlight = 31,
-    VoiceFrame = 32,  // both ways, unreliable
-    VoiceMute = 33,   // client -> server, reliable
+    VoiceFrame = 32,    // both ways, unreliable
+    VoiceMute = 33,     // client -> server, reliable
+    RoomSettings = 34,  // private room creator -> server, reliable
+    RoomInfo = 35,      // server -> private room members, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -111,7 +113,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::VoiceMute;
+inline constexpr MessageType kLastMessageType = MessageType::RoomInfo;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -254,6 +256,7 @@ enum class RejectReason : std::uint8_t {
     VersionMismatch = 1,
     ServerFull = 2,
     BadName = 3,
+    RoomNotFound = 4,
 };
 
 // For logs, and for the one refusal a player is actually shown. "reason 1" in
@@ -266,12 +269,34 @@ constexpr const char* reject_reason_name(RejectReason reason) {
             return "server full";
         case RejectReason::BadName:
             return "bad name";
+        case RejectReason::RoomNotFound:
+            return "room not found";
     }
     return "unknown";
 }
 
+inline constexpr std::size_t kRoomCodeLength = 4;
+inline constexpr std::string_view kRoomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+bool valid_room_code(std::string_view code);
+
 struct ClientHello {
-    std::string name;  // 1..16 bytes
+    std::string name;       // 1..16 bytes
+    std::string room = {};  // Empty for Quick Play or creation.
+    bool create_private = false;
+};
+
+// The server checks ownership, match phase, map availability and capacity.
+struct RoomSettingsMsg {
+    std::string map;
+    MatchMode mode = MatchMode::Tdm;
+    std::uint8_t bots = 0;
+    std::uint8_t skill = 1;  // BotSkill::Normal
+};
+
+struct RoomInfoMsg {
+    std::string code;
+    bool owner = false;  // True only for the recipient who created this room.
+    RoomSettingsMsg settings;
 };
 
 struct ServerWelcome {
@@ -629,6 +654,8 @@ struct FlashedMsg {
 
 // --- encode ---------------------------------------------------------------
 void write(eng::ByteWriter& w, const ClientHello& m);
+void write(eng::ByteWriter& w, const RoomSettingsMsg& m);
+void write(eng::ByteWriter& w, const RoomInfoMsg& m);
 void write(eng::ByteWriter& w, const ServerWelcome& m);
 void write(eng::ByteWriter& w, const ServerReject& m);
 void write(eng::ByteWriter& w, const PlayerJoined& m);
@@ -663,7 +690,10 @@ void write(eng::ByteWriter& w, const VoiceMuteMsg& m);
 void write(eng::ByteWriter& w, const MapChangeMsg& m);
 
 // --- decode (after the type byte has been consumed) -------------------------
-std::optional<ClientHello> read_client_hello(eng::ByteReader& r);
+// Set error on failure so an invalid code doesn't trigger a version-mismatch retry.
+std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* error = nullptr);
+std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r);
+std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r);
 std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r);
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r);
 std::optional<PlayerJoined> read_player_joined(eng::ByteReader& r);

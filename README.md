@@ -39,6 +39,8 @@ server, the build and the deployment pipeline are the project.
   or plant on a loading platform above the defenders' route.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
+- **Rooms** — Quick Play fills public games. Create a private match and
+  share its four-letter code or send friends an invite link.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -101,10 +103,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 33 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 35 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 24.
+  Currently protocol 25.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -402,7 +404,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            592 Catch2 test cases (589 with client off) + a shell test suite
+tests/            606 Catch2 test cases (603 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -476,6 +478,14 @@ Choose **Play vs Bots** in the lobby, including during a failed connection.
 For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
 to the web address. Use `Escape` to pause the whole local match.
 
+Use **Quick Play**, **Create Private Match** or **Join With Code**.
+With `--connect HOST`, add `--create-private` or `--room CODE`.
+A browser link ending in `?room=CODE` joins that room. For a self-hosted
+native build, set `-DFPS_CLIENT_URL=https://your-client.example/`.
+The host can change the map, mode, bot count and skill between matches.
+Choose from the server's configured maps. Use `--max-rooms N` to limit
+simultaneous matches (default 4, range 1–64).
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -522,6 +532,8 @@ opens the menu. Adjust the sticks in **Settings → Gamepad** and rebind
 buttons in **Controls → Gamepad**.
 
 `--ws-port 7778` also serves `GET /status.json` and `GET /leaderboard.json`.
+The status response includes a `rooms` array of public matches and keeps
+the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Names are unauthenticated.
 The browser polls every ten seconds while the lobby is visible.
@@ -573,8 +585,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**592 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 589, omitting just the three Opus codec tests. Coverage includes
+**606 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 603, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -671,6 +683,9 @@ The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
 
+Quick Play favours the busiest public room with a free slot. The first
+public room owns replay recording. Private rooms have no career stats.
+
 Twinspan mirrors the two bases and splits Domination across two levels.
 Drydock gives Search defenders a shorter opening route to both sites.
 Both arenas support FFA, TDM and CTF.
@@ -690,7 +705,7 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports eight players and five match modes across
+This personal project supports eight players per room and five match modes across
 seven arenas. The first three arenas and Twinspan have eight pickups each,
 and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
 for supplies. New maps can define objectives and up to 16 pickups without a
@@ -703,6 +718,6 @@ and saves settings separately for each origin. Controller assistance affects
 only stick input. Impact marks fade after 30 seconds and ragdolls stay
 local to live matches. Highlights play once after a match ends.
 
-Accounts, matchmaking and production anti-cheat are outside the scope
+Accounts, skill-based matchmaking and production anti-cheat are outside the scope
 of the game. See [docs/milestones.md](docs/milestones.md) for what shipped
 and [docs/roadmap.md](docs/roadmap.md) for planned work.

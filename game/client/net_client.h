@@ -75,10 +75,9 @@ public:
     };
 
     static std::optional<NetClient> connect(const std::string& host, std::uint16_t port,
-                                            std::string player_name);
+                                            ClientHello hello);
 
-    static NetClient attach(std::unique_ptr<eng::IClientTransport> transport,
-                            std::string player_name);
+    static NetClient attach(std::unique_ptr<eng::IClientTransport> transport, ClientHello hello);
 
     // Pumps the network; updates players from the newest snapshot.
     void poll();
@@ -94,6 +93,13 @@ public:
     // caller needs it: VersionMismatch is a client that will work again once
     // one side of the deploy catches up, and the other reasons are not.
     RejectReason reject_reason() const { return reject_reason_; }
+    std::string rejection_message() const;
+    std::optional<RoomInfoMsg> take_room_info() {
+        return std::exchange(pending_room_info_, std::nullopt);
+    }
+    bool take_room_reset() { return std::exchange(room_reset_, false); }
+    void apply_room_settings(const RoomSettingsMsg& settings);
+
     std::uint8_t my_id() const { return my_id_; }
     std::uint32_t server_tick() const { return latest_server_tick_; }
     // The map the server says it is running, from ServerWelcome. Empty until
@@ -252,7 +258,9 @@ private:
 
     std::unique_ptr<eng::IClientTransport> transport_;
     std::unique_ptr<VoiceChat> voice_ = std::make_unique<VoiceChat>();
-    std::string player_name_;
+    ClientHello hello_;
+    std::optional<RoomInfoMsg> pending_room_info_;
+    bool room_reset_ = false;
     State state_ = State::Connecting;
     RejectReason reject_reason_ = RejectReason::VersionMismatch;
     std::uint8_t my_id_ = 0;

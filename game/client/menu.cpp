@@ -3,6 +3,10 @@
 #include <imgui.h>
 #include <stb_image.h>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <utility>
 
 #include "engine/core/log.h"
 #include "engine/core/version.h"
@@ -30,6 +35,35 @@ constexpr ImVec2 kMiddle{0, 0.5f};
 constexpr ImVec2 kCenter{0.5f, 0.5f};
 
 enum class Icon { Player, Server, Practice, Play, Power, Back };
+
+constexpr std::array kModes{"Free for All", "Team Deathmatch", "Capture the Flag", "Domination",
+                            "Search & Destroy"};
+
+bool same_settings(const RoomSettingsMsg& a, const RoomSettingsMsg& b) {
+    return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill;
+}
+
+#if defined(__EMSCRIPTEN__)
+// clang-format off
+EM_JS(void, fps_copy_invite, (const char* invite), {
+    // Browsers may deny clipboard writes. Keep the entire URL selectable
+    // even on HTTP or with clipboard access disabled.
+    const link = UTF8ToString(invite);
+    const select = () => window.prompt('Copy this invitation', link);
+    if (navigator.clipboard && navigator.clipboard.writeText)
+        navigator.clipboard.writeText(link).catch(select);
+    else select();
+});
+// clang-format on
+#endif
+
+void copy_invite(const std::string& link) {
+#if defined(__EMSCRIPTEN__)
+    fps_copy_invite(link.c_str());
+#else
+    ImGui::SetClipboardText(link.c_str());
+#endif
+}
 
 // Positions inside the menu column are in 720p units. The column stays vertically
 // centered, while the masthead and footer follow the edges of the viewport.
@@ -86,8 +120,9 @@ struct Column {
         text(draw, at(-2, dy), size * s, white, label, kMiddle, true);
     }
 
-    bool button(float dy, const char* label, Icon glyph, bool primary = false) const {
-        const float h = primary ? 66.0f : 58.0f;
+    bool button(float dy, const char* label, Icon glyph, bool primary = false,
+                float height = 58.0f) const {
+        const float h = primary ? 66.0f : height;
         ImGui::SetCursorScreenPos(at(0, dy - h * 0.5f));
         const bool clicked =
             ImGui::InvisibleButton(label, {kWidth * s, h * s}, ImGuiButtonFlags_EnableNav);
@@ -123,7 +158,8 @@ struct Column {
         return clicked;
     }
 
-    void field(float dy, const char* id, const char* hint, Icon glyph, std::span<char> buf) const {
+    void field(float dy, const char* id, const char* hint, Icon glyph, std::span<char> buf,
+               ImGuiInputTextFlags flags = 0) const {
         text(draw, at(0, dy - 17), 16 * s, muted, id, kMiddle, true);
         const auto pos = at(0, dy);
         const auto end = at(kWidth, dy + 52);
@@ -133,7 +169,7 @@ struct Column {
         ImGui::PushStyleColor(ImGuiCol_FrameBg, kField);
         ImGui::PushID(id);
         ImGui::InputTextWithHint("##field", hint, buf.data(), buf.size(),
-                                 ImGuiInputTextFlags_AutoSelectAll);
+                                 ImGuiInputTextFlags_AutoSelectAll | flags);
         ImGui::PopID();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
@@ -248,6 +284,22 @@ struct Column {
         }
         ImGui::PopID();
         return index;
+    }
+
+    // Local matches need an opponent. A private host can leave every
+    // remaining seat free for human players.
+    void match_setup(RoomSettingsMsg& setup, std::span<const std::string> maps,
+                     std::size_t min_bots) const {
+        const auto map = std::find(maps.begin(), maps.end(), setup.map);
+        const auto index = map == maps.end() ? 0u : static_cast<std::size_t>(map - maps.begin());
+        setup.map = maps[choice(238, "Map", std::filesystem::path(setup.map).stem().string(), index,
+                                maps.size())];
+        const auto mode = static_cast<std::size_t>(setup.mode);
+        setup.mode = static_cast<MatchMode>(choice(296, "Mode", kModes[mode], mode, kModes.size()));
+        setup.bots = static_cast<std::uint8_t>(
+            min_bots + choice(354, "Bots", std::to_string(setup.bots), setup.bots - min_bots,
+                              kMaxPlayers - min_bots));
+        segments(412, "Skill", setup.skill, std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
     }
 
     void settings(Settings& prefs, int& section, bool touch) const {
@@ -514,6 +566,22 @@ Menu::Menu(const std::filesystem::path& assets) {
     }
 }
 
+void Menu::update_room(const RoomInfoMsg& info, std::string invite) {
+    if (feedback_ == Feedback::Pending) {
+        feedback_ = same_settings(draft_, info.settings) ? Feedback::Applied : Feedback::Rejected;
+    }
+    room_ = info;
+    draft_ = info.settings;
+    invite_ = std::move(invite);
+}
+
+void Menu::leave_room() {
+    room_ = {};
+    feedback_ = Feedback::Ready;
+    copied_until_ = 0;
+    invite_.clear();
+}
+
 bool Menu::back() {
     if (capturing()) {
         capture_.reset();
@@ -537,7 +605,11 @@ const char* Menu::page_name(bool paused) const {
             return "confirm";
         case Page::Bots:
             return "bots";
+        case Page::JoinRoom:
+            return "join-room";
         case Page::Play:
+            if (paused && !room_.code.empty())
+                return "room";
             return paused ? "pause" : "lobby";
     }
     return "";
@@ -603,7 +675,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             if (hot) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             }
-            const bool selected = page_ == page || (page_ == Page::Bots && page == Page::Play);
+            const bool selected =
+                page_ == page ||
+                ((page_ == Page::Bots || page_ == Page::JoinRoom) && page == Page::Play);
             if (selected) {
                 const float half = width * 0.43f;
                 draw->AddRectFilledMultiColor(bar.at(center - half, 12), bar.at(center + half, 80),
@@ -673,20 +747,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (maps_.empty()) {
             text(draw, body.at(0, 300), 20 * s, danger, "No maps found in assets/maps.", kMiddle);
         } else {
-            const auto map = std::find(maps_.begin(), maps_.end(), bots_.map);
-            const auto index = static_cast<std::size_t>(map - maps_.begin());
-            bots_.map = maps_[body.choice(
-                238, "Map", std::filesystem::path(bots_.map).stem().string(), index, maps_.size())];
-            constexpr std::array modes{"Free for All", "Team Deathmatch", "Capture the Flag",
-                                       "Domination", "Search & Destroy"};
-            const auto mode = static_cast<std::size_t>(bots_.mode);
-            bots_.mode =
-                static_cast<MatchMode>(body.choice(296, "Mode", modes[mode], mode, modes.size()));
-            bots_.bots = 1 + static_cast<int>(body.choice(354, "Bots", std::to_string(bots_.bots),
-                                                          static_cast<std::size_t>(bots_.bots - 1),
-                                                          kMaxPlayers - 1));
-            body.segments(412, "Skill", bots_.skill,
-                          std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
+            body.match_setup(bots_, maps_, 1);
             if (body.button(510, "START MATCH", Icon::Play, true)) {
                 reset();
                 action = MenuAction::Bots;
@@ -694,27 +755,99 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
         if (body.button(589, "BACK", Icon::Back))
             reset();
+    } else if (page_ == Page::JoinRoom && lobby) {
+        body.title("JOIN WITH CODE", 206, 61);
+        body.field(289, "ROOM CODE", "ABCD", Icon::Server, code_,
+                   ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank);
+        const bool valid = valid_room_code(room_code());
+        text(draw, body.at(0, 365), 18 * s, valid || !code_.front() ? muted : danger,
+             "Enter four letters, excluding I and O.", kMiddle);
+        if (body.button(434, "JOIN ROOM", Icon::Play, true) && valid) {
+            action = MenuAction::JoinRoom;
+            reset();
+        }
+        if (body.button(510, "BACK", Icon::Back))
+            reset();
     } else if (lobby) {
-        body.title("LOBBY", 141, 74);
-        body.field(211, "PLAYER NAME", "player", Icon::Player, name);
-        body.field(298, "SERVER ADDRESS", "Enter a server address", Icon::Server, address);
-        if (body.button(402, "JOIN MATCH", Icon::Play, true)) {
+        body.title("LOBBY", 119, 55);
+        body.field(173, "PLAYER NAME", "player", Icon::Player, name);
+        body.field(255, "SERVER ADDRESS", "Enter a server address", Icon::Server, address);
+        if (body.button(349, "QUICK PLAY", Icon::Play, true))
             action = MenuAction::Join;
+        if (body.button(415, "CREATE PRIVATE MATCH", Icon::Server, false, 48))
+            action = MenuAction::CreateRoom;
+        if (body.button(471, "JOIN WITH CODE", Icon::Server, false, 48)) {
+            page_ = Page::JoinRoom;
+            action = MenuAction::CancelRetry;
         }
-        if (body.button(476, "PLAY VS BOTS", Icon::Play)) {
+        if (body.button(527, "PLAY VS BOTS", Icon::Play, false, 48)) {
             page_ = Page::Bots;
-            // A scheduled protocol retry must not interrupt local setup.
-            if (status.attempts > 0)
-                action = MenuAction::CancelRetry;
+            action = MenuAction::CancelRetry;
         }
-        if (body.button(546, "OFFLINE PRACTICE", Icon::Practice)) {
+        if (body.button(583, "OFFLINE PRACTICE", Icon::Practice, false, 48))
             action = MenuAction::Practice;
-        }
         if (!status.message.empty() && status.attempts == 0) {
-            const auto pos = body.at(0, 583);
+            const auto pos = body.at(0, 614);
             draw->AddText(ImGui::GetFont(), 17 * s, pos, danger, status.message.data(),
                           status.message.data() + status.message.size(), kWidth * s);
         }
+    } else if (status.context == MenuContext::Match && !room_.code.empty()) {
+        text(draw, body.at(0, 108), 17 * s, accent,
+             room_.owner ? "PRIVATE MATCH   /   HOST" : "PRIVATE MATCH", kMiddle, true);
+        body.title("ROOM  " + room_.code, 147, 51);
+        ImGui::SetCursorScreenPos(body.at(271, 126));
+        if (ImGui::InvisibleButton("copy", {133 * s, 42 * s}, ImGuiButtonFlags_EnableNav)) {
+            copy_invite(invite_);
+            copied_until_ = ImGui::GetTime() + 2.0;
+        }
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        if (hot)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        draw->AddRectFilled(body.at(271, 126), body.at(404, 168), hot ? kHover : kField, 2 * s);
+        text(draw, body.at(338, 147), 19 * s, accent,
+             ImGui::GetTime() < copied_until_ ? "COPIED" : "COPY LINK", kCenter, true);
+        draw->PushClipRect(body.at(0, 172), body.at(kWidth, 210), true);
+        text(draw, body.at(0, 190), 17 * s, white, invite_, kMiddle);
+        draw->PopClipRect();
+
+        if (room_.owner && status.phase != MatchPhase::Playing && !maps_.empty()) {
+            const bool pending = feedback_ == Feedback::Pending;
+            ImGui::BeginDisabled(pending);
+            body.match_setup(draft_, maps_, 0);
+            if (!pending && !same_settings(draft_, room_.settings))
+                feedback_ = Feedback::Ready;
+            if (body.button(476, pending ? "SAVING..." : "APPLY SETTINGS", Icon::Server, false,
+                            46)) {
+                feedback_ = Feedback::Pending;
+                action = MenuAction::ApplySettings;
+            }
+            ImGui::EndDisabled();
+            const bool rejected = feedback_ == Feedback::Rejected;
+            text(draw, body.at(0, 516), 17 * s, rejected ? danger : muted,
+                 rejected ? "Settings declined. Check the map and free seats."
+                 : feedback_ == Feedback::Applied ? "Settings applied."
+                 : pending                        ? "Waiting for the server..."
+                 : !same_settings(draft_, room_.settings)
+                     ? "Apply changes before resuming."
+                     : "Only maps enabled on this server can be used.",
+                 kMiddle);
+        } else {
+            const auto& current = room_.settings;
+            text(draw, body.at(0, 285), 26 * s, white,
+                 std::format("{}   /   {}", std::filesystem::path(current.map).stem().string(),
+                             kModes[static_cast<std::size_t>(current.mode)]),
+                 kMiddle, true);
+            text(draw, body.at(0, 327), 20 * s, muted,
+                 room_.owner ? "Change settings between matches."
+                             : "The host controls match settings.",
+                 kMiddle);
+            if (status.phase == MatchPhase::Playing)
+                text(draw, body.at(0, 374), 20 * s, accent, "The match is still live", kMiddle);
+        }
+        if (body.button(565, "RESUME", Icon::Play, true))
+            action = MenuAction::Resume;
+        if (body.button(628, "RETURN TO LOBBY", Icon::Back, false, 44))
+            page_ = Page::Confirm;
     } else {
         const bool live = status.context == MenuContext::Match;
         body.title(live                                    ? "MATCH MENU"

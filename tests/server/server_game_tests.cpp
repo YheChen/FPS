@@ -412,24 +412,15 @@ TEST_CASE("a hello with an unusable name is refused", "[server]") {
     CHECK(h.net.count(MsgType::ServerWelcome) == 0);
     CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2});
 
-    // BUG (behaviour pinned as-is, not endorsed): both are reported as
-    // VersionMismatch. RejectReason::BadName exists in the protocol and
-    // docs/packet-format.md documents the name rule separately from the
-    // version rule, but ServerGame::handle_hello() cannot tell the two apart
-    // -- read_client_hello() collapses "wrong version" and "unusable name"
-    // into one nullopt, and the caller assumes the first. So a player whose
-    // name is too long is told to update their game. BadName is dead code
-    // today: nothing in the server ever sends it. Fixing it means having
-    // read_client_hello report which check failed; when that happens, this
-    // assertion should change to BadName rather than be deleted.
+    // Malformed names must not put the client into the protocol retry loop.
     const auto empty_name =
         decode_to(h.net.sent, 1, MsgType::ServerReject, game::read_server_reject);
     const auto long_name =
         decode_to(h.net.sent, 2, MsgType::ServerReject, game::read_server_reject);
     REQUIRE(empty_name.size() == 1);
     REQUIRE(long_name.size() == 1);
-    CHECK(empty_name[0].reason == game::RejectReason::VersionMismatch);
-    CHECK(long_name[0].reason == game::RejectReason::VersionMismatch);
+    CHECK(empty_name[0].reason == game::RejectReason::BadName);
+    CHECK(long_name[0].reason == game::RejectReason::BadName);
 }
 
 TEST_CASE("the server refuses a player past the last slot", "[server]") {
@@ -1052,7 +1043,8 @@ TEST_CASE("warmup kills respawn immediately and never affect careers", "[server]
     Harness h(box_map(flat_floor(60), default_spawns()), test_arsenal(), true);
     TempDir dir;
     const auto path = dir.file("warmup.bin");
-    h.game.set_stats_path(path);
+    auto store = game::StatsStore::open(path);
+    h.game.set_stats(&store);
     h.tick(4000);
     const Duel duel = set_up_duel(h);
     const auto states = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
@@ -1350,11 +1342,44 @@ TEST_CASE("a bot finds its way round a wall to an enemy it cannot see", "[server
     CHECK_FALSE(ever_inside_the_wall);
 }
 
+TEST_CASE("public matches pool career updates and private matches have no store",
+          "[server][rooms]") {
+    TempDir dir;
+    const auto path = dir.file("shared.bin");
+    auto store = game::StatsStore::open(path);
+    const auto play = [](Harness& room) {
+        const Duel duel = set_up_duel(room);
+        room.net.clear();
+        REQUIRE(room.drive_until(duel.shooter_peer, duel.fire, MsgType::PlayerDied, 120) > 0);
+    };
+    Harness first;
+    first.game.set_stats(&store);
+    play(first);
+    {
+        Harness other;
+        other.game.set_stats(&store);
+        play(other);
+        REQUIRE(first.game.leaderboard_json() == other.game.leaderboard_json());
+    }
+    {
+        Harness private_match;
+        play(private_match);
+        CHECK(private_match.game.leaderboard_json() == "[]");
+    }
+    first.game.save_stats();
+    const auto saved = game::StatsStore::open(path);
+    REQUIRE(saved.find("shooter"));
+    REQUIRE(saved.find("victim"));
+    CHECK(saved.find("shooter")->kills == 2);
+    CHECK(saved.find("victim")->deaths == 2);
+}
+
 TEST_CASE("career stats record the humans and never the bots", "[server]") {
     Harness h;
     TempDir dir;
     const auto path = dir.file("stats.bin");
-    h.game.set_stats_path(path);
+    auto store = game::StatsStore::open(path);
+    h.game.set_stats(&store);
 
     // Almost the whole match, with nobody connected: an empty tick is only
     // the match clock, so the interesting part costs 800 ticks, not 18,000.
@@ -3440,7 +3465,8 @@ TEST_CASE("HTTP status follows live scores and publishes only public player fiel
     Harness h;
     CHECK(h.game.leaderboard_json() == "[]");
     TempDir dir;
-    h.game.set_stats_path(dir.file("stats.bin"));
+    auto store = game::StatsStore::open(dir.file("stats.bin"));
+    h.game.set_stats(&store);
     const auto duel = set_up_duel(h);
     h.net.clear();
     REQUIRE(h.drive_until(duel.shooter_peer, duel.fire, MsgType::PlayerDied, 120) > 0);

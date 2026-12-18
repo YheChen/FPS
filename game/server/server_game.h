@@ -78,6 +78,10 @@ public:
     void set_map_rotation(std::vector<MapGeometry> rotation);
     const std::string& map_name() const { return map_name_; }
 
+    // The room router has checked that the new roster fits. Keep the
+    // connection timeline across a private map or mode change.
+    void resume_players(const ServerGame& previous, eng::IServerTransport& net);
+
     // Handles one transport event (connect/message/disconnect).
     void handle_event(const eng::NetEvent& event, eng::IServerTransport& net);
 
@@ -102,7 +106,9 @@ public:
     // Career stats that outlive the process. Optional: with no store the
     // server behaves exactly as it did before, which is what keeps the
     // feature from being a new way for the server to fail to start.
-    void set_stats_path(std::filesystem::path path);
+    // The process owns a single store for all public rooms.
+    void set_stats(StatsStore* store) { stats_ = store; }
+    MatchPhase phase() const { return phase_; }
     // Flushed at match end and on the last player leaving, not per kill --
     // a save is a file rewrite, and a 60 Hz server has better things to do.
     void save_stats() const;
@@ -219,6 +225,8 @@ private:
         VoiceState voice;
     };
 
+    void join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
+                     eng::IServerTransport& net);
     void handle_hello(std::uint32_t peer, eng::ByteReader& reader, eng::IServerTransport& net);
     // Swaps in the next map: rebuilds the collision world, re-seats every
     // player's controller in it, and tells the clients. Returns false when
@@ -298,8 +306,7 @@ private:
     Arsenal arsenal_;
     std::array<std::optional<Player>, kMaxPlayers> players_;
     BotConfig bot_config_;
-    StatsStore stats_;
-    bool stats_enabled_ = false;
+    StatsStore* stats_ = nullptr;
     ReplayRecorder recorder_;
     HighlightRecorder highlight_;
     bool highlight_kill_ = false;

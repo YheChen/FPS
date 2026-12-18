@@ -49,6 +49,7 @@ struct ClientArgs {
     // could not be captured at all, because --screenshot only ever caught the
     // frame the run ended on, by which time every transition has finished.
     std::optional<double> screenshot_at;
+    std::optional<std::string> screenshot_marker;
     std::optional<std::string> replay_path;  // --replay: watch a recording
     bool audio_trace = false;                // dump every spatialized sound
     // Geometry is loaded before the menu for offline practice and the fallback backdrop.

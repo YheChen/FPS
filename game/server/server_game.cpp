@@ -73,8 +73,7 @@ NavParams nav_params() {
     return params;
 }
 
-NavGrid build_nav(const std::vector<std::pair<eng::MeshData, glm::mat4>>& meshes,
-                  std::string_view map_name) {
+NavGrid build_nav(const MapMeshes& meshes, std::string_view map_name) {
     NavGrid grid = build_nav_grid(meshes, nav_params());
     eng::log::info("Nav grid for '{}': {}x{} cells, {} walkable", map_name, grid.width(),
                    grid.depth(), grid.walkable_count());
@@ -92,10 +91,7 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup)
     require_markers(map_name_, markers_, map.mode);
     if (map.mode == MatchMode::GunGame && arsenal_.size() < kMaxWeapons)
         throw std::invalid_argument("Gun Game needs the complete arsenal");
-    for (const auto& [mesh, transform] : map.meshes) {
-        world_.add_static_mesh(mesh, transform);
-    }
-    world_.optimize();
+    game::add_map_collision(world_, map.meshes);
     nav_ = build_nav(map.meshes, map_name_);
     objectives_.reset(map.mode, markers_.objectives);
     pickup_ticks_.resize(markers_.pickups.size());
@@ -657,11 +653,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // in particular. A dead bot is going nowhere, and planning from
             // where its body lies would only be dropped on respawn.
             if (player.alive && senses.blind_ticks == 0) {
-                const std::optional<glm::vec3> chase =
-                    senses.objective                         ? senses.objective
-                    : senses.heard && !senses.target_visible ? senses.heard
-                    : senses.has_target ? std::optional<glm::vec3>{senses.target_position}
-                                        : std::nullopt;
+                const auto chase = pursuit_goal(player.bot_state, senses, config);
                 if (player.memory.cover) {
                     // The cover scan verified this short segment is walkable.
                     // Going directly also drops any stale attacking waypoint.
@@ -762,7 +754,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
 
         // Fell out of the world: counts as an environment death.
-        if (phase_ != MatchPhase::Ended && player.state.position.y < -20.0f) {
+        if (phase_ != MatchPhase::Ended &&
+            player.state.position.y < markers_.objectives.kill_height) {
             kill_player(id, kNoPlayer, net);
             continue;
         }
@@ -1747,6 +1740,7 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     // A route planned from where the body fell describes a walk from
     // somewhere the bot no longer is.
     player.bot_state.route = BotRoute{};
+    player.bot_state.last_seen_id = kNoPlayer;
     player.memory = {};
     player.stride = 0.0f;
     const glm::vec3 spawn = pick_spawn(player.team);
@@ -2099,10 +2093,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     // every body of the old one in one step; adding to the existing world
     // would stack two arenas on top of each other.
     world_ = eng::PhysicsWorld{};
-    for (const auto& [mesh, transform] : next.meshes) {
-        world_.add_static_mesh(mesh, transform);
-    }
-    world_.optimize();
+    game::add_map_collision(world_, next.meshes);
     nav_ = rotation_nav_[rotation_index_];
 
     markers_ = next.markers;
@@ -2127,6 +2118,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
         players_[id]->trail = ViewTrail{};
         // So does a route: its points are places in the old arena.
         players_[id]->bot_state.route = BotRoute{};
+        players_[id]->bot_state.last_seen_id = kNoPlayer;
     }
 
     // Told BEFORE any snapshot of the new arena: a client that stepped its

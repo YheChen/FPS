@@ -2987,6 +2987,34 @@ the bot's corner.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
 
+## M32d — Server-first protocol releases ✅
+
+A protocol change used to wait for a maintainer to switch the home server
+and rerun CI. While that step was pending, production stayed on protocol 19
+as main reached 42. A proposed shortcut moved `client-live` before Vercel
+published the client. If promotion failed after the switch, moving the tag
+back would have left a healthy but incompatible server running.
+
+The release now stages the tested production artifact first. The T14 checks
+the exact main push, all successful jobs and the waiting deployment before
+and after building. It retains the previous image and records the pending
+switch before restarting the server. CI verifies repeated public handshakes
+before promotion, then verifies the live files before updating the tag.
+The worker can finish or undo the switch across cron invocations.
+
+**Measured results.** The offline suites passed 52 ordinary updater assertions,
+120 publish gate assertions, 49 Vercel checks, the isolated cron installer
+tests and 29 Python tests. The T14 preflight held during an ordinary update
+and passed after it finished. The installed cron entry ran without changing
+the game server. The live handshake accepted protocol 42.
+
+**Not done, deliberately**
+
+- No protocol bump or production restart to test the release path.
+- No new inbound connection to the T14 or change to the existing timer.
+- A protocol change still interrupts matches. Rollback waits for evidence of
+  the previous public client when the deployment outcome is uncertain.
+
 ## M134 — Nuketown ✅
 
 Players can cross a moving truck, fight from either upstairs window or

@@ -227,7 +227,9 @@ server, the build and the deployment pipeline are the project.
 - **WebAssembly client + deployment pipeline** — Emscripten/WebGL 2 build,
   published to a CDN by CI only after a headless-Chrome smoke test loads it;
   the server ships as a Docker image behind a TLS reverse proxy and redeploys
-  itself, with protocol-version guards in both directions.
+  itself. [Protocol releases](docs/deploy.md#a-protocol-bump-releases-itself-server-first)
+  stage the client, restart the server first and verify both sides before
+  recording a successful deployment.
 
 The server filters each view before encoding changes to it. Visibility
 filtering limits what a modified client can see through walls.
@@ -455,19 +457,13 @@ lock and destroyed after releasing it. The failure was rare per run, so CI
 builds the WebRTC path under ASan/UBSan and repeats the live loopback test
 `--repeat until-fail:20`; "it passed once" is not evidence for a shutdown race.
 
-**5. A deploy pipeline that can refuse itself.** Client and server ship
-together with no in-protocol compatibility, and they deploy by different
-mechanisms — a static bundle on a CDN, a container on a machine at home — so
-nothing enforces ordering. A protocol bump reaching one side turns every
-connection into `ServerReject(VersionMismatch)`: the game goes down from a
-green build. So both halves fail closed. CI will not publish a client whose
-protocol has moved unless the live server answers a real WebSocket handshake at
-that version, and the host's self-deploy script refuses to ship a server whose
-protocol has moved past the published client, which it reads from a git tag CI
-moves only after verifying the deployed bytes. The script's decision table has
-its own test suite (`docker` stubbed, "GitHub" a temp bare repo) because it is
-the one component in the project that has taken the live game down — twice, both
-times by inferring what was deployed instead of recording it.
+**5. Server-first releases.** The web client and dedicated server must speak
+the same protocol. CI stages the tested client without moving the public
+domain. The home server checks the exact main commit and the active deployment
+before switching images. CI waits for repeated WebSocket handshakes, promotes
+the client and verifies the live build before moving `client-live`. The host
+keeps the previous image and a recovery record across restarts. A protocol
+upgrade ends active matches and briefly interrupts joins.
 
 ## Project structure
 
@@ -905,7 +901,7 @@ Beyond unit tests, [CI](.github/workflows/ci.yml) runs:
   build could not work; the job is what keeps the instructions honest.
 - The container image built and *run* until its healthcheck — which speaks the
   real WebSocket upgrade and `ClientHello`/`ServerWelcome` — reports healthy,
-  plus `shellcheck` and the autodeploy decision-table tests.
+  plus `shellcheck` and offline shell and Python tests for releases and recovery.
 - clang-format and a standard-header check (libc++ pulls in `<algorithm>`
   transitively, so a missing include builds on macOS and fails on MSVC).
 

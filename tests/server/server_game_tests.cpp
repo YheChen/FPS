@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,7 @@
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -132,11 +134,11 @@ game::Arsenal test_arsenal() {
 // The map, built in memory. game/server/main.cpp walks a loaded .glb and
 // collects collision meshes and markers. Give the boxes explicit fixtures
 // so the tests exercise the same rules without loading a file.
-std::vector<std::pair<eng::MeshData, glm::mat4>> flat_floor(float half_extent) {
+game::MapMeshes flat_floor(float half_extent) {
     const glm::mat4 transform =
         glm::translate(glm::mat4{1.0f}, glm::vec3{0.0f, -0.5f, 0.0f}) *
         glm::scale(glm::mat4{1.0f}, glm::vec3{half_extent * 2.0f, 1.0f, half_extent * 2.0f});
-    std::vector<std::pair<eng::MeshData, glm::mat4>> meshes;
+    game::MapMeshes meshes;
     meshes.emplace_back(eng::MeshData::unit_cube(), transform);
     return meshes;
 }
@@ -1013,6 +1015,23 @@ TEST_CASE("a dead player respawns after kRespawnSeconds", "[server]") {
         decode_to(h.net.sent, duel.victim_peer, MsgType::WeaponStatus, game::read_weapon_status);
     REQUIRE_FALSE(weapon.empty());
     CHECK(weapon.back().ammo == 30);
+}
+
+TEST_CASE("the arena chooses the height of a world death", "[server][map]") {
+    auto map = box_map(flat_floor(8.0f), default_spawns());
+    SECTION("a rising hazard kills players even on solid ground") {
+        map.markers.objectives.kill_height = 0.8f;
+        Harness h{map};
+        REQUIRE(h.join(1, "faller"));
+        h.tick(30);
+        CHECK(h.net.count(MsgType::PlayerDied) == 1);
+    }
+    SECTION("without a marker the same spawn is safe") {
+        Harness h{map};
+        REQUIRE(h.join(1, "faller"));
+        h.tick(30);
+        CHECK(h.net.count(MsgType::PlayerDied) == 0);
+    }
 }
 
 TEST_CASE("falling out of the world is a death with no killer", "[server]") {
@@ -2778,7 +2797,8 @@ TEST_CASE("a lone bot can run flags in a full server tick loop", "[server][objec
 
 namespace {
 
-void play_objective_arena(const std::string& name, game::MatchMode mode) {
+void play_objective_arena(const std::string& name, game::MatchMode mode,
+                          std::optional<float> upper_floor = std::nullopt) {
     auto arena = test::load_arena(name);
     REQUIRE(arena);
     auto& [meshes, markers] = *arena;
@@ -2866,21 +2886,60 @@ void play_objective_arena(const std::string& name, game::MatchMode mode) {
     if (mode == game::MatchMode::Search)
         h.tick(601);
     REQUIRE(h.join(1, "watcher") == bots);
-    h.tick_until(3 * 60 * 60);
-    if (mode == game::MatchMode::Search) {
-        const auto frames = decode_all(h.net.sent, MsgType::Snapshot, game::read_snapshot);
-        CHECK(std::any_of(frames.begin(), frames.end(), [](const auto& frame) {
-            return frame.round.phase == game::RoundPhase::Planted;
-        }));
-        return;
-    }
 
-    const auto events = decode_all(h.net.sent, MsgType::ObjectiveEvent, game::read_objective_event);
-    const auto capture = mode == game::MatchMode::Ctf ? game::ObjectiveKind::Captured
-                                                      : game::ObjectiveKind::PointCaptured;
-    CHECK(std::any_of(events.begin(), events.end(), [capture](const auto& event) {
-        return event.kind == capture && event.player < bots;
-    }));
+    // A home point may fall before anyone makes it up the stairs. Keep
+    // watching until we have seen both the objective and a full second on
+    // the upper floor by the same live, grounded bot.
+    constexpr std::uint32_t deadline = 3 * 60 * 60;
+    std::uint32_t objective_tick = 0;
+    std::array<std::uint32_t, bots> upstairs_since{};
+    std::uint32_t longest_upstairs_ticks = 0;
+    while (h.game.current_tick() < deadline) {
+        h.net.clear();
+        h.tick();
+        if (mode != game::MatchMode::Search && !objective_tick) {
+            const auto events =
+                decode_all(h.net.sent, MsgType::ObjectiveEvent, game::read_objective_event);
+            const auto capture = mode == game::MatchMode::Ctf ? game::ObjectiveKind::Captured
+                                                              : game::ObjectiveKind::PointCaptured;
+            if (std::any_of(events.begin(), events.end(), [capture](const auto& event) {
+                    return event.kind == capture && event.player < bots;
+                }))
+                objective_tick = h.game.current_tick();
+        }
+        if (mode == game::MatchMode::Search || upper_floor) {
+            for (const auto& frame :
+                 decode_all(h.net.sent, MsgType::Snapshot, game::read_snapshot)) {
+                if (mode == game::MatchMode::Search && !objective_tick &&
+                    frame.round.phase == game::RoundPhase::Planted)
+                    objective_tick = frame.server_tick;
+
+                // A bot missing from the watcher's next snapshot breaks its streak.
+                const auto previous = upstairs_since;
+                upstairs_since.fill(0);
+                if (!upper_floor || (mode == game::MatchMode::Search &&
+                                     frame.round.phase != game::RoundPhase::Live &&
+                                     frame.round.phase != game::RoundPhase::Planted))
+                    continue;
+                for (const auto& player : frame.players) {
+                    const auto id = player.player_id;
+                    if (id >= bots || !(player.flags & game::kFlagAlive) ||
+                        !(player.flags & game::kFlagOnGround) ||
+                        std::abs(player.position.y - *upper_floor) > 0.05f)
+                        continue;
+                    upstairs_since[id] = previous[id] ? previous[id] : frame.server_tick;
+                    longest_upstairs_ticks =
+                        std::max(longest_upstairs_ticks, frame.server_tick - upstairs_since[id]);
+                }
+            }
+        }
+        if (objective_tick && (!upper_floor || longest_upstairs_ticks >= 60))
+            break;
+    }
+    CAPTURE(name, objective_tick, longest_upstairs_ticks);
+    CHECK(objective_tick > 0);
+    if (upper_floor)
+        CHECK(longest_upstairs_ticks >= 60);
 }
 
 }  // namespace
@@ -2899,6 +2958,37 @@ TEST_CASE("six bots take a point on arena03 in three minutes", "[server][arena][
 
 TEST_CASE("six bots plant the bomb on arena04 in three minutes", "[server][arena][bot][search]") {
     play_objective_arena("arena04.glb", game::MatchMode::Search);
+}
+
+TEST_CASE("six bots capture a flag on Breakwater in three minutes", "[server][arena][bot][ctf]") {
+    play_objective_arena("breakwater.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("six bots take a point on Breakwater in three minutes", "[server][arena][bot][dom]") {
+    play_objective_arena("breakwater.glb", game::MatchMode::Domination);
+}
+
+TEST_CASE("six bots plant the bomb on Breakwater in three minutes",
+          "[server][arena][bot][search]") {
+    play_objective_arena("breakwater.glb", game::MatchMode::Search);
+}
+
+TEST_CASE("six bots capture a flag on Twinspan in three minutes", "[server][arena][bot][ctf]") {
+    play_objective_arena("twinspan.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("six bots take a point and spend time upstairs on Twinspan in three minutes",
+          "[server][arena][bot][dom]") {
+    play_objective_arena("twinspan.glb", game::MatchMode::Domination, 4.2f);
+}
+
+TEST_CASE("six bots capture a flag on Drydock in three minutes", "[server][arena][bot][ctf]") {
+    play_objective_arena("drydock.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("six bots plant the bomb and spend time upstairs on Drydock in three minutes",
+          "[server][arena][bot][search]") {
+    play_objective_arena("drydock.glb", game::MatchMode::Search, 4.2f);
 }
 
 TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]") {
@@ -3759,8 +3849,7 @@ TEST_CASE("A rocket jump records the impulse and reproduces every authoritative 
     const auto snapshots = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
     REQUIRE(snapshots.size() == 57);
     eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : flat_floor(40))
-        world.add_static_mesh(mesh, transform);
+    game::add_map_collision(world, flat_floor(40));
     world.optimize();
     game::PlayerState state;
     state.position = replay->players.front().spawn;

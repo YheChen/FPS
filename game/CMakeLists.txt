@@ -26,6 +26,10 @@ add_library(game_shared STATIC
     shared/input_command.h
     shared/interpolation.cpp
     shared/interpolation.h
+    shared/map_chunks.cpp
+    shared/map_chunks.h
+    shared/map_geometry.cpp
+    shared/map_geometry.h
     shared/map_markers.cpp
     shared/map_markers.h
     shared/match_flow.cpp
@@ -154,6 +158,8 @@ add_executable(fps_client
     client/client_args.h
     client/local_match.cpp
     client/local_match.h
+    client/map_renderer.cpp
+    client/map_renderer.h
     client/controller_view.h
     client/settings_store.cpp
     client/settings_store.h

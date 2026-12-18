@@ -1,10 +1,12 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 #include <glm/glm.hpp>
 
+#include "engine/physics/physics_world.h"
 #include "engine/rendering/camera.h"
 #include "game/client/net_client.h"
 #include "game/shared/map_markers.h"
@@ -16,6 +18,8 @@ std::string objective_event_text(const ObjectiveEventMsg& event, std::string_vie
 
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,
                     const ObjectiveLayout& layout);
+void draw_nameplates(const NetClient& net, const eng::Camera& camera,
+                     const eng::PhysicsWorld& world, double render_tick, std::uint8_t watching);
 
 // The local loadout includes prediction. Only health, scores and grenades come
 // from the network. Practice has no connection and keeps a local tally.

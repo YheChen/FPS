@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 26, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 27, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -24,7 +24,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 
 | Type | Name | Dir | Ch | Frequency | Max size | Notes |
 |------|------|-----|----|-----------|----------|-------|
-| 1  | ClientHello     | C→S | R | once | 26 B | version, name, room action and optional code |
+| 1  | ClientHello     | C→S | R | once | 43 B | version, name, room action, optional room code and profile secret |
 | 2  | ServerWelcome   | S→C | R | join or private room reset | 74 B | id, rates, tick, map, team |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join | 21 B | id, name, team, bot (u8, 0 or 1) |
@@ -59,6 +59,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | between matches | 69 B | private room creator requests map, mode and bots |
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 75 B | code, recipient's ownership and settings |
+| 36 | ProfileProgress | S→C | R | join and match end | 7 B | player id, career XP and level-up flag |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -68,18 +69,29 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | player_name      | string | 1–16 bytes |
 | room_action      | u8     | 0 = Quick Play, 1 = join by code, 2 = create private match |
 | room_code        | string | only for action 1, exactly four uppercase ASCII letters excluding I and O |
+| secret_length    | u8     | 0 for a guest or 16 for a profile |
+| secret           | bytes  | exactly `secret_length` raw bytes in recovery code order |
 
-Protocol 25 (M79) adds the action and optional code. The server checks the
-version first so a protocol 24 hello, which ends after the name, gets a
-version mismatch. Quick Play and creation end immediately after the action
-byte. The server rejects unknown actions, invalid codes and trailing bytes.
-It never redirects a failed private join to a public match.
+The server checks the version before reading the name, room request (M79)
+or secret (M81). Older clients receive a version mismatch. For Quick Play
+and creation, the secret length follows the action directly. A private join
+includes the room code between them. Unknown actions, invalid codes, missing
+or invalid lengths, truncated tokens and extra bytes all reject the hello.
+A failed private join never redirects to a public match.
+
+Online clients send a random 128-bit bearer token. Each consecutive byte
+becomes two lowercase hexadecimal digits in the recovery code, high digit
+first. The server keys profiles by the SHA-1 digest of those 32 ASCII
+characters. It never logs or echoes the token. ENet sends it unencrypted.
+Guest hellos, including the WebSocket smoke probe, have no persistent
+profile or reconnect reservation.
 
 ### ServerReject (S→C, reliable, once)
 
 The single `u8` reason is 1 for a version mismatch, 2 for a full room or
 server, 3 for an invalid name, 4 for a malformed room request or an
-unknown code, and 5 for a ban. Protocol 26 adds the ban reason and a
+unknown code, 5 for a ban, 6 for malformed profile data or 7 for a profile
+already connected. Protocol 26 added the ban reason and a
 bot flag to PlayerJoined so the scoreboard can track human mutes
 when a room host changes the bot count. If the server changes the
 requested name, it also sends the player their own PlayerJoined entry
@@ -95,6 +107,21 @@ after the welcome so that the local scoreboard shows the assigned name.
 | server_tick      | u32  | client seeds its tick estimate from this |
 | map_name         | string ≤ 64 | map to load for the assigned room |
 | team             | u8   | 0 = A, 1 = B; anything else rejects the message |
+
+### ProfileProgress (M81, protocol 27, S→C, reliable)
+
+| Field | Type | Validation |
+|-------|------|------------|
+| player_id | u8 | 0–7, the slot in this room |
+| xp | u32 | total career XP, including any award just earned |
+| level_up | u8 | 1 when an award raised the player's level, otherwise 0 |
+
+On join, the new client receives one message per profile in the room. If
+the newcomer has a profile, the server also sends its progress to existing
+clients. The flag is clear on join. At match end, the server broadcasts the updated
+totals and flags any level increases. Clients derive the displayed level
+from XP. Recovery codes and profile keys stay out of both this message and
+the leaderboard, where profiles and older records can share a display name.
 
 ### Private rooms (M79, protocol 25)
 

@@ -8,6 +8,7 @@
 #include <limits>
 #include <string>
 
+#include "engine/core/sha1.h"
 #include "game/shared/protocol.h"
 #include "tests/server/temp_dir.h"
 
@@ -142,6 +143,33 @@ TEST_CASE("a second ban may extend an existing ban but cannot shorten it", "[mod
     CHECK_FALSE(bans.ban("192.0.2.2", -1, 10));
     CHECK_FALSE(bans.ban("192.0.2.2", std::numeric_limits<std::int64_t>::max(), 1));
     CHECK_FALSE(bans.banned("192.0.2.2", 10));
+}
+
+TEST_CASE("A shared address ban retains its profile hashes and expires them together",
+          "[moderation][profile]") {
+    test::TempDir dir;
+    const auto path = dir.file("bans.txt");
+    const std::string secret(32, 'a');
+    const auto first = eng::sha1_hex(secret);
+    const auto second = eng::sha1_hex(std::string(32, 'b'));
+    {
+        game::BanStore bans(path);
+        CHECK_FALSE(bans.ban("192.0.2.1", 600, 100, secret));
+        CHECK_FALSE(bans.ban("192.0.2.1", 600, 100, std::string(40, 'g')));
+        CHECK_FALSE(bans.banned("192.0.2.1", 100));
+        REQUIRE(bans.ban("192.0.2.1", 600, 100, first));
+        REQUIRE(bans.ban("::ffff:192.0.2.1", 300, 101, second));
+    }
+    game::BanStore bans(path);
+    CHECK_FALSE(bans.banned("192.0.2.2", 699));
+    for (const auto& profile : {first, second}) {
+        CHECK(bans.banned("192.0.2.2", 699, profile));
+        CHECK_FALSE(bans.banned("192.0.2.2", 700, profile));
+    }
+    // Reassigning an expired address must not revive the old players' bans.
+    REQUIRE(bans.ban("192.0.2.1", 0, 700));
+    CHECK_FALSE(bans.banned("192.0.2.2", 700, first));
+    CHECK_FALSE(bans.banned("192.0.2.2", 700, second));
 }
 
 TEST_CASE("bad ban rows do not disable valid bans or get overwritten", "[moderation]") {

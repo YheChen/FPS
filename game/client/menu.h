@@ -10,6 +10,7 @@
 
 #include "engine/platform/input.h"
 #include "engine/rendering/texture.h"
+#include "game/client/profile_ui.h"
 #include "game/client/settings.h"
 #include "game/shared/protocol.h"
 
@@ -48,6 +49,7 @@ public:
                     std::span<char> address, const eng::InputState& input);
     void reset() {
         page_ = Page::Play;
+        profile_ = {};
         capture_.reset();
         pad_capture_.reset();
     }
@@ -73,6 +75,7 @@ private:
     double copied_until_ = 0.0;
     Feedback feedback_ = Feedback::Ready;
     std::vector<std::string> maps_;
+    ProfileEditor profile_;
     int preferences_ = 0;
     int controls_ = 0;
     std::optional<Action> capture_;

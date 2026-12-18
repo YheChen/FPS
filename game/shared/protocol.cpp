@@ -23,6 +23,7 @@ constexpr std::uint8_t kKnownPlayerFlags =
     kFlagOnGround | kFlagAlive | kFlagCrouching | kFlagTeamB | kFlagSprinting;
 
 enum class RoomAction : std::uint8_t { QuickPlay = 0, Join = 1, Create = 2 };
+constexpr std::string_view kHexDigits = "0123456789abcdef";
 
 void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.str(m.map);
@@ -278,6 +279,11 @@ bool valid_room_code(std::string_view code) {
            code.find_first_not_of(kRoomAlphabet) == std::string_view::npos;
 }
 
+bool valid_profile_secret(std::string_view secret) {
+    return secret.size() == kProfileSecretLength &&
+           secret.find_first_not_of(kHexDigits) == std::string_view::npos;
+}
+
 // --- encode -----------------------------------------------------------------
 
 void write(eng::ByteWriter& w, const ClientHello& m) {
@@ -290,6 +296,19 @@ void write(eng::ByteWriter& w, const ClientHello& m) {
     w.u8(static_cast<std::uint8_t>(action));
     if (!m.room.empty()) {
         w.str(m.room);
+    }
+    if (m.secret.empty()) {
+        w.u8(0);
+    } else if (!valid_profile_secret(m.secret)) {
+        // Force rejection instead of silently joining as a guest.
+        w.u8(0xff);
+    } else {
+        w.u8(kProfileSecretBytes);
+        for (std::size_t i = 0; i < m.secret.size(); i += 2) {
+            const auto high = kHexDigits.find(m.secret[i]);
+            const auto low = kHexDigits.find(m.secret[i + 1]);
+            w.u8(static_cast<std::uint8_t>((high << 4) | low));
+        }
     }
 }
 
@@ -460,6 +479,13 @@ void write(eng::ByteWriter& w, const LeaderboardMsg& m) {
         w.u32(m.entries[i].deaths);
         w.u32(m.entries[i].matches);
     }
+}
+
+void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ProfileProgress));
+    w.u8(m.player_id);
+    w.u32(m.xp);
+    w.u8(m.level_up ? 1u : 0u);
 }
 
 void write(eng::ByteWriter& w, const KillCamMsg& m) {
@@ -713,8 +739,20 @@ std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* e
         }
         hello.room = *code;
     }
+    const auto length = r.u8();
+    if (!length || (*length != 0 && *length != kProfileSecretBytes)) {
+        return reject(RejectReason::BadProfile);
+    }
+    for (std::size_t i = 0; i < *length; ++i) {
+        const auto byte = r.u8();
+        if (!byte) {
+            return reject(RejectReason::BadProfile);
+        }
+        hello.secret.push_back(kHexDigits[*byte >> 4]);
+        hello.secret.push_back(kHexDigits[*byte & 0xf]);
+    }
     if (!r.finished()) {
-        return reject(RejectReason::RoomNotFound);
+        return reject(RejectReason::BadProfile);
     }
     return hello;
 }
@@ -772,7 +810,7 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
 std::optional<ServerReject> read_server_reject(eng::ByteReader& r) {
     const auto reason = r.u8();
     if (!reason || *reason < static_cast<std::uint8_t>(RejectReason::VersionMismatch) ||
-        *reason > static_cast<std::uint8_t>(RejectReason::Banned) || !r.finished()) {
+        *reason > static_cast<std::uint8_t>(RejectReason::ProfileInUse) || !r.finished()) {
         return std::nullopt;
     }
     return ServerReject{static_cast<RejectReason>(*reason)};
@@ -1044,6 +1082,16 @@ std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r) {
         return std::nullopt;
     }
     return message;
+}
+
+std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r) {
+    const auto id = r.u8();
+    const auto xp = r.u32();
+    const auto level_up = r.u8();
+    if (!id || *id >= kMaxPlayers || !xp || !level_up || *level_up > 1 || !r.finished()) {
+        return std::nullopt;
+    }
+    return ProfileProgressMsg{*id, *xp, *level_up != 0};
 }
 
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r) {

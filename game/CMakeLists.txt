@@ -33,6 +33,9 @@ add_library(game_shared STATIC
     shared/player_movement.h
     shared/prediction.cpp
     shared/prediction.h
+    shared/profile.cpp
+    shared/profile.h
+    shared/secure_random.h
     shared/protocol.cpp
     shared/protocol.h
     shared/replay.cpp
@@ -53,6 +56,7 @@ fps_enable_sanitizers(game_shared)
 # game. Only the dedicated executable opens network listeners.
 add_library(game_server STATIC
     server/server_game.cpp
+    server/server_profiles.cpp
     server/server_game.h
     # Deliberately NOT gated on FPS_ENABLE_WEBRTC: the router talks to a
     # narrow SignallingHost interface, not to libdatachannel, so it builds
@@ -98,6 +102,9 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
     )
     add_library(fps::game_client_core ALIAS game_client_core)
     target_link_libraries(game_client_core PUBLIC fps::game_shared)
+    if(WIN32)
+        target_link_libraries(game_client_core PRIVATE bcrypt)
+    endif()
     fps_set_warnings(game_client_core)
     fps_enable_sanitizers(game_client_core)
 endif()
@@ -129,6 +136,8 @@ add_executable(fps_client
     client/match_hud.h
     client/match_panels.cpp
     client/match_panels.h
+    client/profile_ui.cpp
+    client/profile_ui.h
     client/menu.cpp
     client/menu.h
     client/touch_hud.h
@@ -214,6 +223,7 @@ if(EMSCRIPTEN)
     file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}
+        "${CMAKE_SOURCE_DIR}/assets/name_cards.txt"
         "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
         "${fps_shell}"
         "${CMAKE_SOURCE_DIR}/assets/ui/lobby.jpg"

@@ -20,6 +20,7 @@
 
 #include "engine/assets/paths.h"
 #include "engine/core/log.h"
+#include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
 #include "engine/rendering/mesh_data.h"
@@ -167,6 +168,9 @@ game::MapGeometry box_map(test::BoxMeshes meshes, std::vector<glm::vec3> spawns)
     return {std::string{kMapName}, std::move(meshes), std::move(markers), game::MatchMode::Tdm};
 }
 
+constexpr std::string_view code_a = "123456789abcdeff123456789abcdef0";
+constexpr std::string_view code_b = "22222222222222222222222222222222";
+
 struct Harness {
     LogQuiet quiet;
     test::FakeTransport net;
@@ -213,9 +217,12 @@ struct Harness {
 
     // Connect + hello. Returns the id in the ServerWelcome, or nullopt when
     // the server refused (which is itself worth asserting on).
-    std::optional<std::uint8_t> join(std::uint32_t peer, std::string_view name) {
+    std::optional<std::uint8_t> join(std::uint32_t peer, std::string_view name,
+                                     std::string_view secret = {}) {
         net.queue_connect(peer);
-        net.queue_message(peer, test::hello_bytes(game::kProtocolVersion, name));
+        eng::ByteWriter writer;
+        game::write(writer, game::ClientHello{std::string(name), {}, false, std::string(secret)});
+        net.queue_message(peer, {writer.data().begin(), writer.data().end()});
         pump();
         const auto welcomes =
             decode_to(net.sent, peer, MsgType::ServerWelcome, game::read_server_welcome);
@@ -292,10 +299,10 @@ struct Duel {
 // second. The aim is computed from the positions the server last reported,
 // after gravity has finished with both of them, so it stays correct for as
 // long as neither is given a movement input.
-Duel set_up_duel(Harness& h) {
+Duel set_up_duel(Harness& h, bool profiles = false) {
     Duel duel;
-    const auto shooter = h.join(duel.shooter_peer, "shooter");
-    const auto victim = h.join(duel.victim_peer, "victim");
+    const auto shooter = h.join(duel.shooter_peer, "shooter", profiles ? code_a : "");
+    const auto victim = h.join(duel.victim_peer, "victim", profiles ? code_b : "");
     REQUIRE(shooter);
     REQUIRE(victim);
     duel.shooter_id = *shooter;
@@ -1348,7 +1355,7 @@ TEST_CASE("public matches pool career updates and private matches have no store"
     const auto path = dir.file("shared.bin");
     auto store = game::StatsStore::open(path);
     const auto play = [](Harness& room) {
-        const Duel duel = set_up_duel(room);
+        const Duel duel = set_up_duel(room, true);
         room.net.clear();
         REQUIRE(room.drive_until(duel.shooter_peer, duel.fire, MsgType::PlayerDied, 120) > 0);
     };
@@ -1368,10 +1375,10 @@ TEST_CASE("public matches pool career updates and private matches have no store"
     }
     first.game.save_stats();
     const auto saved = game::StatsStore::open(path);
-    REQUIRE(saved.find("shooter"));
-    REQUIRE(saved.find("victim"));
-    CHECK(saved.find("shooter")->kills == 2);
-    CHECK(saved.find("victim")->deaths == 2);
+    REQUIRE(saved.find_profile(eng::sha1_hex(code_a)));
+    REQUIRE(saved.find_profile(eng::sha1_hex(code_b)));
+    CHECK(saved.find_profile(eng::sha1_hex(code_a))->kills == 2);
+    CHECK(saved.find_profile(eng::sha1_hex(code_b))->deaths == 2);
 }
 
 TEST_CASE("career stats record the humans and never the bots", "[server]") {
@@ -1387,7 +1394,7 @@ TEST_CASE("career stats record the humans and never the bots", "[server]") {
 
     // A fresh server has nothing to show, so the handshake carries no
     // leaderboard at all rather than an empty one.
-    REQUIRE(h.join(1, "human"));
+    REQUIRE(h.join(1, "human", code_a));
     CHECK(h.net.count(MsgType::Leaderboard) == 0);
 
     REQUIRE(h.game.add_bot("bot1"));
@@ -1411,8 +1418,8 @@ TEST_CASE("career stats record the humans and never the bots", "[server]") {
     const game::StatsStore reloaded = game::StatsStore::open(path);
     REQUIRE(reloaded.healthy());
     CHECK(reloaded.size() == 1);
-    REQUIRE(reloaded.find("human") != nullptr);
-    CHECK(reloaded.find("human")->matches == 1);
+    REQUIRE(reloaded.find_profile(eng::sha1_hex(code_a)) != nullptr);
+    CHECK(reloaded.find_profile(eng::sha1_hex(code_a))->matches == 1);
     CHECK(reloaded.find("bot1") == nullptr);
 }
 
@@ -3467,7 +3474,7 @@ TEST_CASE("HTTP status follows live scores and publishes only public player fiel
     TempDir dir;
     auto store = game::StatsStore::open(dir.file("stats.bin"));
     h.game.set_stats(&store);
-    const auto duel = set_up_duel(h);
+    const auto duel = set_up_duel(h, true);
     h.net.clear();
     REQUIRE(h.drive_until(duel.shooter_peer, duel.fire, MsgType::PlayerDied, 120) > 0);
     REQUIRE(h.game.add_bot("bot"));
@@ -3497,4 +3504,92 @@ TEST_CASE("public status reports warmup and escapes map and player names", "[ser
     CHECK(json.contains(R"("phase":"warmup")"));
     CHECK(json.contains(R"("map":"maps/\"arena\".glb")"));
     CHECK(json.contains(R"("name":"a\"\\b")"));
+}
+
+TEST_CASE("A profile keeps its team and score through a connection change for sixty seconds",
+          "[server][profiles]") {
+    Harness h;
+    const auto duel = set_up_duel(h, true);
+    h.net.clear();
+    REQUIRE(h.drive_until(1, duel.fire, MsgType::PlayerDied, 120) > 0);
+    h.net.queue_disconnect(1);
+    h.pump();
+    h.net.clear();
+    SECTION("a fresh identity cannot take the slot even with the original name") {
+        REQUIRE(h.join(3, "shooter", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == 2);
+        for (std::uint8_t id = 3; id < game::kMaxPlayers; ++id)
+            REQUIRE(h.game.add_bot("bot"));
+        CHECK_FALSE(h.game.add_bot("extra"));
+        REQUIRE(h.join(4, "changed", code_a) == 0);
+        const auto welcomes =
+            decode_to(h.net.sent, 4, MsgType::ServerWelcome, game::read_server_welcome);
+        REQUIRE_FALSE(welcomes.empty());
+        CHECK(welcomes.back().team == game::Team::A);
+        const auto updates =
+            decode_to(h.net.sent, 4, MsgType::ScoreUpdate, game::read_score_update);
+        REQUIRE_FALSE(updates.empty());
+        CHECK(updates.front().player == 0);
+        CHECK(updates.front().kills == 1);
+    }
+    SECTION("expiry frees the slot and the old score is gone") {
+        h.tick(3599);
+        CHECK(h.game.reservation_count() == 1);
+        h.tick();
+        CHECK(h.game.reservation_count() == 0);
+        REQUIRE(h.join(3, "other") == 0);
+        REQUIRE(h.join(4, "shooter", code_a) == 2);
+        const auto updates =
+            decode_to(h.net.sent, 4, MsgType::ScoreUpdate, game::read_score_update);
+        REQUIRE_FALSE(updates.empty());
+        CHECK(updates.back().player == 2);
+        CHECK(updates.back().kills == 0);
+    }
+}
+
+TEST_CASE("Search reconnect restores purchases and the remaining wallet", "[server][profiles]") {
+    Harness h(test::floor(25), {{-8, 0.1f, 0}, {8, 0.1f, 0}}, search_arsenal());
+    auto map = rotation_entry(kMapName, 25);
+    map.mode = game::MatchMode::Search;
+    h.game.set_map_rotation({map});
+    REQUIRE(h.join(1, "buyer", code_a) == 0);
+    REQUIRE(h.join(2, "defender", code_b) == 1);
+    game::InputCommand buy;
+    game::set_buy_item(buy, game::BuyItem::Rifle);
+    h.drive_tick(1, buy);
+    h.net.queue_disconnect(1);
+    h.pump();
+    h.tick(30);
+    REQUIRE(h.join(3, "buyer", code_a) == 0);
+    h.tick(3);
+    const auto snapshots = decode_to(h.net.sent, 3, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(snapshots.empty());
+    CHECK(snapshots.back().money == 800);
+    CHECK(snapshots.back().owned == 17);
+}
+
+TEST_CASE("Only the returning profile receives earned XP and a level up", "[server][profiles]") {
+    Harness h;
+    game::StatsStore store;
+    const auto profile = eng::sha1_hex(code_a);
+    store.record_match("past", profile, 950);
+    store.record_match("same");
+    h.game.set_stats(&store);
+    h.tick(17980);
+    REQUIRE(h.join(1, "same", code_a) == 0);
+    REQUIRE(h.join(2, "same") == 1);
+    h.tick(50);
+    const auto progress =
+        decode_to(h.net.sent, 1, MsgType::ProfileProgress, game::read_profile_progress);
+    REQUIRE(progress.size() == 2);
+    CHECK(progress.front().xp == 950);
+    CHECK_FALSE(progress.front().level_up);
+    CHECK(progress.back().xp == 1050);
+    CHECK(progress.back().level_up);
+    REQUIRE(store.find_profile(profile));
+    CHECK(store.find_profile(profile)->matches == 2);
+    CHECK(store.find_profile(profile)->name == "same");
+    REQUIRE(store.find("same"));
+    CHECK(store.find("same")->matches == 1);
+    CHECK(store.size() == 2);
+    CHECK_FALSE(h.game.leaderboard_json().contains(profile));
 }

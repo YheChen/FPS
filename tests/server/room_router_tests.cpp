@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
 #include "game/server/server_game.h"
@@ -28,6 +29,9 @@ namespace {
 using Type = game::MessageType;
 using Reason = game::RejectReason;
 using Mode = game::MatchMode;
+
+constexpr char kSecret[] = "0123456789abcdef0123456789abcdef";
+constexpr char kOtherSecret[] = "fedcba9876543210fedcba9876543210";
 
 std::vector<game::MapGeometry> maps() {
     game::MapGeometry map;
@@ -74,14 +78,15 @@ struct Rooms {
         return messages.back();
     }
 
-    void join(std::uint32_t peer, std::string name, std::string code = {}, bool create = false) {
+    void join(std::uint32_t peer, std::string name, std::string code = {}, bool create = false,
+              std::string secret = {}) {
         net.addresses.try_emplace(peer, "192.0.2." + std::to_string(peer));
         net.queue_connect(peer);
-        send(peer, game::ClientHello{std::move(name), std::move(code), create});
+        send(peer, game::ClientHello{std::move(name), std::move(code), create, std::move(secret)});
     }
 
-    std::string create_private(std::uint32_t peer) {
-        join(peer, "creator", {}, true);
+    std::string create_private(std::uint32_t peer, std::string secret = {}) {
+        join(peer, "creator", {}, true, std::move(secret));
         const auto info = last(peer, Type::RoomInfo, game::read_room_info);
         REQUIRE(info.owner);
         REQUIRE(game::valid_room_code(info.code));
@@ -136,6 +141,78 @@ TEST_CASE("Public and private matches share one room cap", "[server][rooms]") {
     h.join(5, "friend", code);
     CHECK(h.net.count_to(5, Type::ServerWelcome) == 1);
     CHECK(h.router.player_count() == 10);
+}
+
+TEST_CASE("Quick Play routes a returning profile to its full room ahead of an open room",
+          "[server][rooms][profile]") {
+    Rooms h{2};
+    for (std::uint32_t peer = 1; peer < game::kMaxPlayers; ++peer)
+        h.join(peer, "regular");
+    h.join(101, "last", {}, false, kSecret);
+    const auto original = h.last(101, Type::ServerWelcome, game::read_server_welcome);
+    h.tick(600);
+    REQUIRE(h.router.first().phase() == game::MatchPhase::Playing);
+    h.leave(101);
+
+    // A different profile using the name must overflow into a second room.
+    h.net.clear();
+    h.join(102, "last", {}, false, kOtherSecret);
+    REQUIRE(h.net.count_to(102, Type::ServerWelcome) == 1);
+    CHECK_FALSE(h.net.anything_sent_to(1));
+    CHECK(h.net.count_to(102, Type::PlayerJoined) == 0);
+
+    h.net.clear();
+    h.join(103, "renamed", {}, false, kSecret);
+    const auto restored = h.last(103, Type::ServerWelcome, game::read_server_welcome);
+    CHECK(restored.player_id == original.player_id);
+    CHECK(restored.team == original.team);
+    CHECK(h.router.first().player_count() == game::kMaxPlayers);
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "renamed");
+    CHECK(h.last(1, Type::ProfileProgress, game::read_profile_progress).player_id ==
+          original.player_id);
+    CHECK_FALSE(h.net.anything_sent_to(102));
+}
+
+TEST_CASE("A private room holds its creator's slot and ownership for the same profile",
+          "[server][rooms][profile]") {
+    Rooms h{2};
+    const auto code = h.create_private(1, kSecret);
+    const auto original = h.last(1, Type::ServerWelcome, game::read_server_welcome);
+    for (std::uint32_t peer = 2; peer <= game::kMaxPlayers; ++peer)
+        h.join(peer, "guest", code);
+    h.tick(600);
+    REQUIRE(h.last(1, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Playing);
+    h.leave(1);
+    h.join(102, "creator", code, false, kOtherSecret);
+    CHECK(h.last(102, Type::ServerReject, game::read_server_reject).reason == Reason::ServerFull);
+
+    h.join(103, "returning", code, false, kSecret);
+    const auto info = h.last(103, Type::RoomInfo, game::read_room_info);
+    CHECK(info.code == code);
+    CHECK(info.owner);
+    CHECK(h.last(103, Type::ServerWelcome, game::read_server_welcome).player_id ==
+          original.player_id);
+    CHECK(h.router.first().player_count() == 0);
+    CHECK(h.router.player_count() == game::kMaxPlayers);
+}
+
+TEST_CASE("A connected profile cannot join twice, even across rooms", "[server][rooms][profile]") {
+    Rooms h{2};
+    h.join(1, "creator", {}, false, kSecret);
+    h.join(2, "alias", {}, true, kSecret);
+    CHECK(h.last(2, Type::ServerReject, game::read_server_reject).reason == Reason::ProfileInUse);
+    // Reject before allocating the last room. A namesake with another profile can create it.
+    const auto code = h.create_private(3, kOtherSecret);
+    h.join(4, "alias", code, false, kSecret);
+    h.join(5, "alias", {}, false, kOtherSecret);
+    for (const auto peer : {4u, 5u})
+        CHECK(h.last(peer, Type::ServerReject, game::read_server_reject).reason ==
+              Reason::ProfileInUse);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{2, 4, 5});
+    CHECK(h.router.player_count() == 2);
+    const auto status = h.router.status_json();
+    CHECK_FALSE(status.contains(kSecret));
+    CHECK_FALSE(status.contains(eng::sha1_hex(kSecret)));
 }
 
 TEST_CASE("Invalid, unknown and full private rooms never fall back to Quick Play",
@@ -316,11 +393,12 @@ TEST_CASE("Recording belongs to the permanent public room, including its initial
     CHECK(replay->players.back().name == "first");
 }
 
-TEST_CASE("A successful vote blocks the target's address at the next hello", "[server][rooms]") {
+TEST_CASE("A successful vote blocks both the target's address and profile",
+          "[server][rooms][profile]") {
     Rooms h;
     h.join(1, "caller");
     h.join(2, "other");
-    h.join(3, "target");
+    h.join(3, "target", {}, false, kSecret);
     h.send(1, game::ChatSendMsg{"/votekick target"});
     CHECK(h.net.disconnected.empty());
     h.send(2, game::ChatSendMsg{"/yes"});
@@ -329,10 +407,49 @@ TEST_CASE("A successful vote blocks the target's address at the next hello", "[s
     h.net.addresses[4] = h.net.addresses[3];
     h.join(4, "alias", {}, true);
     CHECK(h.last(4, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
+    h.join(5, "moved", {}, false, kSecret);
+    CHECK(h.last(5, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
     CHECK(h.router.admin("unban 192.0.2.3", h.net));
-    h.net.addresses[5] = h.net.addresses[3];
-    h.join(5, "alias");
-    CHECK(h.net.count_to(5, Type::ServerWelcome) == 1);
+    h.net.addresses[6] = h.net.addresses[3];
+    h.join(6, "alias");
+    CHECK(h.net.count_to(6, Type::ServerWelcome) == 1);
+    h.join(7, "moved", {}, false, kSecret);
+    CHECK(h.net.count_to(7, Type::ServerWelcome) == 1);
+}
+
+TEST_CASE("A console ban follows the profile across restarts until its address is unbanned",
+          "[server][rooms][moderation][profile]") {
+    test::TempDir dir;
+    const auto bans = dir.file("bans");
+    const auto words = dir.file("words");
+    std::ofstream(words) << "bad\n";
+    {
+        Rooms h;
+        h.router.enable_moderation(bans, words);
+        h.join(1, "target", {}, false, kSecret);
+        REQUIRE(h.router.admin("ban 1", h.net));
+        REQUIRE(h.net.disconnected == std::vector<std::uint32_t>{1});
+    }
+    {
+        std::ifstream file(bans);
+        std::string line;
+        REQUIRE(std::getline(file, line));
+        CHECK(line.contains(eng::sha1_hex(kSecret)));
+        CHECK_FALSE(line.contains(kSecret));
+    }
+    {
+        Rooms h;
+        h.router.enable_moderation(bans, words);
+        h.join(2, "alias", {}, true, kSecret);
+        CHECK(h.last(2, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
+        h.join(3, "target", {}, false, kOtherSecret);
+        CHECK(h.net.count_to(3, Type::ServerWelcome) == 1);
+        REQUIRE(h.router.admin("unban 192.0.2.1", h.net));
+    }
+    Rooms restarted;
+    restarted.router.enable_moderation(bans, words);
+    restarted.join(4, "alias", {}, false, kSecret);
+    CHECK(restarted.net.count_to(4, Type::ServerWelcome) == 1);
 }
 
 TEST_CASE("A private room owner can kick a guest without a quorum", "[server][rooms]") {

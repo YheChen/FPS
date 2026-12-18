@@ -1,21 +1,20 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 // Career statistics that survive a restart.
 //
-// WHAT THIS IS NOT: an achievement record. Players are identified by the name
-// they typed, there are no accounts, and nothing authenticates any of it --
-// so a row here is a CLAIM, and anyone willing to type your name can add to
-// it. That is stated on the wire (LeaderboardEntry) and in the client UI
-// rather than buried here, because a leaderboard that looks authoritative and
-// is not would be worse than none.
+// Profiles are keyed by a SHA-1 digest computed at hello. A name is just
+// the latest display name. Pre-profile rows have no way to prove ownership
+// and stay on the leaderboard separately, even when the names match.
 //
 // The file is a small self-describing binary blob written through the same
 // ByteWriter/ByteReader used for the network protocol, so a corrupt or
@@ -30,13 +29,12 @@ struct PlayerRecord {
     std::uint32_t kills = 0;
     std::uint32_t deaths = 0;
     std::uint32_t matches = 0;
+    std::uint32_t xp = 0;
+    std::string profile{};  // Server-only digest. Empty for legacy rows.
 };
 
-// Bounded because names are unauthenticated: without a cap, anyone can grow
-// this file without limit by joining under fresh names. When full, the record
-// with the least total activity is evicted -- which keeps the players who
-// actually played, and means the cheapest attack costs an attacker more
-// effort than it costs the server.
+// Bounded per table. Fresh profiles can only evict other profiles, so a full
+// old leaderboard survives the upgrade and cannot prevent new players joining.
 inline constexpr std::size_t kMaxStatsRecords = 500;
 
 class StatsStore {
@@ -50,20 +48,26 @@ public:
     // loss on the next write.
     static StatsStore open(std::filesystem::path path);
 
+    // A missing or malformed digest cannot fall back to a name lookup.
+    void record_kill(std::string_view name, std::string_view profile);
+    void record_death(std::string_view name, std::string_view profile);
+    void record_match(std::string_view name, std::string_view profile, std::uint32_t xp_award);
+    const PlayerRecord* find_profile(std::string_view profile) const;
+
+    // Legacy name-keyed records only.
     void record_kill(std::string_view name);
     void record_death(std::string_view name);
     void record_match(std::string_view name);
+    const PlayerRecord* find(std::string_view name) const;
 
     // Writes via a temporary file and an atomic rename. Returns false and
     // writes nothing if the store is unhealthy or the path is unset.
     bool save() const;
 
-    // Highest kills first; ties broken by fewer deaths, then by name so the
-    // order is stable rather than dependent on hash iteration.
+    // Both tables ranked by kills, then fewer deaths, name and profile.
     std::vector<PlayerRecord> top(std::size_t count) const;
 
-    const PlayerRecord* find(std::string_view name) const;
-    std::size_t size() const { return records_.size(); }
+    std::size_t size() const { return legacy_.size() + profiles_.size(); }
     bool healthy() const { return healthy_; }
     const std::filesystem::path& path() const { return path_; }
 
@@ -73,10 +77,12 @@ public:
     static std::optional<StatsStore> deserialize(const std::vector<std::uint8_t>& bytes);
 
 private:
-    PlayerRecord& touch(std::string_view name);
-    void evict_if_full();
+    PlayerRecord* touch(std::string_view name, std::optional<std::string_view> profile);
 
-    std::unordered_map<std::string, PlayerRecord> records_;
+    // Key order makes serialization and eviction ties deterministic.
+    using Records = std::map<std::string, PlayerRecord, std::less<>>;
+    Records legacy_;
+    Records profiles_;
     std::filesystem::path path_;
     bool healthy_ = true;
 };

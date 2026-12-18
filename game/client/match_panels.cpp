@@ -63,6 +63,35 @@ void cell(ImDrawList* draw, ImVec2 pos, float width, float size, ImU32 color, st
 
 using Row = std::pair<std::uint8_t, NetClient::Scores>;
 
+void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, std::uint8_t level,
+                    std::string_view name, bool mine) {
+    if (level != 0) {
+        draw->AddRectFilled({pos.x, pos.y - 10 * s}, {pos.x + 38 * s, pos.y + 10 * s},
+                            ui::name_card_color(level), 2 * s);
+        ui::text(draw, {pos.x + 19 * s, pos.y}, 14 * s, ui::ink, std::format("LV {}", level),
+                 {0.5f, 0.5f}, true);
+        pos.x += 45 * s;
+        width -= 45 * s;
+    }
+    cell(draw, pos, width, 18 * s, mine ? ui::accent : ui::white, name, false, level != 0);
+}
+
+void draw_progress(ImDrawList* draw, ImVec2 center, float s, const NetClient& net) {
+    const auto it = net.players().find(net.my_id());
+    if (it == net.players().end() || !it->second.xp)
+        return;
+    const auto level = it->second.level();
+    const bool up = net.match_phase() == MatchPhase::Ended && net.level_up();
+    const auto color = ui::name_card_color(level);
+    if (up) {
+        draw->AddRectFilled({center.x - 112 * s, center.y - 14 * s},
+                            {center.x + 112 * s, center.y + 14 * s}, color, 2 * s);
+    }
+    ui::text(draw, center, 16 * s, up ? ui::ink : color,
+             std::format("{} {}   /   {} XP", up ? "LEVEL UP TO" : "LEVEL", level, *it->second.xp),
+             {0.5f, 0.5f}, true);
+}
+
 std::string_view mode_name(MatchMode mode) {
     switch (mode) {
         case MatchMode::Search:
@@ -163,8 +192,10 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
                 cell(draw, {voice - 32 * s, cy}, 55 * s, 15 * s, muted ? ui::danger : ui::accent,
                      muted ? "MUTED" : "TALKING", true, true);
             }
-            cell(draw, {x + 58 * s, cy}, width - 310 * s, 18 * s, mine ? ui::accent : ui::white,
-                 match_player_name(net, id));
+            const float space = width - (muted || talking ? 310 : 252) * s;
+            draw_name_card(draw, {x + 58 * s, cy}, space, s,
+                           it == net.players().end() ? std::uint8_t{} : it->second.level(),
+                           match_player_name(net, id), mine);
             ui::text(draw, {kills, cy}, 20 * s, ui::white, std::to_string(score.kills), {1, 0.5f},
                      true);
             ui::text(draw, {deaths, cy}, 20 * s, ui::white, std::to_string(score.deaths), {1, 0.5f},
@@ -207,7 +238,7 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
         y += 29 * s;
     }
     cell(draw, {x + 12 * s, y + 19 * s}, width - 24 * s, 14 * s, ui::muted,
-         "Names are unverified. Anyone can use any name.");
+         "Profiles and legacy records. Names may repeat.");
 }
 
 // The rows and awards belong to the finished match. A player may have
@@ -250,6 +281,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     rect(0, 0, 960, 620, ui::panel);
     rect(0, 0, 960, 3, ui::accent);
     label(22, 26, 380, 16, ui::accent, mode_name(net.match_mode()));
+    draw_progress(draw, at(560, 26), s, net);
     label(22, 60, 410, 42, ui::white, result);
     if (!ffa) {
         label(446, 60, 290, 24, ui::muted,
@@ -291,7 +323,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         if (!ffa) {
             label(46, cy, 15, 16, ui::muted, team_name(row.team));
         }
-        cell(draw, at(62, cy), 148 * s, 18 * s, mine ? ui::accent : ui::white, row.name);
+        draw_name_card(draw, at(62, cy), 148 * s, s, net.summary_level(row.id), row.name, mine);
         const auto seconds = row.longest_ticks / 60;
         const std::array values{std::to_string(row.kills),
                                 std::to_string(row.deaths),
@@ -360,6 +392,7 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     draw->AddRectFilled({x, y}, {right, y + 3 * s}, ui::accent);
     ui::text(draw, {x + 22 * s, y + 26 * s}, 16 * s, ui::accent, mode_name(net.match_mode()),
              {0, 0.5f}, true);
+    draw_progress(draw, {x + (w / 2 + 30) * s, y + 26 * s}, s, net);
     cell(draw, {x + 22 * s, y + 61 * s}, (w - 194) * s, 40 * s, ui::white, result_title(net, rows),
          false, true);
     const bool round_clock =

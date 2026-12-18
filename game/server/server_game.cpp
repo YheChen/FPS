@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "engine/core/log.h"
+#include "engine/core/sha1.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/penetration.h"
@@ -180,7 +181,14 @@ void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
         return;  // duplicate hello; ignore
     }
 
-    join_player(peer, hello->name, 0, net);
+    const auto profile = hello->secret.empty() ? std::string{} : eng::sha1_hex(hello->secret);
+    if (has_profile(profile)) {
+        net.send(peer, encode(ServerReject{RejectReason::ProfileInUse}), eng::NetChannel::Reliable,
+                 true);
+        net.disconnect(peer);
+        return;
+    }
+    join_player(peer, hello->name, 0, net, profile);
 }
 
 void ServerGame::resume_players(const ServerGame& previous, eng::IServerTransport& net) {
@@ -189,7 +197,8 @@ void ServerGame::resume_players(const ServerGame& previous, eng::IServerTranspor
     tick_ = previous.tick_;
     for (const auto& player : previous.players_) {
         if (player && !player->is_bot)
-            join_player(player->peer, player->name, player->last_processed_input, net);
+            join_player(player->peer, player->name, player->last_processed_input, net,
+                        player->profile);
     }
 }
 
@@ -204,15 +213,9 @@ void ServerGame::send_identity(std::uint32_t peer, eng::IServerTransport& net) c
 }
 
 void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
-                             eng::IServerTransport& net) {
-    std::optional<std::uint8_t> slot;
-    for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
-        if (!players_[i]) {
-            slot = i;
-            break;
-        }
-    }
-    if (!slot) {
+                             eng::IServerTransport& net, const std::string& profile) {
+    const auto slot = next_slot(profile);
+    if (slot == kNoPlayer) {
         const auto reject = encode(ServerReject{RejectReason::ServerFull});
         net.send(peer, reject, eng::NetChannel::Reliable, true);
         net.disconnect(peer);
@@ -224,50 +227,57 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     player.last_processed_input = sequence;
     player.weapon_sequence = sequence;
     player.name = name;
-    player.team = assign_team();
-    const glm::vec3 spawn = pick_spawn(player.team);
-    player.state.position = spawn;
-    player.controller = std::make_unique<eng::CharacterController>(world_, spawn);
-    reset_loadout(player.loadout, arsenal_);
-    if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup) {
-        prepare_search_player(player, false);
-        if (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing) {
-            player.observing = true;
-            player.alive = false;
-            player.health.current = 0.0f;
+    player.profile = profile;
+    const bool returning = held_[slot].saved != nullptr;
+    if (returning) {
+        restore_player(player, held_[slot]);
+    } else {
+        player.team = assign_team();
+        const glm::vec3 spawn = pick_spawn(player.team);
+        player.state.position = spawn;
+        reset_loadout(player.loadout, arsenal_);
+        if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup) {
+            prepare_search_player(player, false);
+            if (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing) {
+                player.observing = true;
+                player.alive = false;
+                player.health.current = 0.0f;
+            }
         }
+        recorder_.add_player(slot, name, spawn);
     }
-    players_[*slot] = std::move(player);
-    recorder_.add_player(*slot, name, spawn);
+    player.controller = std::make_unique<eng::CharacterController>(world_, player.state.position);
+    players_[slot] = std::move(player);
 
-    eng::log::info("Player {} '{}' joined (peer {})", *slot, name, peer);
+    eng::log::info("Player {} '{}' joined (peer {})", slot, name, peer);
 
     // Welcome the new player.
     ServerWelcome welcome;
-    welcome.player_id = *slot;
+    welcome.player_id = slot;
     welcome.server_tick = tick_;
     welcome.map = map_name_;
-    welcome.team = players_[*slot]->team;
+    welcome.team = players_[slot]->team;
     net.send(peer, encode(welcome), eng::NetChannel::Reliable, true);
     send_leaderboard(peer, net);
 
     // Tell them about everyone already here, and everyone about them.
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
-        if (players_[i] && i != *slot) {
+        if (players_[i] && i != slot) {
             net.send(
                 peer,
                 encode(PlayerJoined{i, players_[i]->name, players_[i]->team, players_[i]->is_bot}),
                 eng::NetChannel::Reliable, true);
         }
     }
-    const auto joined = encode(PlayerJoined{*slot, name, players_[*slot]->team});
+    const auto joined = encode(PlayerJoined{slot, name, players_[slot]->team});
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
-        if (players_[i] && i != *slot && !players_[i]->is_bot) {
+        if (players_[i] && i != slot && !players_[i]->is_bot) {
             net.send(players_[i]->peer, joined, eng::NetChannel::Reliable, true);
         }
     }
 
     // Bring the newcomer up to date: match state, all scores, their weapon.
+    send_profiles(slot, net);
     net.send(peer, encode(match_state()), eng::NetChannel::Reliable, true);
     if (phase_ == MatchPhase::Ended) {
         net.send(peer, encode(summary_), eng::NetChannel::Reliable, true);
@@ -280,7 +290,7 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
                      eng::NetChannel::Reliable, true);
         }
     }
-    send_weapon_status(*players_[*slot], net);
+    send_weapon_status(*players_[slot], net);
     // Preserve the original burst tick. A late join sees only what remains.
     for (const auto& cloud : smoke_)
         net.send(peer,
@@ -441,19 +451,12 @@ void ServerGame::handle_input(Player& player, eng::ByteReader& reader, eng::ISer
     }
 }
 
-std::uint8_t ServerGame::next_slot() const {
-    for (std::uint8_t i = 0; i < kMaxPlayers; ++i)
-        if (!players_[i])
-            return i;
-    return kNoPlayer;
-}
-
 bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
     std::size_t bots = 0;
     for (const auto& p : players_)
         if (p && p->is_bot)
             ++bots;
-    if (player_count() - bots + count > kMaxPlayers)
+    if (player_count() + reservation_count() - bots + count > kMaxPlayers)
         return false;
     for (std::uint8_t i = kMaxPlayers; i > 0 && bots > count; --i) {
         const auto slot = static_cast<std::uint8_t>(i - 1);
@@ -476,7 +479,7 @@ bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
 bool ServerGame::add_bot(std::string name) {
     std::optional<std::uint8_t> slot;
     for (std::uint8_t i = 0; i < kMaxPlayers; ++i) {
-        if (!players_[i]) {
+        if (!players_[i] && !held_[i].saved) {
             slot = i;
             break;
         }
@@ -659,6 +662,11 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     const auto vote = players_[player_id]->vote;
     forget_visibility(player_id);
     highlight_.forget(player_id);
+    auto& departing = *players_[player_id];
+    if (phase_ == MatchPhase::Playing && !departing.profile.empty() && departing.allow_resume) {
+        departing.controller.reset();
+        held_[player_id] = {std::make_unique<Player>(std::move(departing)), tick_, round_.number};
+    }
     players_[player_id].reset();
     for (auto& slot : players_) {
         if (slot) {
@@ -681,6 +689,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
 
 void ServerGame::tick(eng::IServerTransport& net) {
     ++tick_;
+    expire_reservations();
     update_match(net);
     std::erase_if(smoke_,
                   [this](const SmokeCloud& cloud) { return tick_ - cloud.tick >= kSmokeTicks; });
@@ -1761,10 +1770,10 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     // and a career table topped by `bot3` says nothing about anyone.
     if (stats_) {
         if (!victim.is_bot) {
-            stats_->record_death(victim.name);
+            stats_->record_death(victim.name, victim.profile);
         }
         if (credited && !players_[killer_id]->is_bot) {
-            stats_->record_kill(players_[killer_id]->name);
+            stats_->record_kill(players_[killer_id]->name, players_[killer_id]->profile);
         }
     }
     // Unicast to the victim before the death broadcast, so it has arrived by
@@ -2024,13 +2033,12 @@ void ServerGame::end_match(eng::IServerTransport& net) {
             }
         }
         summary_.rows.push_back(std::move(row));
-        if (stats_ && !player.is_bot)
-            stats_->record_match(player.name);
     }
     if (mode() != MatchMode::Ffa && state.score_a != state.score_b)
         summary_.winner =
             static_cast<std::uint8_t>(state.score_a > state.score_b ? Team::A : Team::B);
     award_accolades(summary_);
+    credit_profiles(net);
     broadcast_reliable(encode(summary_), net);
     eng::log::info("Match summary: {} players, winner {}", summary_.rows.size(), summary_.winner);
     open_vote();
@@ -2152,6 +2160,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
 }
 
 void ServerGame::restart_match(eng::IServerTransport& net) {
+    held_ = {};
     highlight_.clear();
     highlight_kill_ = false;
     const bool rotate = phase_ == MatchPhase::Ended;

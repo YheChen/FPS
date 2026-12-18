@@ -1,8 +1,17 @@
 #include "game/server/stats_store.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <fstream>
+#include <iterator>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "engine/core/log.h"
 #include "engine/net/byte_buffer.h"
@@ -15,12 +24,13 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 1;
+constexpr std::uint16_t kStatsVersion = 2;
 
-// A file that declared a huge count would otherwise be an allocation request.
-// The cap is the store's own, so a file cannot smuggle in more than the
-// running server would ever keep.
-constexpr std::uint32_t kMaxRecordsOnDisk = kMaxStatsRecords;
+constexpr std::size_t kProfileLength = 40;
+bool valid_profile(std::string_view profile) {
+    return profile.size() == kProfileLength &&
+           profile.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
 
 std::uint64_t activity(const PlayerRecord& record) {
     return static_cast<std::uint64_t>(record.kills) + record.deaths + record.matches;
@@ -34,22 +44,23 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
         writer.u8(static_cast<std::uint8_t>(c));
     }
     writer.u16(kStatsVersion);
-    writer.u32(static_cast<std::uint32_t>(records_.size()));
-    // Sorted, so the same store always produces the same bytes. Hash order
-    // would make two identical stores compare unequal and make diffs noise.
-    std::vector<const PlayerRecord*> ordered;
-    ordered.reserve(records_.size());
-    for (const auto& [name, record] : records_) {
-        ordered.push_back(&record);
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const PlayerRecord* a, const PlayerRecord* b) { return a->name < b->name; });
-    for (const PlayerRecord* record : ordered) {
-        writer.str(record->name);
-        writer.u32(record->kills);
-        writer.u32(record->deaths);
-        writer.u32(record->matches);
-    }
+    // Version 2 keeps the complete v1 table, then appends a second counted
+    // table whose rows also carry the digest and career XP.
+    const auto write_rows = [&](const Records& rows) {
+        writer.u32(static_cast<std::uint32_t>(rows.size()));
+        for (const auto& [key, record] : rows) {
+            writer.str(record.name);
+            writer.u32(record.kills);
+            writer.u32(record.deaths);
+            writer.u32(record.matches);
+            if (!record.profile.empty()) {
+                writer.str(record.profile);
+                writer.u32(record.xp);
+            }
+        }
+    };
+    write_rows(legacy_);
+    write_rows(profiles_);
     const std::span<const std::uint8_t> written = writer.data();
     return std::vector<std::uint8_t>{written.begin(), written.end()};
 }
@@ -63,33 +74,44 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
         }
     }
     const auto version = reader.u16();
-    if (!version || *version != kStatsVersion) {
-        return std::nullopt;
-    }
-    const auto count = reader.u32();
-    if (!count || *count > kMaxRecordsOnDisk) {
+    if (!version || (*version != 1 && *version != kStatsVersion)) {
         return std::nullopt;
     }
 
-    StatsStore store;
-    for (std::uint32_t i = 0; i < *count; ++i) {
-        PlayerRecord record;
-        const auto name = reader.str(kMaxNameLength);
-        const auto kills = reader.u32();
-        const auto deaths = reader.u32();
-        const auto matches = reader.u32();
-        if (!name || name->empty() || !kills || !deaths || !matches) {
-            return std::nullopt;
+    const auto read_rows = [&](Records& rows, bool profiled) {
+        const auto count = reader.u32();
+        if (!count || *count > kMaxStatsRecords) {
+            return false;
         }
-        record.name = *name;
-        record.kills = *kills;
-        record.deaths = *deaths;
-        record.matches = *matches;
-        store.records_.emplace(record.name, std::move(record));
-    }
-    // Trailing bytes mean the file is not what it claims, even though every
-    // field parsed. Accepting it would accept a truncated-then-appended file.
-    if (!reader.finished()) {
+        for (std::uint32_t i = 0; i < *count; ++i) {
+            const auto name = reader.str(kMaxNameLength);
+            const auto kills = reader.u32();
+            const auto deaths = reader.u32();
+            const auto matches = reader.u32();
+            if (!name || !kills || !deaths || !matches) {
+                return false;
+            }
+            PlayerRecord record{*name, *kills, *deaths, *matches};
+            if (profiled) {
+                const auto profile = reader.str(kProfileLength);
+                const auto xp = reader.u32();
+                if (!profile || !valid_profile(*profile) || !xp) {
+                    return false;
+                }
+                record.profile = *profile;
+                record.xp = *xp;
+            }
+            const auto& key = profiled ? record.profile : record.name;
+            if (!rows.emplace(key, record).second) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    StatsStore store;
+    if (!read_rows(store.legacy_, false) ||
+        (*version == kStatsVersion && !read_rows(store.profiles_, true)) || !reader.finished()) {
         return std::nullopt;
     }
     return store;
@@ -129,8 +151,7 @@ StatsStore StatsStore::open(std::filesystem::path path) {
     }
 
     parsed->path_ = store.path_;
-    eng::log::info("Stats: loaded {} players from '{}'", parsed->records_.size(),
-                   store.path_.string());
+    eng::log::info("Stats: loaded {} players from '{}'", parsed->size(), store.path_.string());
     return *parsed;
 }
 
@@ -172,52 +193,85 @@ bool StatsStore::save() const {
     return true;
 }
 
-PlayerRecord& StatsStore::touch(std::string_view name) {
-    const std::string key{name};
-    auto it = records_.find(key);
-    if (it != records_.end()) {
-        return it->second;
+PlayerRecord* StatsStore::touch(std::string_view name, std::optional<std::string_view> profile) {
+    if (name.empty() || name.size() > kMaxNameLength || (profile && !valid_profile(*profile))) {
+        return nullptr;
     }
-    evict_if_full();
+    auto& rows = profile ? profiles_ : legacy_;
+    if (const auto it = rows.find(profile.value_or(name)); it != rows.end()) {
+        it->second.name = name;
+        return &it->second;
+    }
+    // The caller may be passing a view into the row about to be evicted.
     PlayerRecord record;
-    record.name = key;
-    return records_.emplace(key, std::move(record)).first->second;
+    record.name = name;
+    if (profile) {
+        record.profile = *profile;
+    }
+    std::string key = profile ? record.profile : record.name;
+    if (rows.size() >= kMaxStatsRecords) {
+        rows.erase(std::min_element(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+            return activity(a.second) < activity(b.second);
+        }));
+    }
+    return &rows.emplace(std::move(key), std::move(record)).first->second;
 }
 
-void StatsStore::evict_if_full() {
-    if (records_.size() < kMaxStatsRecords) {
-        return;
+void StatsStore::record_kill(std::string_view name, std::string_view profile) {
+    if (auto* record = touch(name, profile)) {
+        ++record->kills;
     }
-    auto victim = records_.begin();
-    for (auto it = records_.begin(); it != records_.end(); ++it) {
-        if (activity(it->second) < activity(victim->second)) {
-            victim = it;
-        }
+}
+
+void StatsStore::record_death(std::string_view name, std::string_view profile) {
+    if (auto* record = touch(name, profile)) {
+        ++record->deaths;
     }
-    records_.erase(victim);
+}
+
+void StatsStore::record_match(std::string_view name, std::string_view profile,
+                              std::uint32_t xp_award) {
+    if (auto* record = touch(name, profile)) {
+        ++record->matches;
+        record->xp += std::min(xp_award, std::numeric_limits<std::uint32_t>::max() - record->xp);
+    }
+}
+
+const PlayerRecord* StatsStore::find_profile(std::string_view profile) const {
+    const auto it = profiles_.find(profile);
+    return it == profiles_.end() ? nullptr : &it->second;
 }
 
 void StatsStore::record_kill(std::string_view name) {
-    ++touch(name).kills;
+    if (auto* record = touch(name, std::nullopt)) {
+        ++record->kills;
+    }
 }
 
 void StatsStore::record_death(std::string_view name) {
-    ++touch(name).deaths;
+    if (auto* record = touch(name, std::nullopt)) {
+        ++record->deaths;
+    }
 }
 
 void StatsStore::record_match(std::string_view name) {
-    ++touch(name).matches;
+    if (auto* record = touch(name, std::nullopt)) {
+        ++record->matches;
+    }
 }
 
 const PlayerRecord* StatsStore::find(std::string_view name) const {
-    const auto it = records_.find(std::string{name});
-    return it == records_.end() ? nullptr : &it->second;
+    const auto it = legacy_.find(name);
+    return it == legacy_.end() ? nullptr : &it->second;
 }
 
 std::vector<PlayerRecord> StatsStore::top(std::size_t count) const {
     std::vector<PlayerRecord> ordered;
-    ordered.reserve(records_.size());
-    for (const auto& [name, record] : records_) {
+    ordered.reserve(size());
+    for (const auto& [key, record] : legacy_) {
+        ordered.push_back(record);
+    }
+    for (const auto& [key, record] : profiles_) {
         ordered.push_back(record);
     }
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
@@ -227,9 +281,7 @@ std::vector<PlayerRecord> StatsStore::top(std::size_t count) const {
         if (a.deaths != b.deaths) {
             return a.deaths < b.deaths;
         }
-        // Name last, so the order is total and therefore stable. Without it
-        // two equal players would swap places depending on hash iteration.
-        return a.name < b.name;
+        return a.name != b.name ? a.name < b.name : a.profile < b.profile;
     });
     if (ordered.size() > count) {
         ordered.resize(count);

@@ -1872,10 +1872,15 @@ int main(int argc, char** argv) {
     std::snprintf(menu_name, sizeof(menu_name), "%s", settings.name.c_str());
     std::snprintf(menu_ip, sizeof(menu_ip), "%s", game::lobby_address(settings.last_ip).c_str());
     const auto connect = [&] {
+        if (settings.profile_secret.empty()) {
+            menu_error = "No secure profile code. Restart or restore one in Settings.";
+            return false;
+        }
         if (!game::valid_server_address(reconnect.host, reconnect.port)) {
             menu_error = "Check the server address and try again.";
             return false;
         }
+        reconnect.hello.secret = settings.profile_secret;
         net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
         if (!net) {
             menu_error = "Could not connect. Check the server address or play locally.";
@@ -2309,8 +2314,10 @@ int main(int argc, char** argv) {
             const bool was_connecting = connecting();
             net->advance_flash(static_cast<float>(dt));
             net->poll();
-            if (const auto info = net->take_room_info())
+            if (const auto info = net->take_room_info()) {
+                reconnect.hello.room = info->code;
                 menu.update_room(*info, game::invite_link(info->code, menu_ip));
+            }
             if (net->take_room_reset()) {
                 // A new simulation can start on the same map. Keep command
                 // numbers monotonic, but never replay the old match's inputs.
@@ -2474,8 +2481,15 @@ int main(int argc, char** argv) {
                     menu_error.clear();
                     ++reconnect.attempts;
                     reconnect.seconds_until = retry_delay(reconnect.attempts);
+                } else if (!net->server_map().empty() &&
+                           net->match_phase() == game::MatchPhase::Playing) {
+                    menu_error =
+                        reconnect.hello.room.empty()
+                            ? "Disconnected. Choose Quick Play within 60s to rejoin."
+                            : std::format("Disconnected. Join with code {} within 60s to rejoin.",
+                                          reconnect.hello.room);
                 } else {
-                    menu_error = "disconnected from server";
+                    menu_error = "Disconnected from server.";
                 }
                 leave_session();
             }
@@ -4206,7 +4220,9 @@ int main(int argc, char** argv) {
                     game::draw_pickup_hud(*net, camera, arena_markers.pickups);
                 }
                 game::draw_streak_hud(*net, camera);
-                net->voice().draw(*net, camera, world, remote_render_tick, watching);
+                if (!kill_cam_active)
+                    game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
+                net->voice().draw_mic();
             }
             game::draw_match_panels(*net, kill_feed, scores_open);
             game::draw_match_chat(*net, chat_log, sim_time, chat_open, chat_focus_pending,

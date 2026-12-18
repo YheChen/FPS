@@ -163,12 +163,18 @@ For read-only monitoring, use `docker logs -f fps-server`.
 | Command | Effect |
 |---|---|
 | `kick <id>` | Disconnect the player. They can reconnect immediately. |
-| `ban <id> [minutes]` | Disconnect the player and block their IP server-wide. Omit the duration for a permanent ban. |
-| `unban <address>` | Remove the ban for an IPv4 or IPv6 address. |
+| `ban <id> [minutes]` | Disconnect the player and block their IP and profile server-wide. Omit the duration for a permanent ban. |
+| `unban <address>` | Remove the ban for an IPv4 or IPv6 address and its linked profiles. |
 | `mute <id>` | Toggle the player's chat and voice for everyone in the room. |
 | `say <text>` | Send an announcement to every room. |
 | `map <map> [mode]` | Switch the first public room to a configured map and optional mode. |
 | `bots <n>` | Set the bot count in the first public room. |
+
+The server adds profile hashes to the address entry for each ban. A
+profile remains blocked if its owner changes networks. The ban file
+also accepts older address-only rows. Back up the stats volume before
+upgrading. After the first save, stats use version 2 and older servers
+cannot load the file. Existing name-only records stay on the leaderboard.
 
 Address bans include everyone sharing the same public IP. Check `status`
 before banning, especially with a tunnel or another proxy in front of Caddy.

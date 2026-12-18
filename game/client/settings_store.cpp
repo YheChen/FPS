@@ -32,7 +32,14 @@ EM_JS(int, fps_store_preferences, (const char* encoded), {
 });
 // clang-format on
 #else
+#if defined(_WIN32)
 #include <fstream>
+#else
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 #include "engine/assets/paths.h"
 #endif
@@ -40,15 +47,19 @@ EM_JS(int, fps_store_preferences, (const char* encoded), {
 namespace game {
 
 Settings load_settings() {
+    Settings settings;
 #if defined(__EMSCRIPTEN__)
     std::array<char, 16384> saved{};
     if (fps_load_preferences(saved.data(), static_cast<int>(saved.size())))
-        return parse_settings(saved.data());
+        settings = parse_settings(saved.data());
 #else
     if (const auto text = eng::read_text_file("fps_settings.cfg", false))
-        return parse_settings(*text);
+        settings = parse_settings(*text);
 #endif
-    return {};
+    // A browser tab can be closed before the first menu change.
+    if (ensure_profile(settings))
+        save_settings(settings);
+    return settings;
 }
 
 void save_settings(const Settings& settings) {
@@ -56,10 +67,23 @@ void save_settings(const Settings& settings) {
 #if defined(__EMSCRIPTEN__)
     if (!fps_store_preferences(text.c_str()))
         eng::log::warn("Settings could not be saved to browser storage");
-#else
+#elif defined(_WIN32)
     std::ofstream file("fps_settings.cfg", std::ios::binary | std::ios::trunc);
     if (!(file << text))
         eng::log::warn("Could not save fps_settings.cfg");
+#else
+    // The old file may be world-readable. Create its replacement as 0600
+    // and preserve the previous code in case the write fails.
+    char path[] = "fps_settings.cfg.XXXXXX";
+    const int fd = mkstemp(path);
+    if (fd >= 0) {
+        const bool written =
+            ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+        if (::close(fd) == 0 && written && std::rename(path, "fps_settings.cfg") == 0)
+            return;
+        std::remove(path);
+    }
+    eng::log::warn("Could not save fps_settings.cfg");
 #endif
 }
 

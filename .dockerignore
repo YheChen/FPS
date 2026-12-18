@@ -18,6 +18,9 @@ web/
 
 # Local state
 fps_settings.cfg
+fps_settings.cfg.*
+fps_bans.txt
+fps_bans.txt.tmp
 handover.json
 deploy/.env
 compile_commands.json

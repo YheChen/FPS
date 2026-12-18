@@ -14,23 +14,12 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-
-#include <bcrypt.h>
-#elif defined(__linux__)
-#include <sys/random.h>
-#else
-#include <stdlib.h>
-#endif
-
 #include "engine/core/log.h"
+#include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/secure_random.h"
 
 namespace game {
 namespace {
@@ -78,16 +67,8 @@ private:
 // at the top of the byte range makes every letter equally likely.
 std::optional<std::string> random_code() {
     std::array<std::uint8_t, kRoomCodeLength> bytes{};
-#if defined(_WIN32)
-    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
-                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+    if (!secure_random(bytes))
         return std::nullopt;
-#elif defined(__linux__)
-    if (getrandom(bytes.data(), bytes.size(), 0) != static_cast<ssize_t>(bytes.size()))
-        return std::nullopt;
-#else
-    arc4random_buf(bytes.data(), bytes.size());
-#endif
     std::string code;
     for (const auto byte : bytes) {
         if (byte >= 256 / kRoomAlphabet.size() * kRoomAlphabet.size())
@@ -152,7 +133,7 @@ RoomRouter::Room* RoomRouter::select_room(const ClientHello& hello, std::uint32_
     if (!hello.create_private) {
         Room* best = nullptr;
         for (auto& room : rooms_) {
-            if (room.code.empty() && room.game->player_count() < kMaxPlayers &&
+            if (room.code.empty() && room.game->next_slot() != kNoPlayer &&
                 (!best || room.peers.size() > best->peers.size()))
                 best = &room;
         }
@@ -247,12 +228,24 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             net.disconnect(peer);
             return;
         }
-        if (bans_.banned(address, wall_seconds())) {
+        const auto profile = hello->secret.empty() ? std::string{} : eng::sha1_hex(hello->secret);
+        if (bans_.banned(address, wall_seconds(), profile)) {
             reject(peer, RejectReason::Banned, net);
             return;
         }
-        auto* room = select_room(*hello, peer);
-        if (!room || room->game->player_count() >= kMaxPlayers) {
+        Room* room = nullptr;
+        for (auto& candidate : rooms_) {
+            if (candidate.game->has_profile(profile)) {
+                reject(peer, RejectReason::ProfileInUse, net);
+                return;
+            }
+            if (!hello->create_private && candidate.code == hello->room &&
+                candidate.game->reserved(profile))
+                room = &candidate;
+        }
+        if (!room)
+            room = select_room(*hello, peer);
+        if (!room || room->game->next_slot(profile) == kNoPlayer) {
             reject(peer,
                    !room && !hello->room.empty() ? RejectReason::RoomNotFound
                                                  : RejectReason::ServerFull,
@@ -262,7 +255,13 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         const auto requested_name = hello->name;
         hello->name = sanitize_chat(hello->name);
         if (hello->name.empty() || filter_.matches(hello->name))
-            hello->name = "Player " + std::to_string(room->game->next_slot());
+            hello->name = "Player " + std::to_string(room->game->next_slot(profile));
+        if (room->owner == peer)
+            room->owner_profile = profile;
+        if (!profile.empty() && !room->owner && room->owner_profile == profile &&
+            room->game->reserved(profile))
+            room->owner = peer;
+        room->profiles.emplace(peer, profile);
         room->names.emplace(peer, hello->name);
         room->peers.insert(peer);
         room->empty_ticks = 0;
@@ -288,6 +287,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         if (event.type == eng::NetEvent::Type::Disconnected) {
             room.peers.erase(peer);
             room.names.erase(peer);
+            room.profiles.erase(peer);
             room.last_command.erase(peer);
             room.muted.erase(peer);
             if (room.vote.disconnect(peer, room.peers.size()))

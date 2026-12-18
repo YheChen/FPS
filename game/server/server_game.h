@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -100,7 +101,11 @@ public:
     // cases for them.
     bool add_bot(std::string name);
     bool set_bot_count(std::size_t count, eng::IServerTransport& net);
-    std::uint8_t next_slot() const;
+    std::uint8_t next_slot(std::string_view profile = {}) const;
+    bool has_profile(std::string_view profile) const;
+    bool reserved(std::string_view profile) const;
+    std::size_t reservation_count() const;
+    void prevent_rejoin(std::uint32_t peer);
     void send_identity(std::uint32_t peer, eng::IServerTransport& net) const;
 
     // Applies to every bot, including ones already in the match. Difficulty
@@ -144,6 +149,8 @@ private:
     struct Player {
         std::uint32_t peer = 0;
         std::string name;
+        std::string profile;  // SHA-1 of the recovery code, never the code itself
+        bool allow_resume = true;
         // A bot has no peer: nothing is ever sent to it, and its commands
         // come from decide() instead of the network.
         bool is_bot = false;
@@ -229,8 +236,20 @@ private:
         VoiceState voice;
     };
 
+    // Disconnected players leave the world, objectives and visibility
+    // immediately. Their slots cannot be given away during this grace period.
+    struct Reservation {
+        std::unique_ptr<Player> saved;
+        std::uint32_t since = 0;
+        std::uint8_t round = 0;
+    };
+    std::array<Reservation, kMaxPlayers> held_{};
+    void expire_reservations();
+    void restore_player(Player& player, Reservation& reservation);
+    void send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const;
+    void credit_profiles(eng::IServerTransport& net);
     void join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
-                     eng::IServerTransport& net);
+                     eng::IServerTransport& net, const std::string& profile);
     void handle_hello(std::uint32_t peer, eng::ByteReader& reader, eng::IServerTransport& net);
     // Swaps in the next map: rebuilds the collision world, re-seats every
     // player's controller in it, and tells the clients. Returns false when

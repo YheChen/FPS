@@ -11,6 +11,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "engine/core/sha1.h"
 #include "game/shared/replay.h"
 
 namespace {
@@ -50,8 +51,8 @@ void check_framing(const Message& message, game::MessageType type, Decoder read)
 TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
     for (const game::RejectReason reason :
          {game::RejectReason::VersionMismatch, game::RejectReason::ServerFull,
-          game::RejectReason::BadName, game::RejectReason::RoomNotFound,
-          game::RejectReason::Banned}) {
+          game::RejectReason::BadName, game::RejectReason::RoomNotFound, game::RejectReason::Banned,
+          game::RejectReason::BadProfile, game::RejectReason::ProfileInUse}) {
         const auto bytes = encode(game::ServerReject{reason});
         eng::ByteReader r{{bytes.data(), bytes.size()}};
         REQUIRE(game::read_message_type(r) == game::MessageType::ServerReject);
@@ -59,7 +60,7 @@ TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
         REQUIRE(m.has_value());
         CHECK(m->reason == reason);
     }
-    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(6)}),
+    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(8)}),
                        game::MessageType::ServerReject, game::read_server_reject));
 }
 
@@ -71,6 +72,10 @@ TEST_CASE("every reject reason has a name a player could read", "[protocol]") {
     CHECK(std::string_view{game::reject_reason_name(game::RejectReason::BadName)} == "bad name");
     CHECK(std::string_view{game::reject_reason_name(game::RejectReason::RoomNotFound)} ==
           "room not found");
+    CHECK(std::string_view{game::reject_reason_name(game::RejectReason::BadProfile)} ==
+          "invalid profile code");
+    CHECK(std::string_view{game::reject_reason_name(game::RejectReason::ProfileInUse)} ==
+          "profile already connected");
     // A value off the end of the enum must still produce a string: this is
     // reached from a decoded packet, and the alternative is falling off the
     // end of a function that returns a pointer someone then prints.
@@ -86,6 +91,7 @@ TEST_CASE("hello/welcome/joined/left round-trip", "[protocol]") {
         const auto m = game::read_client_hello(r);
         REQUIRE(m.has_value());
         CHECK(m->name == "alice");
+        CHECK(m->secret.empty());
     }
     {
         game::ServerWelcome welcome;
@@ -155,6 +161,8 @@ TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]
     // A real v24 hello ends after the name. Check its version before trying to read the action.
     const std::uint8_t old[] = {1, 24, 0, 1, 'x'};
     rejects(old, game::RejectReason::VersionMismatch);
+    const std::uint8_t before_profiles[] = {1, 26, 0, 1, 'x', 0};
+    rejects(before_profiles, game::RejectReason::VersionMismatch);
     rejects(encode(game::ClientHello{""}), game::RejectReason::BadName);
     rejects(encode(game::ClientHello{std::string(17, 'x')}), game::RejectReason::BadName);
 
@@ -163,13 +171,85 @@ TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]
         CAPTURE(code);
         rejects(encode(game::ClientHello{"alice", code}), bad_room);
     }
-    rejects(encode(game::ClientHello{"alice", "ABCD", true}), bad_room);
+    // A create request has no room code. Its next byte is the secret length.
+    rejects(encode(game::ClientHello{"alice", "ABCD", true}), game::RejectReason::BadProfile);
     auto bytes = encode(game::ClientHello{"alice"});
-    bytes.back() = 3;  // unknown action
+    bytes[bytes.size() - 2] = 3;  // unknown action, followed by guest length
     rejects(bytes, bad_room);
-    bytes.back() = 1;  // join with an empty code
+    bytes[bytes.size() - 2] = 1;  // join with an empty code
     bytes.push_back(0);
     rejects(bytes, bad_room);
+}
+
+TEST_CASE("profile hello carries the 16 raw bytes after any room code", "[protocol][profile]") {
+    constexpr auto type = game::MessageType::ClientHello;
+    const auto read = [](eng::ByteReader& r) { return game::read_client_hello(r); };
+    const std::string secret = "00102030405060708090a0b0c0d0e0f0";
+    for (const auto& hello : {game::ClientHello{"alice", {}, false, secret},
+                              game::ClientHello{"alice", {}, true, secret},
+                              game::ClientHello{std::string(16, 'x'), "ABCD", false, secret}}) {
+        check_framing(hello, type, read);
+        const auto bytes = encode(hello);
+        REQUIRE(bytes.size() == (hello.room.empty() ? 27u : 43u));
+        CHECK(bytes[bytes.size() - 17] == 16);
+        for (std::size_t i = 0; i < 16; ++i)
+            CHECK(bytes[bytes.size() - 16 + i] == i * 0x10u);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->room == hello.room);
+        CHECK(decoded->create_private == hello.create_private);
+        CHECK(decoded->secret == secret);
+    }
+}
+
+TEST_CASE("a malformed profile never falls back to a guest", "[protocol][profile]") {
+    const auto rejects = [](std::span<const std::uint8_t> bytes) {
+        eng::ByteReader reader{bytes};
+        REQUIRE(game::read_message_type(reader) == game::MessageType::ClientHello);
+        auto reason = game::RejectReason::VersionMismatch;
+        CHECK_FALSE(game::read_client_hello(reader, &reason));
+        CHECK(reason == game::RejectReason::BadProfile);
+    };
+    for (const auto length : {1u, 15u, 17u, 32u, 255u}) {
+        auto bytes = encode(game::ClientHello{"alice"});
+        bytes.back() = static_cast<std::uint8_t>(length);
+        bytes.insert(bytes.end(), length, 0);
+        rejects(bytes);
+    }
+    for (const auto& invalid :
+         {std::string(31, 'a'), std::string(33, 'a'), std::string(32, 'A'), std::string(32, 'g')}) {
+        CHECK_FALSE(game::valid_profile_secret(invalid));
+        rejects(encode(game::ClientHello{"alice", {}, false, invalid}));
+    }
+}
+
+TEST_CASE("profile progress carries the server's XP and level-up flag", "[protocol][profile]") {
+    constexpr auto type = game::MessageType::ProfileProgress;
+    constexpr auto read = game::read_profile_progress;
+    for (const auto& message :
+         {game::ProfileProgressMsg{0, 0, false},
+          game::ProfileProgressMsg{7, std::numeric_limits<std::uint32_t>::max(), true}}) {
+        check_framing(message, type, read);
+        const auto decoded = decode(encode(message), type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->player_id == message.player_id);
+        CHECK(decoded->xp == message.xp);
+        CHECK(decoded->level_up == message.level_up);
+    }
+    auto bytes = encode(game::ProfileProgressMsg{1, 500, true});
+    REQUIRE(bytes.size() == 7);
+    bytes[1] = game::kMaxPlayers;
+    CHECK_FALSE(decode(bytes, type, read));
+    bytes[1] = 1;
+    bytes.back() = 2;
+    CHECK_FALSE(decode(bytes, type, read));
+}
+
+TEST_CASE("shared SHA-1 produces lowercase digest strings across block boundaries", "[profile]") {
+    CHECK(eng::sha1_hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+    CHECK(eng::sha1_hex(std::string(64, 'a')) == "0098ba824b5c16427bd7a1122a5a442a25ec644d");
+    CHECK(eng::sha1_hex("00112233445566778899aabbccddeeff") ==
+          "2ab31b2b0c25d5f6cbc9e082f80ab7cd27ec6315");
 }
 
 TEST_CASE("private room settings and per-recipient room info round-trip", "[protocol][rooms]") {
@@ -1489,6 +1569,7 @@ TEST_CASE("hostile packets are rejected", "[protocol]") {
         w.u8(static_cast<std::uint8_t>(game::MessageType::ClientHello));
         w.u16(game::kProtocolVersion + 1);
         w.str("x");
+        w.u8(0);
         w.u8(0);
         eng::ByteReader r{w.data()};
         game::read_message_type(r);

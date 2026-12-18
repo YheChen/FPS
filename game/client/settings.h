@@ -86,6 +86,7 @@ struct Settings {
     float voice_volume = 1.0f;
     std::string name = "player";
     std::string last_ip = "127.0.0.1";
+    std::string profile_secret;  // Bearer token. Only expose on explicit request.
     CrosshairStyle crosshair_style = CrosshairStyle::Cross;
     CrosshairColour crosshair_colour = CrosshairColour::White;
     float crosshair_size = 1.0f;
@@ -115,6 +116,10 @@ struct Settings {
 
 // Applied once on the first touch launch and when restoring defaults on a phone.
 void apply_touch_defaults(Settings& settings);
+// Keep identity, last server and both binding sets across a preferences reset.
+void reset_preferences(Settings& settings, bool touch);
+// Returns true only when a new code was created and needs saving.
+bool ensure_profile(Settings& settings);
 
 // Both storage backends use the same line-oriented format and validation.
 Settings parse_settings(std::string_view text);

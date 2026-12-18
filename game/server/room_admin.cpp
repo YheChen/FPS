@@ -66,7 +66,8 @@ bool RoomRouter::handle_chat(Room& room, const eng::NetEvent& event, eng::IServe
         if (result->kick) {
             const auto address = net.remote_address(*result->kick);
             if (!address.empty())
-                bans_.ban(address, 600, wall_seconds());
+                bans_.ban(address, 600, wall_seconds(), room.profiles.at(*result->kick));
+            room.game->prevent_rejoin(*result->kick);
             net.disconnect(*result->kick);
         }
         return true;
@@ -160,8 +161,10 @@ bool RoomRouter::admin(std::string_view line, eng::IServerTransport& net) {
             return true;
         }
         if (command->action == AdminAction::Ban &&
-            !bans_.ban(net.remote_address(id), command->seconds, wall_seconds()))
+            !bans_.ban(net.remote_address(id), command->seconds, wall_seconds(),
+                       room.profiles.at(id)))
             return false;
+        room.game->prevent_rejoin(id);
         net.disconnect(id);
         return true;
     }

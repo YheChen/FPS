@@ -23,7 +23,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 26;
+inline constexpr std::uint16_t kProtocolVersion = 27;
 inline constexpr std::uint8_t kMaxPlayers = 8;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -95,10 +95,11 @@ enum class MessageType : std::uint8_t {
     VoteTally = 29,
     Flashed = 30,
     Highlight = 31,
-    VoiceFrame = 32,    // both ways, unreliable
-    VoiceMute = 33,     // client -> server, reliable
-    RoomSettings = 34,  // private room creator -> server, reliable
-    RoomInfo = 35,      // server -> private room members, reliable
+    VoiceFrame = 32,       // both ways, unreliable
+    VoiceMute = 33,        // client -> server, reliable
+    RoomSettings = 34,     // private room creator -> server, reliable
+    RoomInfo = 35,         // server -> private room members, reliable
+    ProfileProgress = 36,  // server -> room, reliable on join and at match end
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -113,7 +114,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::RoomInfo;
+inline constexpr MessageType kLastMessageType = MessageType::ProfileProgress;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -259,6 +260,8 @@ enum class RejectReason : std::uint8_t {
     BadName = 3,
     RoomNotFound = 4,
     Banned = 5,
+    BadProfile = 6,
+    ProfileInUse = 7,
 };
 
 // For logs, and for the one refusal a player is actually shown. "reason 1" in
@@ -275,6 +278,10 @@ constexpr const char* reject_reason_name(RejectReason reason) {
             return "room not found";
         case RejectReason::Banned:
             return "banned by server";
+        case RejectReason::BadProfile:
+            return "invalid profile code";
+        case RejectReason::ProfileInUse:
+            return "profile already connected";
     }
     return "unknown";
 }
@@ -283,10 +290,15 @@ inline constexpr std::size_t kRoomCodeLength = 4;
 inline constexpr std::string_view kRoomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 bool valid_room_code(std::string_view code);
 
+inline constexpr std::uint8_t kProfileSecretBytes = 16;
+inline constexpr std::size_t kProfileSecretLength = 2 * kProfileSecretBytes;
+bool valid_profile_secret(std::string_view secret);
+
 struct ClientHello {
     std::string name;       // 1..16 bytes
     std::string room = {};  // Empty for Quick Play or creation.
     bool create_private = false;
+    std::string secret{};  // 32 lowercase hex digits, empty for guests. Never log this.
 };
 
 // The server checks ownership, match phase, map availability and capacity.
@@ -312,10 +324,8 @@ struct ServerWelcome {
     Team team = Team::A;
 };
 
-// One career record. These are NOT authenticated: there are no accounts,
-// players are identified by the name they typed, and anyone may type any
-// name. The client says so on screen -- a leaderboard that looks
-// authoritative and is not would be worse than having none.
+// The name is for display only. Multiple profiles and a legacy career
+// record can share a name. The server never sends their identifiers.
 struct LeaderboardEntry {
     std::string name;
     std::uint32_t kills = 0;
@@ -325,6 +335,12 @@ struct LeaderboardEntry {
 
 struct LeaderboardMsg {
     std::vector<LeaderboardEntry> entries;  // best first, at most kLeaderboardSize
+};
+
+struct ProfileProgressMsg {
+    std::uint8_t player_id = 0;
+    std::uint32_t xp = 0;
+    bool level_up = false;
 };
 
 // The seconds before a death, from the killer's eyes. Samples are oldest
@@ -679,6 +695,7 @@ void write(eng::ByteWriter& w, const MatchSummaryMsg& m);
 void write(eng::ByteWriter& w, const VoteCastMsg& m);
 void write(eng::ByteWriter& w, const VoteTallyMsg& m);
 void write(eng::ByteWriter& w, const LeaderboardMsg& m);
+void write(eng::ByteWriter& w, const ProfileProgressMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const HighlightMsg& m);
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m);
@@ -717,6 +734,7 @@ std::optional<MatchSummaryMsg> read_match_summary(eng::ByteReader& r);
 std::optional<VoteCastMsg> read_vote_cast(eng::ByteReader& r);
 std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r);
 std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r);
+std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);

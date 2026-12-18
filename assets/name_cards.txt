@@ -1,0 +1,10 @@
+# Unlock level   Red   Green   Blue
+ 1               181     194    208  # Silver
+ 2               120     209    255  # Sky
+ 5               104     241    193  # Mint
+10               202     241    101  # Lime
+15               255     171    102  # Apricot
+20               255     130    153  # Coral
+30               206     162    255  # Violet
+40               113     247    255  # Ice
+50               255     207     69  # Gold

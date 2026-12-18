@@ -5,6 +5,7 @@ dist/
 
 # Local user state
 fps_settings.cfg
+fps_settings.cfg.*
 fps_bans.txt
 fps_bans.txt.tmp
 # The context handover, and the hand-made backups that accumulate beside it.

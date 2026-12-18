@@ -5,9 +5,15 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+
+#include "engine/assets/paths.h"
+#include "game/shared/profile.h"
 
 namespace game::ui {
 namespace {
+NameCardColors name_cards;
+
 ImFont* face(float size, bool bold) {
     const auto& io = ImGui::GetIO();
     if (!bold || io.Fonts->Fonts.Size < 2) {
@@ -50,6 +56,8 @@ void draw_reticle(ImDrawList& draw, ImVec2 center, float gap, float opacity,
 }
 
 void configure(const std::filesystem::path& assets) {
+    if (const auto text = eng::read_text_file(assets / "name_cards.txt", false))
+        name_cards = parse_name_card_colors(*text);
     auto& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     // Rasterize above logical size so the same atlas stays sharp on high-DPI screens.
@@ -97,6 +105,11 @@ void configure(const std::filesystem::path& assets) {
     set(ImGuiCol_SliderGrabActive, white);
     set(ImGuiCol_NavCursor, accent);
     set(ImGuiCol_TextSelectedBg, IM_COL32(244, 191, 62, 100));
+}
+
+ImU32 name_card_color(std::uint8_t level) {
+    const auto color = name_cards.for_level(level);
+    return IM_COL32(color.r, color.g, color.b, 255);
 }
 
 float scale() {

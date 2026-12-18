@@ -19,6 +19,8 @@ add_library(engine STATIC
     assets/paths.h
     assets/surface.h
     core/assert.h
+    core/sha1.cpp
+    core/sha1.h
     core/log.cpp
     core/log.h
     core/time.cpp

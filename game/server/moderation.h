@@ -45,15 +45,20 @@ public:
     BanStore() = default;
     explicit BanStore(std::filesystem::path path);
 
-    bool ban(std::string_view address, std::int64_t seconds, std::int64_t now);
+    bool ban(std::string_view address, std::int64_t seconds, std::int64_t now,
+             std::string_view profile = {});
     bool unban(std::string_view address);
-    bool banned(std::string_view address, std::int64_t now) const;
+    bool banned(std::string_view address, std::int64_t now, std::string_view profile = {}) const;
 
 private:
     void save() const;
 
     std::filesystem::path path_;
-    std::map<std::string, std::int64_t> expiries_;
+    struct Ban {
+        std::int64_t expiry = 0;
+        std::set<std::string> profiles;
+    };
+    std::map<std::string, Ban> entries_;
 };
 
 class WordFilter {

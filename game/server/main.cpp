@@ -385,11 +385,11 @@ int main(int argc, char** argv) try {
     bot_config.weapon_slot = args.bot_weapon_slot;
     if (args.bots > 0)
         eng::log::info("Bot skill: {}", game::bot_skill_name(args.bot_skill));
-    std::optional<game::StatsStore> stats;
+    game::StatsStore stats;
     if (args.stats_path)
         stats = game::StatsStore::open(*args.stats_path);
     game::RoomRouter server(std::move(rotation), std::move(arsenal), args.max_rooms, args.bots,
-                            bot_config, stats ? &*stats : nullptr, args.record_path);
+                            bot_config, &stats, args.record_path);
     const auto bans_path =
         args.stats_path ? std::filesystem::path(*args.stats_path).parent_path() / "fps_bans.txt"
                         : std::filesystem::path("fps_bans.txt");
@@ -524,8 +524,8 @@ int main(int argc, char** argv) try {
     // a clean shutdown would drop everything since the last flush, which is
     // most of what happened. Found by playing a match and getting an empty
     // file, not by reasoning about it.
-    if (stats)
-        stats->save();
+    if (args.stats_path)
+        stats.save();
 
     // Written on the way out rather than incrementally: a match is a few
     // hundred KB of inputs, and a partial file would decode to a truncated

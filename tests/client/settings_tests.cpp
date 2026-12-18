@@ -5,6 +5,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "game/shared/protocol.h"
+
 namespace {
 
 using game::Action;
@@ -23,6 +25,7 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.voice_volume = 0.69f;
     s.bindings[static_cast<std::size_t>(Action::PushToTalk)] = eng::Key::P;
     s.name = "P = Q";
+    s.profile_secret = "abcdef0123456789abcdef0123456789";
     s.last_ip = "wss://host:8080/game?room=1";
     s.crosshair_style = game::CrosshairStyle::Circle;
     s.crosshair_colour = game::CrosshairColour::Yellow;
@@ -45,6 +48,30 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.bindings[static_cast<std::size_t>(Action::Fire)] = eng::Key::V;
     s.bindings[static_cast<std::size_t>(Action::Sprint)] = eng::MouseButton::X1;
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+}
+
+TEST_CASE("first run creates one profile and preference resets preserve it",
+          "[settings][profile]") {
+    auto original = game::parse_settings("name=Echo\nfov=90");
+    REQUIRE(game::ensure_profile(original));
+    REQUIRE(game::valid_profile_secret(original.profile_secret));
+    auto saved = game::parse_settings(game::serialize_settings(original));
+    CHECK_FALSE(game::ensure_profile(saved));
+    game::reset_preferences(saved, true);
+    CHECK(saved.fov_degrees == Settings{}.fov_degrees);
+    CHECK(saved.touch_configured);
+    CHECK(saved.name == "Echo");
+    CHECK(saved.profile_secret == original.profile_secret);
+}
+
+TEST_CASE("invalid recovery codes cannot be loaded or saved", "[settings][profile]") {
+    for (const auto* code :
+         {"short", "abcdef0123456789abcdef01234567890", "abcdef0123456789abcdef012345678z"}) {
+        CHECK(game::parse_settings(std::string("profile_secret=") + code).profile_secret.empty());
+    }
+    Settings settings;
+    settings.profile_secret = "wrong\nname=forged";
+    CHECK(game::parse_settings(game::serialize_settings(settings)) == Settings{});
 }
 
 TEST_CASE("gamepad tuning always leaves usable stick travel", "[gamepad][settings]") {

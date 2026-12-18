@@ -32,6 +32,8 @@ server, the build and the deployment pipeline are the project.
   transparent glass, glowing signs and up to eight nearby lamps.
 - **[Breakwater](docs/maps.md#breakwater)** — cross the rooftop or flank
   through four service buildings. All five modes support bots.
+- **Multi-floor bot routes** — bots follow stairways, distinguish a bridge
+  from the corridor below it and remember the floor of a last sighting.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -395,7 +397,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            569 Catch2 test cases (566 with client off) + a shell test suite
+tests/            579 Catch2 test cases (576 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -456,6 +458,9 @@ Use `--map maps/breakwater.glb` on both binaries. For offline native
 screenshots, `--screenshot-marker spawn_0` selects a spawn or objective by
 name. Combine it with `--screenshot`, `--fixed-yaw` and `--run-seconds`.
 Playing uses the existing controls.
+
+The existing `--bots N` flag uses layered routes automatically. No new
+controls or map metadata are required.
 
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
@@ -554,8 +559,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**569 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 566, omitting just the three Opus codec tests. Coverage includes
+**579 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 576, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -651,6 +656,9 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Bot navigation supports stacked floors with standing clearance. Stair
+links obey the controller's step limit. Bots still need a walking route.
 
 Breakwater is the first kit-built arena. Its enclosed warehouses and
 open roof keep a single navigable surface at each position.

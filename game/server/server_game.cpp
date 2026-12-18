@@ -537,6 +537,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
     }
     if (const auto target_index = nearest_enemy(bot.state.position, bot.team, candidates)) {
         senses.has_target = true;
+        senses.target_id = static_cast<std::uint8_t>(*target_index);
         senses.target_position = candidates[*target_index].position;
 
         // Line of sight: a wall between us closer than the target blocks it.
@@ -660,10 +661,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // in particular. A dead bot is going nowhere, and planning from
             // where its body lies would only be dropped on respawn.
             if (player.alive && senses.blind_ticks == 0) {
-                const std::optional<glm::vec3> chase =
-                    senses.objective    ? senses.objective
-                    : senses.has_target ? std::optional<glm::vec3>{senses.target_position}
-                                        : std::nullopt;
+                const auto chase = pursuit_goal(player.bot_state, senses, bot_config_);
                 if (const auto waypoint =
                         navigate(player.bot_state, nav_, player.state.position, chase, bot_config_,
                                  kTickSeconds, hash_combine(tick_, id))) {
@@ -1757,6 +1755,7 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     // A route planned from where the body fell describes a walk from
     // somewhere the bot no longer is.
     player.bot_state.route = BotRoute{};
+    player.bot_state.last_seen_id = kNoPlayer;
     const glm::vec3 spawn = pick_spawn(player.team);
     player.state = {};
     player.state.position = spawn;
@@ -2085,6 +2084,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
         players_[id]->trail = ViewTrail{};
         // So does a route: its points are places in the old arena.
         players_[id]->bot_state.route = BotRoute{};
+        players_[id]->bot_state.last_seen_id = kNoPlayer;
     }
 
     // Told BEFORE any snapshot of the new arena: a client that stepped its

@@ -166,6 +166,40 @@ TEST_CASE("Drydock has two bomb sites and flag bases for the Search side swap",
     CHECK(markers.sites[0] != markers.sites[1]);
 }
 
+TEST_CASE("Dust II keeps attackers south and site A above site B",
+          "[markers][assets][arena][search]") {
+    const auto arena = test::load_arena("dust2.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    using enum game::MatchMode;
+    for (const auto mode : {Search, Tdm, Ffa, Hardpoint}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+    CHECK(game::marker_error(markers, Domination));
+    CHECK(markers.points_present.none());
+    CHECK(markers.objectives.hills.size() == 3);
+    REQUIRE(markers.flags_present.all());
+    const auto& [attack, defence] = markers.objectives.bases;
+    CHECK(attack.z > 0.0f);
+    CHECK(defence.z < 0.0f);
+    for (const auto& spawn : markers.spawns) {
+        CAPTURE(spawn.x, spawn.z);
+        if (glm::distance(spawn, attack) < glm::distance(spawn, defence))
+            CHECK(spawn.z > 0.0f);
+        else
+            CHECK(spawn.z < 0.0f);
+    }
+    REQUIRE(markers.sites_present.all());
+    const auto& [a, b] = markers.sites;
+    CHECK(a.x > 0.0f);
+    CHECK(b.x < 0.0f);
+    CHECK(a.z < 0.0f);
+    CHECK(b.z < 0.0f);
+    CHECK(a.y == Catch::Approx(4.2f).margin(0.01f));
+    CHECK(b.y == Catch::Approx(0.0f).margin(0.01f));
+}
+
 eng::GltfNode marker(std::string name, glm::vec3 position = {}) {
     eng::GltfNode node;
     node.name = std::move(name);

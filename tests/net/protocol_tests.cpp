@@ -1148,6 +1148,28 @@ TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
     CHECK_FALSE(decode(encode(invalid), game::MessageType::PlayerDied, game::read_player_died));
 }
 
+TEST_CASE("only a knife fire event can carry a stab", "[protocol][weapon]") {
+    constexpr auto type = game::MessageType::FireEvent;
+    game::FireEventMsg attack{2, game::kKnifeSlot, 37, {1, 2, 3}, {{{1, 2, 1}, 3}}};
+    for (const bool stab : {false, true}) {
+        attack.stab = stab;
+        check_framing(attack, type, game::read_fire_event);
+        const auto event = decode(encode(attack), type, game::read_fire_event);
+        REQUIRE(event);
+        CHECK(event->slot == game::kKnifeSlot);
+        CHECK(event->stab == stab);
+        CHECK(event->input_sequence == 37);
+        REQUIRE(event->rays.size() == 1);
+        CHECK(event->rays.front().hit_player == 3);
+    }
+    auto malformed = encode(attack);
+    malformed.back() = 2;
+    CHECK_FALSE(decode(malformed, type, game::read_fire_event));
+    attack.slot = game::kSniperSlot;
+    attack.stab = true;
+    CHECK_FALSE(decode(encode(attack), type, game::read_fire_event));
+}
+
 TEST_CASE("a rocket launch carries one velocity and no immediate hit", "[protocol][rocket]") {
     game::FireEventMsg launch{
         7, game::kRocketSlot, 0x12345678u, {1, 2, 3}, {{{1, 2, -27}, game::kNoPlayer}}};
@@ -2920,6 +2942,34 @@ TEST_CASE("the highlight preserves tracks, tracers and kills on the same tick",
     CHECK(result->events[1].tick == 120);
 }
 
+TEST_CASE("highlight stab flags are valid only on knife attacks", "[protocol][highlight]") {
+    constexpr auto type = game::MessageType::Highlight;
+    game::HighlightMsg clip;
+    clip.score = 100;
+    clip.duration_ticks = 60;
+    clip.tracks = {{0, "A", game::Team::A, {{}}}, {1, "B", game::Team::B, {{}}}};
+    clip.events = {{0, 0, game::kNoPlayer, game::kKnifeSlot},
+                   {60, 0, game::kNoPlayer, game::kKnifeSlot, {}, {}, true}};
+    check_framing(clip, type, game::read_highlight);
+    const auto result = decode(encode(clip), type, game::read_highlight);
+    REQUIRE(result);
+    REQUIRE(result->events.size() == 2);
+    CHECK_FALSE(result->events.front().stab);
+    CHECK(result->events.back().stab);
+    CHECK(result->events.back().slot == game::kKnifeSlot);
+
+    auto malformed = encode(clip);
+    malformed.back() = 2;
+    CHECK_FALSE(decode(malformed, type, game::read_highlight));
+    SECTION("kill") {
+        clip.events.back().victim = 1;
+    }
+    SECTION("gun") {
+        clip.events.back().slot = game::kRifleSlot;
+    }
+    CHECK_FALSE(decode(encode(clip), type, game::read_highlight));
+}
+
 TEST_CASE("a maximum highlight stays under 60 KB", "[protocol][highlight]") {
     game::HighlightMsg clip;
     clip.score = 100;
@@ -2935,7 +2985,7 @@ TEST_CASE("a maximum highlight stays under 60 KB", "[protocol][highlight]") {
     }
     clip.events.resize(game::kHighlightMaxEvents);
     const auto bytes = encode(clip);
-    REQUIRE(bytes.size() == 53386);
+    REQUIRE(bytes.size() == 53450);
     CHECK(bytes.size() < 60000);
     const auto result = decode(bytes, game::MessageType::Highlight, game::read_highlight);
     REQUIRE(result);
@@ -2951,7 +3001,7 @@ TEST_CASE("a maximum highlight stays under 60 KB", "[protocol][highlight]") {
     bad[9 + 1 + 1 + game::kMaxNameLength + 1] = 161;
     CHECK_FALSE(decode(bad, game::MessageType::Highlight, game::read_highlight));
     bad = bytes;
-    bad[bytes.size() - 64 * 29 - 1] = 65;
+    bad[bytes.size() - 64 * 30 - 1] = 65;
     CHECK_FALSE(decode(bad, game::MessageType::Highlight, game::read_highlight));
 }
 

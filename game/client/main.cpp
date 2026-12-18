@@ -102,6 +102,7 @@
 #include "game/client/ui.h"
 #include "game/client/update_retry.h"
 #include "game/client/weapon_controls.h"
+#include "game/client/weapon_effects.h"
 #include "game/client/web_maps.h"
 #include "game/shared/bot.h"
 #include "game/shared/break_damage.h"
@@ -447,6 +448,7 @@ constexpr float kDeathBlendSeconds = 0.15f;
 // Animation state for one figure. Cosmetic, like particles: driven by the
 // render clock and never fed back into the simulation.
 struct CharacterAnimation {
+    game::StabAnimation stab;
     // Two cycle phases, not one. `cycle_time` always runs forward and drives
     // the side-step and crouch-shuffle loops; `run_time` runs BACKWARDS when
     // the figure is backpedalling, which is the cheapest honest way to show
@@ -495,6 +497,7 @@ void update_character_animation(CharacterAnimation& animation, const CharacterMo
         animation = CharacterAnimation{};
     }
 
+    animation.stab.advance(dt);
     animation.last_velocity = motion.velocity;
     const glm::vec2 horizontal{motion.velocity.x, motion.velocity.z};
     const float speed = glm::length(horizontal);
@@ -865,6 +868,7 @@ struct ViewmodelState {
     bool was_reloading = false;
     float recoil = 0.0f;
     float recoil_velocity = 0.0f;
+    game::StabAnimation stab;
     int shots = 0;  // parity only, so consecutive kicks alternate sideways
     float bob_distance = 0.0f;
     float bob_weight = 0.0f;
@@ -876,10 +880,14 @@ struct ViewmodelState {
     bool sway_valid = false;
 };
 
-// Kicks the weapon on a shot. The impulse is the ONLY thing the weapon's
-// stats feed, and it deliberately does not touch the camera: aim punch would
-// change where bullets go, which is simulation, not decoration.
-void fire_viewmodel(ViewmodelState& state, const game::WeaponConfig& config) {
+// Render-only feedback starts on the same tick as the attack.
+void fire_viewmodel(ViewmodelState& state, const game::WeaponConfig& config, bool stab) {
+    state.stab = {};
+    if (stab) {
+        state.stab.start(config);
+        state.recoil = state.recoil_velocity = 0.0f;
+        return;
+    }
     const float payload = config.damage * static_cast<float>(config.pellets);
     state.recoil_velocity += kRecoilImpulse * payload / kRecoilReferenceDamage;
     ++state.shots;
@@ -907,6 +915,10 @@ void update_viewmodel(ViewmodelState& state, const game::WeaponConfig& config, s
         state.recoil_velocity = 0.0f;
     }
     state.raise_remaining = std::max(0.0f, state.raise_remaining - dt);
+    if (config.melee)
+        state.stab.advance(dt);
+    else
+        state.stab = {};
 
     // reload_seconds is 0 for a melee weapon, so the knife can never start a
     // reload clip even if something upstream claimed it was reloading.
@@ -1009,7 +1021,13 @@ glm::mat4 viewmodel_transform(const ViewmodelState& state, const eng::Camera& ca
     yaw_kick += lag_yaw * kSwayRotate;
     pitch_kick += lag_pitch * kSwayRotate;
 
-    if (melee) {
+    if (melee && state.stab.progress < 1.0f) {
+        const auto pose = game::stab_pose(state.stab.progress);
+        offset += pose.offset;
+        pitch_kick += pose.rotation.x;
+        yaw_kick += pose.rotation.y;
+        roll_kick += pose.rotation.z;
+    } else if (melee) {
         // No muzzle to rise: the impulse becomes a slash across the view,
         // and the spring's overshoot brings the blade back the other way.
         yaw_kick -= state.recoil * kSwingYawRadians;
@@ -1207,11 +1225,9 @@ game::InputCommand make_command(const eng::InputState& input, const Settings& se
     game::set_button(command, game::Button::Left, settings.held(input, game::Action::Left));
     game::set_button(command, game::Button::Right, settings.held(input, game::Action::Right));
     game::set_button(command, game::Button::Jump, settings.held(input, game::Action::Jump));
-    game::set_button(command, game::Button::Fire, settings.held(input, game::Action::Fire));
     game::set_button(command, game::Button::Reload, settings.held(input, game::Action::Reload));
     game::set_button(command, game::Button::Sprint, settings.held(input, game::Action::Sprint));
     game::set_button(command, game::Button::Crouch, settings.held(input, game::Action::Crouch));
-    game::set_button(command, game::Button::Aim, settings.held(input, game::Action::Aim));
     game::set_button(command, game::Button::Grenade, settings.held(input, game::Action::Grenade));
     game::set_button(command, game::Button::Tactical, settings.held(input, game::Action::Tactical));
     game::set_button(command, game::Button::Streak, settings.held(input, game::Action::Streak));
@@ -1380,6 +1396,7 @@ int main(int argc, char** argv) {
     // the hand transform falls back to identity, and every weapon draws at the
     // figure's origin -- lying on the floor between its feet, still perfectly
     // compiled and still passing every test.
+    const game::StabArm stab_arm{*character_skeleton};
     const int hand_joint = character_skeleton->find("hand_r");
     if (hand_joint < 0) {
         eng::log::error("character.glb has no `hand_r` joint; weapons will draw at the feet");
@@ -1405,8 +1422,7 @@ int main(int argc, char** argv) {
     //
     // The ground pose is built bottom-up -- direction, then stance -- and a
     // one-shot (jump, land or death) replaces or layers over the result. All
-    // of it is a blend of authored clips: nothing here invents a pose, so a
-    // wrong-looking frame is always a wrong-looking clip.
+    // authored clips are blended before the knife arm moves.
     //
     // `hand_out` receives the hand joint's transform in the figure's own
     // space, ready to be composed with its model matrix -- it is an
@@ -1443,7 +1459,7 @@ int main(int argc, char** argv) {
         eng::blend_poses(clip_a, clip_b, animation.move_weight, crouched);
         eng::blend_poses(standing, crouched, animation.crouch_weight, grounded);
 
-        const eng::Pose* result = &grounded;
+        eng::Pose* result = &grounded;
         if (animation.dead) {
             // One-shot and unlooped: sample_clip clamps past the last key, so
             // the body holds where it fell instead of dying again.
@@ -1478,6 +1494,8 @@ int main(int argc, char** argv) {
             eng::blend_poses(grounded, clip_a, glm::clamp(weight, 0.0f, 1.0f), mixed);
             result = &mixed;
         }
+        if (!animation.dead)
+            stab_arm.apply(*result, animation.stab.progress);
         eng::pose_to_joint_matrices(skeleton, *result, matrices);
 
         hand_out = hand_joint < 0
@@ -2071,6 +2089,7 @@ int main(int argc, char** argv) {
         return online && net->state() != game::NetClient::State::InGame;
     };
     eng::InputState input;
+    game::WeaponButtons weapon_buttons;
     game::GamepadInput pad;
     game::TouchInput touch;
     bool rating_order = false;
@@ -2675,6 +2694,11 @@ int main(int argc, char** argv) {
         if (!paused && (!online || !net->paused())) {
             step.advance(dt);
         }
+        weapon_buttons.update(
+            settings, input,
+            mouse_ready && !blocked && !chat_open && !fly_mode && !observing() &&
+                mode != Mode::Replay && !highlight.active() &&
+                (!online || (!net->paused() && !net->combat_frozen() && net->self_alive())));
         while (step.consume_tick()) {
             sim_time += game::kTickSeconds;
             ++client_tick;
@@ -2746,16 +2770,7 @@ int main(int argc, char** argv) {
                 // flowing (so acks stay in sync) but nothing is predicted.
                 game::InputCommand command = make_command(input, settings, view_yaw, view_pitch,
                                                           input_sequence++, desired_slot);
-                if (!mouse_ready && !args.auto_fire) {
-                    game::set_button(command, game::Button::Fire, false);  // menu clicks
-                }
-                // Right-clicks in a menu are not aiming either. Cleared in the
-                // command rather than ignored locally, because the server
-                // reads the command: a client that ignored the bit while the
-                // server honoured it would predict hip fire for a scoped shot.
-                if (!mouse_ready) {
-                    game::set_button(command, game::Button::Aim, false);
-                }
+                weapon_buttons.apply(command);
                 pad.apply(command);
                 touch.apply(command);
                 if (args.auto_fire) {
@@ -2826,7 +2841,9 @@ int main(int argc, char** argv) {
                 // the COMMAND, not from the keyboard: the command is what the
                 // server will read, and the offline path's edge-triggered
                 // reload is a different input than the level the server sees.
-                const bool aim_held = game::wants_ads(command, player.sprinting);
+                const bool secondary_held =
+                    game::wants_secondary(command, arsenal.at(command.weapon_slot),
+                                          player.sprinting, shot_prediction_enabled);
                 // Recorded whether or not this side ticks it below. Whether
                 // the SERVER ticks it is decided there, a round trip away:
                 // for the commands sent between it respawning us and us
@@ -2840,7 +2857,7 @@ int main(int argc, char** argv) {
                     command.weapon_slot,
                     shot_prediction_enabled && game::has_button(command, game::Button::Fire),
                     game::has_button(command, game::Button::Reload),
-                    aim_held,
+                    secondary_held,
                     player.crouching};
                 if (!net->combat_frozen()) {
                     weapon_history.record(weapon_input);
@@ -2851,8 +2868,8 @@ int main(int argc, char** argv) {
                     // Frozen, as on the server -- except the sights, which are
                     // a picture rather than a rule and must still settle.
                     loadout.ads_fraction =
-                        game::advance_ads(loadout.ads_fraction, arsenal.at(loadout.slot), aim_held,
-                                          game::kTickSeconds, loadout.quickdraw);
+                        game::advance_ads(loadout.ads_fraction, arsenal.at(loadout.slot),
+                                          secondary_held, game::kTickSeconds, loadout.quickdraw);
                     continue;
                 }
                 const game::WeaponTickResult shot =
@@ -2870,16 +2887,16 @@ int main(int argc, char** argv) {
                 if (shot.fired) {
                     const game::WeaponConfig& weapon_config = arsenal.at(loadout.slot);
                     sound(fire_sound_for(loadout.slot), 0.9f);
-                    fire_viewmodel(viewmodel, weapon_config);
-                    muzzle_flash_armed = true;
+                    fire_viewmodel(viewmodel, weapon_config, shot.stab);
+                    muzzle_flash_armed = !weapon_config.melee;
                     muzzle_flash_seed = input_sequence;
                     shot_ledger.predict({command.sequence, client_tick, loadout.slot});
                     eng::log::debug("shot: predicted seq {} on tick {} (slot {}, ammo left {})",
                                     command.sequence, client_tick, loadout.slot,
                                     loadout.weapons[loadout.slot].ammo);
-                    // A launch has local muzzle feedback, but no hitscan.
-                    // The projectile first appears on server confirmation.
-                    if (weapon_config.rocket)
+                    // Knife and rocket hits need server confirmation. Neither
+                    // has a bullet trail or wall sparks to predict.
+                    if (!game::fires_bullets(weapon_config))
                         continue;
 
                     // Where the tracer goes, from a LOCAL hitscan. The world
@@ -2957,10 +2974,7 @@ int main(int argc, char** argv) {
 
             game::InputCommand command =
                 make_command(input, settings, view_yaw, view_pitch, input_sequence++, desired_slot);
-            if (!mouse_ready) {
-                game::set_button(command, game::Button::Fire, false);
-                game::set_button(command, game::Button::Aim, false);
-            }
+            weapon_buttons.apply(command);
             game::set_button(command, game::Button::Reload, reload_requested && !reload_consumed);
             pad.apply(command);
             touch.apply(command);
@@ -3016,7 +3030,8 @@ int main(int argc, char** argv) {
             const game::WeaponTickResult shot = game::update_loadout(
                 loadout, arsenal, desired_slot, game::has_button(command, game::Button::Fire),
                 game::has_button(command, game::Button::Reload), game::kTickSeconds,
-                game::wants_ads(command, player.sprinting), player.crouching);
+                game::wants_secondary(command, arsenal.at(desired_slot), player.sprinting),
+                player.crouching);
             const game::WeaponConfig& weapon_config = arsenal.at(loadout.slot);
             reload_consumed = true;
             if (shot.reload_started) {
@@ -3027,10 +3042,10 @@ int main(int argc, char** argv) {
             }
             if (shot.fired) {
                 sound(weapon_config.fire_sound.c_str(), 0.9f);
-                fire_viewmodel(viewmodel, weapon_config);
+                fire_viewmodel(viewmodel, weapon_config, shot.stab);
                 // The flash comes out of the drawn barrel, which is not
                 // placed until the camera is built further down the frame.
-                muzzle_flash_armed = true;
+                muzzle_flash_armed = !weapon_config.melee;
                 muzzle_flash_seed = input_sequence;
                 const glm::vec3 eye =
                     player.position + glm::vec3{0.0f, game::eye_height_for(player), 0.0f};
@@ -3061,16 +3076,19 @@ int main(int argc, char** argv) {
                             hit_target = &target;
                         }
                     }
-                    tracers.push_back({eye + dir * 0.4f - glm::vec3{0.0f, 0.06f, 0.0f},
-                                       eye + dir * hit_t, 0.08f});
-                    decals.shot(world, eye, eye + dir * hit_t, hit_target != nullptr);
+                    if (game::fires_bullets(weapon_config)) {
+                        tracers.push_back({eye + dir * 0.4f - glm::vec3{0.0f, 0.06f, 0.0f},
+                                           eye + dir * hit_t, 0.08f});
+                        decals.shot(world, eye, eye + dir * hit_t, hit_target != nullptr);
+                    }
                     if (game::damage_cover(practice_cover, arena_markers.breakables, trace,
-                                           weapon_config, hit_t))
+                                           weapon_config, hit_t, shot.stab))
                         sync_cover(practice_cover.broken, false);
                     if (hit_target != nullptr) {
                         target_hit = !weapon_config.melee;
                         emit_blood(particles, eye + dir * hit_t, -dir, seed);
-                    } else if (trace.distance < weapon_config.range) {
+                    } else if (game::fires_bullets(weapon_config) &&
+                               trace.distance < weapon_config.range) {
                         // Only a wall hit has a surface to spark off; a shot
                         // that reaches its max range hits nothing at all.
                         emit_impact(particles, eye + dir * hit_t, trace.normal, seed);
@@ -3079,9 +3097,10 @@ int main(int argc, char** argv) {
                         const auto zone = game::classify_hit_zone(eye + dir * hit_t, eye, dir,
                                                                   hit_target->position,
                                                                   kTargetRadius, kTargetHeight);
-                        const float damage = game::damage_at_distance(weapon_config, hit_t) *
-                                             game::zone_damage_multiplier(weapon_config, zone) *
-                                             trace.multiplier(hit_t);
+                        const float damage =
+                            game::damage_at_distance(weapon_config, hit_t, shot.stab) *
+                            game::zone_damage_multiplier(weapon_config, zone) *
+                            trace.multiplier(hit_t);
                         damage_target(*hit_target, damage, zone, seed);
                     }
                 }
@@ -3142,8 +3161,7 @@ int main(int argc, char** argv) {
         if (online && !paused) {
             // Combat events -> visuals and audio.
             for (const auto& fire : net->take_fire_events()) {
-                // One trigger pull = one event with N pellet rays: N tracers,
-                // a single bang.
+                // One trigger pull produces one event, including melee hits.
                 std::uint32_t ray_index = 0;
                 const bool own_shot = fire.shooter == net->my_id();
                 // M57: if this is the echo of a shot we predicted, its tracer,
@@ -3177,6 +3195,11 @@ int main(int argc, char** argv) {
                 // learn it.
                 if (!own_shot && fire.shooter < game::kMaxPlayers) {
                     remote_weapon_slots[fire.shooter] = fire.slot;
+                    if (fire.stab)
+                        remote_animations[fire.shooter].stab.start(arsenal.at(fire.slot));
+                    else if (const auto found = remote_animations.find(fire.shooter);
+                             found != remote_animations.end())
+                        found->second.stab = {};
                 }
                 // Where the shooter's barrel was last frame. Resolved once per
                 // event rather than per pellet: a shotgun's eight rays all
@@ -3186,8 +3209,10 @@ int main(int argc, char** argv) {
                 // instead of a slot number to remember.
                 const WeaponModel* shooter_weapon =
                     own_shot ? nullptr : weapon_model_for(arsenal.clamp_slot(fire.slot));
+                const auto& fired_weapon = arsenal.at(fire.slot);
                 const bool shooter_flashes =
-                    shooter_weapon == nullptr || shooter_weapon->muzzle.has_value();
+                    !fired_weapon.melee &&
+                    (shooter_weapon == nullptr || shooter_weapon->muzzle.has_value());
                 std::optional<glm::vec3> shooter_muzzle;
                 if (shooter_weapon != nullptr && shooter_weapon->muzzle) {
                     if (const auto hand = remote_hand_transforms.find(fire.shooter);
@@ -3196,12 +3221,12 @@ int main(int argc, char** argv) {
                             glm::vec3(hand->second * glm::vec4{*shooter_weapon->muzzle, 1.0f});
                     }
                 }
-                const bool rocket = arsenal.at(fire.slot).rocket;
+                const bool bullets = game::fires_bullets(fired_weapon);
                 for (const game::FireRay& ray : fire.rays) {
                     // Long-lived marks wait for the server's endpoint, even
                     // when we already predicted the tracer and sparks.
                     // A launch ray only carries velocity.
-                    if (!rocket) {
+                    if (bullets) {
                         decals.shot(world, fire.from, ray.to, ray.hit_player != game::kNoPlayer);
                         if (!predicted) {
                             tracers.push_back(
@@ -3220,7 +3245,7 @@ int main(int argc, char** argv) {
                             // Server-confirmed, so drawn even for a predicted
                             // shot: this is the half the prediction withheld.
                             emit_blood(particles, ray.to, -unit, seed);
-                        } else if (!predicted && !rocket) {
+                        } else if (!predicted && bullets) {
                             // The server sends only the endpoint, not the
                             // surface normal, so spray back along the ray.
                             emit_impact(particles, ray.to, -unit, seed);
@@ -3263,8 +3288,8 @@ int main(int argc, char** argv) {
                     // reached for a shot the client did NOT predict, so it
                     // lands a round trip late; a predicted one did all of
                     // this on the tick of the trigger (M57).
-                    fire_viewmodel(viewmodel, arsenal.at(fire.slot));
-                    muzzle_flash_armed = true;
+                    fire_viewmodel(viewmodel, fired_weapon, fire.stab);
+                    muzzle_flash_armed = !fired_weapon.melee;
                     muzzle_flash_seed =
                         game::hash_combine(fire.shooter, static_cast<std::uint32_t>(client_tick));
                 } else {
@@ -3573,14 +3598,16 @@ int main(int argc, char** argv) {
                 if (fire.slot >= arsenal.size())
                     continue;
                 const auto& gun = arsenal.at(fire.slot);
-                if (!gun.rocket)
+                if (game::fires_bullets(gun))
                     for (const auto& ray : fire.rays) {
                         decals.shot(world, fire.from, ray.to, ray.hit_player != game::kNoPlayer);
                         tracers.push_back({fire.from + glm::vec3{0, -0.06f, 0}, ray.to, 0.08f});
                     }
+                if (fire.stab && !(replay_eye && fire.shooter == playback->follow))
+                    replay_animations[fire.shooter].stab.start(gun);
                 if (replay_eye && fire.shooter == playback->follow) {
-                    fire_viewmodel(viewmodel, gun);
-                    muzzle_flash_armed = true;
+                    fire_viewmodel(viewmodel, gun, fire.stab);
+                    muzzle_flash_armed = !gun.melee;
                     sound(fire_sound_for(fire.slot), 0.9f);
                 } else
                     sound_at(fire_sound_for(fire.slot), fire.from, 0.9f);
@@ -3598,11 +3625,13 @@ int main(int argc, char** argv) {
         for (const auto& event : highlight.events()) {
             if (event.victim != game::kNoPlayer)
                 continue;
-            if (!arsenal.at(event.slot).rocket)
+            if (game::fires_bullets(arsenal.at(event.slot)))
                 tracers.push_back({event.from + glm::vec3{0.0f, -0.06f, 0.0f}, event.to, 0.08f});
+            if (event.stab && event.actor != highlight.hero_id())
+                replay_animations[event.actor].stab.start(arsenal.at(event.slot));
             if (event.actor == highlight.hero_id()) {
-                fire_viewmodel(viewmodel, arsenal.at(event.slot));
-                muzzle_flash_armed = true;
+                fire_viewmodel(viewmodel, arsenal.at(event.slot), event.stab);
+                muzzle_flash_armed = !arsenal.at(event.slot).melee;
                 muzzle_flash_seed = game::hash_combine(event.actor, event.tick);
                 sound(fire_sound_for(event.slot), 0.9f);
             } else {
@@ -3642,9 +3671,7 @@ int main(int argc, char** argv) {
             viewmodel = ViewmodelState{};
         }
         // The flash owed by this frame's shots, now that the barrel has a
-        // place to be. A weapon with no `muzzle` node -- the knife -- simply
-        // disarms it: no muzzle, no flash, and no branch on which slot is
-        // which. Emit direction is the weapon's own -Z, so the flash leaves
+        // place to be. Emit direction is the weapon's own -Z, so the flash leaves
         // along the barrel rather than along the aim it just kicked off.
         // Blasts owed by this frame. Taken from the net client rather than
         // driven off the grenade list emptying, because a grenade that goes
@@ -3716,6 +3743,7 @@ int main(int argc, char** argv) {
                                        CharacterMotion{dummy_position, demo.velocity, 0.0f,
                                                        demo.on_ground, demo.crouching, demo.alive},
                                        game::kMove.max_speed, static_cast<float>(dt));
+            dummy_animation.stab = viewmodel.stab;
             glm::mat4 hand{1.0f};
             const int offset = append_character_pose(dummy_animation, joint_pool, hand);
             // Offline has no player ids, so the mannequin borrows slot 0's
@@ -3738,6 +3766,8 @@ int main(int argc, char** argv) {
             auto draw_recorded = [&](std::uint8_t id, const game::PlayerState& pose, float yaw,
                                      bool alive, std::uint8_t slot, const glm::vec3& color) {
                 CharacterAnimation& animation = replay_animations[id];
+                if (slot != game::kKnifeSlot)
+                    animation.stab = {};
                 update_character_animation(
                     animation,
                     CharacterMotion{pose.position, pose.velocity, yaw, pose.on_ground,

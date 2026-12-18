@@ -5,6 +5,7 @@
 #include <numbers>
 
 #include "game/client/stick.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 
@@ -43,8 +44,7 @@ TouchLayout touch_layout(glm::vec2 display, TouchKit kit) {
         place(TouchButton::Cycle, 0.73f, 0.71f);
     if (kit == TouchKit::Standard || kit == TouchKit::GunGame)
         place(TouchButton::Use, 0.715f, 0.30f);
-    if (kit != TouchKit::Infected)
-        place(TouchButton::Aim, 0.825f, 0.275f);
+    place(TouchButton::Aim, 0.825f, 0.275f);
     if (kit != TouchKit::Infected && kit != TouchKit::Chamber)
         place(TouchButton::Reload, 0.72f, 0.50f);
     place(TouchButton::Fire, 0.86f, 0.49f, 0.09f);
@@ -140,7 +140,7 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
                 stick_origin = point;
             if (slot < kTouchButtonCount)
                 pending_[slot] = true;
-            if (slot == index(TouchButton::Aim))
+            if (slot == index(TouchButton::Aim) && !knife)
                 aim = !aim;
             if (slot == index(TouchButton::Cycle))
                 cycle = true;
@@ -158,7 +158,8 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
             fingers_[slot].reset();
             continue;
         }
-        if (slot == kLook || slot == index(TouchButton::Fire))
+        if (slot == kLook || slot == index(TouchButton::Fire) ||
+            (knife && slot == index(TouchButton::Aim)))
             look += touch_drag(point - fingers_[slot]->position, display.y, sensitivity);
         fingers_[slot]->position = point;
         if (event.phase == FingerPhase::Up)
@@ -175,10 +176,20 @@ void TouchInput::apply(InputCommand& command) {
     InputCommand touch;
     set_stick_direction(touch, stick);
     set_button(touch, Button::Sprint, sprint);
-    set_button(touch, Button::Aim, aim);
     const auto map_button = [&](TouchButton control, Button button) {
         set_button(touch, button, held(control) || pending_[index(control)]);
     };
+    // A latched sight or a finger still on it must not start a stab on switch.
+    const bool was_knife = knife;
+    knife = command.weapon_slot == kKnifeSlot;
+    if (knife) {
+        aim = false;
+        if (!was_knife && !pending_[index(TouchButton::Aim)])
+            fingers_[index(TouchButton::Aim)].reset();
+        map_button(TouchButton::Aim, Button::Aim);
+    } else {
+        set_button(touch, Button::Aim, aim);
+    }
     map_button(TouchButton::Fire, Button::Fire);
     map_button(TouchButton::Jump, Button::Jump);
     map_button(TouchButton::Crouch, Button::Crouch);

@@ -1,4 +1,4 @@
-# Roadmap (M65–M135)
+# Roadmap (M65–M136)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -13,11 +13,14 @@ checks CI runs, protocol and determinism rules, and the docs to update.
    ```
 
 2. When the pull request's CI is green on every job, review and merge it.
-3. If it bumped the protocol, deploy the server first, then re-run the web
-   deploy ([docs/deploy.md](deploy.md#a-protocol-bump-is-a-deliberate-two-step)).
+3. Protocol bumps restart the server after CI stages the new client.
+   Follow [the release and recovery guide](deploy.md#a-protocol-bump-releases-itself-server-first)
+   if the deployment stalls.
 4. Move to the next one, in table order. That isn't number order: M104–M108
    come right after M77. The table says what each milestone needs, so you can
    skip or reorder.
+
+- [x] M32d — Automate server-first protocol releases with verified publication and recovery.
 
 Sizes are relative. A task marked L or XL names a split point: if the agent
 runs out of room, it stops there and opens the first half as its own pull
@@ -115,6 +118,7 @@ built outside this list.
 | [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
 | [x] | [M134 — Nuketown](#m134--nuketown) | L | M107, M108 |
 | [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
+| [x] | [M136 — Quickscoping and a heavy knife stab](milestones.md#m136--quickscoping-and-a-heavy-knife-stab-) | S | M49, M57 |
 
 ---
 

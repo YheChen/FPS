@@ -12,6 +12,7 @@
 #include "engine/net/loopback.h"
 #include "engine/net/transport.h"
 #include "game/server/server_game.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/weapon.h"
@@ -43,6 +44,10 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
         return nullptr;
     }
+    if (path == "maps/showcase.glb") {
+        error = "The rooftop showcase is for practice only";
+        return nullptr;
+    }
     if (const auto issue = marker_error(markers, mode)) {
         error = path + ": " + *issue;
         return nullptr;
@@ -59,13 +64,7 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     map.name = path;
     map.mode = mode;
     map.markers = markers;
-    for (const auto& node : arena.nodes) {
-        if (node.mesh < 0)
-            continue;
-        const auto& mesh = arena.meshes[static_cast<std::size_t>(node.mesh)];
-        for (const auto& primitive : mesh.primitives)
-            map.meshes.emplace_back(primitive.mesh, node.transform);
-    }
+    map.meshes = map_meshes(arena);
 
     auto pair = eng::make_loopback();
     auto state = std::make_unique<State>(map, arsenal, std::move(pair.server));

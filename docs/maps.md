@@ -1,0 +1,210 @@
+# Authoring arenas
+
+A map is a self-contained GLB in metres, with +Y up. Use
+`python3 tools/gen_arena.py` to regenerate arena01–04. The server, replay,
+practice mode and client use flattened world transforms. Keep the play
+area enclosed, including the paths a player can reach by jumping.
+
+| Mesh node name | Drawn | Stops a player | Stops a ray | Can support a nav floor |
+| --- | --- | --- | --- | --- |
+| `vis_` prefix | yes | no | no | no |
+| `col_` prefix | no | yes | yes | yes |
+| `clip_` prefix | no | yes | no | no |
+| anything else | yes | yes | yes | yes |
+
+Pair a detailed `vis_` model with a simpler `col_` hull. Put the surface on
+the **hull material**. Use `clip_` to close a boundary or smooth a snag,
+keeping the barrier thin enough that its walls cover the blocked nav cells.
+An empty `kill_height` node sets the height in world metres below which
+players die and dropped flags return. Omit it for −20 m.
+
+On a material, set `"extras": {"surface": "wood"}`. Unknown names and
+duplicate or non-string values fail loading. Materials without the property
+use `default`. Multiply distance inside the solid by the cost before
+subtracting it from the weapon's penetration budget.
+
+| Surface | Cost per metre |
+| --- | ---: |
+| glass | 0.2 |
+| wood | 0.6 |
+| default or metal | 1 |
+| dirt | 2 |
+| brick | 8 |
+| concrete | 12 |
+
+Metal leaves a metal impact mark. Other materials currently share the
+concrete mark. Weapon-specific damage retention and exit limits still apply.
+
+## Materials and lighting
+
+Try `--map maps/showcase.glb --run-seconds 30 --fixed-yaw 0` on the client.
+The enclosed rooftop is a practice scene outside the server rotation.
+
+Share one glTF mesh across repeated nodes. On load the client places
+opaque and masked pieces into 20 m cells by their world-space centre and
+merges each material separately. Culling tests their actual bounds against
+each view so a large wall extending beyond its cell remains visible.
+`MASK` tests texture alpha times the base factor against `alphaCutoff`
+(default 0.5) in both passes. Give `BLEND` panes separate nodes for sorting.
+They draw after the sky, back to front, with depth writes disabled, and cast
+no shadows. `emissiveFactor` adds light to the material before bloom.
+
+The active scene can supply any subset of these defaults in `extras`.
+Colours are linear RGB in [0, 1]. Sun rays travel along `sun_direction`.
+The direction must be nonzero. The sun intensity scales the direct light.
+
+```json
+{
+  "lighting": {
+    "sun_direction": [-0.4, -1.0, -0.3],
+    "sun_color": [1.0, 0.97, 0.9],
+    "sun_intensity": 1.0,
+    "ambient": [0.20, 0.22, 0.26],
+    "horizon_color": [0.38, 0.44, 0.54],
+    "zenith_color": [0.09, 0.18, 0.40],
+    "ground_color": [0.13, 0.13, 0.14],
+    "sky_sun_color": [1.0, 0.94, 0.82]
+  }
+}
+```
+
+Use `KHR_lights_punctual` point and spot lights for fixtures. Spots point
+along local −Z. Each frame uses the eight nearest lamps, breaking ties in
+node order. Lamp light falls off with squared distance, fades to zero at
+the optional range and passes through walls. Only the sun casts shadows.
+
+## Kit layouts
+
+Edit the text blocks and marker coordinates in `tools/gen_kit_map.py`.
+Run `python3 tools/gen_kit_map.py` to write the maps and plans together.
+Rows run from north to south and columns from west to east. Each cell is
+4 m across. The centre of the grid is (0, 0) in XZ. Add another block of
+the same size for each storey, spaced 4.2 m vertically. Leave both cells
+over a stair empty. A floor above a room replaces its roof and clips.
+Use `signs` to label the walls around a marker on the same floor.
+
+| Cell | Geometry |
+| --- | --- |
+| `.` | Pavement or an upper deck |
+| `_`, space | Empty cell |
+| `s` | Support column under a deck |
+| `h` | Room with solid exposed walls |
+| `d`, `e`, `a` | Room with doors on exposed north/south, east/west or all sides |
+| `n`, `w` | Room with windows on exposed north/south or east/west sides |
+| `r` | Foundation with a walkable roof |
+| `>`, `<`, `^`, `v` | Stairs ascending east, west, north or south into the adjacent `+` |
+| `p` | Service unit with collision taken from the kit post's bounds |
+| `-`, `&#124;` | East/west or north/south low cover |
+
+The GLB contains one mesh per piece and one palette image. The stair treads
+are visual. A closed wedge handles movement and shots. A wall measures
+0.24 m through the solid panel, which costs a rifle 2.88 m of penetration.
+The perimeter has both physical walls and continuous clips. Kill height
+is −6 m. Register any new map in the marker, nav and bot suites.
+
+## Breakwater
+
+The east and west stairs rise 4.2 m to the central platform. The amber
+door frames mark routes through buildings. A and B mark the north and
+south lanes, with Search sites outside the eastern buildings. On this
+single-layer layout, a sealed warehouse ceiling faces down and clips keep
+players off it. The central roof sits over a solid foundation.
+
+![Plan of Breakwater](screenshots/breakwater-plan.png)
+
+These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in radians.
+
+| Marker | Yaw | Pitch | Native view |
+| --- | ---: | ---: | --- |
+| `spawn_0` | 0.92 | -0.045 | [Open](screenshots/breakwater/spawn_0.webp) |
+| `spawn_1` | 2.11 | -0.045 | [Open](screenshots/breakwater/spawn_1.webp) |
+| `spawn_2` | 0.97 | -0.045 | [Open](screenshots/breakwater/spawn_2.webp) |
+| `spawn_3` | 2.18 | -0.045 | [Open](screenshots/breakwater/spawn_3.webp) |
+| `spawn_4` | -0.95 | -0.045 | [Open](screenshots/breakwater/spawn_4.webp) |
+| `spawn_5` | -2.16 | -0.045 | [Open](screenshots/breakwater/spawn_5.webp) |
+| `spawn_6` | -0.98 | -0.045 | [Open](screenshots/breakwater/spawn_6.webp) |
+| `spawn_7` | -2.13 | -0.045 | [Open](screenshots/breakwater/spawn_7.webp) |
+| `flag_a` | 1.57 | -0.045 | [Open](screenshots/breakwater/flag_a.webp) |
+| `flag_b` | -1.57 | -0.045 | [Open](screenshots/breakwater/flag_b.webp) |
+| `point_0` | 2.9 | -0.045 | [Open](screenshots/breakwater/point_0.webp) |
+| `point_1` | 1.98 | -0.23 | [Open](screenshots/breakwater/point_1.webp) |
+| `point_2` | -0.24 | -0.045 | [Open](screenshots/breakwater/point_2.webp) |
+| `site_a` | -1.89 | -0.045 | [Open](screenshots/breakwater/site_a.webp) |
+| `site_b` | -1.25 | -0.045 | [Open](screenshots/breakwater/site_b.webp) |
+
+## Layered navigation
+
+Put markers at foot height on the intended floor. The server samples
+collision triangles at 0.5 m intervals, keeps each surface with standing
+clearance and checks the space a capsule needs. Neighbours must be within
+0.4 m of rise or fall. For an upper walkway, provide stairs or a smooth
+collision ramp, including a landing at both ends. A marker directly above a
+bot still needs a route to its own floor.
+
+Run `build/debug/tests/engine_tests '[nav][regression]'` for grid build
+times and retained bytes. The fixture compares representative spawn, pickup
+and objective paths against the single-floor builder. Grid budgets on the
+local release build are 20 ms elapsed, 8 MiB peak heap and 4 MiB retained
+per arena. Measure the builder alone, after loading the GLB.
+
+## Twinspan
+
+The bases and four staircases mirror across the middle of the yard.
+Two bridges link the control rooms above the warehouses. Take the stairs
+to reach A or C, or run the flags under the bridges past B. The outer
+lanes offer long sightlines. Health sits on the bridges, armour below.
+Twinspan supports CTF, Domination, TDM and FFA.
+
+![Plan of Twinspan](screenshots/twinspan-plan.png)
+
+These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in radians.
+
+| Marker | Yaw | Pitch | Native view |
+| --- | ---: | ---: | --- |
+| `spawn_0` | 0.93 | -0.045 | [Open](screenshots/twinspan/spawn_0.webp) |
+| `spawn_1` | 2.18 | -0.045 | [Open](screenshots/twinspan/spawn_1.webp) |
+| `spawn_2` | 1.47 | -0.045 | [Open](screenshots/twinspan/spawn_2.webp) |
+| `spawn_3` | 1.68 | -0.045 | [Open](screenshots/twinspan/spawn_3.webp) |
+| `spawn_4` | -0.93 | -0.045 | [Open](screenshots/twinspan/spawn_4.webp) |
+| `spawn_5` | -2.18 | -0.045 | [Open](screenshots/twinspan/spawn_5.webp) |
+| `spawn_6` | -1.47 | -0.045 | [Open](screenshots/twinspan/spawn_6.webp) |
+| `spawn_7` | -1.68 | -0.045 | [Open](screenshots/twinspan/spawn_7.webp) |
+| `flag_a` | 1.3 | -0.045 | [Open](screenshots/twinspan/flag_a.webp) |
+| `flag_b` | -1.83 | -0.045 | [Open](screenshots/twinspan/flag_b.webp) |
+| `point_0` | 1.32 | -0.045 | [Open](screenshots/twinspan/point_0.webp) |
+| `point_1` | 1.14 | -0.045 | [Open](screenshots/twinspan/point_1.webp) |
+| `point_2` | -1.74 | -0.045 | [Open](screenshots/twinspan/point_2.webp) |
+
+## Drydock
+
+Site A is on the north loading platform, 4.2 m above a through route.
+Reach it by the west catwalk, the east stairs or the stairs from mid.
+Site B is inside the southeast warehouse on the ground floor. Attackers
+start west of the sites in both halves. Drydock supports Search, CTF,
+TDM and FFA. Its flags define the Search spawn sides. It has no pickups.
+
+To check the opening race, run
+`build/debug/tests/engine_tests "every Drydock defender*"`. It measures
+the horizontal distance along a route from every spawn to each site and
+divides by sustained sprint speed (9.3 m/s). The test compares the
+slowest defender with the fastest attacker. These estimates exclude
+acceleration, player interference and gunfights.
+
+![Plan of Drydock](screenshots/drydock-plan.png)
+
+These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in radians.
+
+| Marker | Yaw | Pitch | Native view |
+| --- | ---: | ---: | --- |
+| `spawn_0` | 1.22 | -0.045 | [Open](screenshots/drydock/spawn_0.webp) |
+| `spawn_1` | 1.16 | -0.045 | [Open](screenshots/drydock/spawn_1.webp) |
+| `spawn_2` | 2.19 | -0.045 | [Open](screenshots/drydock/spawn_2.webp) |
+| `spawn_3` | 1.82 | -0.045 | [Open](screenshots/drydock/spawn_3.webp) |
+| `spawn_4` | -2.14 | -0.045 | [Open](screenshots/drydock/spawn_4.webp) |
+| `spawn_5` | -0.85 | -0.045 | [Open](screenshots/drydock/spawn_5.webp) |
+| `spawn_6` | -1.39 | -0.045 | [Open](screenshots/drydock/spawn_6.webp) |
+| `spawn_7` | -1.05 | -0.045 | [Open](screenshots/drydock/spawn_7.webp) |
+| `flag_a` | 1.05 | -0.045 | [Open](screenshots/drydock/flag_a.webp) |
+| `flag_b` | -2.37 | -0.045 | [Open](screenshots/drydock/flag_b.webp) |
+| `site_a` | -1.43 | -0.045 | [Open](screenshots/drydock/site_a.webp) |
+| `site_b` | 0.78 | -0.045 | [Open](screenshots/drydock/site_b.webp) |

@@ -1,4 +1,5 @@
 #include "engine/rendering/gl.h"
+#include "game/shared/map_geometry.h"
 
 #include <imgui.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -50,7 +51,7 @@
 #include "engine/rendering/shadow_map.h"
 #include "engine/rendering/sky.h"
 #include "engine/rendering/texture.h"
-#include "engine/scene/scene.h"
+#include "game/client/map_renderer.h"
 
 #include "game/client/class_ui.h"
 #include "game/client/client_args.h"
@@ -61,6 +62,7 @@
 #include "game/client/hit_feedback.h"
 #include "game/client/impact_decals.h"
 #include "game/client/local_match.h"
+#include "game/client/map_preview.h"
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
@@ -229,6 +231,13 @@ uniform vec3 u_tint;
 uniform vec3 u_light_direction;
 uniform vec3 u_light_color;
 uniform vec3 u_ambient;
+uniform vec3 u_emissive;
+uniform vec2 u_coverage;  // base alpha and mask cutoff (0 to keep all fragments)
+uniform bool u_blend;
+// LAMP_COUNT is fixed by the active map, so WebGL can unroll the loop.
+uniform vec4 u_lamp_position[8];  // xyz, range in metres (0 for unlimited)
+uniform vec4 u_lamp_direction[8]; // xyz, outer cosine (-2 for omni)
+uniform vec4 u_lamp_color[8];     // radiance, inner cosine
 uniform vec3 u_camera_pos;
 out vec4 o_color;
 
@@ -300,7 +309,12 @@ vec3 shading_normal(vec3 n) {
 }
 
 void main() {
-    vec3 albedo = texture(u_base_color, v_uv).rgb * u_tint;
+    vec4 texel = texture(u_base_color, v_uv);
+    float alpha = texel.a * u_coverage.x;
+#ifdef CUTOUT
+    if (alpha < u_coverage.y) discard;
+#endif
+    vec3 albedo = texel.rgb * u_tint;
     vec3 geometric = normalize(v_normal);
     vec3 n = shading_normal(geometric);
     vec3 l = normalize(-u_light_direction);
@@ -321,31 +335,54 @@ void main() {
     float visibility = sun_visibility(geometric, l);
     vec3 direct = u_light_color * n_dot_l * visibility;
     vec3 color = albedo * (u_ambient + direct) + u_light_color * spec * n_dot_l * visibility;
-    o_color = vec4(color, 1.0);
+    for (int i = 0; i < LAMP_COUNT; ++i) {
+        vec3 offset = u_lamp_position[i].xyz - v_world_pos;
+        float d2 = max(dot(offset, offset), 0.0001);
+        float range_m = u_lamp_position[i].w;
+        vec3 dir = offset * inversesqrt(d2);
+        float falloff = max(dot(n, dir), 0.0) / max(d2, 0.04);
+        if (range_m > 0.0) {
+            float ratio = d2 / (range_m * range_m);
+            falloff *= max(1.0 - ratio * ratio, 0.0);
+        }
+        float outer_cos = u_lamp_direction[i].w;
+        if (outer_cos >= -1.0) {
+            float cone = dot(-dir, u_lamp_direction[i].xyz);
+            float width = max(u_lamp_color[i].w - outer_cos, 0.00001);
+            falloff *= smoothstep(0.0, 1.0, (cone - outer_cos) / width);
+        }
+        color += albedo * u_lamp_color[i].rgb * falloff;
+    }
+    o_color = vec4(color + u_emissive, u_blend ? alpha : 1.0);
 }
 )";
 
-// Depth-only pass from the light's point of view. No fragment work beyond
-// the implicit depth write.
+// Masked fences must leave the same holes in the shadow map and the lit pass.
 constexpr std::string_view kDepthVertexSource = R"(
 layout(location = 0) in vec3 a_position;
+layout(location = 2) in vec2 a_uv;
+out vec2 v_uv;
 uniform mat4 u_model;
 uniform mat4 u_light_view_projection;
 void main() {
+    v_uv = a_uv;
     gl_Position = u_light_view_projection * u_model * skin_matrix() * vec4(a_position, 1.0);
 }
 )";
 
 constexpr std::string_view kDepthFragmentSource = R"(
-void main() {}
+in vec2 v_uv;
+uniform vec2 u_coverage;
+uniform sampler2D u_base_color;
+void main() {
+    if (u_coverage.y > 0.0 && texture(u_base_color, v_uv).a * u_coverage.x < u_coverage.y)
+        discard;
+}
 )";
 
 struct RenderPrimitive {
     eng::GpuMesh gpu;
     glm::vec3 color{1.0f};
-    int texture = -1;         // index into the arena texture list, -1 = untextured
-    int normal_texture = -1;  // same list, -1 = no normal map
-    float normal_scale = 1.0f;
 };
 
 // Upper bound on rig size; the joint texture is sized to this.
@@ -353,7 +390,6 @@ constexpr std::size_t kMaxJoints = 32;
 
 // One drawable submission, shared by the shadow pass and the lit pass.
 enum class DrawKind : std::uint8_t {
-    ArenaMesh,  // `mesh` indexes render_meshes
     Cube,       // the unit cube (targets)
     Character,  // the skinned figure, posed by `joint_offset`
     Weapon,     // a weapon in a character's hand, `mesh` is its arsenal slot
@@ -362,10 +398,7 @@ enum class DrawKind : std::uint8_t {
 struct DrawItem {
     glm::mat4 model{1.0f};
     DrawKind kind = DrawKind::Cube;
-    // ArenaMesh: which render_meshes entry. Weapon: which ARSENAL SLOT, which
-    // is a different list entirely -- the field is reused rather than doubled
-    // because no item is ever both, and a second index would be -1 on every
-    // draw in the frame but one kind.
+    // Arsenal slot for held weapons.
     int mesh = -1;
     glm::vec3 tint{1.0f};
     // Slice into the frame's joint-matrix pool. Both passes read the same
@@ -762,9 +795,6 @@ void emit_death_burst(eng::ParticlePool& pool, const glm::vec3& position, std::u
     params.count = 46;
     pool.emit(params, seed);
 }
-
-// Direction the sun's light travels.
-constexpr glm::vec3 kSunDirection{-0.4f, -1.0f, -0.3f};
 
 // --- first-person viewmodel ------------------------------------------------
 // The held weapon, drawn from the camera basis. Nothing here is in world
@@ -1168,10 +1198,11 @@ using game::KillFeedEntry;
 using game::Settings;
 
 enum class Mode : std::uint8_t {
-    Menu,     // lobby, settings and controls
-    Offline,  // practice range (targets)
-    Online,   // connected to a server
-    Replay,   // watching a recorded match, no local player
+    Menu,        // lobby, settings and controls
+    Offline,     // practice range (targets)
+    Online,      // connected to a server
+    Replay,      // watching a recorded match, no local player
+    MapPreview,  // static screenshot, without practice targets
 };
 
 // Loads one weapon's boxes from assets/weapons/<name>.glb.
@@ -1198,7 +1229,7 @@ WeaponModel load_weapon_model(eng::AssetCache& assets, const char* name, bool me
     for (std::size_t i = 0; i < gltf->meshes.size(); ++i) {
         first_primitive[i] = static_cast<int>(model.primitives.size());
         for (const eng::GltfPrimitive& primitive : gltf->meshes[i].primitives) {
-            RenderPrimitive rp{eng::GpuMesh::upload(primitive.mesh), glm::vec3{1.0f}, -1};
+            RenderPrimitive rp{eng::GpuMesh::upload(primitive.mesh)};
             if (primitive.material >= 0) {
                 rp.color = glm::vec3(
                     gltf->materials[static_cast<std::size_t>(primitive.material)].base_color);
@@ -1277,6 +1308,12 @@ struct DamageNumber {
 
 int main(int argc, char** argv) {
     const auto args = game::parse_client_args(argc, argv);
+    if (args.screenshot_marker &&
+        (!args.screenshot || !args.run_seconds || args.bots || args.connect_host ||
+         args.replay_path || args.create_private || args.room)) {
+        eng::log::error("--screenshot-marker requires an offline --screenshot with --run-seconds");
+        return 1;
+    }
     // Nothing else in the tree logs at Trace, so --audio-trace is in practice
     // an audio-only dump: one line per spatialized sound, giving the emitter,
     // the listener and the emitter's coordinates in the listener's own frame.
@@ -1306,8 +1343,10 @@ int main(int argc, char** argv) {
     // passes cannot disagree about where a skinned vertex ends up.
     const std::string lit_vertex = std::string(kSkinningGlsl) + std::string(kLitVertexSource);
     const std::string depth_vertex = std::string(kSkinningGlsl) + std::string(kDepthVertexSource);
-    auto lit_shader = eng::Shader::create("lit", lit_vertex, kLitFragmentSource);
-    auto depth_shader = eng::Shader::create("shadow_depth", depth_vertex, kDepthFragmentSource);
+    std::optional<eng::Shader> lit_shader;
+    std::optional<eng::Shader> cutout_shader;
+    auto depth_shader = eng::Shader::create("shadow_depth", depth_vertex, "void main() {}");
+    auto masked_depth = eng::Shader::create("shadow_mask", depth_vertex, kDepthFragmentSource);
     auto debug_draw = eng::DebugDraw::create();
     auto shadow_quality = settings.shadows;
     auto shadow_map = eng::ShadowMap::create(shadow_resolution(shadow_quality));
@@ -1317,7 +1356,7 @@ int main(int argc, char** argv) {
     auto sky = eng::Sky::create();
     game::SmokeRenderer smoke;
     auto joint_texture = eng::JointTexture::create(kMaxJoints);
-    if (!imgui || !lit_shader || !depth_shader || !debug_draw || !shadow_map ||
+    if (!imgui || !masked_depth || !depth_shader || !debug_draw || !shadow_map ||
         !particle_renderer || !postfx || !sky || !smoke.ready() || !joint_texture) {
         return 1;
     }
@@ -1348,18 +1387,7 @@ int main(int argc, char** argv) {
     }
     const eng::GltfModel* arena = nullptr;
 
-    // Base color images are sRGB-encoded; the shader wants linear values, so
-    // GL does the conversion on sample. No vertical flip: glTF's UV origin is
-    // top-left and stb decodes top-row-first, so the two conventions cancel.
-    // The list stays index-aligned with arena->images so material indices
-    // work directly; anything that failed to decode gets the missing-texture
-    // checkerboard rather than silently rendering untextured.
-    //
-    // Normal maps go in the same list but are uploaded as plain RGBA8: they
-    // encode directions, and running them through the sRGB decode would bend
-    // every one of them toward the surface normal.
-    std::vector<eng::Texture2D> arena_textures;
-    std::vector<std::vector<RenderPrimitive>> render_meshes;
+    game::MapRenderer map_renderer;
 
     // Stand-ins for untextured geometry (players, targets) so the lit shader
     // always has something bound to sample. (128,128,255) decodes to a
@@ -1570,7 +1598,6 @@ int main(int argc, char** argv) {
     // the flash itself.
     std::unordered_map<std::uint8_t, glm::mat4> remote_hand_transforms;
 
-    eng::Scene scene;
     game::MapMarkers arena_markers;
     glm::mat4 light_view_projection{1.0f};
     eng::PhysicsWorld world;
@@ -1582,7 +1609,7 @@ int main(int argc, char** argv) {
     std::optional<eng::CharacterController> controller;
 
     // Loads a map and everything derived from it: textures, GPU meshes, the
-    // scene graph, the shadow projection, the collision world and the
+    // static batches, the shadow projection, the collision world and the
     // controller standing in it.
     //
     // It exists as one function called TWICE -- once at startup and again
@@ -1611,86 +1638,28 @@ int main(int argc, char** argv) {
             eng::log::error("Invalid markers in '{}': {}", path, *issue);
             return false;
         }
+        // A fragment shader containing discard can defeat early depth tests
+        // even when the material is opaque. Specialize once at map load.
+        const auto lamp_count = std::min(loaded->lamps.size(), eng::kMaxLamps);
+        const auto source = std::string{"#define LAMP_COUNT "} + std::to_string(lamp_count) + "\n" +
+                            std::string{kLitFragmentSource};
+        const bool masked = std::ranges::any_of(loaded->materials, [](const auto& material) {
+            return material.alpha_mode == eng::AlphaMode::Mask;
+        });
+        auto lit = eng::Shader::create("lit", lit_vertex, source);
+        std::optional<eng::Shader> cutout;
+        if (masked)
+            cutout = eng::Shader::create("cutout", lit_vertex, "#define CUTOUT\n" + source);
+        if (!lit || (masked && !cutout))
+            return false;
+        lit_shader = std::move(lit);
+        cutout_shader = std::move(cutout);
         arena_markers = std::move(*parsed);
         arena = loaded;
         map_path = path;
         eng::log::info("Map: {}", map_path);
 
-        std::vector<bool> is_normal_map(arena->images.size(), false);
-        for (const eng::GltfMaterial& material : arena->materials) {
-            if (material.normal_image >= 0 &&
-                static_cast<std::size_t>(material.normal_image) < is_normal_map.size()) {
-                is_normal_map[static_cast<std::size_t>(material.normal_image)] = true;
-            }
-        }
-        arena_textures.clear();
-        arena_textures.reserve(arena->images.size());
-        for (std::size_t i = 0; i < arena->images.size(); ++i) {
-            const eng::GltfImage& image = arena->images[i];
-            if (image.valid()) {
-                arena_textures.push_back(eng::Texture2D::from_pixels(
-                    image.width, image.height, image.pixels, !is_normal_map[i]));
-            } else {
-                eng::log::warn("Arena image '{}' has no pixels; using the missing-texture pattern",
-                               image.name);
-                arena_textures.push_back(
-                    eng::Texture2D::checkerboard(64, 8, {255, 0, 255}, {40, 40, 40}));
-            }
-        }
-
-        render_meshes.clear();
-        render_meshes.reserve(arena->meshes.size());
-        for (const eng::GltfMesh& mesh : arena->meshes) {
-            std::vector<RenderPrimitive> primitives;
-            for (const eng::GltfPrimitive& primitive : mesh.primitives) {
-                RenderPrimitive rp{eng::GpuMesh::upload(primitive.mesh), glm::vec3{1.0f}, -1, -1,
-                                   1.0f};
-                if (primitive.material >= 0) {
-                    const eng::GltfMaterial& material =
-                        arena->materials[static_cast<std::size_t>(primitive.material)];
-                    rp.color = glm::vec3(material.base_color);
-                    if (material.base_color_image >= 0 &&
-                        static_cast<std::size_t>(material.base_color_image) <
-                            arena_textures.size()) {
-                        rp.texture = material.base_color_image;
-                    }
-                    if (material.normal_image >= 0 &&
-                        static_cast<std::size_t>(material.normal_image) < arena_textures.size()) {
-                        rp.normal_texture = material.normal_image;
-                        rp.normal_scale = material.normal_scale;
-                    }
-                }
-                primitives.push_back(std::move(rp));
-            }
-            render_meshes.push_back(std::move(primitives));
-        }
-        scene = eng::Scene{};
-        for (const eng::GltfNode& node : arena->nodes) {
-            const eng::EntityId id = scene.create(node.name);
-            eng::Entity* entity = scene.get(id);
-            entity->transform = eng::Transform::from_matrix(node.transform);
-            entity->mesh = node.mesh;
-        }
-
-        // The sun's shadow projection is fitted to the static geometry once:
-        // the arena never moves, and players are always inside it. Raised a
-        // little so a player standing on the tallest platform still casts.
-        eng::Bounds scene_bounds;
-        for (const eng::GltfNode& node : arena->nodes) {
-            if (node.mesh < 0) {
-                continue;
-            }
-            for (const eng::GltfPrimitive& primitive :
-                 arena->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                eng::Bounds local;
-                for (const eng::Vertex& vertex : primitive.mesh.vertices) {
-                    local.expand(vertex.position);
-                }
-                scene_bounds.expand(local, node.transform);
-            }
-        }
-        scene_bounds.max.y += 2.5f;
-        light_view_projection = eng::directional_light_view_projection(kSunDirection, scene_bounds);
+        light_view_projection = map_renderer.load(*arena, sky_params);
 
         // --- physics ------------------------------------------------------------
         // A FRESH world: adding to the old one would stack two arenas.
@@ -1699,17 +1668,7 @@ int main(int argc, char** argv) {
         self_animation = {};
         remote_animations.clear();
         world = eng::PhysicsWorld{};
-        for (const eng::GltfNode& node : arena->nodes) {
-            if (node.mesh < 0) {
-                continue;
-            }
-            for (const eng::GltfPrimitive& primitive :
-                 arena->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                world.add_static_mesh(primitive.mesh, node.transform,
-                                      game::impact_material(*arena, primitive));
-            }
-        }
-        world.optimize();
+        game::add_map_collision(world, game::map_meshes(*arena));
         eng::log::info("Physics: {} static bodies", world.body_count());
 
         spawn = arena_markers.spawns.front();
@@ -1990,6 +1949,8 @@ int main(int argc, char** argv) {
         }
         eng::log::info("Replay: '{}', {} players, {} frames", args.replay_path.value(),
                        playback->replay.players.size(), playback->replay.frames.size());
+    } else if (args.screenshot_marker) {
+        mode = Mode::MapPreview;
     } else if (args.run_seconds) {
         mode = Mode::Offline;  // automated runs go straight to the range
     }
@@ -2077,7 +2038,18 @@ int main(int argc, char** argv) {
     float kill_cam_elapsed = 0.0f;
     fly.camera.position = spawn + glm::vec3{0.0f, 8.0f, 12.0f};
     fly.camera.pitch = -0.5f;
-    bool fly_mode = false;
+    bool fly_mode = mode == Mode::MapPreview;
+    if (args.screenshot_marker) {
+        const auto preview = game::map_preview_camera(arena->nodes, *args.screenshot_marker,
+                                                      args.fixed_yaw.value_or(0.0f),
+                                                      args.fixed_pitch.value_or(0.0f));
+        if (!preview) {
+            eng::log::error("No spawn or objective '{}' in '{}'", *args.screenshot_marker,
+                            map_path);
+            return 1;
+        }
+        fly.camera = *preview;
+    }
     bool draw_physics = false;
     bool show_debug = false;
     bool session_menu = false;
@@ -2089,8 +2061,8 @@ int main(int argc, char** argv) {
     game::TouchInput touch;
     bool pad_view = false;
     const auto sync_cursor = [&] {
-        const bool captured = !touch_enabled && mode != Mode::Menu && !connecting() &&
-                              !session_menu && !show_debug &&
+        const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::MapPreview &&
+                              !connecting() && !session_menu && !show_debug &&
                               (mode != Mode::Replay ||
                                (playback->follow < 0 && input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
@@ -2179,6 +2151,8 @@ int main(int argc, char** argv) {
         if (!window->poll(input, &*imgui)) {
             running = false;
         }
+        if (mode == Mode::MapPreview)
+            input = {};  // Poll window events without moving the camera or opening the menu.
         if (mode == Mode::Replay) {
             sync_cursor();
         }
@@ -2857,7 +2831,7 @@ int main(int argc, char** argv) {
             }
 
             // Fell out of the world -> count a death and respawn.
-            if (player.position.y < -20.0f) {
+            if (player.position.y < arena_markers.objectives.kill_height) {
                 player = {};
                 player.position = spawn;
                 ++deaths;
@@ -3466,19 +3440,10 @@ int main(int argc, char** argv) {
         }
 
         // --- render -----------------------------------------------------
-        // Everything drawable is collected once, then submitted twice: from
-        // the sun for the shadow map, then from the camera. Building the
-        // list once is what keeps the two passes from drifting apart -- a
-        // caster missing from one of them is the classic shadow bug.
+        // Collect dynamic actors once for both passes. Static chunks have
+        // independent camera and light frusta.
         draw_items.clear();
         joint_pool.clear();
-        scene.each([&](eng::EntityId, eng::Entity& entity) {
-            if (!entity.visible || entity.mesh < 0) {
-                return;
-            }
-            draw_items.push_back({entity.transform.to_matrix(), DrawKind::ArenaMesh, entity.mesh,
-                                  glm::vec3(entity.tint), -1, 0});
-        });
 
         // Offline: an animated mannequin, so there is something skinned to
         // look at without a server. It walks the whole state table above, so
@@ -3803,6 +3768,7 @@ int main(int argc, char** argv) {
             shadow_map->begin_depth_pass();
             glEnable(GL_CULL_FACE);
             glCullFace(GL_FRONT);
+            map_renderer.shadows(*depth_shader, *masked_depth, light_view_projection, white);
             for (const DrawItem& item : draw_items) {
                 depth_shader->set_mat4("u_model", item.model);
                 bind_joints(*depth_shader, item);
@@ -3812,12 +3778,6 @@ int main(int argc, char** argv) {
                         break;
                     case DrawKind::Cube:
                         cube.draw();
-                        break;
-                    case DrawKind::ArenaMesh:
-                        for (const RenderPrimitive& primitive :
-                             render_meshes[static_cast<std::size_t>(item.mesh)]) {
-                            primitive.gpu.draw();
-                        }
                         break;
                     case DrawKind::Weapon:
                         // A held weapon DOES cast, unlike the viewmodel: this one
@@ -3848,47 +3808,33 @@ int main(int argc, char** argv) {
 
         const glm::mat4 view_projection = camera.view_projection();
 
-        lit_shader->bind();
-        lit_shader->set_mat4("u_view_projection", view_projection);
-        lit_shader->set_vec3("u_light_direction", glm::normalize(kSunDirection));
-        lit_shader->set_vec3("u_light_color", {1.0f, 0.97f, 0.9f});
-        lit_shader->set_vec3("u_ambient", {0.20f, 0.22f, 0.26f});
-        lit_shader->set_vec3("u_camera_pos", camera.position);
-        lit_shader->set_int("u_base_color", 0);
-        lit_shader->set_int("u_shadow_map", 1);
-        lit_shader->set_int("u_normal_map", 3);
-        lit_shader->set_mat4("u_light_view_projection", light_view_projection);
-        lit_shader->set_float("u_shadow_texel",
+        const auto prepare_lit = [&](const eng::Shader& program) {
+            program.bind();
+            program.set_mat4("u_view_projection", view_projection);
+            game::bind_lighting(program, *arena, camera.position);
+            program.set_vec3("u_camera_pos", camera.position);
+            program.set_int("u_base_color", 0);
+            program.set_int("u_shadow_map", 1);
+            program.set_int("u_normal_map", 3);
+            program.set_mat4("u_light_view_projection", light_view_projection);
+            program.set_float("u_shadow_texel",
                               shadows ? 1.0f / static_cast<float>(shadow_map->resolution()) : 0.0f);
-        lit_shader->set_int("u_soft_shadows", shadow_quality == game::ShadowQuality::High ? 1 : 0);
+            program.set_int("u_soft_shadows", shadow_quality == game::ShadowQuality::High ? 1 : 0);
+        };
+        if (cutout_shader)
+            prepare_lit(*cutout_shader);
+        prepare_lit(*lit_shader);
         shadow_map->bind_depth(1);
 
-        // Texture binds are the only per-draw GL state here, so track the
-        // current one and only switch when the material actually changes.
-        // Unit 2 belongs to the joint texture, so the normal map takes 3.
-        int bound_texture = -1;         // -1 = the white fallback
-        int bound_normal_texture = -1;  // -1 = the flat-normal fallback
+        draw_calls += map_renderer.opaque(*lit_shader, cutout_shader, view_projection,
+                                          camera.position, white, flat_normal);
+
+        // Dynamic actors are untextured and opaque.
         white.bind(0);
         flat_normal.bind(3);
-        const auto bind_material = [&](int texture, int normal_texture, float normal_scale) {
-            if (texture != bound_texture) {
-                bound_texture = texture;
-                if (texture < 0) {
-                    white.bind(0);
-                } else {
-                    arena_textures[static_cast<std::size_t>(texture)].bind(0);
-                }
-            }
-            if (normal_texture != bound_normal_texture) {
-                bound_normal_texture = normal_texture;
-                if (normal_texture < 0) {
-                    flat_normal.bind(3);
-                } else {
-                    arena_textures[static_cast<std::size_t>(normal_texture)].bind(3);
-                }
-            }
-            lit_shader->set_float("u_normal_strength", normal_texture < 0 ? 0.0f : normal_scale);
-        };
+        lit_shader->set_float("u_normal_strength", 0.0f);
+        lit_shader->set_vec2("u_coverage", {1, 0});
+        lit_shader->set_vec3("u_emissive", glm::vec3{0.0f});
 
         for (const DrawItem& item : draw_items) {
             lit_shader->set_mat4("u_model", item.model);
@@ -3896,12 +3842,6 @@ int main(int argc, char** argv) {
                                  glm::mat3(glm::transpose(glm::inverse(item.model))));
             bind_joints(*lit_shader, item);
             if (item.kind == DrawKind::Weapon) {
-                // Untextured like the character, and for the same reason it
-                // matters more here: the loader gives every weapon box a
-                // tangent frame, so without the "no map" bind it would wear
-                // whichever arena normal map the last wall left on unit 3.
-                // The viewmodel below hits the identical trap.
-                bind_material(-1, -1, 1.0f);
                 if (const WeaponModel* weapon =
                         weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
                     for (const WeaponModel::Box& box : weapon->boxes) {
@@ -3918,26 +3858,13 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
-            if (item.kind != DrawKind::ArenaMesh) {
-                // Characters and targets are untextured, so they get the
-                // white albedo and the flat normal.
-                bind_material(-1, -1, 1.0f);
-                lit_shader->set_vec3("u_tint", item.tint);
-                if (item.kind == DrawKind::Character) {
-                    character_mesh.draw();
-                } else {
-                    cube.draw();
-                }
-                ++draw_calls;
-                continue;
+            lit_shader->set_vec3("u_tint", item.tint);
+            if (item.kind == DrawKind::Character) {
+                character_mesh.draw();
+            } else {
+                cube.draw();
             }
-            for (const RenderPrimitive& primitive :
-                 render_meshes[static_cast<std::size_t>(item.mesh)]) {
-                bind_material(primitive.texture, primitive.normal_texture, primitive.normal_scale);
-                lit_shader->set_vec3("u_tint", primitive.color * item.tint);
-                primitive.gpu.draw();
-                ++draw_calls;
-            }
+            ++draw_calls;
         }
 
         // Sky last of the opaque work, not first. Its triangle sits exactly
@@ -3948,9 +3875,11 @@ int main(int argc, char** argv) {
         // every pixel in the frame, most of them for the world to paint over
         // immediately. It goes into the HDR target with the rest of the
         // scene, which is what lets the sun feed bloom.
-        sky->draw(view_projection, camera.position, glm::normalize(kSunDirection), sky_params);
+        sky->draw(view_projection, camera.position, glm::normalize(arena->lighting.sun_direction),
+                  sky_params);
         ++draw_calls;
 
+        draw_calls += map_renderer.glass(*lit_shader, white, flat_normal);
         if (!showing_highlight && decals.pool().alive() != 0) {
             decal_renderer->draw(decals.pool(), view_projection);
             ++draw_calls;
@@ -4032,7 +3961,7 @@ int main(int argc, char** argv) {
             // looks -- the loader derives a tangent frame for every mesh with
             // UVs, so a weapon box has a perfectly good one and would happily
             // wear the concrete's bumps at whatever strength the wall left
-            // behind. Strength 0 is the "no map" contract bind_material uses.
+            // behind. Strength 0 disables normal mapping.
             lit_shader->set_int("u_skinned", 0);
             lit_shader->set_float("u_normal_strength", 0.0f);
             white.bind(0);
@@ -4548,9 +4477,11 @@ int main(int argc, char** argv) {
         frame();
     }
 
-    settings.name = menu_name[0] != '\0' ? menu_name : settings.name;
-    settings.last_ip = menu_ip[0] != '\0' ? menu_ip : settings.last_ip;
-    game::save_settings(settings);
+    if (mode != Mode::MapPreview) {
+        settings.name = menu_name[0] != '\0' ? menu_name : settings.name;
+        settings.last_ip = menu_ip[0] != '\0' ? menu_ip : settings.last_ip;
+        game::save_settings(settings);
+    }
 #endif
     eng::log::info("FPS client shutting down cleanly");
     return 0;

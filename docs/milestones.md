@@ -3461,6 +3461,9 @@ now generates a fresh key using the operating system and checks the
 accept value, upgrade headers and absence of unsolicited extensions or
 subprotocols before the game can send its hello. The local TLS test
 covers that case along with an untrusted certificate and a wrong host.
+The Linux Release smoke build also exposed an unchecked audio graph
+during filter attachment. Rejecting a missing engine or graph before
+node allocation keeps the desktop build clean under GCC optimization.
 
 **Measured results.** 1,115 headless tests and 1,122 client-enabled checks
 passed, including the separate local TLS fixture. GCC checked 203 and

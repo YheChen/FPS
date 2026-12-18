@@ -109,7 +109,11 @@ struct SpatialFilter {
 
     bool attach(ma_sound& sound) {
         auto* engine = ma_sound_get_engine(&sound);
+        if (!engine)
+            return false;
         auto* graph = ma_engine_get_node_graph(engine);
+        if (!graph)
+            return false;
         const auto channels = ma_engine_get_channels(engine);
         const auto rate = ma_engine_get_sample_rate(engine);
         static constexpr ma_node_vtable callbacks{process, nullptr, 1, 1, MA_NODE_FLAG_PASSTHROUGH};

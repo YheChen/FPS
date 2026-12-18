@@ -58,7 +58,7 @@ PhysicsWorld::PhysicsWorld(PhysicsWorld&&) noexcept = default;
 PhysicsWorld& PhysicsWorld::operator=(PhysicsWorld&&) noexcept = default;
 
 void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transform,
-                                   std::uint32_t material) {
+                                   std::uint32_t material, bool player_clip, std::uint32_t tread) {
     ENG_ASSERT(mesh.indices.size() % 3 == 0, "static mesh must be triangles");
 
     JPH::VertexList vertices;
@@ -82,10 +82,11 @@ void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transf
         return;
     }
 
-    JPH::BodyCreationSettings body_settings(result.Get(), JPH::RVec3::sZero(),
-                                            JPH::Quat::sIdentity(), JPH::EMotionType::Static,
-                                            kNonMoving);
-    body_settings.mUserData = material;
+    JPH::BodyCreationSettings body_settings(
+        result.Get(), JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static,
+        player_clip ? phys_internal::layers::kPlayerClip : kNonMoving);
+    // Keep all 32 collision bits intact for rays and both faces of a crossing.
+    body_settings.mUserData = material | (static_cast<std::uint64_t>(tread) << 32);
     impl_->system.GetBodyInterface().CreateAndAddBody(body_settings,
                                                       JPH::EActivation::DontActivate);
     impl_->broadphase_dirty = true;
@@ -96,14 +97,15 @@ StaticBoxId PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec
 }
 
 StaticBoxId PhysicsWorld::add_static_box(const glm::vec3& center, const glm::vec3& half_extents,
-                                         const glm::quat& rotation, std::uint32_t material) {
+                                         const glm::quat& rotation, std::uint32_t material,
+                                         std::uint32_t tread) {
     // No bevel: thin floor plates can be smaller than Jolt's default radius,
     // and the contact surface should match the rendered cube right to its edges.
     const JPH::Quat orientation(rotation.x, rotation.y, rotation.z, rotation.w);
     JPH::BodyCreationSettings body_settings(new JPH::BoxShape(to_jolt(half_extents), 0.0f),
                                             JPH::RVec3(to_jolt(center)), orientation,
                                             JPH::EMotionType::Static, kNonMoving);
-    body_settings.mUserData = material;
+    body_settings.mUserData = material | (static_cast<std::uint64_t>(tread) << 32);
     const auto id = impl_->system.GetBodyInterface().CreateAndAddBody(
         body_settings, JPH::EActivation::DontActivate);
     impl_->broadphase_dirty = true;
@@ -129,15 +131,18 @@ void PhysicsWorld::optimize() {
     }
 }
 
-std::optional<RayHit> PhysicsWorld::raycast(const glm::vec3& from, const glm::vec3& direction,
-                                            float max_distance) const {
+namespace {
+
+std::optional<RayHit> cast_ray(const JPH::PhysicsSystem& system, const glm::vec3& from,
+                               const glm::vec3& direction, float max_distance,
+                               const JPH::ObjectLayerFilter& layers) {
     ENG_ASSERT(std::abs(glm::length(direction) - 1.0f) < 0.01f,
                "raycast direction must be normalized");
 
     const JPH::RRayCast ray{JPH::RVec3(to_jolt(from)), to_jolt(direction * max_distance)};
     JPH::RayCastResult result;
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(
-            ray, result, impl_->system.GetDefaultBroadPhaseLayerFilter(kMoving))) {
+    if (!system.GetNarrowPhaseQuery().CastRay(
+            ray, result, system.GetDefaultBroadPhaseLayerFilter(kMoving), layers)) {
         return std::nullopt;
     }
 
@@ -145,13 +150,29 @@ std::optional<RayHit> PhysicsWorld::raycast(const glm::vec3& from, const glm::ve
     hit.distance = max_distance * result.mFraction;
     hit.position = from + direction * hit.distance;
 
-    const JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), result.mBodyID);
+    const JPH::BodyLockRead lock(system.GetBodyLockInterface(), result.mBodyID);
     if (lock.Succeeded()) {
-        hit.material = static_cast<std::uint32_t>(lock.GetBody().GetUserData());
+        const auto tags = lock.GetBody().GetUserData();
+        hit.material = static_cast<std::uint32_t>(tags);
+        hit.tread = static_cast<std::uint32_t>(tags >> 32);
         hit.normal = from_jolt(lock.GetBody().GetWorldSpaceSurfaceNormal(
             result.mSubShapeID2, ray.GetPointOnRay(result.mFraction)));
     }
     return hit;
+}
+
+}  // namespace
+
+std::optional<RayHit> PhysicsWorld::raycast(const glm::vec3& from, const glm::vec3& direction,
+                                            float max_distance) const {
+    return cast_ray(impl_->system, from, direction, max_distance,
+                    impl_->system.GetDefaultLayerFilter(kMoving));
+}
+
+std::optional<RayHit> PhysicsWorld::movement_raycast(const glm::vec3& from,
+                                                     const glm::vec3& direction,
+                                                     float max_distance) const {
+    return cast_ray(impl_->system, from, direction, max_distance, {});
 }
 
 std::vector<SurfaceCrossing> PhysicsWorld::crossings(glm::vec3 from, glm::vec3 direction,
@@ -161,7 +182,8 @@ std::vector<SurfaceCrossing> PhysicsWorld::crossings(glm::vec3 from, glm::vec3 d
     settings.SetBackFaceMode(JPH::EBackFaceMode::CollideWithBackFaces);
     JPH::AllHitCollisionCollector<JPH::CastRayCollector> hits;
     impl_->system.GetNarrowPhaseQuery().CastRay(
-        ray, settings, hits, impl_->system.GetDefaultBroadPhaseLayerFilter(kMoving));
+        ray, settings, hits, impl_->system.GetDefaultBroadPhaseLayerFilter(kMoving),
+        impl_->system.GetDefaultLayerFilter(kMoving));
     std::vector<SurfaceCrossing> result;
     result.reserve(hits.mHits.size());
     for (const auto& hit : hits.mHits) {

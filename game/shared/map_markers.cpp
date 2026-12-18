@@ -125,8 +125,10 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     std::array<std::optional<PickupSpawn>, kMaxPickups> pickups{};
     std::size_t pickup_count = 0;
     std::vector<std::optional<Breakable>> pieces;
+    bool has_kill_height = false;
     for (const auto& node : nodes) {
         const std::string_view name = node.name;
+        const bool is_kill_height = name == "kill_height";
         const bool pad = name.starts_with(pad_names.prefix);
         const bool teleport = name.starts_with(teleport_names.prefix);
         const bool piece = breakable_marker(name);
@@ -135,7 +137,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
             !name.starts_with("point_") && !name.starts_with("site_") &&
             !name.starts_with("pickup_") && !name.starts_with("hill_") && !pad && !teleport &&
-            !piece) {
+            !piece && !is_kill_height) {
             continue;
         }
         const glm::vec3 position{node.transform[3]};
@@ -169,6 +171,13 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             }
             const auto kind = name.starts_with("glass_") ? BreakKind::Glass : BreakKind::Crate;
             pieces[*index] = Breakable{kind, position, size};
+        } else if (is_kill_height) {
+            if (has_kill_height) {
+                error = "duplicate marker: " + node.name;
+                return std::nullopt;
+            }
+            has_kill_height = true;
+            markers.objectives.kill_height = position.y;
         } else if (pad || teleport) {
             const auto& names = pad ? pad_names : teleport_names;
             const auto tail = name.substr(names.prefix.size());

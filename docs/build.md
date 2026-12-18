@@ -66,48 +66,53 @@ CI builds this and runs it in a browser on every PR; see
 
 ## Maps
 
-Four ship. The original pair are `maps/arena01.glb`, a symmetric 40×40 box built around a raised
-centre platform, and `maps/arena02.glb`, a 48×32 hall with the high ground at
-opposite **ends** instead of the middle — which inverts the fight, since
-holding height there means giving up the centre rather than owning it.
+`maps/arena01.glb` has a raised centre. Arena02 moves the high ground to
+opposite ends. Arena03 connects two flag rooms with three lanes. Arena04
+puts Search defenders on a connector between two sites. The rooftop
+showcase demonstrates lighting and materials in practice.
 
-For CTF and Domination, `maps/arena03.glb` connects two flag rooms with
-three lanes. For Search & Destroy, `maps/arena04.glb` puts defenders on
-the connector between two sites.
+[Breakwater](screenshots/breakwater-plan.png) is a 68 × 52 m kit map for
+all modes. Flank through the four service buildings, take the open
+perimeter or climb either stair to the centre roof.
 
-All four are generated. `tools/gen_arena.py` is a dependency-free
-GLB writer, and a layout is a list of boxes and spawn points, so adding a
-new map is a data change:
-
-```sh
-python3 tools/gen_arena.py               # regenerate every map
-python3 tools/gen_arena.py --map arena02 # just one
-```
-
-Select one at launch — **both binaries take `--map`**:
+[Twinspan](maps.md#twinspan) and [Drydock](maps.md#drydock) are 76 × 60 m.
+On Twinspan, try CTF or Domination across twin bridges. On Drydock, play
+Search across the elevated dock and ground-floor warehouse. Both maps
+also support TDM and FFA. Drydock's flag bases allow CTF.
 
 ```sh
-./build/release/game/fps_server --map maps/arena02.glb
+./build/debug/game/fps_server --map maps/twinspan.glb --mode domination --bots 6
+./build/debug/game/fps_server --map maps/drydock.glb --mode search --bots 6
 ```
+
+To regenerate the arenas and join a local Breakwater match, run
 
 ```sh
-./build/release/game/fps_client --map maps/arena02.glb --connect 127.0.0.1
+python3 tools/gen_arena.py                 # four box arenas and showcase
+python3 tools/gen_kit_map.py               # all kit maps and plans
+python3 tools/gen_kit_map.py breakwater    # one kit map
+./build/debug/game/fps_server --map maps/breakwater.glb --mode ctf --bots 6
+./build/debug/game/fps_client --map maps/breakwater.glb --connect 127.0.0.1
 ```
 
-The client needs the flag because it loads its geometry **before** the menu
-(which orbits the arena) and therefore before it can ask the server what it is
-running. `ServerWelcome` carries the map name, so a mismatch is caught at that
-point and the client returns to the menu naming the map to relaunch with,
-rather than playing against walls the server has never heard of. Switching
-maps in-session would mean rebuilding the physics world and every GPU
-resource mid-frame; it is deliberately not done.
+Both generators use only Python's standard library. Keep source pieces,
+their atlas and licence in [tools/kits](../tools/kits/). The web build
+packages each finished GLB separately. The browser caches Arena01 for
+offline play and downloads other arenas as needed. Rebuild and publish
+the client before adding a GLB to the server rotation. A missing file
+prevents joining that map.
 
-Nothing downstream needs to be told a map exists: the server takes collision
-from every mesh and spawn points from nodes named `spawn_N`. A test walks
-every shipped map and enforces what that implies — at least four spawns, each
-above the floor and strictly inside the geometry's extent, and at least one
-collision mesh. Those are the invariants that make a map hostable, and there
-is no kill volume to catch a player who spawns outside the walls.
+For a native view from a spawn or objective, use a validated empty node name.
+Yaw and pitch are radians. Yaw zero looks north (−Z). This offline camera
+omits the HUD, weapon and practice targets.
+
+```sh
+./build/debug/game/fps_client --map maps/breakwater.glb --no-vsync \
+  --screenshot-marker point_1 --fixed-yaw 1.98 --fixed-pitch -0.23 \
+  --screenshot build/roof.png --run-seconds 5
+```
+
+See [map authoring](maps.md) for the layout legend, collision and lights.
 
 ## Killcam
 
@@ -306,9 +311,16 @@ cmake --build --preset web --parallel
 node tools/web_smoke.mjs                  # loads it in headless Chrome
 node tools/web_smoke.mjs --zero-canvas     # ...and again, canvas starved
 node tools/web_smoke.mjs --ui --screenshots build/ui-preview
+node tools/web_smoke.mjs --map maps/showcase.glb  # measure practice at yaw 0
 ```
 
 ## The browser smoke test
+
+Use `--map maps/NAME.glb` for a repeatable practice view. The smoke server
+passes the map and yaw to the local copy of the page and instruments WebGL 2
+draw calls before the application starts. The reported averages include
+shadows, the HUD and post-processing. Compare the same view on the same
+machine with other builds stopped. Headless Chrome uses software rendering.
 
 `tools/web_smoke.mjs` builds nothing; it loads an already-built
 `build/web/game/fps_client.html` in headless Chrome and checks that the client

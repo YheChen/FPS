@@ -25,6 +25,7 @@ struct ObjectiveLayout {
     std::array<glm::vec3, 2> bases{};
     std::array<glm::vec3, 3> points{};
     std::vector<glm::vec3> hills;  // Hardpoint rotation, in hill_N order
+    float kill_height = -20.0f;    // Players die and dropped flags return below this world Y.
 };
 
 using Sites = std::array<glm::vec3, 2>;

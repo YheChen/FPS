@@ -33,6 +33,7 @@
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
 #include "game/shared/challenges.h"
+#include "game/shared/duel.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
@@ -5359,4 +5360,129 @@ TEST_CASE("A lone party player stays in warmup and late bots wait for the next C
     REQUIRE(scores.size() == 1);
     CHECK(scores.front().player == 2);
     CHECK(scores.front().deaths == game::kChamberLives);
+}
+
+// --- duel (M104) --------------------------------------------------------------
+
+namespace {
+
+// Every gun kills with one hit, so a round is one trigger pull.
+game::Arsenal duel_arsenal() {
+    auto arsenal = test_arsenal();
+    const auto rifle = arsenal.weapons[game::kRifleSlot];
+    for (auto& weapon : arsenal.weapons) {
+        if (weapon.melee)
+            continue;
+        weapon = rifle;
+        weapon.damage = 200.0f;
+    }
+    return arsenal;
+}
+
+game::MapGeometry duel_map() {
+    auto map = box_map(flat_floor(40), default_spawns());
+    map.mode = game::MatchMode::Duel;
+    return map;
+}
+
+// Fires at the victim from wherever both players now stand. Returns the
+// number of ticks driven, or zero when the victim never went down.
+int win_duel_round(Harness& h, const Duel& d) {
+    const auto shooter = h.observed(d.shooter_peer, d.shooter_id);
+    const auto victim = h.observed(d.victim_peer, d.victim_id);
+    REQUIRE(shooter);
+    REQUIRE(victim);
+    const auto fire = aim_at(shooter->position, victim->position, true);
+    h.net.clear();
+    for (int i = 1; i <= 3; ++i) {
+        h.drive_tick(d.shooter_peer, fire);
+        if (h.net.count_to(d.shooter_peer, MsgType::PlayerDied) != 0) {
+            h.drive_tick(d.shooter_peer, aim_at(shooter->position, victim->position, false));
+            return i;
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+TEST_CASE("A duel freezes the start, scores the survivor and arms both with the next gun",
+          "[server][duel]") {
+    Harness h(duel_map(), duel_arsenal());
+    const auto d = set_up_duel(h);  // one second into the three second freeze
+    REQUIRE(h.game.team_for(d.shooter_id) != h.game.team_for(d.victim_id));
+
+    const auto start = h.observed(d.shooter_peer, d.shooter_id);
+    REQUIRE(start);
+    h.net.clear();
+    h.drive_tick(d.shooter_peer, d.fire);
+    CHECK(h.net.count(MsgType::PlayerDied) == 0);
+    // Nobody walks during the freeze either.
+    auto walk = d.hold_still;
+    game::set_button(walk, game::Button::Forward, true);
+    for (int i = 0; i < 30; ++i)
+        h.drive_tick(d.shooter_peer, walk);
+    const auto held = h.observed(d.shooter_peer, d.shooter_id);
+    REQUIRE(held);
+    CHECK(glm::distance(start->position, held->position) < 0.01f);
+    for (int i = 0; i < 95; ++i)
+        h.drive_tick(d.shooter_peer, d.hold_still);
+
+    REQUIRE(win_duel_round(h, d) != 0);
+    const auto states =
+        decode_to(h.net.sent, d.shooter_peer, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(states.empty());
+    CHECK(states.back().mode == game::MatchMode::Duel);
+    const auto team = h.game.team_for(d.shooter_id);
+    CHECK((team == game::Team::A ? states.back().score_a : states.back().score_b) == 1);
+    CHECK((team == game::Team::A ? states.back().score_b : states.back().score_a) == 0);
+
+    // Nobody respawns during the result pause.
+    h.tick(game::kDuelResultTicks - 12);
+    const auto down = h.observed(d.shooter_peer, d.victim_id);
+    REQUIRE(down);
+    CHECK((down->flags & game::kFlagAlive) == 0);
+
+    h.net.clear();
+    h.tick(24);
+    const auto updates =
+        decode_to(h.net.sent, d.shooter_peer, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(updates.empty());
+    CHECK(updates.back().slot == game::duel_weapon(2));
+    CHECK(updates.back().owned == game::duel_owned(game::duel_weapon(2)));
+    CHECK(updates.back().grenades == 0);
+    const auto up = h.observed(d.shooter_peer, d.victim_id);
+    REQUIRE(up);
+    CHECK((up->flags & game::kFlagAlive) != 0);
+
+    // Sides swap: the shooter starts round two where the victim started.
+    h.tick(30);
+    const auto shooter = h.observed(d.shooter_peer, d.shooter_id);
+    REQUIRE(shooter);
+    CHECK(shooter->position.x > 6.0f);
+}
+
+TEST_CASE("A duel seats two and turns a third player away", "[server][duel]") {
+    Harness h(duel_map(), duel_arsenal());
+    REQUIRE(h.join(1, "host"));
+    REQUIRE(h.join(2, "guest"));
+    CHECK_FALSE(h.join(3, "third"));
+    CHECK(h.net.count_to(3, MsgType::ServerReject) == 1);
+    CHECK(h.game.player_count() == 2);
+    CHECK_FALSE(h.game.add_bot("bot"));
+}
+
+TEST_CASE("The first player to seven rounds wins the duel", "[server][duel]") {
+    Harness h(duel_map(), duel_arsenal());
+    const auto d = set_up_duel(h);
+    h.tick(game::kDuelFreezeTicks);
+    for (int round = 1; round <= game::kDuelRoundsToWin; ++round) {
+        CAPTURE(round);
+        REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+        REQUIRE(win_duel_round(h, d) != 0);
+        if (round < game::kDuelRoundsToWin)
+            h.tick(game::kDuelResultTicks + game::kDuelFreezeTicks + 6);
+    }
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    CHECK(h.game.team_winner() == static_cast<std::uint8_t>(h.game.team_for(d.shooter_id)));
 }

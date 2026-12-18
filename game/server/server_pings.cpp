@@ -12,8 +12,7 @@ namespace game {
 void ServerGame::handle_ping(std::uint8_t sender, Callout callout, eng::IServerTransport& net) {
     auto& player = *players_[sender];
     if (free_for_all(mode()) || !player.alive || player.is_bot || player.blind_ticks != 0 ||
-        phase_ == MatchPhase::Ended ||
-        (mode() == MatchMode::Search && round_.phase == RoundPhase::Result) ||
+        phase_ == MatchPhase::Ended || (round_mode(mode()) && round_.phase == RoundPhase::Result) ||
         !player.ping_budget.request(tick_))
         return;
 

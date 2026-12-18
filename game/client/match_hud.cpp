@@ -9,10 +9,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "game/client/competition_hud.h"
+#include "game/client/duel_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/mode_display.h"
 #include "game/client/ping.h"
@@ -237,6 +239,26 @@ std::string_view mode_label(MatchMode mode) {
     return mode_display(mode).heading;
 }
 
+// The other seat in a duel. Empty until somebody has taken it.
+std::optional<std::string> duel_opponent(const NetClient& net) {
+    for (const auto& [id, player] : net.players())
+        if (id != net.my_id() && player.team != net.my_team())
+            return duel_ui::upper(player.name);
+    return std::nullopt;
+}
+
+void draw_duel_banner(const NetClient& net, float s) {
+    const auto banner = duel_ui::banner(net.round(), net.my_team(), duel_opponent(net).has_value());
+    if (banner.title.empty())
+        return;
+    const auto screen = ImGui::GetIO().DisplaySize;
+    const Block c{ImGui::GetBackgroundDrawList(), {screen.x / 2, screen.y * 0.3f}, s};
+    c.rect(-190, 0, 380, 92, ui::panel);
+    c.rect(-190, 0, 380, 4, banner.good ? ui::accent : ui::danger);
+    c.label(0, 34, 30, banner.good ? ui::accent : ui::danger, banner.title, 0.5f, 360);
+    c.label(0, 70, 22, ui::white, banner.detail, 0.5f, 360);
+}
+
 void draw_score(const Block& b, const NetClient& net) {
     const auto seconds = net.match_seconds();
     b.rect(-174, 0, 348, 50, ui::panel);
@@ -265,7 +287,14 @@ void draw_score(const Block& b, const NetClient& net) {
         b.label(direction * 138, 25, 17, color, name, 0.5f, 54);
         b.label(direction * 86, 25, 30, ui::white, std::to_string(score), 0.5f, 43);
     };
-    if (net.match_mode() == MatchMode::Oitc) {
+    if (net.match_mode() == MatchMode::Duel) {
+        const auto mine = net.my_team();
+        side(-1, "YOU", net.team_score(mine), ui::accent);
+        side(1, duel_opponent(net).value_or("OPPONENT"), net.team_score(other_team(mine)),
+             ui::white);
+        b.rect(-174, 52, 348, 25, ui::panel);
+        b.label(0, 64, 15, ui::muted, duel_ui::round_line(net.round()), 0.5f, 328);
+    } else if (net.match_mode() == MatchMode::Oitc) {
         const auto lives = net.chamber_lives(net.my_id());
         side(-1, "YOUR LIVES", lives, lives <= 1 ? ui::danger : ui::accent);
         side(1, "PLAYERS LEFT", net.chamber_contenders(), ui::white);
@@ -672,6 +701,8 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
         }
     }
     draw_score(b, net);
+    if (net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::Duel)
+        draw_duel_banner(net, s);
 }
 
 void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Arsenal& arsenal,

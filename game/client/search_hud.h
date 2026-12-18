@@ -147,6 +147,8 @@ inline std::string_view reason(RoundReason why) {
             return "Bomb detonated";
         case RoundReason::Defused:
             return "Bomb defused";
+        case RoundReason::Draw:
+            return "Draw";
         case RoundReason::None:
             return "Round complete";
     }

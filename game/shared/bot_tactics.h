@@ -20,7 +20,8 @@ inline constexpr float kGunshotRange = 40.0f;
 
 // A mode can override both the usual range preference and --bot-weapon.
 inline std::optional<std::uint8_t> forced_bot_weapon(MatchMode mode, const Loadout& loadout) {
-    if (mode == MatchMode::GunGame)
+    // A duel bot keeps the round weapon it spawned holding.
+    if (mode == MatchMode::GunGame || mode == MatchMode::Duel)
         return loadout.slot;
     if (mode == MatchMode::Oitc)
         return loadout.weapons[kPistolSlot].ammo > 0 ? kPistolSlot : kKnifeSlot;

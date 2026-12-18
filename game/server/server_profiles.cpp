@@ -8,6 +8,7 @@
 
 #include "engine/net/byte_buffer.h"
 #include "game/shared/challenges.h"
+#include "game/shared/duel.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/profile.h"
 
@@ -46,6 +47,9 @@ std::uint8_t ServerGame::next_slot(std::string_view profile) const {
         if (static_cast<std::size_t>(allies) + reservation_count() >= kMaxPlayers - 1)
             return kNoPlayer;
     }
+    // A duel seats exactly two. Anyone else who follows the link can watch.
+    if (mode() == MatchMode::Duel && player_count() + reservation_count() >= 2)
+        return kNoPlayer;
     // An already advertised Survival option still needs a seat for enemies.
     if (phase_ == MatchPhase::Ended && player_count() >= kMaxPlayers - 1 &&
         std::any_of(tally_.choices.begin(), tally_.choices.end(),
@@ -102,7 +106,7 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
     player.state = saved.state;
     player.view_yaw = saved.view_yaw;
     player.view_pitch = saved.view_pitch;
-    if (mode() == MatchMode::Search && round_.number != entry.round) {
+    if (round_mode(mode()) && round_.number != entry.round) {
         // A missed round cannot be used to enter a live round behind the
         // enemy. Keep the wallet and weapons for the next buy phase.
         player.state = {};
@@ -113,6 +117,13 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
         player.observing = !player.alive;
         if (!player.alive)
             player.health.current = 0;
+        // A duel's weapon belongs to the round, not to the saved life.
+        if (mode() == MatchMode::Duel) {
+            const auto weapon = arsenal_.clamp_slot(duel_weapon(round_.number));
+            reset_loadout(player.loadout, arsenal_);
+            player.loadout.owned = player.wallet.owned = duel_owned(weapon);
+            player.loadout.slot = weapon;
+        }
     }
     entry = {};
 }

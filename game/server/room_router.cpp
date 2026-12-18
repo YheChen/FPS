@@ -288,8 +288,10 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
                               eng::IServerTransport& net, bool continue_series) {
     const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
-        ((settings.mode == MatchMode::GunGame || party_mode(settings.mode)) &&
+        ((settings.mode == MatchMode::GunGame || settings.mode == MatchMode::Duel ||
+          party_mode(settings.mode)) &&
          arsenal_.size() < kMaxWeapons) ||
+        (settings.mode == MatchMode::Duel && room.peers.size() + settings.bots > 2) ||
         (settings.mode == MatchMode::Search &&
          (arsenal_.size() != kMaxWeapons || !arsenal_.at(4).melee)) ||
         (settings.mode == MatchMode::Survival &&

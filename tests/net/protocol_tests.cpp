@@ -18,6 +18,7 @@
 #include "engine/core/sha1.h"
 #include "game/shared/box_map.h"
 #include "game/shared/challenges.h"
+#include "game/shared/duel.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_class.h"
 #include "game/shared/replay.h"
@@ -853,6 +854,48 @@ TEST_CASE("buy requests preserve use and movement in packets and replays", "[pro
         CHECK(game::buy_item(played->commands.front()) == item);
         CHECK(received.buttons == played->commands.front().buttons);
     }
+}
+
+TEST_CASE("duel snapshots carry the round, including a draw, and a duel loadout",
+          "[protocol][duel]") {
+    CHECK(game::match_mode_from_name("1v1") == game::MatchMode::Duel);
+    CHECK(game::match_mode_from_name(game::match_mode_name(game::MatchMode::Duel)) ==
+          game::MatchMode::Duel);
+    CHECK(game::round_mode(game::MatchMode::Duel));
+    CHECK_FALSE(game::free_for_all(game::MatchMode::Duel));
+    game::Snapshot snapshot;
+    snapshot.objectives.mode = game::MatchMode::Duel;
+    game::start_duel_round(snapshot.round, 4);
+    snapshot.owned = game::duel_owned(game::duel_weapon(4));
+    snapshot.perk = game::Perk::None;
+    const auto freeze = decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(freeze);
+    CHECK(freeze->round.phase == game::RoundPhase::Buy);
+    CHECK(freeze->round.number == 4);
+    CHECK(freeze->round.ticks == game::kDuelFreezeTicks);
+    CHECK(freeze->owned == snapshot.owned);
+
+    snapshot.round.phase = game::RoundPhase::Result;
+    snapshot.round.reason = game::RoundReason::Draw;
+    snapshot.round.ticks = game::kDuelResultTicks;
+    const auto draw = decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    REQUIRE(draw);
+    CHECK(draw->round.reason == game::RoundReason::Draw);
+
+    auto bytes = encode(snapshot);
+    // Search has no draws.
+    snapshot.objectives.mode = game::MatchMode::Search;
+    snapshot.owned = 127;
+    snapshot.perk = {};
+    CHECK_FALSE(decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot));
+    snapshot.objectives.mode = game::MatchMode::Duel;
+    snapshot.owned = game::duel_owned(game::duel_weapon(4));
+    snapshot.perk = game::Perk::None;
+    // An out-of-range reason is still rejected.
+    snapshot.round.reason =
+        static_cast<game::RoundReason>(static_cast<std::uint8_t>(game::RoundReason::Draw) + 1u);
+    CHECK_FALSE(decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot));
+    CHECK_FALSE(bytes.empty());
 }
 
 TEST_CASE("search snapshots append public round state and private funds", "[protocol][search]") {
@@ -1879,7 +1922,7 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
          {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
           game::MatchMode::Domination, game::MatchMode::Search, game::MatchMode::GunGame,
           game::MatchMode::KillConfirmed, game::MatchMode::Hardpoint, game::MatchMode::Survival,
-          game::MatchMode::Infected, game::MatchMode::Oitc, kUnknownMode}) {
+          game::MatchMode::Infected, game::MatchMode::Oitc, game::MatchMode::Duel, kUnknownMode}) {
         CAPTURE(mode);
         game::MatchStateMsg match;
         match.mode = mode;
@@ -1891,6 +1934,10 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
         } else if (mode == game::MatchMode::Oitc) {
             snapshot.perk = game::Perk::None;
             snapshot.owned = game::kChamberWeapons;
+        }
+        if (mode == game::MatchMode::Duel) {
+            snapshot.perk = game::Perk::None;
+            snapshot.owned = game::duel_owned(game::kPistolSlot);
         }
         const game::RoomSettingsMsg settings{"maps/arena01.glb", mode};
         const game::VoteTallyMsg tally{{{settings.map, mode, 0}}};

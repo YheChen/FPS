@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -11,8 +12,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
+#include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
@@ -124,6 +127,23 @@ TEST_CASE("teammates can share a goal without following the same line across ope
                       [&](const glm::vec3& p) { return std::abs(p.z - from.z) > 1.25f; }));
     std::reverse(samples.begin(), samples.end());
     CHECK(game::find_path(grid, from, to, samples) == path);
+
+    SECTION("routes share a lane when teammates are on different storeys") {
+        auto meshes = floor(10.0f);
+        meshes.push_back(box({0.0f, 2.75f, 0.0f}, {20.0f, 0.5f, 20.0f}));
+        const auto stacked = game::build_nav_grid(meshes);
+        const glm::vec3 up{0.0f, 3.0f, 0.0f};
+        const auto above = game::find_path(stacked, from + up, to + up);
+        REQUIRE(above.size() == 1);
+        CHECK(game::find_path(stacked, from + up, to + up, samples) == above);
+        // Reversing the example puts the route on the lower layer. It must
+        // still split when a teammate is on that same layer.
+        CHECK(game::find_path(stacked, from, to, samples) == path);
+        for (auto& point : samples)
+            point += up;
+        CHECK(game::find_path(stacked, from, to, samples).size() == 1);
+        CHECK(game::find_path(stacked, from + up, to + up, samples).size() > 1);
+    }
 }
 
 TEST_CASE("a bot walks away from its goal to take a faster teleporter", "[nav][bot][traversal]") {
@@ -153,6 +173,19 @@ TEST_CASE("a bot walks away from its goal to take a faster teleporter", "[nav][b
     const auto reverse = game::find_path(grid, goal, from);
     REQUIRE(reverse.size() == 1);
     CHECK(reverse.front() == from);
+
+    SECTION("a portal beneath a bridge leaves the upper lane open") {
+        auto meshes = floor(10.0f);
+        meshes.push_back(box({0.0f, 2.75f, 0.0f}, {20.0f, 0.5f, 20.0f}));
+        auto stacked = game::build_nav_grid(meshes);
+        game::add_traversal_links(stacked, traversal);
+        CHECK(game::find_path(stacked, from, goal) == bot.route.points);
+        const glm::vec3 up{0.0f, 3.0f, 0.0f};
+        const auto above = game::find_path(stacked, from + up, goal + up);
+        REQUIRE(above.size() == 1);
+        CHECK(above.front() == goal + up);
+        CHECK(game::find_path(stacked, from, goal + up).empty());
+    }
 }
 
 TEST_CASE("a pad connects two walking regions only uphill", "[nav][bot][traversal]") {
@@ -196,10 +229,7 @@ TEST_CASE("bot commands reach each arena03 entrance and land at its exit",
     auto grid = game::build_nav_grid(meshes);
     game::add_traversal_links(grid, traversal);
     eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : meshes) {
-        world.add_static_mesh(mesh, transform);
-    }
-    world.optimize();
+    game::add_map_collision(world, meshes);
     const auto run = [&](glm::vec3 entry, glm::vec3 goal, bool pad) {
         CAPTURE(entry.x, entry.z);
         game::PlayerState state;
@@ -263,9 +293,7 @@ TEST_CASE("cover is a short walk to a chest position hidden from the shooter's e
     meshes.push_back(box({2.0f, 2.0f, -2.0f}, {2.0f, 4.0f, 0.5f}));
     const auto grid = game::build_nav_grid(meshes);
     eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : meshes) {
-        world.add_static_mesh(mesh, transform);
-    }
+    game::add_map_collision(world, meshes);
     const auto blocked = [&](glm::vec3 eye, glm::vec3 chest) {
         return world.raycast(eye, glm::normalize(chest - eye), glm::distance(eye, chest))
             .has_value();
@@ -569,7 +597,158 @@ TEST_CASE("triangle_intersects_box", "[nav]") {
                                               {0.0f, 0.0f, 3.2f}, center, half));
 }
 
-constexpr const char* kArenas[] = {"arena01.glb", "arena02.glb", "arena03.glb", "arena04.glb"};
+constexpr const char* kArenas[] = {"arena01.glb",    "arena02.glb",  "arena03.glb", "arena04.glb",
+                                   "breakwater.glb", "twinspan.glb", "drydock.glb"};
+
+TEST_CASE("every shipped spawn has a floor and room for a standing player",
+          "[nav][assets][arena][movement]") {
+    for (const std::string name : kArenas) {
+        INFO(name);
+        const auto arena = test::load_arena(name);
+        REQUIRE(arena);
+        const auto& [meshes, markers] = *arena;
+        REQUIRE_FALSE(markers.spawns.empty());
+        eng::PhysicsWorld world;
+        game::add_map_collision(world, meshes);
+        const eng::CharacterController player{world, markers.spawns.front()};
+        const auto grid = game::build_nav_grid(meshes);
+        for (const auto& spawn : markers.spawns) {
+            CAPTURE(spawn.x, spawn.y, spawn.z);
+            // Pathfinding can snap out of a solid. Check the exact cell, then
+            // sweep the standing capsule as the player drops onto the floor.
+            const auto cell = grid.cell_of(spawn);
+            REQUIRE(cell);
+            REQUIRE(grid.walkable(*cell));
+            const auto ground =
+                world.movement_raycast(spawn, {0, -1, 0}, player.config().step_height);
+            REQUIRE(ground);
+            CHECK(grid.floor_height(*cell) == Approx(ground->position.y).margin(0.01f));
+            CHECK(player.standing_path_clear(world, spawn, ground->position));
+            CHECK(game::has_standing_headroom(spawn, world));
+        }
+    }
+}
+
+void require_enclosed_arena(const std::string& name, glm::vec2 half_extent) {
+    INFO(name);
+    auto arena = test::load_arena(name);
+    REQUIRE(arena);
+    auto& meshes = arena->first;
+    const game::NavParams params;
+    const auto grid = game::build_nav_grid(meshes, params);
+    REQUIRE_FALSE(grid.empty());
+    for (const auto index : grid.walkable_cells()) {
+        const auto p = grid.center_of(grid.cell_at_index(index));
+        REQUIRE(std::abs(p.x) + params.agent_radius <= half_extent.x);
+        REQUIRE(std::abs(p.z) + params.agent_radius <= half_extent.y);
+    }
+
+    // A missing clip can be hidden by a wall or by the floor ending there.
+    // Probe just the clips along all four edges at the grid's resolution.
+    std::erase_if(meshes, [](const auto& mesh) { return !mesh.player_clip; });
+    eng::PhysicsWorld clips;
+    game::add_map_collision(clips, meshes);
+    const float step = grid.cell_size();
+    for (const float sign : {-1.0f, 1.0f}) {
+        for (float z = -half_extent.y + step * 0.5f; z < half_extent.y; z += step) {
+            CAPTURE(sign, z);
+            REQUIRE(
+                clips.movement_raycast({sign * (half_extent.x - 1.0f), 1, z}, {sign, 0, 0}, 2.0f));
+        }
+        for (float x = -half_extent.x + step * 0.5f; x < half_extent.x; x += step) {
+            CAPTURE(sign, x);
+            REQUIRE(
+                clips.movement_raycast({x, 1, sign * (half_extent.y - 1.0f)}, {0, 0, sign}, 2.0f));
+        }
+    }
+}
+
+TEST_CASE("kit maps keep walkable cells behind a continuous perimeter of player clips",
+          "[nav][assets][arena][movement]") {
+    require_enclosed_arena("breakwater.glb", {34.0f, 26.0f});
+    require_enclosed_arena("twinspan.glb", {38.0f, 30.0f});
+    require_enclosed_arena("drydock.glb", {38.0f, 30.0f});
+}
+
+TEST_CASE("both storeys are reachable where they overlap on Twinspan and Drydock",
+          "[nav][assets][arena]") {
+    for (const std::string name : {"twinspan.glb", "drydock.glb"}) {
+        INFO(name);
+        const auto arena = test::load_arena(name);
+        REQUIRE(arena);
+        const auto& [meshes, markers] = *arena;
+        REQUIRE_FALSE(markers.spawns.empty());
+        const auto grid = game::build_nav_grid(meshes);
+        const auto spawn = grid.cell_of(markers.spawns.front());
+        REQUIRE(spawn);
+        const auto region = grid.region(*spawn);
+        REQUIRE(region != 0);
+
+        // Count only columns with two floors in the spawn region. A roof or
+        // a prop with a flat top but no stairs doesn't count.
+        std::size_t overlap = 0;
+        for (const auto index : grid.region_cells(region)) {
+            const auto p = grid.center_of(grid.cell_at_index(index));
+            if (name == "twinspan.glb") {
+                // Mirror every reachable surface, including the ramps.
+                INFO("cell " << p.x << ", " << p.y << ", " << p.z);
+                const auto opposite = grid.cell_of({-p.x, p.y, p.z});
+                REQUIRE(opposite);
+                REQUIRE(grid.region(*opposite) == region);
+                REQUIRE(grid.floor_height(*opposite) == Approx(p.y).margin(0.01f));
+            }
+            if (std::abs(p.y - 4.2f) > 0.01f)
+                continue;
+            const auto below = grid.cell_of({p.x, 0.0f, p.z});
+            if (below && grid.region(*below) == region &&
+                std::abs(grid.floor_height(*below)) < 0.01f)
+                ++overlap;
+        }
+        std::cout << name << " walkable on both storeys in " << overlap << " columns\n";
+        CHECK(overlap > 0);
+    }
+}
+
+TEST_CASE("every Drydock defender can beat the fastest attacker to either bomb site",
+          "[nav][assets][arena][search]") {
+    const auto arena = test::load_arena("drydock.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    REQUIRE(markers.flags_present.all());
+    REQUIRE(markers.sites_present.all());
+    const auto grid = game::build_nav_grid(meshes);
+    const auto& bases = markers.objectives.bases;
+    for (std::size_t i = 0; i < markers.sites.size(); ++i) {
+        const char site = i == 0 ? 'A' : 'B';
+        CAPTURE(site);
+        std::vector<float> attack;
+        std::vector<float> defence;
+        for (const auto& spawn : markers.spawns) {
+            CAPTURE(spawn.x, spawn.z);
+            // ServerGame::pick_spawn uses the nearer base. Attackers keep
+            // flag_a after the side swap. A tie would allow either side.
+            const float a = glm::distance(spawn, bases[0]);
+            const float b = glm::distance(spawn, bases[1]);
+            REQUIRE(a != b);
+            const auto path = game::find_path(grid, spawn, markers.sites[i]);
+            REQUIRE_FALSE(path.empty());
+            (a < b ? attack : defence).push_back(route_length(spawn, path));
+        }
+        REQUIRE(attack.size() == game::kMaxPlayers / 2);
+        REQUIRE(defence.size() == game::kMaxPlayers / 2);
+        // Sustained sprint on the horizontal legs of the bot's nav route.
+        const auto report = [&](const char* side, const std::vector<float>& distances) {
+            constexpr float speed = game::kMove.max_speed * game::kMove.sprint_multiplier;
+            const auto range = std::ranges::minmax(distances);
+            std::cout << "Drydock " << site << ' ' << side << ": " << range.min << '-' << range.max
+                      << " m, " << range.min / speed << '-' << range.max / speed << " s\n";
+            return range;
+        };
+        const auto attackers = report("attackers", attack);
+        const auto defenders = report("defenders", defence);
+        CHECK(defenders.max < attackers.min);
+    }
+}
 
 TEST_CASE("every spawn can reach every objective on the shipped arenas",
           "[nav][assets][arena][ctf][dom][search][hardpoint]") {

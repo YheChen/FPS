@@ -15,6 +15,8 @@
 #include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
+#include "game/server/replay_archive.h"
+#include "game/server/report_store.h"
 #include "game/server/server_game.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
@@ -39,6 +41,9 @@ using Mode = game::MatchMode;
 using Action = game::CompetitionAction;
 using Stage = game::SeriesStage;
 using Phase = game::MatchPhase;
+using Remote = game::RemoteAction;
+using Notice = game::ModerationKind;
+using Why = game::ReportReason;
 
 constexpr char kSecret[] = "0123456789abcdef0123456789abcdef";
 constexpr char kOtherSecret[] = "fedcba9876543210fedcba9876543210";
@@ -91,6 +96,20 @@ struct Rooms {
         const auto messages = test::decode_to(net.sent, peer, type, read);
         REQUIRE_FALSE(messages.empty());
         return messages.back();
+    }
+
+    auto notice(std::uint32_t peer) const {
+        return last(peer, Type::ModerationNotice, game::read_moderation_notice);
+    }
+
+    auto page(std::uint32_t peer, Remote action, std::uint32_t index = 0) {
+        const auto count = net.count_to(peer, Type::AdminPage);
+        send(peer, game::AdminRequestMsg{action, index});
+        REQUIRE(net.count_to(peer, Type::AdminPage) == count + 1);
+        const auto result = last(peer, Type::AdminPage, game::read_admin_page);
+        REQUIRE(result.page == action);
+        REQUIRE(result.index == index);
+        return result;
     }
 
     void act(std::uint32_t peer, Action action, std::uint8_t map = 0) {
@@ -1281,11 +1300,15 @@ TEST_CASE("Completed matches from both public rooms enter the archive, private m
           "[server][rooms][replay][balance]") {
     std::vector<std::string> logs;
     std::vector<std::string> names;
+    test::TempDir dir;
+    game::ReplayArchive archive(dir.file("replays"), game::ReplayArchive::Access::ReadWrite);
     Rooms h{3, 0, std::nullopt, [&](const game::Replay& replay) {
                 for (const auto& player : replay.players)
                     names.push_back(player.name);
             }};
     h.router.enable_balance([&](std::string_view match) { logs.emplace_back(match); });
+    h.router.enable_archive(archive);
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
     for (std::uint32_t peer = 1; peer <= game::kMaxPlayers; ++peer)
         h.join(peer, "first");
     h.join(20, "overflow");
@@ -1297,10 +1320,33 @@ TEST_CASE("Completed matches from both public rooms enter the archive, private m
     for (int i = 0; i < 31; ++i) {
         h.net.clear();
         h.tick(600);
+        if (i == 1) {
+            for (auto peer : {1u, 20u, 30u}) {
+                h.send(peer, game::ReportPlayerMsg{1, Why::Cheating, peer + 1});
+                REQUIRE(h.notice(peer).kind == Notice::Reported);
+            }
+            const game::ReportStore pending(dir.path());
+            REQUIRE(pending.reports().size() == 3);
+            CHECK(pending.reports().front().replay.empty());
+            CHECK(pending.reports()[1].replay.starts_with("pending-"));
+            CHECK(pending.reports()[1].replay != pending.reports()[2].replay);
+        }
     }
     h.tick(100);
     REQUIRE(h.last(30, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Ended);
     CHECK(names == std::vector<std::string>{"first", "first", "overflow", "overflow"});
+    const game::ReportStore saved(dir.path());
+    REQUIRE(saved.reports().size() == 3);
+    CHECK(saved.reports().front().replay.empty());
+    for (const auto& report : saved.reports()) {
+        if (report.room == 3)
+            continue;
+        REQUIRE(report.replay.ends_with(".replay"));
+        const auto replay = game::read_replay_file(dir.file("replays") / report.replay);
+        REQUIRE(replay);
+        REQUIRE(replay->players.size() == 2);
+        CHECK(replay->players.front().name == report.name);
+    }
     h.router.flush_balance();
     REQUIRE(logs.size() == 2);
     for (const auto& log : logs) {
@@ -1470,4 +1516,240 @@ TEST_CASE("Console changes preserve humans and only use configured maps", "[serv
     CHECK(h.router.player_count() == 1);
     CHECK(h.router.admin("ban 1 5", h.net));
     CHECK(h.net.disconnected == std::vector<std::uint32_t>{1});
+}
+
+TEST_CASE("An in-flight report cannot target a new occupant of the same slot",
+          "[server][rooms][reports]") {
+    test::TempDir dir;
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(10, "reporter");
+    h.join(11, "same");
+    const auto previous = h.last(10, Type::PlayerJoined, game::read_player_joined);
+    REQUIRE(previous.peer == 11);
+    h.leave(11);
+    h.join(12, "same", {}, false, kOtherSecret);
+    const auto current = h.last(10, Type::PlayerJoined, game::read_player_joined);
+    REQUIRE(current.peer == 12);
+    REQUIRE(current.player_id == previous.player_id);
+    REQUIRE(current.name == previous.name);
+    h.send(10, game::ReportPlayerMsg{previous.player_id, Why::Abuse, previous.peer});
+    CHECK(h.notice(10).kind == Notice::Denied);
+    CHECK(game::ReportStore(dir.path()).reports().empty());
+
+    // Stale requests do not consume the reporter's cooldown.
+    h.send(10, game::ReportPlayerMsg{current.player_id, Why::Abuse, current.peer});
+    CHECK(h.notice(10).kind == Notice::Reported);
+    const game::ReportStore saved(dir.path());
+    REQUIRE(saved.reports().size() == 1);
+    CHECK(saved.reports().front().target == eng::sha1_hex(kOtherSecret));
+}
+
+TEST_CASE("Reports capture only the targeted player's filtered chat and throttle across reconnects",
+          "[server][rooms][reports]") {
+    test::TempDir dir;
+    std::ofstream(dir.file("words")) << "bad\n";
+    Rooms h{4, 1};
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(10, "reporter", {}, false, kSecret);
+    h.join(11, "target", {}, false, kOtherSecret);
+    h.watch(12);
+    h.create_private(13);
+    const auto reporter = h.last(10, Type::ServerWelcome, game::read_server_welcome).player_id;
+    const auto slot = h.last(11, Type::ServerWelcome, game::read_server_welcome).player_id;
+    const game::ReportPlayerMsg report{slot, Why::Abuse, 11};
+    h.send(10, game::ReportPlayerMsg{reporter, Why::Other, 10});
+    CHECK(h.notice(10).kind == Notice::Denied);
+    h.send(10, game::ReportPlayerMsg{0, Why::Other, 11});  // Bot
+    h.send(12, report);                                    // Spectator
+    h.send(13, report);                                    // Target does not belong to this room
+    CHECK(game::ReportStore(dir.path()).reports().empty());
+
+    for (const auto* text : {"expired", "first", "second", " B@D\n badge "}) {
+        h.send(11, game::ChatSendMsg{text});
+        h.send(11, game::ChatSendMsg{"spam"});
+        h.tick(game::kChatCooldownTicks);
+    }
+    h.send(10, game::ChatSendMsg{"elsewhere"});
+    REQUIRE(h.router.admin("mute 11", h.net));
+    h.send(11, game::ChatSendMsg{"muted"});
+    h.net.clear();
+    h.send(10, report);
+    CHECK(h.notice(10).kind == Notice::Reported);
+    CHECK(h.notice(10).reason == Why::Abuse);
+    CHECK_FALSE(h.net.anything_sent_to(11));
+    CHECK_FALSE(h.net.anything_sent_to(12));
+    h.send(10, report);
+    CHECK(h.notice(10).kind == Notice::SlowDown);
+    h.leave(10);
+    h.join(14, "renamed", {}, false, kSecret);
+    h.send(14, report);
+    CHECK(h.notice(14).kind == Notice::SlowDown);
+    const game::ReportStore saved(dir.path());
+    REQUIRE(saved.reports().size() == 1);
+    const auto& row = saved.reports().front();
+    CHECK(row.room == 1);
+    CHECK(row.time > 0);
+    CHECK(row.map == "maps/main.glb");
+    CHECK(row.reason == Why::Abuse);
+    CHECK(row.reporter == eng::sha1_hex(kSecret));
+    CHECK(row.target == eng::sha1_hex(kOtherSecret));
+    CHECK(row.name == "target");
+    CHECK(row.chat == "first | second | *** badge");
+    CHECK(h.router.admin("reports", h.net));
+    h.tick(1800);
+    h.send(14, report);
+    CHECK(h.notice(14).kind == Notice::Reported);
+    CHECK(game::ReportStore(dir.path()).reports().size() == 2);
+}
+
+TEST_CASE("The report queue drops the oldest evidence and only an admin can page or resolve it",
+          "[server][rooms][reports]") {
+    Rooms h;
+    h.join(1, "moderator", {}, false, kSecret);
+    h.join(2, "target");
+    REQUIRE_FALSE(h.router.admin("admin add 2", h.net));
+    for (std::uint32_t i = 0; i < game::ReportStore::kCap + 1; ++i) {
+        const auto peer = i + 10;
+        h.net.clear();
+        h.join(peer, "guest");
+        h.send(peer, game::ReportPlayerMsg{1, Why::OffensiveName, 2});
+        REQUIRE(h.notice(peer).kind == Notice::Reported);
+        h.leave(peer);
+    }
+    h.net.addresses[200] = h.net.addresses[10];
+    h.join(200, "guest again");
+    h.send(200, game::ReportPlayerMsg{1, Why::Other, 2});
+    CHECK(h.notice(200).kind == Notice::SlowDown);
+    h.send(2, game::AdminRequestMsg{Remote::Reports});
+    h.send(2, game::AdminRequestMsg{Remote::Resolve, 2});
+    CHECK(h.net.count(Type::AdminPage) == 0);
+    CHECK(h.notice(2).kind == Notice::Denied);
+    REQUIRE(h.router.admin("admin add 1", h.net));
+    CHECK(h.notice(1).kind == Notice::AdminGranted);
+    const auto latest = h.page(1, Remote::Reports);
+    REQUIRE(latest.items.size() == game::kAdminPageSize);
+    CHECK(latest.more);
+    CHECK(latest.items.front().id == game::ReportStore::kCap + 1);
+    CHECK(latest.items.front().title.contains("target"));
+    CHECK(latest.items.front().detail.contains("maps/main.glb"));
+    CHECK(h.net.count_to(2, Type::AdminPage) == 0);
+    h.send(1, game::AdminRequestMsg{Remote::Reports, 1});
+    CHECK(h.notice(1).kind == Notice::SlowDown);
+    CHECK(h.net.count_to(1, Type::AdminPage) == 1);
+    h.tick(6);
+    constexpr auto last =
+        static_cast<std::uint32_t>((game::ReportStore::kCap - 1) / game::kAdminPageSize);
+    const auto oldest = h.page(1, Remote::Reports, last);
+    REQUIRE(oldest.items.size() == game::kAdminPageSize);
+    CHECK_FALSE(oldest.more);
+    CHECK(oldest.items.back().id == 2);
+    h.send(1, game::AdminRequestMsg{Remote::Resolve, 2});
+    CHECK(h.notice(1).kind == Notice::Done);
+    h.tick(6);
+    CHECK(h.page(1, Remote::Reports, last).items.size() == game::kAdminPageSize - 1);
+}
+
+TEST_CASE("Remote actions require a currently trusted profile and use the process peer roster",
+          "[server][rooms][moderation]") {
+    Rooms h;
+    h.join(10, "operator", {}, false, kSecret);
+    h.create_private(20);
+    h.watch(30);
+    h.send(20, game::AdminRequestMsg{Remote::Kick, 10, Why::Cheating});
+    CHECK(h.notice(20).kind == Notice::Denied);
+    CHECK(h.net.disconnected.empty());
+    REQUIRE(h.router.admin("admin add 10", h.net));
+    eng::ByteWriter writer;
+    game::write(writer, game::AdminRequestMsg{Remote::Kick, 20, Why::Abuse});
+    h.net.queue_message(10, {writer.data().begin(), writer.data().end()},
+                        eng::NetChannel::Sequenced);
+    h.pump();
+    CHECK(h.net.disconnected.empty());
+    const auto online = h.page(10, Remote::Players);
+    REQUIRE(online.items.size() == 3);
+    CHECK(online.items[0].id == 10);
+    CHECK_FALSE(online.items[0].detail.contains(kSecret));
+    CHECK_FALSE(online.items[0].detail.contains(h.net.addresses[10]));
+    CHECK(online.items[1].detail.contains("spectator"));
+    CHECK(online.items[2].id == 20);
+    h.send(10, game::AdminRequestMsg{Remote::Warn, 20, Why::Abuse});
+    CHECK(h.notice(20).kind == Notice::Warned);
+    CHECK(h.notice(20).reason == Why::Abuse);
+    CHECK(h.notice(10).kind == Notice::Done);
+    h.send(10, game::AdminRequestMsg{Remote::Kick, 20, Why::Cheating});
+    CHECK(h.notice(10).kind == Notice::SlowDown);
+    h.leave(10);
+    h.watch(11, {"operator", {}, false, kSecret});
+    CHECK(h.notice(11).kind == Notice::AdminGranted);
+    h.send(11, game::AdminRequestMsg{Remote::Kick, 20, Why::Abuse});
+    CHECK(h.notice(11).kind == Notice::SlowDown);
+    CHECK(h.net.disconnected.empty());
+    h.tick(60);
+    h.send(11, game::AdminRequestMsg{Remote::Mute, 20});
+    CHECK(h.last(20, Type::ChatMessage, game::read_chat_message).text.contains("muted"));
+    h.tick(60);
+    h.send(11, game::AdminRequestMsg{Remote::Kick, 20, Why::OffensiveName});
+    CHECK(h.notice(20).kind == Notice::Kicked);
+    CHECK(h.notice(20).reason == Why::OffensiveName);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{20});
+    h.tick(60);
+    const auto choices = h.page(11, Remote::Maps);
+    REQUIRE(choices.items.size() == 2);
+    h.send(11, game::AdminRequestMsg{Remote::Map, choices.items[1].id});
+    CHECK(h.router.first().map_name() == "maps/second.glb");
+    h.tick(60);
+    h.send(11, game::AdminRequestMsg{Remote::Map, 99});
+    CHECK(h.notice(11).kind == Notice::Denied);
+    h.tick(60);
+    REQUIRE(h.router.admin("admin remove 11", h.net));
+    CHECK(h.notice(11).kind == Notice::AdminRevoked);
+    h.net.clear();
+    h.send(11, game::AdminRequestMsg{Remote::Kick, 30, Why::Abuse});
+    h.send(11, game::AdminRequestMsg{Remote::Players});
+    CHECK(h.notice(11).kind == Notice::Denied);
+    CHECK(h.net.count(Type::AdminPage) == 0);
+    CHECK(h.net.disconnected.empty());
+}
+
+TEST_CASE("Remote profile bans carry the reason across restarts and can be lifted by opaque ID",
+          "[server][rooms][moderation][profile]") {
+    test::TempDir dir;
+    {
+        Rooms h;
+        h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+        h.join(1, "operator", {}, false, kSecret);
+        h.join(2, "target", {}, false, kOtherSecret);
+        REQUIRE(h.router.admin("admin add 1", h.net));
+        h.send(1, game::AdminRequestMsg{Remote::BanProfile, 2, Why::Cheating, 30});
+        CHECK(h.notice(1).kind == Notice::Done);
+        CHECK(h.notice(2).kind == Notice::Banned);
+        CHECK(h.notice(2).reason == Why::Cheating);
+        CHECK(h.net.disconnected == std::vector<std::uint32_t>{2});
+    }
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(2, "same address");
+    CHECK(h.net.count_to(2, Type::ServerWelcome) == 1);
+    h.join(3, "moved", {}, true, kOtherSecret);
+    CHECK(h.notice(3).kind == Notice::Banned);
+    CHECK(h.notice(3).reason == Why::Cheating);
+    CHECK(h.last(3, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
+    h.join(4, "operator", {}, false, kSecret);
+    CHECK(h.notice(4).kind == Notice::AdminGranted);
+    const auto bans = h.page(4, Remote::Bans);
+    REQUIRE(bans.items.size() == 1);
+    CHECK_FALSE(bans.items.front().title.contains(kOtherSecret));
+    CHECK_FALSE(bans.items.front().detail.contains(kOtherSecret));
+    h.send(4, game::AdminRequestMsg{Remote::Unban, bans.items.front().id});
+    REQUIRE(h.notice(4).kind == Notice::Done);
+    h.join(5, "back", {}, false, kOtherSecret);
+    REQUIRE(h.net.count_to(5, Type::ServerWelcome) == 1);
+    h.tick(60);
+    h.send(4, game::AdminRequestMsg{Remote::Ban, 5, Why::Abuse, 1});
+    CHECK(h.notice(5).kind == Notice::Banned);
+    h.net.addresses[6] = h.net.addresses[5];
+    h.join(6, "new profile");
+    CHECK(h.notice(6).reason == Why::Abuse);
+    CHECK(h.last(6, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
 }

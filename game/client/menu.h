@@ -13,6 +13,7 @@
 #include "engine/rendering/texture.h"
 #include "game/client/challenge_ui.h"
 #include "game/client/cosmetic_ui.h"
+#include "game/client/moderation_ui.h"
 #include "game/client/profile_ui.h"
 #include "game/client/settings.h"
 #include "game/client/theater.h"
@@ -69,6 +70,10 @@ public:
         capture_.reset();
         pad_capture_.reset();
     }
+    void open_players() {
+        players_ = {};
+        page_ = Page::Players;
+    }
     bool capturing() const { return capture_.has_value() || pad_capture_.has_value(); }
     bool back();  // true if a subpage consumed Escape
     const char* page_name(bool paused) const;
@@ -92,6 +97,7 @@ private:
         Controls,
         Classes,
         Cosmetics,
+        Players,
         Confirm,
         Bots,
         JoinRoom,
@@ -118,6 +124,7 @@ private:
     ProfileEditor profile_;
     ChallengeScreen challenges_;
     CosmeticScreen cosmetics_;
+    ModerationScreen players_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     int preferences_ = 0;
     int controls_ = 0;

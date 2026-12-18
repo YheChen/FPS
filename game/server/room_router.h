@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -14,6 +15,7 @@
 
 #include "engine/net/transport.h"
 #include "game/server/moderation.h"
+#include "game/server/report_store.h"
 #include "game/server/server_game.h"
 #include "game/server/spectator_stream.h"
 #include "game/server/stats_store.h"
@@ -35,6 +37,8 @@ public:
                std::optional<std::filesystem::path> record = std::nullopt,
                std::function<void(const Replay&)> replay_sink = {});
 
+    void enable_archive(ReplayArchive& archive);
+    void flush_reports();
     void enable_reviews(ReplayArchive& archive);
     void flush_reviews();
     void enable_balance(ServerGame::BalanceSink sink);
@@ -71,6 +75,10 @@ private:
         std::map<std::uint32_t, std::uint32_t> last_command;
         std::set<std::uint32_t> muted;
         VoteKick vote;
+        std::map<std::uint32_t, std::deque<std::string>> recent_chat;
+        // A replay sink outlives vector reallocations and room erases.
+        std::shared_ptr<std::string> archived_replay;
+        std::string pending_replay;
         std::size_t number = 0;  // stable in logs, never the invite code
         std::uint32_t empty_ticks = 0;
         bool closed = false;  // Keep the game for final recording and log flushes.
@@ -96,11 +104,25 @@ private:
     };
 
     static void warn_update(const Room& room, eng::IServerTransport& net);
-    static void close_for_update(Room& room, eng::IServerTransport& net);
+    void close_for_update(Room& room, eng::IServerTransport& net);
     static std::int64_t wall_seconds();
     static void announce(const std::set<std::uint32_t>& audience, eng::IServerTransport& net,
                          std::string_view text,
                          std::optional<std::uint32_t> recipient = std::nullopt);
+    void bind_archive(Room& room);
+    void finish_reports(Room& room);
+    static void notice(std::uint32_t peer, ModerationKind kind, eng::IServerTransport& net,
+                       ReportReason reason = ReportReason::Other);
+    void grant_admins(const Room& room, eng::IServerTransport& net) const;
+    void remove_peer(Room& room, std::uint32_t peer, ModerationKind kind, ReportReason reason,
+                     eng::IServerTransport& net);
+    bool moderate(const AdminCommand& command, ReportReason reason, eng::IServerTransport& net);
+    void handle_report(Room& room, std::uint32_t peer, const ReportPlayerMsg& msg,
+                       eng::IServerTransport& net);
+    void handle_admin(Room& room, std::uint32_t peer, const AdminRequestMsg& msg,
+                      eng::IServerTransport& net);
+    AdminPageMsg admin_page(RemoteAction page, std::uint32_t index) const;
+    bool apply_admin(const AdminRequestMsg& msg, eng::IServerTransport& net);
     bool handle_chat(Room& room, const eng::NetEvent& event, eng::IServerTransport& net);
     bool change_map(const AdminCommand& command, eng::IServerTransport& net);
     Room& open_public(const std::optional<std::filesystem::path>& record);
@@ -130,6 +152,16 @@ private:
     std::optional<std::uint32_t> drain_ticks_;
     std::set<std::uint32_t> awaiting_hello_;
     BanStore bans_;
+    ReportStore reports_;
+    ReplayArchive* archive_ = nullptr;
+    // Room ticks may freeze or reset. This router clock advances independently.
+    std::uint64_t moderation_tick_ = 0;
+    using Cooldowns = std::map<std::string, std::uint64_t>;
+    Cooldowns report_limits_, page_limits_, action_limits_;
+    std::map<std::uint32_t, std::uint64_t> feedback_limits_;
+    std::set<std::uint32_t> removing_;
+    bool allowed(Cooldowns& limits, const std::string& key, std::uint64_t ticks);
+    void reject_action(std::uint32_t peer, ModerationKind kind, eng::IServerTransport& net);
     WordFilter filter_;
 };
 

@@ -123,7 +123,7 @@ ReplayArchive::ReplayArchive(fs::path directory, Access access)
     }
 }
 
-bool ReplayArchive::save(const Replay& replay) {
+bool ReplayArchive::save(const Replay& replay, std::string* filename) {
     if (access_ != Access::ReadWrite)
         return false;
     const auto id = next_id(entries_.empty() ? std::string{} : entries_.front().id);
@@ -158,6 +158,8 @@ bool ReplayArchive::save(const Replay& replay) {
     entries_.insert(entries_.begin(),
                     Entry{id, replay.map_path, std::string(match_mode_name(replay.mode)),
                           replay.end_tick - replay.start_tick, bytes});
+    if (filename)
+        *filename = name;
     return true;
 }
 

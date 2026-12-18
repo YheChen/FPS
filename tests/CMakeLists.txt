@@ -29,6 +29,7 @@ add_executable(engine_tests
     client/update_retry_tests.cpp
     client/challenge_feed_tests.cpp
     client/cosmetic_picker_tests.cpp
+    client/moderation_state_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp
     core/input_tests.cpp

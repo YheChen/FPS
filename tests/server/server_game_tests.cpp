@@ -723,12 +723,14 @@ TEST_CASE("two clients are told about each other", "[server]") {
     REQUIRE(to_bob.size() == 1);
     CHECK(to_bob[0].player_id == *alice);
     CHECK(to_bob[0].name == "alice");
+    CHECK(to_bob[0].peer == 1);
 
     // ...and alice is told about bob, exactly once.
     const auto to_alice = decode_to(h.net.sent, 1, MsgType::PlayerJoined, game::read_player_joined);
     REQUIRE(to_alice.size() == 1);
     CHECK(to_alice[0].player_id == *bob);
     CHECK(to_alice[0].name == "bob");
+    CHECK(to_alice[0].peer == 2);
 
     // Alice gets bob's join but not a second copy of the rest of the
     // handshake: that is addressed to the newcomer only.

@@ -621,13 +621,15 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
         } else if (net.match_phase() == MatchPhase::Playing && net.room_settings().pauses) {
             const auto& pauses = net.competition().pauses;
             cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
-                 std::format("Esc / Session for pauses   /   Team A has {}   /   Team B has {}",
+                 std::format("{}   /   Pauses  A {}   /   B {}",
+                             touch_scores ? "Report via Menu / Players" : "R to report   /   Esc",
                              pauses[0], pauses[1]));
         } else if (std::any_of(net.players().begin(), net.players().end(), [&](const auto& entry) {
                        return entry.first != net.my_id() && !entry.second.bot;
                    })) {
             cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
-                 "Mute chat, voice and pings with 1-8 or Shift+1-8.");
+                 touch_scores ? "Report via Menu / Players."
+                              : "R to report   /   Mute with 1-8 or Shift+1-8.");
         }
         ui::text(draw, {right - 20 * s, footer}, 16 * s, ui::muted,
                  std::format("{} / {} PLAYERS", rows.size(), kMaxPlayers), {1, 0.5f}, true);

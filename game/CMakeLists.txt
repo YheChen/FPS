@@ -125,9 +125,12 @@ if(NOT EMSCRIPTEN)
     target_sources(game_server PRIVATE
         server/balance_archive.cpp server/balance_archive.h
         server/room_router.cpp server/room_router.h
-        server/moderation.cpp server/moderation.h
+        server/moderation.cpp
+        server/report_store.cpp
+        server/report_store.h server/moderation.h
         server/vote_kick.cpp server/vote_kick.h
-        server/room_admin.cpp)
+        server/room_admin.cpp
+        server/room_reports.cpp)
     if(WIN32)
         target_link_libraries(game_server PRIVATE bcrypt)
     endif()
@@ -164,6 +167,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/tutorial.h
         client/challenge_feed.h
         client/cosmetic_picker.h
+        client/moderation_state.cpp
+        client/moderation_state.h
         client/challenge_feed.cpp
         client/touch.cpp
         client/touch.h
@@ -220,6 +225,8 @@ add_executable(fps_client
     client/tutorial_range.h
     client/challenge_ui.cpp
     client/cosmetic_ui.cpp
+    client/moderation_ui.cpp
+    client/moderation_ui.h
     client/cosmetic_ui.h
     client/cosmetic_art.cpp
     client/cosmetic_art.h

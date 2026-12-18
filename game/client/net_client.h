@@ -16,6 +16,7 @@
 
 #include "engine/net/client_transport.h"
 #include "game/client/challenge_feed.h"
+#include "game/client/moderation_state.h"
 #include "game/client/rocket_view.h"
 #include "game/client/voice_chat.h"
 #include "game/shared/cosmetics.h"
@@ -64,6 +65,7 @@ struct NetPlayer {
     std::optional<DeathImpact> death_impact;
     std::string name;
     bool bot = false;
+    std::uint32_t peer = 0;
     std::optional<std::uint32_t> xp;
     std::uint16_t best_wave = 0;
     RankTier tier = RankTier::Unranked;
@@ -149,6 +151,9 @@ public:
         return path == server_map_ ? custom_map_ : nullptr;
     }
     void choose_class(PlayerClass choice);
+    const ModerationState& moderation() const { return moderation_; }
+    bool report_player(std::uint8_t id, ReportReason reason);
+    bool request_admin(const AdminRequestMsg& request);
     bool equip_cosmetics(Cosmetics choice);
     Cosmetics cosmetics(std::uint8_t id) const {
         const auto it = players_.find(id);
@@ -384,6 +389,7 @@ private:
     std::shared_ptr<const BoxMap> custom_map_;
     LeaderboardMsg leaderboard_;
     ChallengeFeed challenges_;
+    ModerationState moderation_;
     std::vector<ViewSample> kill_cam_;
     std::uint8_t kill_cam_killer_ = kNoPlayer;
     std::uint32_t last_processed_input_ = 0;

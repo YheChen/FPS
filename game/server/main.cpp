@@ -413,12 +413,9 @@ int main(int argc, char** argv) try {
     std::optional<game::BalanceArchive> balance;
     if (args.balance_dir)
         balance.emplace(*args.balance_dir);
-    game::RoomRouter server(
-        std::move(rotation), std::move(arsenal), args.max_rooms, args.bots, bot_config, &stats,
-        args.record_path, [&archive](const game::Replay& match) {
-            if (!archive.save(match))
-                eng::log::warn("Failed to archive public match on '{}'", match.map_path);
-        });
+    game::RoomRouter server(std::move(rotation), std::move(arsenal), args.max_rooms, args.bots,
+                            bot_config, &stats, args.record_path);
+    server.enable_archive(archive);
     server.enable_reviews(archive);
     if (balance)
         server.enable_balance([&balance](std::string_view match) {
@@ -600,6 +597,7 @@ int main(int argc, char** argv) try {
     if (args.stats_path && stats.save())
         eng::log::info("Saved player stats before shutdown");
 
+    server.flush_reports();
     server.flush_reviews();
     server.flush_balance();
     // --record also captures a match interrupted by a clean shutdown.

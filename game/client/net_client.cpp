@@ -74,6 +74,8 @@ const char* NetClient::state_name() const {
 }
 
 std::string NetClient::rejection_message() const {
+    if (!moderation_.removal().empty())
+        return moderation_.removal();
     if (reject_reason_ == RejectReason::Banned)
         return "You are banned from this server.";
     if (reject_reason_ == RejectReason::ProfileInUse)
@@ -188,6 +190,7 @@ void NetClient::poll() {
 }
 
 void NetClient::advance_effects(float dt) {
+    moderation_.advance(dt);
     if (paused())
         return;
     flash_left_ = std::max(0.0f, flash_left_ - dt);
@@ -207,6 +210,19 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         return;
     }
     switch (*type) {
+        case MessageType::AdminPage:
+            if (auto page = read_admin_page(reader))
+                moderation_.receive(std::move(*page));
+            break;
+        case MessageType::ModerationNotice:
+            if (const auto notice = read_moderation_notice(reader)) {
+                moderation_.receive(*notice);
+                if (!moderation_.removal().empty()) {
+                    eng::log::info("{}", moderation_.removal());
+                    state_ = State::Disconnected;
+                }
+            }
+            break;
         case MessageType::MapChunk:
             if (hello_.create_private || !hello_.room.empty())
                 download_.receive(reader);
@@ -243,6 +259,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     // slot order, even if two people have the same name.
                     auto next = attach(std::move(transport_), std::move(hello_));
                     next.pending_class_ = pending_class_;
+                    next.moderation_ = std::move(moderation_);
+                    next.moderation_.reset_room();
                     for (const auto& [id, player] : players_) {
                         if (id != my_id_ && !player.bot && !player.name.empty())
                             next.resumed_mutes_.push_back(muted(id));
@@ -461,9 +479,13 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     hello_.name = joined->name;
                     my_team_ = joined->team;
                 }
-                players_[joined->player_id].name = joined->name;
-                players_[joined->player_id].team = joined->team;
-                players_[joined->player_id].bot = joined->bot;
+                auto& player = players_[joined->player_id];
+                if (player.peer != joined->peer)
+                    moderation_.roster_changed();
+                player.peer = joined->peer;
+                player.name = joined->name;
+                player.team = joined->team;
+                player.bot = joined->bot;
                 scores_.try_emplace(joined->player_id);
                 if (!joined->bot && joined->player_id != my_id_ && !resumed_mutes_.empty()) {
                     if (resumed_mutes_.front() && !muted(joined->player_id))
@@ -477,6 +499,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::PlayerLeft: {
             if (const auto left = read_player_left(reader)) {
                 voice_->forget(left->player_id);
+                moderation_.roster_changed();
                 scores_.erase(left->player_id);
                 if (const auto it = players_.find(left->player_id); it != players_.end()) {
                     eng::log::info("Player {} '{}' left", left->player_id, it->second.name);
@@ -753,6 +776,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::AdminRequest:
+        case MessageType::ReportPlayer:
         case MessageType::EquipCosmetics:
         case MessageType::SprayRequest:
         case MessageType::PingRequest:
@@ -782,6 +807,27 @@ void NetClient::cast_vote(std::uint8_t index) {
     eng::ByteWriter writer;
     write(writer, VoteCastMsg{index});
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+bool NetClient::report_player(std::uint8_t id, ReportReason reason) {
+    const auto target = players_.find(id);
+    if (state_ != State::InGame || spectator() || id == my_id_ || id >= kMaxPlayers ||
+        target == players_.end() || target->second.bot || target->second.peer == 0 ||
+        !moderation_.start_report())
+        return false;
+    eng::ByteWriter writer;
+    write(writer, ReportPlayerMsg{id, reason, target->second.peer});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    return true;
+}
+
+bool NetClient::request_admin(const AdminRequestMsg& request) {
+    if (state_ != State::InGame || !moderation_.start_request(request))
+        return false;
+    eng::ByteWriter writer;
+    write(writer, request);
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    return true;
 }
 
 bool NetClient::equip_cosmetics(Cosmetics choice) {

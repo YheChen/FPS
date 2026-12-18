@@ -982,6 +982,8 @@ const char* Menu::page_name(bool paused) const {
             return "classes";
         case Page::Cosmetics:
             return "cosmetics";
+        case Page::Players:
+            return players_.admin_open() ? "admin" : "report";
         case Page::Confirm:
             return "confirm";
         case Page::Bots:
@@ -1069,7 +1071,11 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
     }
     ImGui::BeginDisabled(was_capturing);
-    const bool narrow = display.x < 990 * s;
+    const bool players_tab = status.context == MenuContext::Match && status.net &&
+                             (!status.net->spectator() || status.net->moderation().admin());
+    if (page_ == Page::Players && !players_tab)
+        reset();
+    const bool narrow = display.x < (players_tab ? 1040.0f : 990.0f) * s;
     logo(bar, narrow);
     draw->AddLine(bar.at(0, 80), {display.x - margin, 80 * s}, line);
     if (page_ != Page::Confirm && !joining && !tutorial) {
@@ -1078,6 +1084,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             if (ImGui::InvisibleButton(label, {width * s, 74 * s}, ImGuiButtonFlags_EnableNav)) {
                 if (page_ == Page::Recent)
                     theater.cancel();
+                if (page == Page::Players && page_ != page)
+                    players_ = {};
                 if (page == Page::Cosmetics && page_ != page)
                     cosmetics_ = {};
                 page_ = page;
@@ -1097,19 +1105,31 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                                               IM_COL32(255, 207, 69, 38));
                 draw->AddRectFilled(bar.at(center - half, 77), bar.at(center + half, 81), accent);
             }
-            text(draw, bar.at(center, 40), (narrow ? 16 : 23) * s,
+            text(draw, bar.at(center, 40), (narrow ? (players_tab ? 15 : 16) : 23) * s,
                  selected ? accent
                  : hot    ? white
                           : muted,
                  label, kCenter, true);
         };
-        // At 520 logical pixels the compact logo and tabs leave room for Quit.
-        tab(narrow ? 71.0f : 176.0f, narrow ? 60.0f : 102.0f, lobby ? "PLAY" : "SESSION",
-            Page::Play);
-        tab(narrow ? 138.0f : 299.0f, narrow ? 72.0f : 128.0f, "SETTINGS", Page::Settings);
-        tab(narrow ? 214.0f : 435.0f, narrow ? 78.0f : 132.0f, "CONTROLS", Page::Controls);
-        tab(narrow ? 289.0f : 563.0f, narrow ? 68.0f : 116.0f, "CLASSES", Page::Classes);
-        tab(narrow ? 367.0f : 700.0f, narrow ? 84.0f : 144.0f, "COSMETICS", Page::Cosmetics);
+        // A live session can use the space normally reserved for Quit.
+        if (narrow && players_tab) {
+            tab(70, 60, "SESSION", Page::Play);
+            tab(135, 70, "SETTINGS", Page::Settings);
+            tab(207, 74, "CONTROLS", Page::Controls);
+            tab(275, 62, "CLASSES", Page::Classes);
+            tab(345, 78, "COSMETICS", Page::Cosmetics);
+            tab(419, 68, "PLAYERS", Page::Players);
+        } else {
+            // At 520 logical pixels the compact logo and tabs leave room for Quit.
+            tab(narrow ? 71.0f : 176.0f, narrow ? 60.0f : 102.0f, lobby ? "PLAY" : "SESSION",
+                Page::Play);
+            tab(narrow ? 138.0f : 299.0f, narrow ? 72.0f : 128.0f, "SETTINGS", Page::Settings);
+            tab(narrow ? 214.0f : 435.0f, narrow ? 78.0f : 132.0f, "CONTROLS", Page::Controls);
+            tab(narrow ? 289.0f : 563.0f, narrow ? 68.0f : 116.0f, "CLASSES", Page::Classes);
+            tab(narrow ? 367.0f : 700.0f, narrow ? 84.0f : 144.0f, "COSMETICS", Page::Cosmetics);
+            if (players_tab)
+                tab(840, 120, "PLAYERS", Page::Players);
+        }
 #if !defined(__EMSCRIPTEN__)
         if (lobby) {
             const float right = (display.x - 2 * margin) / s;
@@ -1207,6 +1227,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             last_tier_.reset();
     } else if (page_ == Page::Classes) {
         body.classes(settings, status.net);
+    } else if (page_ == Page::Players && players_tab) {
+        players_.draw(body.at(0, 0), s, *status.net);
     } else if (page_ == Page::Cosmetics) {
         body.title("COSMETICS", 143, 62);
         auto kind = cosmetics_.picker.kind();
@@ -1449,8 +1471,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const bool gamepad = input.gamepad_connected();
         if (status.touch) {
             text(draw, footer.at(0, 31), 19 * s, muted,
-                 page_ == Page::Challenges ? "Tap Session to go back"
-                                           : "Left side to move    /    Right side to look",
+                 (page_ == Page::Challenges || page_ == Page::Players)
+                     ? "Tap Session to go back"
+                     : "Left side to move    /    Right side to look",
                  kMiddle);
         } else if (tutorial) {
             hint(0, gamepad ? "B" : "ESC", lobby ? "Skip" : "Lobby");

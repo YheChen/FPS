@@ -43,7 +43,7 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
             for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
                 if (const auto& p = game.players_[id]) {
                     frame.names[id] =
-                        encode_observer(PlayerJoined{id, p->name, p->team, p->is_bot});
+                        encode_observer(PlayerJoined{id, p->name, p->team, p->is_bot, p->peer});
                     if (game.cosmetic_store_ && !p->profile.empty())
                         frame.profiles[id] = encode_observer(game.profile_progress(id));
                     frame.scores[id] =

@@ -13,7 +13,22 @@
 
 namespace game {
 
-enum class AdminAction { Status, Suspects, Kick, Ban, Unban, Mute, Say, Map, Bots, Drain };
+enum class AdminAction {
+    Status,
+    Suspects,
+    Kick,
+    Ban,
+    Unban,
+    Mute,
+    Say,
+    Map,
+    Bots,
+    Drain,
+    Reports,
+    AdminAdd,
+    AdminRemove,
+    BanProfile
+};
 
 struct AdminCommand {
     AdminAction action = AdminAction::Status;
@@ -46,18 +61,29 @@ public:
     explicit BanStore(std::filesystem::path path);
 
     bool ban(std::string_view address, std::int64_t seconds, std::int64_t now,
-             std::string_view profile = {});
+             std::string_view profile = {}, ReportReason reason = ReportReason::Other);
+    bool ban_profile(std::string_view profile, std::int64_t seconds, std::int64_t now,
+                     ReportReason reason = ReportReason::Other);
+    std::optional<ReportReason> ban_reason(std::string_view address, std::int64_t now,
+                                           std::string_view profile = {}) const;
+    AdminPageMsg list(std::int64_t now, std::uint32_t index) const;
+    bool unban_id(std::uint32_t id);
     bool unban(std::string_view address);
     bool banned(std::string_view address, std::int64_t now, std::string_view profile = {}) const;
 
 private:
+    bool add(std::string key, std::int64_t seconds, std::int64_t now, std::string_view profile,
+             ReportReason reason);
     void save() const;
 
     std::filesystem::path path_;
     struct Ban {
+        std::uint32_t id = 0;
         std::int64_t expiry = 0;
+        ReportReason reason = ReportReason::Other;
         std::set<std::string> profiles;
     };
+    std::uint32_t next_id_ = 1;
     std::map<std::string, Ban> entries_;
 };
 

@@ -74,6 +74,7 @@
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
 #include "game/client/mode_display.h"
+#include "game/client/moderation_ui.h"
 #include "game/client/net_client.h"
 #include "game/client/objective_models.h"
 #include "game/client/pickup_items.h"
@@ -2281,6 +2282,18 @@ int main(int argc, char** argv) {
             show_debug = !show_debug;
             sync_cursor();
         }
+        const bool scoreboard_held =
+            args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
+        // Claim the shortcut before gameplay sees Reload, then reuse the
+        // session menu for cursor capture, touch and gamepad navigation.
+        if (online && !local.active() && !observing() && !session_menu && !show_debug &&
+            !connecting() && !chat_open && !highlight.active() && !escape &&
+            (scoreboard_held || net->match_phase() == game::MatchPhase::Ended) &&
+            input.was_pressed(eng::Key::R)) {
+            menu.open_players();
+            session_menu = true;
+            sync_cursor();
+        }
         const bool blocked = mode == Mode::Editor || session_menu || show_debug || connecting() ||
                              mode == Mode::Menu;
         if (observing() || (online && (net->uses_team_camera() || net->paused()))) {
@@ -2292,8 +2305,6 @@ int main(int argc, char** argv) {
         if (input.was_pressed(eng::Key::F3)) {
             draw_physics = !draw_physics;
         }
-        const bool scoreboard_held =
-            args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
         if (online && !blocked && !chat_open && !highlight.active() && scoreboard_held &&
             net->match_phase() != game::MatchPhase::Ended && input.was_pressed(eng::Key::L))
             rating_order = !rating_order;
@@ -2639,7 +2650,10 @@ int main(int argc, char** argv) {
             const bool rejected = net->state() == game::NetClient::State::Rejected;
             if (map_error || net->state() == game::NetClient::State::Disconnected || rejected) {
                 const auto reason = rejected ? std::optional{net->reject_reason()} : std::nullopt;
-                if (map_error) {
+                if (!net->moderation().removal().empty()) {
+                    reconnect.stop_waiting();
+                    menu_error = net->moderation().removal();
+                } else if (map_error) {
                     reconnect.stop_waiting();
                     eng::log::error("{}", *map_error);
                     menu_error = *map_error;
@@ -4914,6 +4928,8 @@ int main(int argc, char** argv) {
                 game::draw_touch_hud(touch);
             }
         }
+        if (online && !local.active())
+            game::draw_moderation_feedback(net->moderation(), in_menu);
         imgui->end_frame();
 #if !defined(__EMSCRIPTEN__)
         glEnable(GL_FRAMEBUFFER_SRGB);

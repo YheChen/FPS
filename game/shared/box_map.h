@@ -5,14 +5,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
 
 #include "engine/assets/gltf_loader.h"
 #include "engine/physics/physics_world.h"
-#include "engine/rendering/mesh_data.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
 
@@ -21,8 +20,9 @@ inline constexpr std::size_t kBoxMapBytes = 65536;
 inline constexpr std::size_t kMaxBoxes = 400;
 inline constexpr std::size_t kMaxBoxMarkers = 128;
 inline constexpr std::size_t kBoxNameBytes = 48;
-inline constexpr std::array<std::string_view, 7> kBoxMaterials{
-    "mat_floor", "mat_wall", "mat_pillar", "mat_platform", "mat_launch", "mat_entry", "mat_exit"};
+inline constexpr std::array<std::string_view, 8> kBoxMaterials{
+    "mat_floor", "mat_wall",   "mat_pillar", "mat_platform",
+    "mat_ramp",  "mat_launch", "mat_entry",  "mat_exit"};
 
 struct MapBox {
     std::string name;
@@ -56,6 +56,6 @@ std::optional<BoxMap> read_box_map(std::string_view json, std::string& error);
 std::vector<std::string> validate_box_map(const BoxMap& map, MapMarkers* markers = nullptr);
 glm::mat4 box_transform(const MapBox& box);
 void add_box_collision(eng::PhysicsWorld& world, const BoxMap& map);
-std::vector<std::pair<eng::MeshData, glm::mat4>> box_meshes(const BoxMap& map);
+MapMeshes box_meshes(const BoxMap& map);
 std::vector<eng::GltfNode> box_marker_nodes(const BoxMap& map);
 }  // namespace game

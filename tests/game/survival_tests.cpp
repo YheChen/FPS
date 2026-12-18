@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 
 #include "engine/physics/physics_world.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/nav.h"
 #include "game/shared/weapon.h"
 #include "tests/game/boxes.h"
@@ -88,8 +89,7 @@ TEST_CASE("survival uses free markers, then hidden walkable floor or waits", "[s
     auto meshes = test::floor(12);
     meshes.push_back(test::box({0, 2, 0}, {14, 4, 0.5f}));
     eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : meshes)
-        world.add_static_mesh(mesh, transform);
+    game::add_map_collision(world, meshes);
     const auto nav = game::build_nav_grid(meshes);
 
     CHECK(game::survival_spawn(world, nav, markers, humans, {}, 0) == markers[1]);

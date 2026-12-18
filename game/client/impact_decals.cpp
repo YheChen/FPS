@@ -1,13 +1,14 @@
 #include "game/client/impact_decals.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
 #include <random>
 
+#include "engine/assets/surface.h"
 #include "engine/physics/physics_world.h"
-#include "game/shared/surface.h"
 
 namespace game {
-
 void ImpactDecals::update(float dt) {
     pool_.update(dt);
     random_.discard(1);  // advance with the render clock, independent of shot prediction
@@ -35,7 +36,7 @@ void ImpactDecals::shot(const eng::PhysicsWorld& world, glm::vec3 from, glm::vec
         if (surface.distance - last < 0.0001f)
             continue;  // both triangles on a seam
         last = surface.distance;
-        const auto kind = static_cast<Surface>(surface.material) == Surface::Metal
+        const auto kind = surface.material == static_cast<std::uint32_t>(eng::Surface::Metal)
                               ? eng::DecalKind::Metal
                               : eng::DecalKind::Concrete;
         stamp(kind, from + direction * surface.distance, surface.normal, 0.17f);

@@ -16,6 +16,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "engine/core/log.h"
 #include "engine/core/version.h"
@@ -733,6 +734,8 @@ Menu::Menu(const std::filesystem::path& assets) {
     }
     std::sort(maps_.begin(), maps_.end());
 #endif
+    // The material showcase is for practice, never a match or room vote.
+    std::erase(maps_, "maps/showcase.glb");
     if (!maps_.empty())
         bots_.map = maps_.front();
     int width = 0;

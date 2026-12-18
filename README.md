@@ -37,6 +37,9 @@ server, the build and the deployment pipeline are the project.
 - **[Twinspan](docs/maps.md#twinspan) and [Drydock](docs/maps.md#drydock)**
   — carry the flag under two bridges, fight over upstairs control rooms
   or plant on a loading platform above the defenders' route.
+- **[Dust II](docs/maps.md#dust-ii)** — approach A up Long or the Short
+  stairs, or take B through Upper Tunnels or Mid. Cross under the raised
+  approach to A when rotating between sites.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -487,7 +490,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            992 Catch2 test cases (989 with client off) + a shell test suite
+tests/            997 Catch2 test cases (994 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -504,6 +507,10 @@ The generator writes named empty nodes into the GLB. Number `spawn_N` and
 `pickup_<kind>_<n>` separately from zero without gaps. All four pickup kinds
 share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
 two timer slots. The client and server must ship the same built-in maps.
+
+The four kit maps use [a separate generator](tools/gen_kit_map.py).
+Run `python3 tools/gen_kit_map.py dust2` to rebuild Dust II and its plan
+from [the layout](tools/dust2.py).
 
 For an editable copy, run `python3 tools/gen_arena.py --json`. The four
 examples under `assets/maps` use the same coordinates as the GLBs. Each
@@ -564,6 +571,11 @@ Playing uses the existing controls.
 
 The existing `--bots N` flag uses layered routes automatically. No new
 controls or map metadata are required.
+
+To play Dust II locally with five bots, run
+`./build/debug/game/fps_client --map maps/dust2.glb --mode search --bots 5`.
+A dedicated server takes the same map and mode flags. Hold Use (`E`)
+at the site to plant or defuse. The map uses the existing controls and protocol 42.
 
 For a local objective rotation, start the server with
 `--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
@@ -737,7 +749,7 @@ progress across server restarts.
 
 Collect public games with `--balance-dir PATH` on the dedicated server.
 Run `python3 tools/balance_report.py PATH --out build/balance` and open
-`build/balance/report.md`. Heatmaps cover all seven arenas, using the
+`build/balance/report.md`. Heatmaps cover all eight arenas, using the
 generated GLBs for kit maps. Add `--exclude-bots` for human play. The
 [operator guide](docs/balance.md) explains retention, metrics and the
 optional `fps_balance_sim` target.
@@ -847,8 +859,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**992 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 989, omitting just the three Opus codec tests. Coverage includes
+**997 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 994, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -940,9 +952,12 @@ the code most:
 
 ## Credits
 
-Breakwater, Twinspan and Drydock use [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
+Breakwater, Twinspan, Drydock and Dust II use [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
 by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
+Dust II adapts a supplied top-down callout plan. Its crates, barrels and
+palms come from [Kenney's Pirate Kit 2.1](tools/kits/kenney-pirate-kit/)
+under [CC0](tools/kits/kenney-pirate-kit/License.txt).
 
 ## Scope
 
@@ -1054,7 +1069,8 @@ room shares one replay archive. Private rooms have no career stats.
 
 Twinspan mirrors the two bases and splits Domination across two levels.
 Drydock gives Search defenders a shorter opening route to both sites.
-Both arenas support FFA, TDM and CTF.
+Dust II puts the attackers south of Mid and the defenders between the two
+sites. All three arenas support FFA, TDM and CTF.
 
 Bot navigation supports stacked floors with standing clearance. Stair
 links obey the controller's step limit. Bots still need a walking route.
@@ -1071,10 +1087,10 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports sixteen players per room and eleven match modes across
-seven arenas. The first three arenas and Twinspan have eight pickups each,
-and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
-for supplies. New maps can define objectives and up to 16 pickups without a
+This personal project supports sixteen players per room and twelve match modes across
+eight arenas. The first three arenas and Twinspan have eight pickups each,
+and Breakwater has six. Arena04, Drydock and Dust II rely on the Search
+buy phase for supplies. New maps can define objectives and up to 16 pickups without a
 C++ change. The server owns warmup, voting, tactical equipment and
 visibility. Public lobby data excludes positions and network addresses.
 The server relays voice without recording or decoding it.

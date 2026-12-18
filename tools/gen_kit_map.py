@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build a self-contained, instanced arena and its tactical plan (standard library).
 
-Four metres per cell. The first row faces north (-Z), columns increase east.
-Rooms share their interior edges. Storeys are placed 4.2 m apart.
+Grid layouts use four metres per cell, north (-Z) up, with 4.2 m per storey.
+Measured layouts can instead supply a builder using their plan coordinates.
 """
 import argparse
 import json
@@ -10,6 +10,7 @@ import math
 import struct
 from pathlib import Path
 
+import dust2
 from gen_arena import GlbBuilder, box_geometry
 from kit_plan import write_plan
 
@@ -135,6 +136,7 @@ ___________________
 """
 
 MAPS = {
+    "dust2": dust2.LAYOUT,
     "drydock": {
         "storeys": [DRYDOCK_GROUND, DRYDOCK_DECK],
         "signs": {"site_a": "A", "site_b": "B"},
@@ -188,9 +190,9 @@ MAPS = {
 }
 
 
-def source_mesh(name):
+def source_mesh(name, kit=KIT):
     """Read the kit's static root mesh. Ignore the optional window shutter child."""
-    data = (KIT / (name + ".glb")).read_bytes()
+    data = (kit / (name + ".glb")).read_bytes()
     magic, version, size, length, kind = struct.unpack_from("<4sIII4s", data)
     if (magic, version, size, kind) != (b"glTF", 2, len(data), b"JSON"):
         raise ValueError(name)
@@ -249,29 +251,67 @@ def encode(gltf, binary):
 class Arena:
     def __init__(self, layout):
         self.tints = layout.get("tints", {})
+        self.finishes = layout.get("finishes", {})
+        self.pieces = layout.get("pieces", {})
         self.signs = {layout["markers"][key]: letter
                       for key, letter in layout.get("signs", {}).items()}
         self.builder = GlbBuilder()
         self.meshes, self.materials, self.nodes, self.lights = [], [], [], []
         self.models = {}
-        self.atlas = self.builder.add_view((KIT / "Textures/colormap.png").read_bytes())
+        self.tiles = layout.get("tiles", {})
+        self.trim = layout.get("trim", {})
+        self.textures, self.images = {}, []
+        self.texture(KIT)
 
-    def model(self, name):
-        if name in self.models:
-            return self.models[name]
-        if name in PIECES:
-            vertices, normals, uv, indices = source_mesh(name)
-            surface, rgb = PIECES[name]
+    def texture(self, source):
+        """Share each kit palette or procedural tile across all its materials."""
+        if source not in self.textures:
+            data = source() if callable(source) else (source / "Textures/colormap.png").read_bytes()
+            self.textures[source] = len(self.images)
+            self.images.append({"bufferView": self.builder.add_view(data), "mimeType": "image/png"})
+        return self.textures[source]
+
+    def trim_texture(self):
+        """One column per colour. Constant UVs keep each face on its swatch."""
+        from gen_textures import png_bytes
+        return png_bytes(list(self.trim.values()) * len(self.trim), len(self.trim))
+
+    def model(self, name, scale):
+        tile = self.tiles.get(name)
+        repeat = tuple(scale) if tile else (1, 1, 1)
+        key = (name, repeat)
+        if key in self.models:
+            return self.models[key]
+        texture = None
+        material_name = name
+        if name in PIECES or name in self.pieces:
+            if name in self.pieces:
+                pack, surface, rgb = self.pieces[name]
+                kit = KIT.parent / pack
+            else:
+                kit = KIT
+                surface, rgb = PIECES[name]
+            texture = self.texture(kit)
+            vertices, normals, uv, indices = source_mesh(name, kit)
             rgb = self.tints.get(name, rgb)
         else:
             # A closed ramp smooths the stairs. A downward-facing ceiling
             # under a sealed roof blocks shots without creating a nav floor.
-            shapes = {"ramp": ramp, "box": lambda: box_geometry((1, 1, 1)),
+            shapes = {"ramp": ramp, "box": lambda: box_geometry(repeat),
                       "ceiling": lambda: hull([[(-1, 0, -1), (1, 0, -1),
                                                 (1, 0, 1), (-1, 0, 1)]])}
             shape, surface = name.split("_")
             vertices, normals, uv, indices = shapes[shape]()
-            rgb = (1, 1, 1)
+            if surface in self.trim:
+                # Batch all painted wood in a cell together, regardless of colour.
+                u = (list(self.trim).index(surface) + .5) / len(self.trim)
+                uv = [(u, .5)] * len(vertices)
+                texture = self.texture(self.trim_texture)
+                material_name, surface, rgb = "trim", "wood", (1, 1, 1)
+            else:
+                surface, rgb = self.finishes.get(surface, (surface, (1, 1, 1)))
+                if tile:
+                    texture = self.texture(tile)
 
         bounds = ([min(axis) for axis in zip(*vertices)], [max(axis) for axis in zip(*vertices)])
 
@@ -286,20 +326,22 @@ class Arena:
         index = self.builder.add_accessor(self.builder.add_view(packed, 34963),
                                           5123, len(indices), "SCALAR")
         pbr = {"baseColorFactor": [*rgb, 1], "metallicFactor": 0, "roughnessFactor": .85}
-        if name in PIECES:
-            pbr["baseColorTexture"] = {"index": 0}
-        material = {"name": name, "extras": {"surface": surface}, "pbrMetallicRoughness": pbr}
+        if texture is not None:
+            pbr["baseColorTexture"] = {"index": texture}
+        material = {"name": material_name, "extras": {"surface": surface},
+                    "pbrMetallicRoughness": pbr}
         if name == "detail-pipe":
             material["emissiveFactor"] = [1, .54, .11]
-        self.materials.append(material)
+        if material not in self.materials:
+            self.materials.append(material)
         mesh = len(self.meshes)
         self.meshes.append({"name": name, "primitives": [{
-            "attributes": attrs, "indices": index, "material": len(self.materials) - 1}]})
-        self.models[name] = mesh, bounds
+            "attributes": attrs, "indices": index, "material": self.materials.index(material)}]})
+        self.models[key] = mesh, bounds
         return mesh, bounds
 
     def place(self, name, position, scale, turn=0, role=""):
-        mesh, bounds = self.model(name)
+        mesh, bounds = self.model(name, scale)
         node = {"name": f"{role}{name}_{len(self.nodes)}", "mesh": mesh,
                 "translation": list(position), "scale": list(scale)}
         if turn % 4:
@@ -518,16 +560,20 @@ class Arena:
         if len(landings) != sum(row.count("+") for row in rows):
             raise ValueError("Unpaired + in layout")
 
-    def export(self, path, name, markers, lighting):
+    def export(self, path, name, markers, lighting, yaws=None):
         for label, position in markers.items():
-            self.nodes.append({"name": label, "translation": position})
+            node = {"name": label, "translation": position}
+            if yaws and label in yaws:
+                angle = math.radians(yaws[label]) / 2
+                node["rotation"] = [0, math.sin(angle), 0, math.cos(angle)]
+            self.nodes.append(node)
         scene = {"name": name, "nodes": list(range(len(self.nodes))),
                  "extras": {"lighting": lighting}}
         gltf = {
             "asset": {"version": "2.0", "generator": "fps gen_kit_map.py"},
             "scene": 0, "scenes": [scene], "nodes": self.nodes, "meshes": self.meshes,
-            "materials": self.materials, "textures": [{"source": 0}],
-            "images": [{"bufferView": self.atlas, "mimeType": "image/png"}],
+            "materials": self.materials, "textures": [{"source": i} for i in range(len(self.images))],
+            "images": self.images,
             "accessors": self.builder.accessors, "bufferViews": self.builder.views,
             "buffers": [{"byteLength": len(self.builder.binary)}],
         }
@@ -544,6 +590,11 @@ class Arena:
 
 def generate(name):
     layout = MAPS[name]
+    if "build" in layout:
+        arena = Arena(layout)
+        markers, yaws = layout["build"](arena, ROOT / "docs/screenshots" / (name + "-plan.png"))
+        arena.export(ROOT / "assets/maps" / (name + ".glb"), name, markers, layout["lighting"], yaws)
+        return
     storeys = [text.strip("\n").replace("_", " ").splitlines() for text in layout["storeys"]]
     width, depth = len(storeys[0][0]), len(storeys[0])
     arena = Arena(layout)

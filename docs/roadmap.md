@@ -1,4 +1,4 @@
-# Roadmap (M65–M133)
+# Roadmap (M65–M137)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -97,6 +97,7 @@ built outside this list.
 | [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
 | [ ] | [M114 — Music and an announcer](#m114--music-and-an-announcer) | L | — |
 | [x] | [M115 — Dust II layout for Search & Destroy](#m115--dust-ii-layout-for-search--destroy) | L | Supplied layout, M112 helps |
+| [x] | [M137 — Pool](maps.md#pool) | M | Supplied plan, M65, M104 |
 | [ ] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |
 | [ ] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
 | [ ] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |

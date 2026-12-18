@@ -292,3 +292,35 @@ Player input controls the view during play.
 | `spawn_15` | -1.89 | -0.045 | [Open](screenshots/dust2/spawn_15.webp) |
 | `site_a` | -0.3 | 0.095 | [Open](screenshots/dust2/site_a.webp) |
 | `site_b` | -0.35 | 0.085 | [Open](screenshots/dust2/site_b.webp) |
+
+## Pool
+
+![Looking north over the main pool from the south deck](screenshots/pool/deck.webp)
+
+Pool follows the supplied top-down layout. The red locker room is west,
+the blue one east. Both open onto the white deck and the long passage
+behind the diving board. The smaller pool holds a large health pickup.
+The other large health pickup sits halfway down the south passage.
+
+The 8 × 12 m main pool drops 1.2 m below the deck. Either end has six
+20 cm rises, with exits on both sides of the board. Players and bots
+walk on the same submerged tiles. The translucent water has no collision
+and does not affect shots. The northern plunge pool is one step deep.
+
+- **CTF** puts each flag behind the long bank of lockers.
+- **Domination** puts A and C by the lockers and B in the main pool.
+  **Hardpoint** visits B, A and C in that order.
+- **Search** puts A beside the plunge pool and B on the south deck.
+
+![Map of Pool with starts, pickups and objectives](screenshots/pool-plan.png)
+
+Run `python3 tools/gen_arena.py --map pool` to regenerate the GLB and the
+plan together. The layout and procedural textures live in
+[`tools/pool.py`](../tools/pool.py). The plan uses the collision boxes
+and markers, omitting overhead and decorative meshes. The deck screenshot
+uses `--screenshot-marker site_b --fixed-yaw -0.46 --fixed-pitch -0.18`.
+
+Try a local match with
+`./build/debug/game/fps_client --map maps/pool.glb --mode domination --bots 7`.
+For online rooms include `maps/pool.glb:domination` in the server's
+`--maps` list.

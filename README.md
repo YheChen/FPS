@@ -40,6 +40,8 @@ server, the build and the deployment pipeline are the project.
 - **[Dust II](docs/maps.md#dust-ii)** — approach A up Long or the Short
   stairs, or take B through Upper Tunnels or Mid. Cross under the raised
   approach to A when rotating between sites.
+- **[Pool](docs/maps.md#pool)** — drop into the water to fight for B,
+  flank through the red and blue locker rooms or slip across the back hall.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -490,7 +492,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            997 Catch2 test cases (994 with client off) + a shell test suite
+tests/            1,002 Catch2 test cases (999 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -510,7 +512,8 @@ two timer slots. The client and server must ship the same built-in maps.
 
 The four kit maps use [a separate generator](tools/gen_kit_map.py).
 Run `python3 tools/gen_kit_map.py dust2` to rebuild Dust II and its plan
-from [the layout](tools/dust2.py).
+from [the layout](tools/dust2.py). Run `python3 tools/gen_arena.py --map pool`
+to rebuild Pool and its plan from [the tile layout](tools/pool.py).
 
 For an editable copy, run `python3 tools/gen_arena.py --json`. The four
 examples under `assets/maps` use the same coordinates as the GLBs. Each
@@ -576,6 +579,11 @@ To play Dust II locally with five bots, run
 `./build/debug/game/fps_client --map maps/dust2.glb --mode search --bots 5`.
 A dedicated server takes the same map and mode flags. Hold Use (`E`)
 at the site to plant or defuse. The map uses the existing controls and protocol 42.
+
+To play Pool, select **Play vs Bots → pool** or run
+`./build/debug/game/fps_client --map maps/pool.glb --mode domination --bots 7`.
+Walk up either set of pool steps with the usual movement keys. To host it,
+use the same map and mode flags on the dedicated server.
 
 For a local objective rotation, start the server with
 `--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
@@ -749,8 +757,8 @@ progress across server restarts.
 
 Collect public games with `--balance-dir PATH` on the dedicated server.
 Run `python3 tools/balance_report.py PATH --out build/balance` and open
-`build/balance/report.md`. Heatmaps cover all eight arenas, using the
-generated GLBs for kit maps. Add `--exclude-bots` for human play. The
+`build/balance/report.md`. Heatmaps cover all nine arenas, using the
+generated GLBs for Pool and the kit maps. Add `--exclude-bots` for human play. The
 [operator guide](docs/balance.md) explains retention, metrics and the
 optional `fps_balance_sim` target.
 
@@ -859,8 +867,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**997 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 994, omitting just the three Opus codec tests. Coverage includes
+**1,002 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 999, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -958,6 +966,9 @@ The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 Dust II adapts a supplied top-down callout plan. Its crates, barrels and
 palms come from [Kenney's Pirate Kit 2.1](tools/kits/kenney-pirate-kit/)
 under [CC0](tools/kits/kenney-pirate-kit/License.txt).
+
+Pool adapts a supplied overhead layout. Its geometry and textures are
+generated in this repository.
 
 ## Scope
 
@@ -1072,6 +1083,9 @@ Drydock gives Search defenders a shorter opening route to both sites.
 Dust II puts the attackers south of Mid and the defenders between the two
 sites. All three arenas support FFA, TDM and CTF.
 
+Pool has two walkable basins. Water is visual and leaves movement,
+weapons and bot navigation unchanged.
+
 Bot navigation supports stacked floors with standing clearance. Stair
 links obey the controller's step limit. Bots still need a walking route.
 
@@ -1088,8 +1102,8 @@ Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
 This personal project supports sixteen players per room and twelve match modes across
-eight arenas. The first three arenas and Twinspan have eight pickups each,
-and Breakwater has six. Arena04, Drydock and Dust II rely on the Search
+nine arenas. The first three arenas, Twinspan and Pool have eight pickups
+each. Breakwater has six. Arena04, Drydock and Dust II rely on the Search
 buy phase for supplies. New maps can define objectives and up to 16 pickups without a
 C++ change. The server owns warmup, voting, tactical equipment and
 visibility. Public lobby data excludes positions and network addresses.

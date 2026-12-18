@@ -1,6 +1,7 @@
 #include "game/shared/nav.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
 #include "game/shared/breakables.h"
+#include "game/shared/input_command.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -681,8 +683,9 @@ TEST_CASE("triangle_intersects_box", "[nav]") {
                                               {0.0f, 0.0f, 3.2f}, center, half));
 }
 
-constexpr const char* kArenas[] = {"arena01.glb",    "arena02.glb",  "arena03.glb", "arena04.glb",
-                                   "breakwater.glb", "twinspan.glb", "drydock.glb", "dust2.glb"};
+constexpr const char* kArenas[] = {"arena01.glb", "arena02.glb",    "arena03.glb",
+                                   "arena04.glb", "breakwater.glb", "twinspan.glb",
+                                   "drydock.glb", "dust2.glb",      "pool.glb"};
 
 TEST_CASE("every shipped spawn has a floor and room for a standing player",
           "[nav][assets][arena][movement]") {
@@ -753,6 +756,103 @@ TEST_CASE("kit maps keep walkable cells behind a continuous perimeter of player 
     require_enclosed_arena("twinspan.glb", {38.0f, 30.0f});
     require_enclosed_arena("drydock.glb", {38.0f, 30.0f});
     require_enclosed_arena("dust2.glb", {42.0f, 40.32f});
+}
+
+TEST_CASE("Pool's solid perimeter follows the north bay and both locker rooms",
+          "[nav][assets][arena][pool][movement]") {
+    const auto arena = test::load_arena("pool.glb");
+    REQUIRE(arena);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, arena->first);
+    // A rocket jump cannot carry a player up through the open skylights.
+    for (const auto x : {-18.0f, 0.0f, 18.0f})
+        REQUIRE(world.movement_raycast({x, 4, 0}, {0, 1, 0}, 3.0f));
+    // Probe the inside faces at standing and jumping height, including the
+    // two short returns where the plunge pool projects past the locker rooms.
+    const std::array<glm::vec2, 8> walls{{
+        {-21, -13.5f},
+        {-7, -13.5f},
+        {-7, -18.5f},
+        {7, -18.5f},
+        {7, -13.5f},
+        {21, -13.5f},
+        {21, 18.5f},
+        {-21, 18.5f},
+    }};
+    auto from = walls.back();
+    for (const auto& to : walls) {
+        const auto along = glm::normalize(to - from);
+        const glm::vec3 out{along.y, 0.0f, -along.x};
+        for (float d = 0.25f; d < glm::distance(from, to); d += 0.5f) {
+            const auto p = from + d * along;
+            for (const float height : {1.0f, 3.0f}) {
+                CAPTURE(p.x, p.y, height);
+                const glm::vec3 face{p.x, height, p.y};
+                REQUIRE(world.movement_raycast(face - 0.25f * out, out, 0.5f));
+            }
+        }
+        from = to;
+    }
+}
+
+TEST_CASE("Pool connects both basins, locker rooms and the south passage",
+          "[nav][assets][arena][pool][markers]") {
+    const auto arena = test::load_arena("pool.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    REQUIRE(markers.flags_present.all());
+    REQUIRE(markers.points_present.all());
+    REQUIRE(markers.sites_present.all());
+    REQUIRE_FALSE(markers.pickups.empty());
+    REQUIRE_FALSE(markers.spawns.empty());
+    const auto grid = game::build_nav_grid(meshes);
+    const auto spawn = grid.cell_of(markers.spawns.front());
+    REQUIRE(spawn);
+    REQUIRE(grid.walkable(*spawn));
+    // Inspect exact cells. A path to the nearest walkable tile could leave
+    // an inaccessible pickup or a sealed basin on the other side of a wall.
+    const auto reachable = [&](glm::vec3 p) {
+        CAPTURE(p.x, p.y, p.z);
+        const auto cell = grid.cell_of(p);
+        REQUIRE(cell);
+        REQUIRE(grid.region(*cell) == grid.region(*spawn));
+        CHECK(grid.floor_height(*cell) == Approx(p.y).margin(0.01f));
+        return *cell;
+    };
+    for (const auto& pickup : markers.pickups)
+        reachable(pickup.position);
+    CHECK(markers.objectives.points[1] == glm::vec3(-1.0f, -1.2f, 1.5f));
+    reachable(markers.objectives.points[1]);
+    reachable({-3.0f, -0.3f, -15.5f});
+    for (const float x : {-12.0f, 12.0f}) {
+        reachable({x, 0, -2});
+        reachable({x, 0, 2});
+    }
+    const auto west = reachable({-12, 0, 17});
+    const auto east = reachable({12, 0, 17});
+    CHECK(game::straight_walk_clear(grid, west, east));
+}
+
+TEST_CASE("a player can walk out of either end of Pool's deep basin without jumping",
+          "[assets][arena][pool][movement]") {
+    const auto arena = test::load_arena("pool.glb");
+    REQUIRE(arena);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, arena->first);
+    for (const auto button : {game::Button::Forward, game::Button::Back}) {
+        CAPTURE(button);
+        game::PlayerState state;
+        state.position = {-3.0f, -1.1f, 1.5f};
+        eng::CharacterController controller{world, state.position};
+        game::InputCommand command;
+        game::set_button(command, button, true);
+        for (int tick = 0; tick < 100; ++tick)
+            game::advance_player(state, command, game::kTickSeconds, controller, world);
+        CHECK(state.on_ground);
+        CHECK(state.position.y == Approx(0.0f).margin(0.02f));
+        CHECK(
+            (button == game::Button::Forward ? state.position.z < -5.0f : state.position.z > 8.0f));
+    }
 }
 
 TEST_CASE("both storeys are reachable where they overlap on Twinspan, Drydock and Dust II",

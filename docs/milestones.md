@@ -2986,3 +2986,39 @@ the bot's corner.
 - Pitch resets to level; there is no aim at the opponent's head.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
+
+## M137 — Pool ✅
+
+**What shipped.** Pool brings the supplied top-down layout to native and
+browser matches. Eight starts per side lead from the red and blue locker
+rooms to the white deck. The back passage connects the wings without
+crossing the water. The [map guide](maps.md#pool) includes the plan and
+a view from the deck.
+
+**Design.** The reference fixes the footprint. Wall heights, water depth,
+cover and objectives were chosen for this game's movement. Six 20 cm
+rises at each end of the 1.2 m basin put point B within walking distance
+of both teams. A player clip below the skylights contains rocket jumps.
+The generator embeds its tile, locker and water textures in the GLB and
+draws the plan from the same solids and markers. The balance report reads
+those solids directly.
+
+**What went wrong.** The first locker banks projected a metre into the
+aisles. The navigation grid rejected the nearest standing cell beside a
+locker even though a path could snap to a nearby cell. Reducing locker
+depth to half a metre opened that cell. Tests also walk the character out
+of the pool in both directions without a jump.
+
+**Measured results.** The GLB is 211,924 bytes. Rebuilding produced the
+same GLB and plan. Five new tests cover the perimeter, routes, both sets
+of steps, a full CTF lobby and bot captures. Two WebSocket clients and
+six bots played on a local server. In 60-second checks the bots captured
+a flag in CTF and took three points in Domination. All 999 headless and
+1,002 client-enabled tests passed. Headless Chrome loaded the separate
+Pool package and measured 215 draw calls per frame at the first spawn.
+
+**Not done, deliberately**
+
+- Water is visual. Players use the same movement and weapons on the submerged floor.
+- The source image's numbers and caption are annotations. They do not appear in the arena.
+- No changes to the default server rotation or protocol 42.

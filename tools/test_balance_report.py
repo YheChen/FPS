@@ -117,11 +117,12 @@ class BalanceReportTest(unittest.TestCase):
         self.assertIn("| rifle | 2 |", text)
         self.assertFalse(list(self.out.glob("*.png")))
 
-    def test_kit_maps_render_both_heatmaps_without_editor_json(self):
-        names = ("breakwater", "twinspan", "drydock", "dust2")
+    def test_generated_maps_render_both_heatmaps_without_editor_json(self):
+        names = ("breakwater", "twinspan", "drydock", "dust2", "pool")
         for name in names:
+            x = 18 if name == "pool" else 28
             self.log(name, dict(HEADER, map=f"maps/{name}.glb"),
-                     dict(KILL, killer_pos=[-28, 0, -12], victim_pos=[28, 0, 12]), END)
+                     dict(KILL, killer_pos=[-x, 0, -12], victim_pos=[x, 0, 12]), END)
         text = report.write_report(report.collect([self.root]), self.out).read_text(encoding="utf-8")
         self.assertNotIn("outside the map bounds", text)
         for name in names:

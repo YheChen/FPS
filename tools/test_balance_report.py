@@ -117,11 +117,12 @@ class BalanceReportTest(unittest.TestCase):
         self.assertIn("| rifle | 2 |", text)
         self.assertFalse(list(self.out.glob("*.png")))
 
-    def test_kit_maps_render_both_heatmaps_without_editor_json(self):
-        names = ("breakwater", "twinspan", "drydock", "dust2", "nuketown", "mirage")
+    def test_generated_maps_render_both_heatmaps_without_editor_json(self):
+        names = ("breakwater", "twinspan", "drydock", "dust2", "nuketown", "mirage", "pool")
         for name in names:
+            x = 18 if name == "pool" else 28
             self.log(name, dict(HEADER, map=f"maps/{name}.glb"),
-                     dict(KILL, killer_pos=[-28, 0, -12], victim_pos=[28, 0, 12]), END)
+                     dict(KILL, killer_pos=[-x, 0, -12], victim_pos=[x, 0, 12]), END)
         text = report.write_report(report.collect([self.root]), self.out).read_text(encoding="utf-8")
         self.assertNotIn("outside the map bounds", text)
         for name in names:
@@ -133,7 +134,7 @@ class BalanceReportTest(unittest.TestCase):
     def test_nuketown_heatmap_keeps_the_truck_angle(self):
         # The truck bed sits at 15 degrees. Rounding the yaw to a quarter
         # turn would leave the cross-street opening in the wrong place.
-        shapes = report.kit_shapes(report.MAPS / "nuketown.glb")
+        shapes = report.glb_shapes(report.MAPS / "nuketown.glb")
         bed, = [shape for shape in shapes if max(p[1] for p in shape) == .2]
         a, b = bed[0], bed[1]
         self.assertAlmostEqual(b[0] - a[0], .82822, places=4)

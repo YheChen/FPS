@@ -3645,6 +3645,36 @@ TEST_CASE("Mirage gives a full lobby separate starts and keeps Search teams on t
     }
 }
 
+TEST_CASE("a full CTF match on Pool starts eight players in each team's locker room",
+          "[server][arena][pool][ctf]") {
+    const auto arena = test::load_arena("pool.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    Harness h(game::MapGeometry{"maps/pool.glb", meshes, markers, game::MatchMode::Ctf});
+    for (std::uint32_t peer = 1; peer <= game::kMaxPlayers; ++peer)
+        REQUIRE(h.join(peer, "player" + std::to_string(peer)) == peer - 1u);
+    h.tick(3);
+    std::vector<glm::vec3> occupied;
+    std::size_t east_count = 0;
+    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+        CAPTURE(id);
+        const auto player = h.observed(id + 1u, id);
+        REQUIRE(player);
+        const bool east = (player->flags & game::kFlagTeamB) != 0;
+        if (east)
+            ++east_count;
+        CHECK((east ? player->position.x > 8.0f : player->position.x < -8.0f));
+        for (const auto& other : occupied)
+            CHECK(glm::distance(player->position, other) >= 1.5f);
+        occupied.push_back(player->position);
+    }
+    CHECK(east_count == game::kMaxPlayers / 2);
+}
+
+TEST_CASE("six bots take a point on Pool in three minutes", "[server][arena][pool][bot][dom]") {
+    play_objective_arena("pool.glb", game::MatchMode::Domination);
+}
+
 TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]") {
     Harness h(25, {{0, 0.1f, 0}, {15, 0.1f, 0}, {7, 0.1f, 0}});
     auto map = rotation_entry(kMapName, 25);

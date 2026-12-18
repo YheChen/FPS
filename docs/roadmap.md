@@ -1,4 +1,4 @@
-# Roadmap (M65–M136)
+# Roadmap (M65–M137)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -119,6 +119,7 @@ built outside this list.
 | [x] | [M134 — Nuketown](#m134--nuketown) | L | M107, M108 |
 | [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
 | [x] | [M136 — Quickscoping and a heavy knife stab](milestones.md#m136--quickscoping-and-a-heavy-knife-stab-) | S | M49, M57 |
+| [x] | [M137 — Pool](maps.md#pool) | M | Supplied plan, M65, M104 |
 
 ---
 

@@ -38,6 +38,7 @@ breakables, whose translations give the centre of the piece.
 Usage:
     python3 tools/gen_arena.py                    # regenerate every map
     python3 tools/gen_arena.py --map arena02      # just one
+    python3 tools/gen_arena.py --map pool         # arena and tactical plan
     python3 tools/gen_arena.py --map showcase     # rooftop practice range
     python3 tools/gen_arena.py --map arena01 --out /tmp/a.glb
 """
@@ -50,6 +51,7 @@ import sys
 import zlib
 from pathlib import Path
 
+import pool
 from gen_textures import png_bytes
 
 # Texels per meter: how densely textures tile across surfaces.
@@ -409,6 +411,7 @@ LAYOUTS = {
     "arena03": (ARENA03_BOXES, ARENA03_SPAWNS, ARENA03_MARKERS, ARENA03_YAWS),
     "arena04": (ARENA04_BOXES, ARENA04_SPAWNS, ARENA04_MARKERS, {}),
     "showcase": (*showcase(), {}),
+    "pool": pool.layout(),
 }
 
 
@@ -564,6 +567,7 @@ def showcase_materials(builder, images, textures, materials):
 # Keep the near field clear and reduce haze as sightlines get longer.
 # Colours are linear RGB, distance is in metres and rates are per metre.
 ARENA_LIGHTING = {
+    "pool": pool.LIGHTING,
     "arena01": {"fog_density": .011, "fog_start": 6, "fog_falloff": .17,
                 "horizon_color": [.38, .44, .54], "zenith_color": [.09, .18, .40]},
     "arena02": {"fog_density": .009, "fog_start": 7, "fog_falloff": .14,
@@ -617,6 +621,8 @@ def build_glb(texture_dir: Path, map_name: str):
     images, textures = [], []
     # The range only needs the two concrete finishes.
     surfaces = MATERIALS[:2] if map_name == "showcase" else MATERIALS
+    if map_name == "pool":
+        surfaces = []
     for _, albedo_file, normal_file, _ in surfaces:
         for texture_file in (albedo_file, normal_file):
             view = b.add_view((texture_dir / texture_file).read_bytes())
@@ -637,7 +643,9 @@ def build_glb(texture_dir: Path, map_name: str):
         }
         for i, (name, _, _, color) in enumerate(surfaces)
     ]
-    if map_name == "showcase":
+    if map_name == "pool":
+        pool.materials(b, images, textures, materials)
+    elif map_name == "showcase":
         showcase_materials(b, images, textures, materials)
     else:
         # Wooden decking over unit-cost cover keeps the original shot distances.
@@ -685,13 +693,13 @@ def build_glb(texture_dir: Path, map_name: str):
         })
         return len(meshes) - 1
 
-    # Keep the existing arena files byte-identical. On the range reuse a
+    # Keep the existing arena files byte-identical. On detailed maps reuse a
     # mesh wherever the finish and UV layout match, regardless of position.
     meshes, nodes, shared = [], [], {}
     for name, material, translation, scale, rotation in boxes:
         pbr = materials[material_index[material]]["pbrMetallicRoughness"]
         uv_scale = scale if "baseColorTexture" in pbr else (1, 1, 1)
-        key = (material, uv_scale) if map_name == "showcase" else name
+        key = (material, uv_scale) if map_name in ("showcase", "pool") else name
         if key not in shared:
             shared[key] = add_box(name, material, uv_scale)
         node = {
@@ -783,27 +791,30 @@ def main():
     parser.add_argument("--out", type=Path, help="output path; requires --map")
     parser.add_argument("--json", action="store_true", help="export editor JSON for box arenas")
     args = parser.parse_args()
-    if args.json and args.map == "showcase":
-        parser.error("showcase uses non-editor materials and collision roles")
+    if args.json and args.map in ("showcase", "pool"):
+        parser.error(f"{args.map} uses non-editor materials and collision roles")
     if args.out and not args.map:
         parser.error("--out names a single file, so it needs --map")
 
     root = Path(__file__).resolve().parent.parent
     texture_dir = root / "assets" / "textures"
     missing = [f for m in MATERIALS for f in m[1:3] if not (texture_dir / f).exists()]
-    if missing and not args.json:
+    if missing and not args.json and args.map != "pool":
         print(f"textures missing ({', '.join(missing)}); run tools/gen_textures.py first",
               file=sys.stderr)
         return 1
 
     for name in ([args.map] if args.map else sorted(LAYOUTS)):
-        if args.json and name == "showcase":
+        if args.json and name in ("showcase", "pool"):
             continue
         extension = "json" if args.json else "glb"
         out_path = args.out or root / "assets" / "maps" / f"{name}.{extension}"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(export_json(name) if args.json else build_glb(texture_dir, name))
         print(f"wrote {out_path} ({out_path.stat().st_size} bytes)")
+        if name == "pool" and not args.out:
+            from pool_plan import write_plan
+            write_plan(root / "docs/screenshots/pool-plan.png", *LAYOUTS[name][:3])
     return 0
 
 

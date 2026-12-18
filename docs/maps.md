@@ -89,8 +89,10 @@ the optional range and passes through walls. Only the sun casts shadows.
 
 ## Kit layouts
 
-Edit the text blocks and marker coordinates in `tools/gen_kit_map.py`.
 Run `python3 tools/gen_kit_map.py` to write the maps and plans together.
+[Dust II](#dust-ii) and [Nuketown](#nuketown) use measured footprints.
+For Breakwater, Twinspan and Drydock, edit the text blocks and marker
+coordinates in `tools/gen_kit_map.py`.
 Rows run from north to south and columns from west to east. Each cell is
 4 m across. The centre of the grid is (0, 0) in XZ. Add another block of
 the same size for each storey, spaced 4.2 m vertically. Leave both cells
@@ -223,3 +225,128 @@ These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in ra
 | `flag_b` | -2.37 | -0.045 | [Open](screenshots/drydock/flag_b.webp) |
 | `site_a` | -1.43 | -0.045 | [Open](screenshots/drydock/site_a.webp) |
 | `site_b` | 0.78 | -0.045 | [Open](screenshots/drydock/site_b.webp) |
+
+## Dust II
+
+Try `--map maps/dust2.glb --mode search --bots 5` on the native client.
+Take Long Doors and turn north for the open approach to A, or climb
+Catwalk and the Short stairs. From Outside Tunnels, go through Upper
+Tunnels to B or take Lower Tunnels to Mid. Defenders can cross beneath
+Short on their way between A and B. The two teams exchange starting
+areas after round six. The Hardpoint order is Mid, A, B. There are no
+pickup or Domination markers.
+
+![Dust II with the two sites, all 16 starts, tunnel roofs and elevated routes](screenshots/dust2-plan.png)
+
+### From the callout plan to the map
+
+The reference was the supplied 225 × 225 **Dust 2 Callouts** PNG
+(SHA-256 `ec89651967cc91eef01a6979548323dfe3227fa3bd9223ec52ae19583013bcb9`).
+North is up. One source pixel represents 0.42 m on either axis. Pixel
+(112, 124) is the world origin. East adds X and south adds Z. The outer
+clip spans 84 × 80.64 m. The [layout](../tools/dust2.py) stores the
+coordinates so `python3 tools/gen_kit_map.py dust2` regenerates both the
+GLB and this plan without the source image.
+
+The image gives relative positions. We chose the scale and heights for
+the game's sprint speed and standing clearance. Walls follow rectangular
+footprints, with gaps 2.52–2.94 m wide at B, Mid and Long Doors. The
+doors stay open. Catwalk rises to 2.1 m. Short stairs lead to the 4.2 m
+deck and A Ramp descends to Long. Hatching marks the covered passages,
+including CT Spawn under the deck. The Pit and Car labels mark recesses.
+Crates provide cover in place of vehicles. The palette, buildings and
+props come from the project's procedural materials and CC0 kits.
+
+Run `build/debug/tests/engine_tests "*Dust II*"` to check the routes,
+the 40.74 m sightline up Long, the [opening race](#drydock), a six-bot
+plant, the side swap and full FFA and TDM lobbies. Times use route length
+and a constant 9.3 m/s sprint.
+
+| Site | Attackers | Defenders | Minimum defender lead |
+| --- | ---: | ---: | ---: |
+| A | 8.22–9.46 s | 3.88–4.89 s | 3.33 s |
+| B | 8.37–9.13 s | 3.33–4.33 s | 4.04 s |
+
+### Native views
+
+Use `--screenshot-marker`, `--fixed-yaw` and `--fixed-pitch` with these
+angles in radians. The camera angles show the approaches from each start.
+Player input controls the view during play.
+
+| Marker | Yaw | Pitch | Native view |
+| --- | ---: | ---: | --- |
+| `spawn_0` | -1.92 | 0.13 | [Open](screenshots/dust2/spawn_0.webp) |
+| `spawn_1` | 1.64 | 0.015 | [Open](screenshots/dust2/spawn_1.webp) |
+| `spawn_2` | 0.89 | 0.025 | [Open](screenshots/dust2/spawn_2.webp) |
+| `spawn_3` | -0.23 | -0.045 | [Open](screenshots/dust2/spawn_3.webp) |
+| `spawn_4` | -1.72 | -0.045 | [Open](screenshots/dust2/spawn_4.webp) |
+| `spawn_5` | 1.76 | -0.045 | [Open](screenshots/dust2/spawn_5.webp) |
+| `spawn_6` | -1.34 | -0.045 | [Open](screenshots/dust2/spawn_6.webp) |
+| `spawn_7` | 1.72 | 0.01 | [Open](screenshots/dust2/spawn_7.webp) |
+| `spawn_8` | -1.12 | -0.045 | [Open](screenshots/dust2/spawn_8.webp) |
+| `spawn_9` | 1.15 | -0.045 | [Open](screenshots/dust2/spawn_9.webp) |
+| `spawn_10` | -1.49 | -0.045 | [Open](screenshots/dust2/spawn_10.webp) |
+| `spawn_11` | 0.84 | -0.045 | [Open](screenshots/dust2/spawn_11.webp) |
+| `spawn_12` | -1.5 | -0.045 | [Open](screenshots/dust2/spawn_12.webp) |
+| `spawn_13` | -1.23 | -0.045 | [Open](screenshots/dust2/spawn_13.webp) |
+| `spawn_14` | 2.35 | -0.015 | [Open](screenshots/dust2/spawn_14.webp) |
+| `spawn_15` | -1.89 | -0.045 | [Open](screenshots/dust2/spawn_15.webp) |
+| `site_a` | -0.3 | 0.095 | [Open](screenshots/dust2/site_a.webp) |
+| `site_b` | -0.35 | 0.085 | [Open](screenshots/dust2/site_b.webp) |
+
+## Nuketown
+
+Start a five-bot match with
+`./build/debug/game/fps_client --map maps/nuketown.glb --bots 5`.
+The yellow house faces east and the aqua house faces west. To get upstairs,
+enter from the kitchen and take the inside stairs, or climb from the yard
+to the back deck. The upstairs windows look across the vehicles at each
+other. Downstairs, take the garages to flank or cross the truck bed through
+the side openings. The bus blocks fire across the southern lane.
+
+![Street, starts, objectives and upper floors of Nuketown](screenshots/nuketown-plan.png)
+
+**How the layout was measured.** The supplied 2048 × 2048 overhead image
+has no scale or floor heights. With north up, each source pixel represents
+6 cm. Pixel (1024, 1068) is the world origin, with +X right and +Z down.
+The 23 fence segments enclose a 97.68 × 42.18 m footprint. The plan sets
+the house angles, opposite garage wings, open yards and vehicle positions.
+The room divisions, 3.6 m storeys, 3.2 m truck passage, cover heights,
+starts and objectives are gameplay choices. The generator uses the CC0
+Kenney stairs over smooth ramps and builds the other pieces procedurally.
+
+**Routes.** Each yard has eight starts and a flag. Domination runs from
+the yellow garage through the street to the aqua garage. Hardpoint starts
+at point 1 and moves to yellow upstairs, then aqua upstairs. In Search,
+attackers take the west starts. A is by the northeast shed and B is at
+the bend by the truck. Run
+`build/debug/tests/engine_tests "every Nuketown defender*"` to measure
+the opening sprint from each start, using the same method as Drydock.
+
+| Search site | Attacker sprint | Defender sprint | Minimum defender lead |
+| --- | ---: | ---: | ---: |
+| A | 7.07–7.69 s | 1.17–2.09 s | 4.99 s |
+| B | 4.99–5.73 s | 2.82–3.60 s | 1.39 s |
+
+**Regeneration.** Edit the survey points in [nuketown.py](../tools/nuketown.py).
+The [houses](../tools/nuketown_houses.py) and [vehicles](../tools/nuketown_vehicles.py)
+are in local metres. Run `python3 tools/gen_kit_map.py nuketown` to rebuild
+the 603,116-byte GLB and its plan. The web client fetches the map on demand.
+
+![The yellow house, open garage and Nuketown sign from the street](screenshots/nuketown/point_1.webp)
+
+To reproduce these views, pass the marker to `--screenshot-marker` and
+the angles in radians to `--fixed-yaw` and `--fixed-pitch`.
+
+| Native view | Marker | Yaw | Pitch |
+| --- | --- | ---: | ---: |
+| [Yellow yard](screenshots/nuketown/spawn_2.webp) | `spawn_2` | 1.36 | 0.15 |
+| [Aqua yard](screenshots/nuketown/spawn_5.webp) | `spawn_5` | -1.61 | 0.14 |
+| [Yellow garage](screenshots/nuketown/point_0.webp) | `point_0` | 1.39 | 0.02 |
+| [Yellow front door](screenshots/nuketown/point_1.webp) | `point_1` | -1.12 | 0.15 |
+| [North sign and tower](screenshots/nuketown/north.webp) | `point_1` | -0.48 | 0.04 |
+| [Aqua garage](screenshots/nuketown/point_2.webp) | `point_2` | -1.72 | 0.10 |
+| [Yellow upstairs](screenshots/nuketown/hill_1.webp) | `hill_1` | 1.63 | -0.05 |
+| [Aqua upstairs](screenshots/nuketown/hill_2.webp) | `hill_2` | -1.72 | -0.08 |
+| [Northeast shed](screenshots/nuketown/site_a.webp) | `site_a` | -2.36 | 0.08 |
+| [Bus and truck](screenshots/nuketown/site_b.webp) | `site_b` | -1.22 | 0.08 |

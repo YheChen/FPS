@@ -2850,6 +2850,74 @@ the native Twinspan screenshot and Chrome's offline update checks.
 - Hard-link support is required. A crash can lose a live buffer. A 16 MiB
   event cap per room marks oversized matches incomplete.
 
+## M115 — Dust II layout for Search & Destroy ✅
+
+Play [Dust II](maps.md#dust-ii) from the south through Tunnels, Mid or
+Long Doors. Defenders start between the sites. The walk to A climbs
+Catwalk and Short stairs or turns up A Ramp. Cross passes under the deck
+so a defender can rotate toward B without climbing. The map also supports
+full 16-player FFA and TDM games. The map uses the existing controls and protocol 42.
+
+**Design.** The supplied Dust 2 Callouts plan places B northwest and A
+northeast. The standard 4 m kit grid would close narrow doorways and
+round off the switchbacks. The generator accepts a map builder that
+works at 0.42 m per source pixel. One set of footprints drives the
+playable floors, exterior walls, cover and plan. The 84 × 80.64 m enclosure
+contains two walking heights above ground, a 2.1 m Catwalk and a 4.2 m A
+deck. The stairs use smooth collision. Bot navigation finds 307 columns
+with two walkable levels. Site letters and lamps mark the approaches.
+The [CC0 Pirate Kit](../tools/kits/kenney-pirate-kit/) supplies the
+crates, barrels and palms alongside the Building Kit and tiled plaster.
+
+**What went wrong.** The first pass put 4,219 nodes into a map the
+heatmap reader limits to 4,096. Spacing the windows farther apart and
+simplifying the trim brought the finished map to 3,279 nodes. The
+report now draws both heatmaps directly from the GLB. Reviewing the
+spawn and site views also exposed a tower inside Long Corner and an
+awning at eye height above a counter. Both moved clear of players.
+
+**Opening race.** At 9.3 m/s the shortest walking paths from all eight
+starts per side give the following estimates, excluding acceleration and
+combat. Closing both routes to each site blocks access. Reopening either
+one restores it. A standing player has a clear 40.74 m ray up Long.
+
+| Site | Attacker sprint | Defender sprint | Minimum defender lead |
+| --- | ---: | ---: | ---: |
+| A | 8.22–9.46 s | 3.88–4.89 s | 3.33 s |
+| B | 8.37–9.13 s | 3.33–4.33 s | 4.04 s |
+
+**Verification.** All 994 server-only and 997 client-enabled tests passed.
+Six bots planted and spent time upstairs. Two teams swapped starts in
+round seven. All 16 players had separate starts in FFA and TDM. See
+[the plan and 18 camera views](maps.md#dust-ii). Regenerating the 17
+map, editor and plan files left every byte unchanged. The 11 report and
+three web build ID tests passed.
+
+During a parallel build the first native client hit the input-rate
+limit in warmup. With two separate WebSocket guests, six bots completed
+the buy phase and planted in two 75 s runs. The first dipped to 45.1 Hz.
+The repeat held 59.7–60.4 Hz and delivered 1,300 match snapshots to each
+guest. Replaying it twice produced checksum `ab8b0a03`. The live log also
+generated both kill and death heatmaps.
+
+The browser downloads 866,424 bytes of map data on first selection.
+The base package only gains the map name and digest. The Chrome smoke,
+offline and update tests passed. Using one texture for the painted trim
+cut the native batch count from 263 to 178 and the WebGL draw count
+from 756 to 533 per frame. At yaw zero, two eight-second headless Chrome
+runs with SwiftShader averaged 291.04 and 244.80 ms per frame. Software
+rendering remains slow. A separate local run used the same web build
+with Chrome's ANGLE Metal backend on an Apple M4. Both practice and a
+five-bot match rendered 480 frames in 8 s (16.67 ms per frame).
+
+**Not done, deliberately**
+
+- The supplied image describes the layout. Heights, scale and cover are
+  adaptations for FPS. The Car recesses use crates and Pit is level.
+- The doorways stay open until moving doors are available. No Domination
+  points, pickups, weather or night variant.
+- The maintainer chooses the public rotation. No deployment changes.
+
 ## M116 — duel a friend 1v1 from an invite link ✅
 
 Create a private match, choose **1v1 Duel** and send the invite link. The
@@ -2946,3 +3014,52 @@ the game server. The live handshake accepted protocol 42.
 - No new inbound connection to the T14 or change to the existing timer.
 - A protocol change still interrupts matches. Rollback waits for evidence of
   the previous public client when the deployment outcome is uncertain.
+
+## M134 — Nuketown ✅
+
+Players can cross a moving truck, fight from either upstairs window or
+carry the flag through the garages on [Nuketown](maps.md#nuketown). The
+map has 16 starts, six pickups, two Search sites and three Domination
+points. Hardpoint moves from the street to the two upstairs rooms.
+
+**Design.** The supplied overhead drawing sets the footprint at 6 cm per
+pixel. Each house, vehicle and section of fence has its own direction.
+The generator fills the irregular ground polygon in horizontal strips.
+This keeps bot navigation inside the same 23 edges as the physical fence
+and the 16 m tall player clips. Each house has two stairways. The stair
+treads use Kenney's CC0 kit over smooth ramps. The other geometry is
+procedural. The plan shows a horizontal slice of the same pieces, with
+separate insets for the upstairs rooms.
+
+**What went wrong.** The first plan drew a perimeter clip across the
+upstairs inset and hid the interior stairs under the floor finish. The
+plan now filters tall clips and draws stair arrows last. A native view
+also caught the Nuketown lettering floating perpendicular to its board.
+Rotating the board and its supports together put the cover back on the
+short diagonal in the drawing. The heatmap tool used to round rotations
+to quarter turns. It now projects the truck and buildings at their actual
+angles.
+
+**Measured results.** The GLB adds 603,116 bytes on first selection. It
+uses 57 meshes across 2,711 nodes. The other kit maps and plans regenerate
+byte-for-byte. Every start can reach every other start and all objectives.
+At 9.3 m/s the slowest defender beats the fastest attacker to A by 4.99 s
+and B by 1.39 s. Six-bot simulations captured a flag, took a control point
+and planted the bomb. A separate 40-second Domination game with six
+bots and two WebSocket clients recorded four captures at 58.3–60.0 Hz.
+Both clients received 596 snapshots during play.
+
+Before integrating Dust II, all 996 server-only and 999 client-enabled
+tests passed, including seven new cases. After integration, regenerating
+all five kit maps and plans preserved every file byte for byte. The
+native client ran Hardpoint with five bots. Headless Chrome
+passed the default smoke test, practice on Nuketown and a five-bot team
+deathmatch. SwiftShader measured 2.6 fps in practice and 1.7 fps in the
+repeat team match on a busy machine. No protocol change (42).
+
+**Not done, deliberately**
+
+- The image provides no interior plans or exact heights. The two storeys,
+  furnishings, sightlines and objective locations are specific to FPS.
+- Vehicles stay parked. The public server rotation and deploy guards are
+  unchanged.

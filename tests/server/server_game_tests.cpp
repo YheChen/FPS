@@ -3467,6 +3467,69 @@ TEST_CASE("six bots plant the bomb and spend time upstairs on Drydock in three m
     play_objective_arena("drydock.glb", game::MatchMode::Search, 4.2f);
 }
 
+TEST_CASE("six bots plant the bomb and spend time upstairs on Dust II in three minutes",
+          "[server][arena][bot][search]") {
+    play_objective_arena("dust2.glb", game::MatchMode::Search, 4.2f);
+}
+
+TEST_CASE("Dust II separates full deathmatch lobbies and swaps Search starts at half time",
+          "[server][arena][search]") {
+    const auto arena = test::load_arena("dust2.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    for (const auto mode : {game::MatchMode::Tdm, game::MatchMode::Ffa}) {
+        CAPTURE(mode);
+        Harness h(game::MapGeometry{"maps/dust2.glb", meshes, markers, mode});
+        for (std::uint32_t peer = 1; peer <= game::kMaxPlayers; ++peer)
+            REQUIRE(h.join(peer, "player" + std::to_string(peer)) == peer - 1u);
+        h.tick(3);
+        std::vector<glm::vec3> occupied;
+        for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+            const auto player = h.observed(id + 1u, id);
+            REQUIRE(player);
+            for (const auto& other : occupied)
+                CHECK(glm::distance(other, player->position) >= 1.5f);
+            occupied.push_back(player->position);
+        }
+    }
+
+    Harness h(game::MapGeometry{"maps/dust2.glb", meshes, markers, game::MatchMode::Search});
+    REQUIRE(h.join(1, "alpha") == 0);
+    REQUIRE(h.join(2, "bravo") == 1);
+    for (int number = 1; number <= 7; ++number) {
+        CAPTURE(number);
+        h.tick(3);
+        const auto a = h.observed(1, 0);
+        const auto b = h.observed(2, 1);
+        REQUIRE(a);
+        REQUIRE(b);
+        CHECK((a->position.z > 0.0f) == (number <= 6));
+        CHECK((b->position.z < 0.0f) == (number <= 6));
+        if (number == 7)
+            break;
+        // Eliminate the lone defender after the buy. Rejoin for the next round.
+        h.tick(600);
+        h.net.queue_disconnect(2);
+        h.pump();
+        h.tick();
+        h.net.clear();
+        REQUIRE(h.join(2, "bravo") == 1);
+        h.tick(180);
+    }
+}
+
+TEST_CASE("six bots capture a flag on Nuketown in three minutes", "[server][arena][bot][ctf]") {
+    play_objective_arena("nuketown.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("six bots take a point on Nuketown in three minutes", "[server][arena][bot][dom]") {
+    play_objective_arena("nuketown.glb", game::MatchMode::Domination);
+}
+
+TEST_CASE("six bots plant the bomb on Nuketown in three minutes", "[server][arena][bot][search]") {
+    play_objective_arena("nuketown.glb", game::MatchMode::Search);
+}
+
 TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]") {
     Harness h(25, {{0, 0.1f, 0}, {15, 0.1f, 0}, {7, 0.1f, 0}});
     auto map = rotation_entry(kMapName, 25);

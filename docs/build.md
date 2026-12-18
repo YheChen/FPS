@@ -85,6 +85,14 @@ also support TDM and FFA. Drydock's flag bases allow CTF.
 ./build/debug/game/fps_server --map maps/drydock.glb --mode search --bots 6
 ```
 
+For [Nuketown](maps.md#nuketown), regenerate the GLB and plan together,
+then start a local match with five bots.
+
+```sh
+python3 tools/gen_kit_map.py nuketown
+./build/debug/game/fps_client --map maps/nuketown.glb --mode hardpoint --bots 5
+```
+
 To regenerate the arenas and join a local Breakwater match, run
 
 ```sh

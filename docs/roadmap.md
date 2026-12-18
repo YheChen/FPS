@@ -31,8 +31,8 @@ more weapons and modes, and polish. M91–M103 go further: co-op against bots,
 maps that players make, replays and spectating, fair play, competitive rules,
 and goals that keep players coming back. M109–M115 come next: players and
 guns from an art kit, a minimap, weapon attachments, doors, lifts and
-ladders, sharper shadows and reflections, music and an announcer, and an
-original desert map for Search & Destroy.
+ladders, sharper shadows and reflections, music and an announcer, and
+the Dust II layout for Search & Destroy.
 
 M118–M125 follow: updates that don't end matches, custom games with house
 rules, weapon skins, emblems and sprays, reports and admin tools, map
@@ -96,7 +96,7 @@ built outside this list.
 | [ ] | [M112 — Doors, lifts and ladders](#m112--doors-lifts-and-ladders) | XL | M99, M107 |
 | [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
 | [ ] | [M114 — Music and an announcer](#m114--music-and-an-announcer) | L | — |
-| [ ] | [M115 — An original desert bomb map](#m115--an-original-desert-bomb-map) | L | M112 helps |
+| [x] | [M115 — Dust II layout for Search & Destroy](#m115--dust-ii-layout-for-search--destroy) | L | Supplied layout, M112 helps |
 | [ ] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |
 | [ ] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
 | [ ] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
@@ -2743,11 +2743,15 @@ follows the action, and translated lines.
 
 ---
 
-## M115 — An original desert bomb map
+## M115 — Dust II layout for Search & Destroy
 
-**Goal.** A Search & Destroy map set in a sun-baked desert town: two bomb
-sites, a contested middle, long lanes and tight corners. The layout, the
-name and the callouts are all original.
+**Goal.** Play Search & Destroy on the Dust II layout supplied by the
+maintainer. Use the project's CC0 kit for the desert town and the existing
+server rules for planting, defusing and swapping sides.
+
+**Input.** Start from the supplied top-down plan or map file. Record its
+version, orientation and scale in `docs/maps.md` so the generated plan can
+be compared with the same reference.
 
 **Today.**
 
@@ -2777,27 +2781,19 @@ name and the callouts are all original.
 
 **Build.**
 
-- **Original, not a copy.** Design the layout from scratch. Don't trace,
-  adapt or rename a map from another game: no borrowed layouts, landmarks,
-  names or callouts. Give it an original name and original callouts.
+- Keep two approaches to each site, cover for plants and retakes, and a
+  sightline longer than 40 m on Long A. Fit the map within 70–90 m across.
+- **Layout.** Match the supplied plan's spawn areas, bomb sites, connected
+  routes, elevation changes, cover and sightlines. Use one scale throughout.
+  Document any adjustments needed for player clearance or movement speed.
 - **The look.** Sandstone and plaster through the map's `tints`, flat
   roofs, awnings, crates and market stalls. A warm, low sun, a pale sky and
   a little haze, through the map's light block (M105) and fog (M88).
   Replace the industrial skyline with a backdrop that fits.
-- **The layout.**
-  - About 70–90 m across, with the attackers' spawn at one end and the
-    defenders' between the sites.
-  - Two sites. Attackers reach each by two routes, one long and open and one
-    tight. A middle links the halves, so defenders rotate between sites
-    faster than attackers can cross.
-  - At least one lane longer than 40 m for snipers, and close corners for
-    shotguns and SMGs.
-  - Cover on each site for planting and retaking, and a raised position
-    over each one.
-  - A second floor where it helps (M107). Doors on a route or two, if M112
-    has landed.
-  - Spawns for team deathmatch and free-for-all too. Add other modes only
-    if they fit.
+- **Playability.** Place 16 distinct starts across the two spawn areas.
+  Check both teams after the Search side swap, plus team deathmatch and
+  free-for-all. Use M107 for overlapping floors and M112 for moving doors
+  if available. Keep the map fully enclosed.
 - **Generalise the generator** as far as the map needs: a backdrop per map,
   signs for two sites, rotated markers, and spawns at any ends.
   Regenerating the other kit maps must leave them byte-identical.
@@ -2816,8 +2812,9 @@ name and the callouts are all original.
 - Generalise the Drydock race test, so every defender beats the fastest
   attacker to either site on this map too. Give the times in the PR.
 
-**Verify.** The same as M106: screenshots from each spawn and site, the plan
-PNG the generator writes, a live server with bots
+**Verify.** Compare the generated plan PNG with the supplied layout. Check
+both spawn areas, routes, floor connections and site positions. Include
+screenshots from each spawn and site, a live server with bots
 (`--map maps/<name>.glb --mode search --bots 6`), frame time on the web
 build, and the browser smoke test. Add the map to `docs/maps.md`, with its
 plan and views.

@@ -236,7 +236,7 @@ def kit_shapes(path):
 
 
 def layout(path):
-    if path.stem in ("breakwater", "twinspan", "drydock", "nuketown") and not path.exists():
+    if path.stem in ("breakwater", "twinspan", "drydock", "dust2", "nuketown") and not path.exists():
         shapes = list(kit_shapes(path.with_suffix(".glb")))
     else:
         with path.open("rb") as source:

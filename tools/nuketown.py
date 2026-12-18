@@ -237,7 +237,7 @@ def build(arena, plan_path):
     markers.update(hill_0=markers["point_1"], hill_1=world(*WEST[:2], homes.RISE),
                    hill_2=world(*EAST[:2], homes.RISE), kill_height=(0, -6, 0))
     write_plan(plan_path, arena, markers)
-    return markers
+    return markers, None
 
 
 def welcome(f):

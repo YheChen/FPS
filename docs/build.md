@@ -268,9 +268,16 @@ cmake --build --preset web --parallel
 node tools/web_smoke.mjs                  # loads it in headless Chrome
 node tools/web_smoke.mjs --zero-canvas     # ...and again, canvas starved
 node tools/web_smoke.mjs --ui --screenshots build/ui-preview
+node tools/web_smoke.mjs --map maps/showcase.glb  # measure practice at yaw 0
 ```
 
 ## The browser smoke test
+
+Use `--map maps/NAME.glb` for a repeatable practice view. The smoke server
+passes the map and yaw to the local copy of the page and instruments WebGL 2
+draw calls before the application starts. The reported averages include
+shadows, the HUD and post-processing. Compare the same view on the same
+machine with other builds stopped. Headless Chrome uses software rendering.
 
 `tools/web_smoke.mjs` builds nothing; it loads an already-built
 `build/web/game/fps_client.html` in headless Chrome and checks that the client

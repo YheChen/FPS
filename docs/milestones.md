@@ -1792,3 +1792,41 @@ The native screenshot and WebAssembly Chrome smoke passed.
 **Not done, deliberately**
 
 - Moving platforms, opening doors and footstep sounds remain separate work.
+
+## M105 — see through glass and fences in individually lit arenas ✅
+
+The client merges repeated static geometry by material and 20 m cell at
+load time. Camera and light passes cull against their own six planes. Both
+cut holes for masked texels. Glass draws back to front after the sky.
+Scene settings control the sun, ambient and sky. The eight closest point
+or spot lights shade the world, and emissive materials feed bloom.
+
+The enclosed rooftop showcase packs 721 visible mesh instances into
+344,068 bytes. It loads as 37 batches with one warm point lamp and one
+cool spot. The four original GLBs regenerate byte-identically.
+
+**What went wrong.** The first shader tested alpha on every material. Draws fell,
+but the showcase slowed from 61.14 to 70.24 ms per frame. A separate
+cutout shader keeps opaque depth tests cheap. Specializing the lamp loop
+at map load gives WebGL a fixed upper bound. Glass stays separate for
+back-to-front sorting.
+
+**Measured results.** All 559 headless and 562 client-enabled tests passed.
+Chrome WebGL 2 and zero-canvas smoke tests passed. Eight-second practice runs at yaw zero,
+counting all WebGL draws including shadows, UI and post-processing,
+gave these results on the same host with builds idle. The before build
+used M104 with the same showcase GLB in its local data package.
+
+| Scene | Draws/frame before → after | ms/frame before → after |
+| --- | ---: | ---: |
+| arena04 | 116 → 109 | 35.70 → 32.63 |
+| showcase | 1,494 → 125 | 61.14 → 57.10 |
+
+Frame times vary with CPU load. Two native views show the [masked fence](screenshots/showcase.webp),
+[glass](screenshots/showcase-glass.webp), lamps and skyline. macOS still
+logs the baseline one-time unit 0 texture warning.
+
+**Not done, deliberately**
+
+- No lamp shadows, baked lighting, lightmaps or levels of detail.
+- The showcase is available for practice only and stays out of rotation.

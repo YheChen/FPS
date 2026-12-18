@@ -28,6 +28,8 @@ server, the build and the deployment pipeline are the project.
   20 Hz snapshots. Clients never send positions or hit claims.
 - **Map surfaces** — walk past trim, shoot through invisible player barriers
   and punch through glass more easily than concrete. Metal gets metal decals.
+- **Detailed arenas** — static batches and view culling, cutout fences,
+  transparent glass, glowing signs and up to eight nearby lamps.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -391,7 +393,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            550 Catch2 test cases (547 with client off) + a shell test suite
+tests/            562 Catch2 test cases (559 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -443,6 +445,10 @@ Search & Destroy requires `site_a` and `site_b`.
 `--map` reads `vis_` (decoration), `col_` (invisible solids), `clip_` (player
 barriers), material `extras.surface` and the optional `kill_height` marker.
 No controls changed. See [map authoring](docs/maps.md).
+
+Preview the rooftop with `fps_client --map maps/showcase.glb --run-seconds 30`.
+Use `node tools/web_smoke.mjs --map maps/showcase.glb` to measure the web
+build. The controls and protocol remain unchanged.
 
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
@@ -541,8 +547,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**550 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 547, omitting just the three Opus codec tests. Coverage includes
+**562 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 559, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -632,6 +638,9 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Maps choose the sun, sky and ambient light. The rooftop showcase stays
+outside the match rotation. Local lamps do not cast shadows.
 
 Static map collision, penetration and fall deaths come from the arena GLB.
 All four original arenas retain their dimensions and penetration distances.

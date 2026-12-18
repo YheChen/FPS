@@ -2,7 +2,7 @@
 # (pinned tags) or vendored (glad). Warnings are never enabled for these.
 include(FetchContent)
 
-# Bounded JSON documents sent by the editor. Build only the C parser,
+# Typed glTF extras and bounded editor documents. Build only the C parser,
 # including in server-only and WebAssembly configurations.
 FetchContent_Declare(yyjson
     GIT_REPOSITORY https://github.com/ibireme/yyjson.git

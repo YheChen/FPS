@@ -15,9 +15,9 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "engine/assets/surface.h"
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
-#include "game/shared/surface.h"
 
 namespace game {
 namespace {
@@ -29,15 +29,19 @@ glm::quat orientation(const MapBox& box) {
                           glm::angleAxis(r.z, glm::vec3{0, 0, 1}));
 }
 
-Surface box_surface(const MapBox& box) {
-    // Keep the ramp treads distinct from the deck, as in gen_arena.py.
-    if (box.name.starts_with("ramp_"))
-        return Surface::Metal;
+struct BoxFinish {
+    eng::Surface surface;
+    eng::Surface tread = eng::Surface::Default;
+};
+
+BoxFinish box_finish(const MapBox& box) {
+    // Match the shipped palette. Decks have wood footsteps but retain the
+    // legacy structural penetration cost. Ramps, pillars and signs are metal.
     if (box.material == "mat_platform")
-        return Surface::Wood;
+        return {eng::Surface::Default, eng::Surface::Wood};
     if (box.material == "mat_floor" || box.material == "mat_wall")
-        return Surface::Concrete;
-    return Surface::Metal;
+        return {eng::Surface::Default};
+    return {eng::Surface::Metal};
 }
 
 bool valid_label(std::string_view name) {
@@ -97,9 +101,9 @@ std::optional<glm::vec3> open_edge(const NavGrid& grid, const BoxMap& map) {
     std::vector<glm::mat4> inverses;
     for (const auto& box : map.boxes)
         inverses.push_back(glm::inverse(box_transform(box)));
-    std::vector<bool> seen(static_cast<std::size_t>(grid.width() * grid.depth()));
-    std::vector<glm::ivec2> pending;
-    const auto visit = [&](glm::ivec2 cell) {
+    std::vector<bool> seen(grid.slot_count());
+    std::vector<NavCell> pending;
+    const auto visit = [&](NavCell cell) {
         if (!seen[grid.index_of(cell)]) {
             seen[grid.index_of(cell)] = true;
             pending.push_back(cell);
@@ -120,12 +124,14 @@ std::optional<glm::vec3> open_edge(const NavGrid& grid, const BoxMap& map) {
         pending.pop_back();
         const auto from = grid.center_of(cell);
         for (const auto d : directions) {
-            const auto next = cell + d;
-            if (grid.in_bounds(next) && seen[grid.index_of(next)])
-                continue;
-            const bool floor = grid.has_floor(next);
+            // Layers are local to each column. Ignore overhead decks and
+            // land on the highest floor we can reach by mantling or dropping.
+            NavCell next{cell.x + d.x, cell.y + d.y};
             constexpr float mantle = 1.3f;
-            if (floor && grid.floor_height(next) > from.y + mantle)
+            while (grid.has_floor(next) && grid.floor_height(next) > from.y + mantle)
+                ++next.layer;
+            const bool floor = grid.has_floor(next);
+            if (floor && seen[grid.index_of(next)])
                 continue;
             if (!grid.walkable(next) || !grid.walkable(cell)) {
                 const glm::vec3 step = glm::vec3{d.x, 0, d.y} * grid.cell_size();
@@ -205,16 +211,23 @@ glm::mat4 box_transform(const MapBox& box) {
 }
 
 void add_box_collision(eng::PhysicsWorld& world, const BoxMap& map) {
-    for (const auto& box : map.boxes)
+    for (const auto& box : map.boxes) {
+        const auto finish = box_finish(box);
         world.add_static_box(box.center, box.size * 0.5f, orientation(box),
-                             static_cast<std::uint32_t>(box_surface(box)));
+                             static_cast<std::uint32_t>(finish.surface),
+                             static_cast<std::uint32_t>(finish.tread));
+    }
+    world.optimize();
 }
 
-std::vector<std::pair<eng::MeshData, glm::mat4>> box_meshes(const BoxMap& map) {
-    std::vector<std::pair<eng::MeshData, glm::mat4>> meshes;
+MapMeshes box_meshes(const BoxMap& map) {
+    MapMeshes meshes;
     meshes.reserve(map.boxes.size());
-    for (const auto& box : map.boxes)
-        meshes.emplace_back(eng::MeshData::unit_cube(), box_transform(box));
+    for (const auto& box : map.boxes) {
+        const auto finish = box_finish(box);
+        meshes.push_back(
+            {eng::MeshData::unit_cube(), box_transform(box), finish.surface, false, finish.tread});
+    }
     return meshes;
 }
 

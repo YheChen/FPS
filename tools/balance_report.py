@@ -209,7 +209,7 @@ def corners(box):
 
 
 def kit_shapes(path):
-    """Project gen_kit_map.py's flat, quarter-turned collision instances."""
+    """Project gen_kit_map.py's flat collision instances rotated about Y."""
     with path.open("rb") as source:
         header = source.read(20)
         check(header[:8] == b"glTF\x02\0\0\0" and header[16:] == b"JSON")
@@ -227,17 +227,16 @@ def kit_shapes(path):
         axes = zip(vector(bounds["min"]), vector(bounds["max"]))
         tx, ty, tz = vector(node["translation"])
         sx, sy, sz = vector(node["scale"])
-        # Each instance rotates about Y in whole quarter turns. Round the
-        # float32 floor heights at zero for the same shading as box maps.
         qx, qy, qz, qw = map(number, node.get("rotation", (0, 0, 0, 1)))
-        c, s = round(1 - 2 * qy * qy), round(2 * qy * qw)
-        check(qx == qz == 0 and abs(c) + abs(s) == 1)
+        check(qx == qz == 0 and math.isclose(qy * qy + qw * qw, 1.0, abs_tol=1e-6))
+        # Keep quarter turns exact while allowing angled lots and fences.
+        c, s = round(1 - 2 * qy * qy, 12), round(2 * qy * qw, 12)
         yield [(tx + c * x * sx + s * z * sz, round(ty + y * sy, 5), tz - s * x * sx + c * z * sz)
                for x, y, z in product(*axes)]
 
 
 def layout(path):
-    if path.stem in ("breakwater", "twinspan", "drydock") and not path.exists():
+    if path.stem in ("breakwater", "twinspan", "drydock", "dust2", "nuketown") and not path.exists():
         shapes = list(kit_shapes(path.with_suffix(".glb")))
     else:
         with path.open("rb") as source:

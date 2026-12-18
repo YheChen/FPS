@@ -21,6 +21,7 @@ checks CI runs, protocol and determinism rules, and the docs to update.
    skip or reorder.
 
 - [x] M32d — Automate server-first protocol releases with verified publication and recovery.
+- [x] M32e — Verify Vercel promotion and honor graceful shutdown during protocol upgrades.
 
 Sizes are relative. A task marked L or XL names a split point: if the agent
 runs out of room, it stops there and opens the first half as its own pull

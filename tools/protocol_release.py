@@ -30,7 +30,7 @@ ATTEMPT = STATE / "protocol-attempt"
 LOCAL = "fps-server:local"
 CANDIDATE = "fps-server:pending"
 SITE = "https://fps.yanzhenchen.ca/version.json"
-COMPOSE = ("docker", "compose", "-f", "deploy/compose.yaml", "--env-file", "deploy/.env")
+COMPOSE_FILE = "deploy/compose.yaml"
 
 
 def require(condition, reason):
@@ -38,8 +38,9 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
-def run(*args, timeout=25):
-    return subprocess.run(args, check=True, timeout=timeout, stdin=subprocess.DEVNULL,
+def run(*args, timeout=25, input_text=None):
+    return subprocess.run(args, check=True, timeout=timeout, input=input_text,
+                          stdin=subprocess.DEVNULL if input_text is None else None,
                           stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
@@ -115,10 +116,37 @@ def healthy(expected):
             == "true", "proxy is down")
 
 
-def switch(target):
+def compose(sha, *args, timeout=25):
+    # Keep the running checkout and its deployment stamp together. Feed the
+    # approved revision's manifest on stdin, resolving binds and .env exactly
+    # as if that manifest were already checked out in deploy/.
+    directory = Path("deploy").resolve()
+    manifest = run("git", "show", f"{commit(sha)}:{COMPOSE_FILE}")
+    return run("docker", "compose", "--project-directory", str(directory),
+               "--env-file", str(directory / ".env"), "-f", "-", *args,
+               input_text=manifest, timeout=timeout)
+
+
+def validate_stack(previous, target):
+    run("git", "diff", "--quiet", previous, target, "--", "deploy/Caddyfile.docker")
+    # M118 adds just the shutdown grace period. Compare the complete resolved
+    # configurations privately, including project name, paths, network, proxy,
+    # privileges, volumes and environment. Never print resolved credentials.
+    old = json.loads(compose(previous, "config", "--format", "json"))
+    new = json.loads(compose(target, "config", "--format", "json"))
+    if old != new:
+        server = old["services"]["server"]
+        grace = new["services"]["server"].get("stop_grace_period")
+        require("stop_grace_period" not in server and grace in ("11m", "11m0s", "660s"),
+                "unexpected shutdown policy change")
+        server["stop_grace_period"] = grace
+        require(old == new, "other service configuration changed")
+
+
+def switch(target, revision):
     run("docker", "image", "tag", target, LOCAL)
-    run(*COMPOSE, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout",
-        "90", "server", timeout=120)
+    compose(revision, "up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout",
+            "90", "server", timeout=780)
     healthy(target)
 
 
@@ -163,7 +191,7 @@ def rollback(release):
             "cannot prove the previous client is still live, retaining pending state")
     # Recovery may start with no container if compose was interrupted.
     require(image(LOCAL) in (release.old_image, release.new_image), "image changed independently")
-    switch(release.old_image)
+    switch(release.old_image, release.previous)
     PENDING.unlink()
     print("Restored the previous healthy server", release.previous)
 
@@ -214,7 +242,7 @@ def reconcile(release):
             require(head in (release.previous, release.target), "checkout advanced independently")
             if running() == image(LOCAL) == release.old_image:
                 # The normal timer may have rolled back its own failed rebuild.
-                switch(release.new_image)
+                switch(release.new_image, release.target)
             healthy(release.new_image)
             run("git", "merge", "--ff-only", release.target)
             save(STAMP, (release.target + "\n").encode())
@@ -230,12 +258,12 @@ def reconcile(release):
             healthy(release.new_image)
         except (RuntimeError, subprocess.CalledProcessError):
             # Recover an interrupted compose even when nobody is left to
-            # handle its exit status. Do not wait for a 20-minute CI timeout.
+            # handle its exit status. Do not wait for the CI timeout.
             rollback(release)
             return
         if finished(release):
             rollback(release)
-    elif time.time() - release.started > 1200:
+    elif time.time() - release.started > 1560:
         # A new site with a lost receipt must keep its compatible server.
         raise RuntimeError("pending release unresolved, check site, client-live and Actions")
 
@@ -252,8 +280,7 @@ def start(target, live, previous, request):
                 "installed worker differs from main, review and reinstall")
     require(protocol(target) > protocol(previous) == protocol(live),
             "expected a forward bump from a matching published pair")
-    run("git", "diff", "--quiet", previous, target, "--", "deploy/compose.yaml",
-        "deploy/Caddyfile.docker")
+    validate_stack(previous, target)
     old = image(LOCAL)
     healthy(old)
     require(checkout() == previous and published() == (live, protocol(live))
@@ -272,7 +299,13 @@ def start(target, live, previous, request):
     save(ATTEMPT, (request + "\n").encode())
     save(PENDING, json.dumps(asdict(release)).encode())
     try:
-        switch(candidate)
+        # The old release determines how long its matches can drain. Start
+        # the replacement only if the same job is still waiting afterwards.
+        compose(previous, "stop", "server", timeout=690)
+        require(active_request(target, finishing=request) == request and
+                remote() == (target, live) and original(release),
+                "release changed during drain")
+        switch(candidate, target)
     except (RuntimeError, OSError, subprocess.SubprocessError):
         rollback(release)
         raise

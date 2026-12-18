@@ -87,8 +87,8 @@ def _waiting_since(job: dict) -> float | None:
     return started
 
 
-def active_request(sha: str) -> str | None:
-    """Return run:attempt only during the first half of the 20-minute wait."""
+def active_request(sha: str, *, finishing: str | None = None) -> str | None:
+    """Authorize a drain for ten minutes. Only that attempt may finish it."""
     if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
         return None
     try:
@@ -113,8 +113,13 @@ def active_request(sha: str) -> str | None:
                 return None
         started = _waiting_since(next(job for job in jobs if job["name"] == "deploy-web"))
         # A cancellation or rerun during the jobs read invalidates that read.
-        if started is not None and _run(sha) == request and 0 <= time.time() - started < 600:
-            return f"{run_id}:{attempt}"
+        identity = f"{run_id}:{attempt}"
+        if finishing is not None and finishing != identity:
+            return None
+        # Allow for an 11-minute stop, with time left for startup and probes.
+        limit = 1350 if finishing is not None else 600
+        if started is not None and _run(sha) == request and 0 <= time.time() - started < limit:
+            return identity
     except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, OverflowError,
             RecursionError):
         # gh missing, offline, timed out, or returned unusable evidence.

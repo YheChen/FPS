@@ -125,7 +125,9 @@ class Plan:
 
     def prop(self, x, y, cell):
         # At 14 px/m a column is 32 px square, a low wall 46 px long.
-        if cell == "p":
+        if cell == "s":
+            self.box(x, y, 20, 20, COVER)
+        elif cell == "p":
             self.box(x, y, 32, 32, COVER)
         elif cell in "|-":
             self.box(x, y, 8 if cell == "|" else 46, 46 if cell == "|" else 8, COVER)

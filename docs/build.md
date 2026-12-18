@@ -64,6 +64,18 @@ showcase demonstrates lighting and materials in practice.
 all five modes. Flank through the four service buildings, take the open
 perimeter or climb either stair to the centre roof.
 
+[Twinspan](maps.md#twinspan) and [Drydock](maps.md#drydock) are 76 × 60 m.
+On Twinspan, try CTF or Domination across twin bridges. On Drydock, play
+Search across the elevated dock and ground-floor warehouse. Both maps
+also support TDM and FFA. Drydock's flag bases allow CTF.
+
+```sh
+./build/debug/game/fps_server --map maps/twinspan.glb --mode domination --bots 6
+./build/debug/game/fps_server --map maps/drydock.glb --mode search --bots 6
+```
+
+To regenerate the arenas and join a local Breakwater match, run
+
 ```sh
 python3 tools/gen_arena.py                 # four box arenas and showcase
 python3 tools/gen_kit_map.py               # all kit maps and plans

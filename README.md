@@ -104,6 +104,11 @@ server, the build and the deployment pipeline are the project.
 - **Breakable cover** — one bullet shatters a pane. Crates have 100 HP.
   Blast damage can open a lane too. Try Arena04 or place your own pieces
   in the editor. Cover returns each match and each Search round.
+- **Infected** — a player turns at the start. Each survivor who dies
+  joins the hunt with a knife, 150 HP and 15% faster movement. The last
+  survivor shows on radar every ten seconds. Hold out for three minutes.
+- **One in the Chamber** — three lives, a knife and a one-shot pistol.
+  Get a kill to refill the chamber. The last player with lives wins.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -129,7 +134,8 @@ server, the build and the deployment pipeline are the project.
   within 20 m. See who is talking, mute players and adjust voice volume.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
-  rounds won), Gun Game, Kill Confirmed, Hardpoint and Survival.
+  rounds won), Gun Game, Kill Confirmed, Hardpoint, Survival, Infected
+  and One in the Chamber.
   Bots use arena routes to attack, defend and escort. Markers
   and the event feed track objectives.
 - **Objective arenas** — arena03 has twin flag rooms, two flanking routes
@@ -170,7 +176,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 43 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 39.
+  Currently protocol 40.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -467,7 +473,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            927 Catch2 test cases (924 with client off) + a shell test suite
+tests/            944 Catch2 test cases (941 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -518,7 +524,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
-Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival`. A rotation entry can
+Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|infected|oitc`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
@@ -698,6 +704,11 @@ In the editor choose **+ MARKER**, then glass or crate. Adjust its center
 and size, or swap X/Z to turn a pane. Try `--map maps/arena04.glb` and
 use `--auto-walk --auto-fire` to log prediction corrections at breaks.
 
+Select a party mode in **Play vs Bots** or run `--bots 6 --mode infected`
+or `--bots 6 --mode oitc`. In One in the Chamber use `5` for the knife
+and `6` for the pistol. A miss leaves you with the knife until a kill or
+respawn. Reloading cannot refill the chamber.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -722,7 +733,8 @@ different number to change your vote. A tie keeps the scheduled rotation.
 
 Throw a tactical with `Q` and cook a frag with `G`. In Search, use `9` for
 smoke ($300) or `0` for a flash ($200) in the buy phase. Keep one unused
-tactical on survival. Gun Game disables grenades. Other modes grant the
+tactical on survival. Gun Game, One in the Chamber and infected players have no
+grenades. Other modes grant the
 tactical selected in your class each life. For an online
 test, `--tactical` requests a throw on command 60.
 
@@ -801,8 +813,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**927 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 924, omitting just the three Opus codec tests. Coverage includes
+**944 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 941, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -877,7 +889,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 8 preserves cover changes, teams, pauses and overtime.** A fresh server consumes the
+- **Replay version 9 includes party modes, cover changes, teams, pauses and overtime.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -900,6 +912,10 @@ The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
 
+Party modes need at least two players including bots. Neither has pickups,
+killstreaks or ranked play. Late arrivals join the infected or wait for
+the next One in the Chamber match. A reserved profile can resume its life.
+
 Breakable glass and crates are removable axis-aligned boxes. Each map can
 have up to 64 pieces. Permanent walls stay intact.
 
@@ -911,7 +927,7 @@ Online matches and the public replay archive still require a connection.
 Public competitive games count when at least four humans play together.
 Guests occupy a seat at the default skill. Only profiles keep a rating.
 A player still absent when the 60-second reservation expires or when
-the match ends takes a loss. Survival and private games are unrated.
+the match ends takes a loss. Survival, party modes and private games are unrated.
 
 Private hosts can enable rules independently. Series use up to 16
 compatible maps from the server rotation in one team mode. Teams
@@ -1009,7 +1025,7 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports sixteen players per room and nine match modes across
+This personal project supports sixteen players per room and eleven match modes across
 seven arenas. The first three arenas and Twinspan have eight pickups each,
 and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
 for supplies. New maps can define objectives and up to 16 pickups without a

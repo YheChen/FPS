@@ -34,6 +34,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/lag_comp.h"
 #include "game/shared/map_geometry.h"
+#include "game/shared/party.h"
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -3046,8 +3047,8 @@ void play_objective_arena(const std::string& name, game::MatchMode mode,
         }
         FAIL("Normal team did not reach wave 3: " << h.game.status_json());
     }
-    if (mode == game::MatchMode::GunGame || mode == game::MatchMode::KillConfirmed ||
-        mode == game::MatchMode::Hardpoint) {
+    if (game::party_mode(mode) || mode == game::MatchMode::GunGame ||
+        mode == game::MatchMode::KillConfirmed || mode == game::MatchMode::Hardpoint) {
         // No observer to influence targeting, tag collection or control.
         while (h.game.phase() == game::MatchPhase::Playing && h.game.current_tick() < 60 * 60 * 10)
             h.tick();
@@ -3059,7 +3060,16 @@ void play_objective_arena(const std::string& name, game::MatchMode mode,
         REQUIRE(results.size() == 1);
         REQUIRE(results.front().rows.size() == bots);
         const auto winner = results.front().winner;
-        if (mode == game::MatchMode::GunGame) {
+        if (mode == game::MatchMode::Oitc) {
+            REQUIRE(winner < bots);
+            for (const auto& row : results.front().rows)
+                CHECK((row.deaths < game::kChamberLives) == (winner == row.id));
+        } else if (mode == game::MatchMode::Infected) {
+            REQUIRE(winner < 2);
+            CHECK((winner == 0) ==
+                  std::any_of(results.front().rows.begin(), results.front().rows.end(),
+                              [](const auto& row) { return row.team == game::Team::A; }));
+        } else if (mode == game::MatchMode::GunGame) {
             REQUIRE(winner < bots);
             CHECK(results.front().rows[winner].objectives == game::kGunLadder.size());
         } else {
@@ -4909,4 +4919,139 @@ TEST_CASE("each recipient gets deltas only against its own acknowledged history"
     delta();
     ack(5, 0);
     CHECK(decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot).size() == 1);
+}
+
+TEST_CASE("Six bots end Infected with a winning side", "[server][party][bot]") {
+    play_objective_arena("arena01.glb", game::MatchMode::Infected);
+}
+
+TEST_CASE("Six bots play One in the Chamber to the last contender", "[server][party][bot]") {
+    play_objective_arena("arena01.glb", game::MatchMode::Oitc);
+}
+
+TEST_CASE("A lone survivor is revealed every ten seconds and wins at three minutes",
+          "[server][party]") {
+    auto map = box_map(flat_floor(40), default_spawns());
+    map.mode = game::MatchMode::Infected;
+    Harness h(map);
+    REQUIRE(h.join(1, "one") == 0);
+    REQUIRE(h.join(2, "two") == 1);
+    h.tick(3);
+    const auto first = game::first_infected(1, std::array<std::uint8_t, 2>{0, 1});
+    const std::uint32_t peer = first + 1u;
+    REQUIRE(h.game.team_for(first) == game::Team::B);
+    auto infected = h.observed(peer, first);
+    REQUIRE(infected);
+    CHECK(infected->health == 150);
+    CHECK((infected->flags & game::kFlagTeamB) != 0);
+    const auto radar = [&] {
+        const auto data = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(data.empty());
+        CHECK(data.back().owned == game::kInfectedWeapons);
+        CHECK(data.back().pickup_ticks.empty());
+        return data.back().uav_ticks;
+    };
+    CHECK(radar() == 58);
+    h.tick_until(63);
+    CHECK(radar() == 0);
+    h.tick_until(603);
+    CHECK(radar() == 58);
+    h.tick_until(game::kInfectionTicks - 1);
+    CHECK(h.game.phase() == game::MatchPhase::Playing);
+    h.tick();
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    CHECK(h.game.team_winner() == 0);
+}
+
+TEST_CASE("Infected knife converts a survivor and replay reproduces the winning team",
+          "[server][party][replay]") {
+    auto map = box_map(flat_floor(40), default_spawns());
+    map.mode = game::MatchMode::Infected;
+    auto guns = test_arsenal();
+    guns.weapons[game::kKnifeSlot].damage = 250.0f;
+    Harness h(map, std::move(guns));
+    TempDir dir;
+    const auto path = dir.file("infected.fpsr");
+    h.game.start_recording(path);
+    REQUIRE(h.join(1, "one") == 0);
+    REQUIRE(h.join(2, "two") == 1);
+    h.tick(60);
+    const std::uint8_t first = h.game.team_for(0) == game::Team::B ? 0 : 1;
+    const auto other = static_cast<std::uint8_t>(1 - first);
+    REQUIRE(h.game.team_for(other) == game::Team::A);
+    const auto from = h.observed(1u + first, first);
+    const auto to = h.observed(1u + other, other);
+    REQUIRE(from);
+    REQUIRE(to);
+    auto command = aim_at(from->position, to->position, true);
+    command.weapon_slot = game::kKnifeSlot;
+    h.drive_tick(1u + first, command);
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    CHECK(h.game.team_for(other) == game::Team::B);
+    CHECK(h.game.team_winner() == 1);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.game().team_winner() == 1);
+    CHECK(playback.checksum() == h.game.replay_checksum());
+}
+
+TEST_CASE("A single pistol hit kills, pays one bullet and three deaths end the duel",
+          "[server][party]") {
+    auto map = box_map(flat_floor(40), default_spawns());
+    map.mode = game::MatchMode::Oitc;
+    auto guns = test_arsenal();
+    auto& pistol = guns.weapons[game::kPistolSlot];
+    pistol = guns.weapons[0];
+    pistol.damage = 1.0f;
+    Harness h(map, std::move(guns));
+    auto d = set_up_duel(h);
+    d.fire.weapon_slot = d.hold_still.weapon_slot = game::kPistolSlot;
+    REQUIRE(h.join(17, "late") == 2);
+    h.tick(3);
+    const auto late = h.observed(17, 2);
+    REQUIRE(late);
+    CHECK((late->flags & game::kFlagAlive) == 0);
+    for (int life = 0; life < 3; ++life) {
+        CAPTURE(life);
+        h.net.clear();
+        h.drive_tick(d.shooter_peer, d.fire);
+        REQUIRE(h.net.count_to(d.shooter_peer, MsgType::PlayerDied) == 1);
+        auto updates =
+            decode_to(h.net.sent, d.shooter_peer, MsgType::WeaponStatus, game::read_weapon_status);
+        REQUIRE_FALSE(updates.empty());
+        CHECK(updates.back().owned == game::kChamberWeapons);
+        CHECK(updates.back().ammo == 1);
+        CHECK(updates.back().magazine == 1);
+        CHECK(updates.back().grenades == 0);
+        if (life < 2) {
+            REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+            h.drive_tick(d.shooter_peer, d.hold_still);
+            h.tick(240);
+        }
+    }
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    CHECK(h.game.team_winner() == d.shooter_id);
+}
+
+TEST_CASE("A lone party player stays in warmup and late bots wait for the next Chamber match",
+          "[server][party]") {
+    auto map = box_map(flat_floor(40), default_spawns());
+    map.mode = game::MatchMode::Oitc;
+    Harness h(map, test_arsenal(), true);
+    REQUIRE(h.join(1, "solo") == 0);
+    h.tick(3601);
+    CHECK(h.game.phase() == game::MatchPhase::Warmup);
+    REQUIRE(h.join(2, "other") == 1);
+    h.tick(601);
+    CHECK(h.game.phase() == game::MatchPhase::Playing);
+    h.net.clear();
+    REQUIRE(h.game.set_bot_count(1, h.net));
+    const auto scores = decode_to(h.net.sent, 1, MsgType::ScoreUpdate, game::read_score_update);
+    REQUIRE(scores.size() == 1);
+    CHECK(scores.front().player == 2);
+    CHECK(scores.front().deaths == game::kChamberLives);
 }

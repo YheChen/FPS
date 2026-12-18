@@ -117,7 +117,7 @@ inline void radar(const NetClient& net, const eng::Camera& camera, ImDrawList* d
         draw->AddCircle(pos, (5.0f + 5.0f * pulse) * s, kRed, 16);
     }
     text(draw, point(0, 0.72f), 14 * s, IM_COL32_WHITE,
-         std::format("UAV {}s", (net.uav_ticks() + 59) / 60));
+         net.infected() ? "SURVIVOR" : std::format("UAV {}s", (net.uav_ticks() + 59) / 60));
 }
 
 inline void rewards(const NetClient& net, ImDrawList* draw, float s) {
@@ -204,8 +204,9 @@ void submit_sentries(const auto& net, Cube cube) {
 }
 
 inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera) {
-    if (net.match_mode() == MatchMode::GunGame || net.combat_frozen() ||
-        net.match_phase() != MatchPhase::Playing || net.state() != NetClient::State::InGame) {
+    if (net.match_mode() == MatchMode::GunGame || net.match_mode() == MatchMode::Oitc ||
+        net.combat_frozen() || net.match_phase() != MatchPhase::Playing ||
+        net.state() != NetClient::State::InGame) {
         return;
     }
     const auto display = ImGui::GetIO().DisplaySize;
@@ -217,7 +218,8 @@ inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera) {
     }
     auto* draw = ImGui::GetBackgroundDrawList();
     if (net.self_alive()) {
-        streak_ui::rewards(net, draw, s);
+        if (net.match_mode() != MatchMode::Infected)
+            streak_ui::rewards(net, draw, s);
         if (net.uav_ticks() > 0) {
             streak_ui::radar(net, camera, draw, s);
         }

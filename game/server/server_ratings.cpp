@@ -108,7 +108,8 @@ Team ServerGame::split_teams(eng::IServerTransport& net, std::uint8_t joining,
 }
 
 void ServerGame::track_entrants() {
-    if (!stats_ || phase_ != MatchPhase::Playing || mode() == MatchMode::Survival)
+    if (!stats_ || phase_ != MatchPhase::Playing || mode() == MatchMode::Survival ||
+        party_mode(mode()))
         return;
     const auto humans = std::count_if(players_.begin(), players_.end(),
                                       [](const auto& p) { return p && !p->is_bot; });

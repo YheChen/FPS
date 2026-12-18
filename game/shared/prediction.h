@@ -54,7 +54,7 @@ public:
     void update_smoothing(float dt);
 
     // Hard reset (respawn/teleport): clears pending inputs and smoothing.
-    void reset(const glm::vec3& position);
+    void reset(const glm::vec3& position, bool infected = false);
 
     static constexpr std::size_t kMaxPending = 128;
     static constexpr float kSnapThresholdMeters = 2.0f;

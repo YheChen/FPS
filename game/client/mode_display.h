@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "game/shared/objectives.h"
+#include "game/shared/party.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
 
@@ -30,21 +31,33 @@ inline constexpr std::array kModes{
     ModeDisplay{"Gun Game", "GUN GAME", "RUNG", "HIGHEST RUNG"},
     ModeDisplay{"Kill Confirmed", "KILL CONFIRMED", "TAGS", "MOST TAGS   /   CONFIRMS + DENIALS"},
     ModeDisplay{"Hardpoint", "HARDPOINT", "HILL (s)", "MOST TIME ON HILL   /   SECONDS"},
-    ModeDisplay{"Survival", "SURVIVAL", "REVIVES", "MOST REVIVES"}};
-static_assert(kModes.size() == static_cast<std::size_t>(MatchMode::Survival) + 1);
+    ModeDisplay{"Survival", "SURVIVAL", "REVIVES", "MOST REVIVES"},
+    ModeDisplay{"Infected", "INFECTED"},
+    ModeDisplay{"One in the Chamber", "ONE IN THE CHAMBER", "LIVES", "LAST STANDING"}};
+static_assert(kModes.size() == static_cast<std::size_t>(kLastMatchMode) + 1);
 
 constexpr const ModeDisplay& mode_display(MatchMode mode) {
     return kModes[static_cast<std::size_t>(mode)];
 }
 
+constexpr std::string_view infected_side(Team team) {
+    return team == Team::A ? "SURVIVORS" : "INFECTED";
+}
+
+inline std::string survivor_count(std::uint16_t count) {
+    return std::format("{} {}", count, count == 1 ? "SURVIVOR" : "SURVIVORS");
+}
+
 // A map rotation and its first snapshot travel on separate channels. Avoid
 // ranking a new match on data from the old one while the second arrives.
 inline std::uint16_t live_objective_score(MatchMode mode, const ObjectiveState& state,
-                                          std::uint8_t id) {
+                                          std::uint8_t id, std::uint16_t deaths = 0) {
     if (mode != state.mode || id >= kMaxPlayers)
         return 0;
     if (mode == MatchMode::GunGame)
         return static_cast<std::uint16_t>(state.rungs[id] + 1);
+    if (mode == MatchMode::Oitc)
+        return lives_left(deaths);
     return state.objective_counts[id];
 }
 

@@ -51,7 +51,9 @@ WeaponStatusMsg describe_loadout(const Loadout& loadout, const Arsenal& arsenal,
     status.ammo = static_cast<std::uint8_t>(raised.ammo);
     status.reloading = raised.reloading();
     status.slot = loadout.slot;
-    status.magazine = static_cast<std::uint8_t>(arsenal.at(loadout.slot).magazine_size);
+    status.magazine = loadout.chamber && loadout.slot == kPistolSlot
+                          ? std::uint8_t{1}
+                          : static_cast<std::uint8_t>(arsenal.at(loadout.slot).magazine_size);
     status.switching = loadout.switch_remaining_seconds > 0.0f;
     status.input_sequence = sequence;
     status.switch_remaining_seconds = loadout.switch_remaining_seconds;

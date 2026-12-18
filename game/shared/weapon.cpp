@@ -245,7 +245,7 @@ std::optional<WeaponConfig> parse_weapon_config(std::string_view text) {
 }
 
 WeaponTickResult update_weapon(WeaponState& state, const WeaponConfig& config, bool fire_held,
-                               bool reload_requested, float dt) {
+                               bool reload_requested, float dt, bool allow_reload) {
     WeaponTickResult result;
     // Semi-automatic weapons need a fresh pull: the trigger must have been
     // released since the last shot.
@@ -266,7 +266,7 @@ WeaponTickResult update_weapon(WeaponState& state, const WeaponConfig& config, b
 
     // A knife has nothing to reload and never runs dry, so both the explicit
     // reload and the empty-magazine path below are skipped for it.
-    if (!config.melee && reload_requested && state.ammo < config.magazine_size) {
+    if (allow_reload && !config.melee && reload_requested && state.ammo < config.magazine_size) {
         state.reload_remaining_seconds = config.reload_seconds;
         result.reload_started = true;
         return result;
@@ -283,9 +283,10 @@ WeaponTickResult update_weapon(WeaponState& state, const WeaponConfig& config, b
         } else {
             state.cooldown_seconds = config.shot_interval_seconds();
             result.dry_fired = true;
-            // Auto-reload on an empty trigger pull.
-            state.reload_remaining_seconds = config.reload_seconds;
-            result.reload_started = true;
+            if (allow_reload) {
+                state.reload_remaining_seconds = config.reload_seconds;
+                result.reload_started = true;
+            }
         }
     }
     return result;
@@ -346,7 +347,8 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
         return result;
     }
 
-    const WeaponTickResult shot = update_weapon(state, config, fire_held, reload_requested, dt);
+    const WeaponTickResult shot =
+        update_weapon(state, config, fire_held, reload_requested, dt, !loadout.chamber);
     advance_recoil(loadout.recoil, config, shot.fired, loadout.ads_fraction, crouching, dt);
     result.fired = shot.fired;
     result.dry_fired = shot.dry_fired;

@@ -154,7 +154,8 @@ BoxMap starter_box_map() {
     using enum MatchMode;
     return {"Courtyard",
             "Builder",
-            {Tdm, Ffa, Ctf, Domination, Search, GunGame, KillConfirmed, Hardpoint, Survival},
+            {Tdm, Ffa, Ctf, Domination, Search, GunGame, KillConfirmed, Hardpoint, Survival,
+             Infected, Oitc},
             {{"floor", "mat_floor", {0, -0.5f, 0}, {32, 1, 32}},
              {"north", "mat_wall", {0, 2, -16.5f}, {34, 4, 1}},
              {"south", "mat_wall", {0, 2, 16.5f}, {34, 4, 1}},

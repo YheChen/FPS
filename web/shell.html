@@ -396,7 +396,8 @@
     let byRating = false;
     const modes = {
       ffa: 'FFA', tdm: 'TDM', ctf: 'CTF', domination: 'Domination', search: 'Search & Destroy',
-      gungame: 'Gun Game', killconfirmed: 'Kill Confirmed', hardpoint: 'Hardpoint', survival: 'Survival'
+      gungame: 'Gun Game', killconfirmed: 'Kill Confirmed', hardpoint: 'Hardpoint', survival: 'Survival',
+      infected: 'Infected', oitc: 'One in the Chamber'
     };
     const compact = matchMedia('(max-width: 700px), (max-aspect-ratio: 6/5), (max-height: 500px)');
     board.open = !compact.matches;
@@ -434,7 +435,7 @@
       const seconds = Math.max(0, data.seconds_remaining);
       clock.textContent = data.phase === 'warmup' ? 'Warmup' : data.phase === 'ended' ? 'Results' :
         data.mode === 'survival' ? 'Wave ' + (data.team_scores?.[0] || 0) :
-        data.mode === 'gungame' ? 'In play' :
+        data.mode === 'gungame' || data.mode === 'oitc' ? 'In play' :
         Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' left';
       const arena = data.map.split('/').pop().replace(/\.glb$/i, '');
       match.textContent = (modes[data.mode] || data.mode) + ' on ' + arena;

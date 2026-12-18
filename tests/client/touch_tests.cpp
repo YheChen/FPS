@@ -13,6 +13,7 @@ using Catch::Approx;
 using eng::FingerPhase;
 using game::Button;
 using game::TouchButton;
+using game::TouchKit;
 
 struct Screen {
     glm::vec2 display{1800.0f, 1000.0f};
@@ -63,11 +64,11 @@ TEST_CASE("the Survival shop keeps menu access and drops combat fingers", "[touc
     screen.frame();
     CHECK(has_button(screen.tick(), Button::Fire));
     screen.finger(2, FingerPhase::Down, screen.center(TouchButton::Aim));
-    screen.touch.update(screen.input, screen.display, 1.0f, false, false, true);
+    screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::Shop);
     CHECK(screen.tick().buttons == 0);
     screen.input.begin_frame();
     screen.finger(3, FingerPhase::Down, screen.center(TouchButton::Menu));
-    screen.touch.update(screen.input, screen.display, 1.0f, false, false, true);
+    screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::Shop);
     CHECK(screen.touch.menu);
     screen.input.begin_frame();
     screen.frame();
@@ -244,7 +245,7 @@ TEST_CASE("Gun Game frees unused touch buttons and restores them on rotation", "
     Screen screen;
     const auto grenade = screen.center(TouchButton::Grenade);
     screen.finger(1, FingerPhase::Down, grenade);
-    screen.touch.update(screen.input, screen.display, 1.0f, false, true);
+    screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::GunGame);
     for (const auto button : {TouchButton::Streak, TouchButton::Cycle, TouchButton::Grenade})
         CHECK(screen.touch.layout.buttons[static_cast<std::size_t>(button)].radius == 0.0f);
     CHECK_FALSE(has_button(screen.tick(), Button::Grenade));
@@ -252,6 +253,39 @@ TEST_CASE("Gun Game frees unused touch buttons and restores them on rotation", "
     screen.finger(2, FingerPhase::Down, grenade);
     screen.frame();
     CHECK(has_button(screen.tick(), Button::Grenade));
+}
+
+TEST_CASE("party touch controls follow the role and preserve the Chamber weapon switch",
+          "[touch][modes]") {
+    Screen screen;
+    const auto has = [&](TouchButton button) {
+        return screen.touch.layout.buttons[static_cast<std::size_t>(button)].radius > 0;
+    };
+    const auto survivor = game::touch_kit(game::MatchMode::Infected, game::Team::A, false);
+    const auto infected = game::touch_kit(game::MatchMode::Infected, game::Team::B, false);
+    const auto chamber = game::touch_kit(game::MatchMode::Oitc, game::Team::B, false);
+    screen.touch.update(screen.input, screen.display, 1.0f, true, survivor);
+    CHECK(has(TouchButton::Streak));  // Warmup class change.
+    screen.finger(1, FingerPhase::Down, screen.center(TouchButton::Grenade));
+    screen.touch.update(screen.input, screen.display, 1.0f, false, survivor);
+    CHECK(has_button(screen.tick(), Button::Grenade));
+    CHECK_FALSE(has(TouchButton::Streak));
+    screen.input.begin_frame();
+    screen.touch.update(screen.input, screen.display, 1.0f, false, infected);
+    for (const auto button : {TouchButton::Reload, TouchButton::Aim, TouchButton::Cycle,
+                              TouchButton::Grenade, TouchButton::Streak})
+        CHECK_FALSE(has(button));
+    CHECK(has(TouchButton::Fire));
+    CHECK_FALSE(has_button(screen.tick(), Button::Grenade));
+    screen.touch.update(screen.input, screen.display, 1.0f, false, chamber);
+    CHECK(has(TouchButton::Aim));
+    CHECK(has(TouchButton::Cycle));
+    CHECK_FALSE(has(TouchButton::Reload));
+    CHECK_FALSE(has(TouchButton::Grenade));
+    CHECK_FALSE(has(TouchButton::Streak));
+    screen.finger(2, FingerPhase::Down, screen.center(TouchButton::Cycle));
+    screen.touch.update(screen.input, screen.display, 1.0f, false, chamber);
+    CHECK(screen.touch.cycle);
 }
 
 }  // namespace

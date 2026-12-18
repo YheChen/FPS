@@ -169,7 +169,7 @@ struct WeaponTickResult {
 // starts when the magazine is not full; semi-automatic weapons need the
 // trigger released between shots.
 WeaponTickResult update_weapon(WeaponState& state, const WeaponConfig& config, bool fire_held,
-                               bool reload_requested, float dt);
+                               bool reload_requested, float dt, bool allow_reload = true);
 
 struct RecoilState {
     float yaw = 0.0f;  // radians relative to the unmodified input angles
@@ -196,6 +196,7 @@ struct Loadout {
     // the server, including when a new life changes the class.
     std::uint8_t owned = 0xff;
     bool quickdraw = false;
+    bool chamber = false;  // Only a kill or a new life can replenish the pistol.
 };
 
 // The weapons available in a match, in slot order.

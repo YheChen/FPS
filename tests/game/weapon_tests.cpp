@@ -389,3 +389,20 @@ TEST_CASE("a long automatic burst stays within the snapshot bounds", "[weapon][r
 }
 
 }  // namespace
+
+TEST_CASE("An empty chamber cannot be refilled by the reload key or trigger", "[weapon][party]") {
+    game::Arsenal guns;
+    guns.weapons.resize(game::kMaxWeapons, test_config());
+    game::Loadout held;
+    held.chamber = true;
+    held.slot = game::kPistolSlot;
+    held.weapons[held.slot].ammo = 1;
+    REQUIRE(game::update_loadout(held, guns, held.slot, true, false, kTick).fired);
+    for (int i = 0; i < 100; ++i) {
+        const auto shot =
+            game::update_loadout(held, guns, held.slot, i % 2 == 0, i % 3 == 0, kTick);
+        CHECK_FALSE(shot.fired);
+        CHECK_FALSE(shot.reload_started);
+    }
+    CHECK(held.weapons[held.slot].ammo == 0);
+}

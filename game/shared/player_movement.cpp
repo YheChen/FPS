@@ -222,7 +222,7 @@ TraversalEvent advance_player(PlayerState& state, const InputCommand& command, f
 
     // Weapon switches take effect on the requested tick. Prediction and
     // replay see the same slot, including the Search ownership correction.
-    const float carry = command.weapon_slot == kLmgSlot ? 0.9f : 1.0f;
+    const float carry = state.infected ? 1.15f : (command.weapon_slot == kLmgSlot ? 0.9f : 1.0f);
     float max_speed = config.max_speed * carry;
     if (state.crouching) {
         max_speed *= config.crouch_multiplier;

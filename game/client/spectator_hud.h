@@ -64,6 +64,8 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
     auto timer = std::format("{:02}:{:02}", seconds / 60, seconds % 60);
     if (net.match_phase() == MatchPhase::Warmup)
         timer = "WARMUP";
+    else if (mode == MatchMode::Oitc)
+        timer = "LIVES";
     else if (ladder)
         timer = "RUNG";
     else if (wave && !seconds)
@@ -72,7 +74,14 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
     label(cx, 55, 145, 15, ui::muted, mode_display(mode).heading);
     const auto id = view.follow();
     std::string left, right;
-    if (free_for_all(mode)) {
+    if (mode == MatchMode::Oitc) {
+        if (net.scores().contains(id))
+            left = std::format("#{}   {}", id + 1, net.chamber_lives(id));
+        right = std::format("{} LEFT", net.chamber_contenders());
+    } else if (mode == MatchMode::Infected) {
+        left = survivor_count(net.team_score(Team::A));
+        right = std::format("{} INFECTED", net.team_score(Team::B));
+    } else if (free_for_all(mode)) {
         std::uint16_t best = 0;
         for (const auto& [slot, stats] : net.scores()) {
             const auto score =

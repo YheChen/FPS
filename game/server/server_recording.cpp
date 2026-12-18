@@ -104,7 +104,8 @@ void ServerGame::record_event(ReplayEvent event) {
 
 void ServerGame::record_input(const eng::NetEvent& event) {
     const auto remember_sides = [&](ReplayEvent& record) {
-        if (stats_ && !free_for_all(mode()) && mode() != MatchMode::Survival) {
+        if (stats_ && !free_for_all(mode()) && mode() != MatchMode::Survival &&
+            !party_mode(mode())) {
             auto& sides = record.team_a.emplace(0);
             for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
                 if (players_[id] && players_[id]->team == Team::A)

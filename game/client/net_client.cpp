@@ -5,6 +5,7 @@
 
 #include "engine/core/log.h"
 #include "game/shared/box_map.h"
+#include "game/shared/party.h"
 #if defined(__EMSCRIPTEN__)
 #include "game/client/rtc_transport.h"
 #endif
@@ -86,6 +87,18 @@ std::string NetClient::rejection_message() const {
     return std::string("Server rejected the connection: ") + reject_reason_name(reject_reason_);
 }
 
+std::uint8_t NetClient::chamber_lives(std::uint8_t id) const {
+    const auto it = scores_.find(id);
+    return it == scores_.end() ? kChamberLives : lives_left(it->second.deaths);
+}
+
+std::uint16_t NetClient::chamber_contenders() const {
+    // Include players between lives, even when hidden from the latest snapshot.
+    return static_cast<std::uint16_t>(
+        std::count_if(scores_.begin(), scores_.end(),
+                      [](const auto& row) { return lives_left(row.second.deaths) != 0; }));
+}
+
 void NetClient::apply_room_settings(const RoomSettingsMsg& settings) {
     // During play the host may still toggle spectators. The server checks
     // which other edits are allowed at this point in the series.
@@ -129,9 +142,8 @@ void NetClient::choose_class(PlayerClass choice) {
     if (state_ != State::InGame)
         return;
     pending_class_ = choice;
-    // A pause-menu edit in Gun Game should survive the next map rotation.
-    // The server ignores class messages until a class-based mode starts.
-    if (paused() || match_mode_ == MatchMode::GunGame)
+    // Retain menu edits until the player can use a class again.
+    if (paused() || fixed_loadout())
         return;
     if (last_class_tick_ &&
         latest_server_tick_ - *last_class_tick_ < kClassChoiceCooldownTicks + kSnapshotDivisor)
@@ -169,7 +181,7 @@ void NetClient::poll() {
                 break;
         }
     }
-    if (pending_class_ && match_mode_ != MatchMode::GunGame)
+    if (pending_class_ && !fixed_loadout())
         choose_class(*pending_class_);
 }
 
@@ -418,8 +430,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::PlayerJoined: {
             if (const auto joined = read_player_joined(reader)) {
-                if (joined->player_id == my_id_)
+                if (joined->player_id == my_id_) {
                     hello_.name = joined->name;
+                    my_team_ = joined->team;
+                }
                 players_[joined->player_id].name = joined->name;
                 players_[joined->player_id].team = joined->team;
                 players_[joined->player_id].bot = joined->bot;
@@ -499,11 +513,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 player.team = (sp.flags & kFlagTeamB) != 0 ? Team::B : Team::A;
                 player.seen_in_snapshot = true;
                 if (sp.player_id == my_id_) {
-                    // A mid-round join may start in spectator mode without
-                    // having received a corresponding death event.
+                    // Joining an ongoing match or resuming a profile may
+                    // put us between lives without a death event.
                     if (!life_known_ && !player.alive &&
                         (objectives_.mode == MatchMode::Search ||
-                         objectives_.mode == MatchMode::Survival)) {
+                         objectives_.mode == MatchMode::Survival || party_mode(objectives_.mode))) {
                         self_alive_ = false;
                         self_health_ = 0.0f;
                         self_armor_ = 0;
@@ -538,6 +552,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                                 snapshot->last_processed_input,
                                 snapshot->server_tick,
                                 sp.yaw};
+                    // The snapshot carries both parts of the speed rule. A reliable
+                    // MatchState or team change may belong to a different tick.
+                    pending_self_ack_->state.infected =
+                        objectives_.mode == MatchMode::Infected && player.team == Team::B;
                 } else {
                     player.history.push(RemoteSample{snapshot->server_tick, sp.position, sp.yaw,
                                                      sp.pitch, sp.flags, sp.tech.slide_ticks > 0,
@@ -607,7 +625,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     pending_self_ack_.reset();
                     self_alive_ = true;
                     flash_left_ = 0;
-                    self_health_ = 100.0f;
+                    self_health_ = infected() ? static_cast<float>(kInfectedHealth) : 100.0f;
                     self_armor_ = 0;
                     kill_cam_.clear();
                     kill_cam_killer_ = kNoPlayer;
@@ -624,6 +642,12 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::ScoreUpdate: {
             if (const auto m = read_score_update(reader)) {
                 scores_[m->player] = {m->kills, m->deaths};
+                // Late entrants receive their score before the first snapshot.
+                if (m->player == my_id_ && match_mode_ == MatchMode::Oitc &&
+                    !lives_left(m->deaths)) {
+                    self_alive_ = false;
+                    self_health_ = 0.0f;
+                }
             }
             break;
         }

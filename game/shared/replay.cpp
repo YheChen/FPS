@@ -289,6 +289,8 @@ bool valid_controls(const Replay& replay) {
         return false;
     std::optional<std::uint32_t> start;
     for (const auto& event : replay.events) {
+        if (party_mode(replay.mode) && event.team_a)
+            return false;  // Skill balancing cannot override a party match's teams.
         if (start && event.tick - *start >= kPauseTicks)
             start.reset();
         if (event.control == ReplayControl::Resume) {
@@ -297,7 +299,7 @@ bool valid_controls(const Replay& replay) {
             start.reset();
         } else if (event.control == ReplayControl::PauseA ||
                    event.control == ReplayControl::PauseB) {
-            if (start)
+            if (start || party_mode(replay.mode))
                 return false;
             start = event.tick;
         }
@@ -310,9 +312,10 @@ bool valid_mark(const ReplayMark& mark) {
 }
 
 bool valid_header(const Replay& replay, std::size_t weapons) {
-    return valid_replay_map(replay.map_path) && replay.mode <= MatchMode::Survival && weapons > 0 &&
+    return valid_replay_map(replay.map_path) && replay.mode <= kLastMatchMode && weapons > 0 &&
            weapons <= kMaxWeapons &&
-           (replay.mode != MatchMode::GunGame || weapons == kMaxWeapons) &&
+           (weapons == kMaxWeapons ||
+            (replay.mode != MatchMode::GunGame && !party_mode(replay.mode))) &&
            replay.end_tick >= replay.start_tick &&
            replay.end_tick - replay.start_tick <= kMaxReplayTicks &&
            std::in_range<std::uint32_t>(replay.next_spawn);

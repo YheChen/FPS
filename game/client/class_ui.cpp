@@ -42,16 +42,17 @@ std::string_view perk_description(Perk perk) {
         case Perk::Hardline:
             return "Earn each streak reward one kill earlier.";
         case Perk::None:
-            return "Gun Game disables perks.";
+            return "This loadout has no perk.";
     }
     return {};
 }
 
 bool can_choose_class(const NetClient& net) {
-    if (net.match_mode() == MatchMode::GunGame || net.downed(net.my_id()))
+    if (net.fixed_loadout() || net.downed(net.my_id()))
         return false;
     return net.match_phase() == MatchPhase::Warmup ||
-           (net.match_phase() == MatchPhase::Playing && !net.self_alive());
+           (net.match_phase() == MatchPhase::Playing && !net.self_alive() &&
+            net.match_mode() != MatchMode::Infected);
 }
 
 void update_class_picker(NetClient& net, Settings& settings, const eng::InputState& input,

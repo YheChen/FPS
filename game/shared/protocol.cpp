@@ -19,6 +19,7 @@
 #include "engine/core/sha1.h"
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
+#include "game/shared/party.h"
 #include "game/shared/series.h"
 #include "game/shared/survival.h"
 
@@ -81,6 +82,38 @@ bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
     return valid_class_mask(mask) || (!mode && std::has_single_bit(mask)) ||
            ((!mode || mode == MatchMode::Search) && owns_weapon(mask, kKnifeSlot) &&
             !owns_weapon(mask, kRocketSlot));
+}
+
+// A delta can change a team flag while inheriting health or the private
+// inventory. Check them together after reconstructing every player row.
+bool valid_player_state(const Snapshot& m, std::uint8_t owner) {
+    const auto mode = m.objectives.mode;
+    const bool no_classes = mode == MatchMode::GunGame || mode == MatchMode::Oitc;
+    bool infected_owner = false;
+    for (const auto& player : m.players) {
+        const bool infected = mode == MatchMode::Infected && (player.flags & kFlagTeamB);
+        if (player.health > (infected ? kInfectedHealth : 100) ||
+            (player.light_step && (infected || no_classes))) {
+            return false;
+        }
+        if (player.player_id == owner)
+            infected_owner = infected;
+    }
+
+    if (party_mode(mode) && (!m.pickup_ticks.empty() || m.streak != 0))
+        return false;
+    if ((party_mode(mode) || mode == MatchMode::GunGame) &&
+        (m.rewards != 0 || (!infected_owner && m.uav_ticks != 0) || !m.strikes.empty() ||
+         !m.sentries.empty())) {
+        return false;
+    }
+    if (infected_owner)
+        return m.owned == kInfectedWeapons && m.perk == Perk::None &&
+               m.uav_ticks <= infection_reveal(0);
+    if (mode == MatchMode::Oitc)
+        return m.owned == kChamberWeapons && m.perk == Perk::None && m.rockets.empty();
+    return valid_ownership(m.owned, mode) &&
+           (mode == MatchMode::GunGame ? m.perk == Perk::None : valid_perk(m.perk));
 }
 
 void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
@@ -161,7 +194,7 @@ std::optional<Callout> read_callout(eng::ByteReader& r) {
 
 std::optional<MatchMode> read_mode(eng::ByteReader& r) {
     const auto mode = r.u8();
-    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Survival)) {
+    if (!mode || *mode > static_cast<std::uint8_t>(kLastMatchMode)) {
         return std::nullopt;
     }
     return static_cast<MatchMode>(*mode);
@@ -733,7 +766,7 @@ bool read_player(eng::ByteReader& r, SnapshotPlayer& p, std::uint16_t fields, bo
     }
     if (fields & kHealth) {
         const auto health = r.u8();
-        if (!health || *health > 100) {
+        if (!health) {
             return false;
         }
         p.health = *health;
@@ -1804,10 +1837,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         const auto uav = r.u16();
         const auto owned = r.u8();
         const auto perk = r.u8();
-        if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned ||
-            !valid_ownership(*owned, mode) || !perk ||
-            (mode == MatchMode::GunGame ? static_cast<Perk>(*perk) != Perk::None
-                                        : !valid_perk(static_cast<Perk>(*perk)))) {
+        if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned || !perk) {
             return std::nullopt;
         }
         m.streak = *streak;
@@ -1834,10 +1864,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
             return std::nullopt;
         }
     }
-    if (mode == MatchMode::GunGame &&
-        (m.rewards != 0 || m.uav_ticks != 0 || !m.strikes.empty() || !m.sentries.empty() ||
-         std::any_of(m.players.begin(), m.players.end(),
-                     [](const SnapshotPlayer& p) { return p.light_step; }))) {
+    if (!valid_player_state(m, *owner)) {
         return std::nullopt;
     }
     if (sections & kRound) {
@@ -1927,7 +1954,7 @@ std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r) {
     const auto amount = r.f32();
     const auto zone = r.u8();
     if (!victim || *victim >= kMaxPlayers || !attacker || !valid_player_or_none(*attacker) ||
-        !health || *health < 0.0f || *health > 1000.0f || !amount || *amount < 0.0f ||
+        !health || *health < 0.0f || *health > kInfectedHealth || !amount || *amount < 0.0f ||
         *amount > 1000.0f || !zone || *zone > static_cast<std::uint8_t>(HitZone::Leg) ||
         !r.finished()) {
         return std::nullopt;
@@ -2128,7 +2155,17 @@ std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r) {
         !r.finished()) {
         return std::nullopt;
     }
-    return MatchStateMsg{static_cast<MatchPhase>(*phase), *seconds, *score_a, *score_b, *mode};
+    const auto state = static_cast<MatchPhase>(*phase);
+    if (*mode == MatchMode::Infected &&
+        (*score_a + *score_b > kMaxPlayers ||
+         (state == MatchPhase::Playing && *seconds > kInfectionTicks / 60))) {
+        return std::nullopt;
+    }
+    if (*mode == MatchMode::Oitc &&
+        (*score_a || *score_b || (state == MatchPhase::Playing && *seconds))) {
+        return std::nullopt;
+    }
+    return MatchStateMsg{state, *seconds, *score_a, *score_b, *mode};
 }
 
 std::optional<MatchSummaryMsg> read_match_summary(eng::ByteReader& r) {

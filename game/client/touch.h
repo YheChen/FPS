@@ -9,6 +9,7 @@
 
 #include "engine/platform/input.h"
 #include "game/shared/input_command.h"
+#include "game/shared/protocol.h"
 
 namespace game {
 
@@ -40,7 +41,21 @@ struct TouchLayout {
     float stick_radius = 0.0f;
 };
 
-TouchLayout touch_layout(glm::vec2 display, bool gun_game = false);
+enum class TouchKit { Standard, GunGame, Survivor, Infected, Chamber, Shop };
+
+constexpr TouchKit touch_kit(MatchMode mode, Team team, bool shopping) {
+    if (shopping)
+        return TouchKit::Shop;
+    if (mode == MatchMode::GunGame)
+        return TouchKit::GunGame;
+    if (mode == MatchMode::Infected)
+        return team == Team::B ? TouchKit::Infected : TouchKit::Survivor;
+    if (mode == MatchMode::Oitc)
+        return TouchKit::Chamber;
+    return TouchKit::Standard;
+}
+
+TouchLayout touch_layout(glm::vec2 display, TouchKit kit = TouchKit::Standard);
 glm::vec2 touch_stick(glm::vec2 offset, float radius);
 glm::vec2 touch_drag(glm::vec2 delta, float height, float sensitivity);
 
@@ -49,7 +64,7 @@ public:
     // Sample once per render frame. A tap between fixed ticks survives until
     // apply() merges it with the keyboard and controller on the next tick.
     void update(const eng::InputState& input, glm::vec2 display, float sensitivity,
-                bool class_picker = false, bool gun_game = false, bool shopping = false);
+                bool class_picker = false, TouchKit kit = TouchKit::Standard);
     void apply(InputCommand& command);
     bool held(TouchButton button) const;
     bool ranking_drag() const;
@@ -75,8 +90,7 @@ private:
     static constexpr auto kLook = kMove + 1;
     std::array<std::optional<Finger>, kLook + 1> fingers_{};
     glm::vec2 display_{};
-    bool gun_game_ = false;
-    bool shopping_ = false;
+    TouchKit kit_ = TouchKit::Standard;
     std::array<bool, kTouchButtonCount> pending_{};
 
     std::size_t hit_test(glm::vec2 point) const;

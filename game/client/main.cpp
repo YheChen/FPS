@@ -1898,7 +1898,7 @@ int main(int argc, char** argv) {
         if (!game::valid_replay_map(recording.map_path) || !recording.map_path.ends_with(".glb") ||
             (recording.map_path != map_path && !load_arena(recording.map_path)) ||
             game::marker_error(arena_markers, recording.mode) ||
-            (recording.mode == game::MatchMode::GunGame &&
+            ((recording.mode == game::MatchMode::GunGame || game::party_mode(recording.mode)) &&
              recording.arsenal.size() != game::kMaxWeapons)) {
             menu_error = "This recording needs an unavailable map or mode.";
             return false;
@@ -2198,8 +2198,9 @@ int main(int argc, char** argv) {
             const auto display = ImGui::GetIO().DisplaySize;
             touch.update(input, {display.x, display.y}, settings.touch_sensitivity,
                          online && game::can_choose_class(*net),
-                         online && net->match_mode() == game::MatchMode::GunGame,
-                         online && net->buy_phase() && net->self_alive());
+                         online ? game::touch_kit(net->match_mode(), net->my_team(),
+                                                  net->buy_phase() && net->self_alive())
+                                : game::TouchKit::Standard);
         }
         const auto touch_menu =
             touch.layout.buttons[static_cast<std::size_t>(game::TouchButton::Menu)];
@@ -2490,12 +2491,19 @@ int main(int argc, char** argv) {
                     args.weapon && net->owns_slot(*args.weapon) ? *args.weapon : loadout.slot;
                 shot_ledger.clear();
             }
+            // MatchState and WeaponStatus share the reliable channel. Restore
+            // the no-reload rule before replaying any unacknowledged shots.
+            loadout.chamber = net->match_mode() == game::MatchMode::Oitc;
             if (const auto status = net->take_weapon_status()) {
                 const std::uint8_t slot = arsenal.clamp_slot(status->slot);
                 if (net->combat_frozen() || !net->owns_slot(desired_slot)) {
                     desired_slot = slot;
                 }
-                if (shot_prediction_enabled && status->magazine != 0 &&
+                // A map change can deliver its new inventory just before
+                // MatchState. One in the Chamber overrides the stock capacity.
+                const bool single = slot == game::kPistolSlot &&
+                                    status->owned == game::kChamberWeapons && status->magazine == 1;
+                if (shot_prediction_enabled && !single && status->magazine != 0 &&
                     status->magazine != arsenal.at(slot).magazine_size) {
                     eng::log::warn(
                         "Server magazine for slot {} is {}, this build's is {}: shots will not "
@@ -2631,7 +2639,7 @@ int main(int argc, char** argv) {
             for (const auto& respawn : net->take_respawn_events()) {
                 ragdolls.remove(respawn.player);
                 if (respawn.player == net->my_id()) {
-                    prediction->reset(respawn.position);
+                    prediction->reset(respawn.position, net->infected());
                     player = prediction->state();
                     previous_player = player;
                 }
@@ -3847,6 +3855,10 @@ int main(int argc, char** argv) {
                 if (id < game::kMaxPlayers && net->match_mode() == game::MatchMode::GunGame &&
                     net->objectives().mode == net->match_mode())
                     slot = game::kGunLadder[net->objectives().rungs[id]];
+                if (net->match_mode() == game::MatchMode::Infected && remote.team == game::Team::B)
+                    slot = game::kKnifeSlot;
+                if (net->match_mode() == game::MatchMode::Oitc && slot != game::kKnifeSlot)
+                    slot = game::kPistolSlot;
                 if (net->boss(id))
                     slot = game::kRocketSlot;
                 const glm::mat4 weapon_model = model * hand * grip_offset;

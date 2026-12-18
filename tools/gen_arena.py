@@ -757,7 +757,7 @@ def export_json(map_name: str):
     boxes, spawns, markers, yaws = LAYOUTS[map_name]
     positions = [(f"spawn_{i}", p) for i, p in enumerate(spawns)] + markers
     names = {name for name, _ in positions}
-    modes = ["tdm", "ffa", "gungame", "killconfirmed", "survival"]
+    modes = ["tdm", "ffa", "gungame", "killconfirmed", "survival", "infected", "oitc"]
     for mode, required in (("ctf", {"flag_a", "flag_b"}),
                            ("domination", {"point_0", "point_1", "point_2"}),
                            ("search", {"site_a", "site_b"}),

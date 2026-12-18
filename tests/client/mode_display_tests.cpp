@@ -81,6 +81,26 @@ TEST_CASE("Survival scores each player's revives separately from the wave", "[cl
     CHECK(live_objective_score(MatchMode::Hardpoint, state, 15) == 0);
 }
 
+TEST_CASE("the party HUD names each side and ranks Chamber players by lives", "[client][modes]") {
+    CHECK(mode_display(MatchMode::Infected).menu == "Infected");
+    CHECK(infected_side(Team::A) == "SURVIVORS");
+    CHECK(infected_side(Team::B) == "INFECTED");
+    CHECK(survivor_count(1) == "1 SURVIVOR");
+    CHECK(survivor_count(2) == "2 SURVIVORS");
+    ObjectiveState state;
+    state.mode = MatchMode::Oitc;
+    state.objective_counts[1] = 99;
+    CHECK(mode_display(state.mode).menu == "One in the Chamber");
+    CHECK(mode_display(state.mode).stat == "LIVES");
+    CHECK(live_objective_score(state.mode, state, 1, 0) == 3);
+    CHECK(live_objective_score(state.mode, state, 1, 2) == 1);
+    CHECK(live_objective_score(state.mode, state, 1, 3) == 0);
+    CHECK(live_objective_score(state.mode, state, 1, 4) == 0);
+    CHECK(live_objective_score(state.mode, state, kNoPlayer, 1) == 0);
+    state.mode = MatchMode::Infected;
+    CHECK(live_objective_score(MatchMode::Oitc, state, 1, 1) == 0);
+}
+
 TEST_CASE("the feed distinguishes tag actions and announces the next hill", "[client][modes]") {
     CHECK(objective_event_text({ObjectiveKind::Confirmed, 0, 1, Team::B}, "Bo") ==
           "Bo confirmed a kill for team B");

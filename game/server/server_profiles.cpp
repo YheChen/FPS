@@ -139,7 +139,7 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
     const auto wave = survival ? match_state().score_a : std::uint16_t{0};
     for (const auto& row : summary_.rows) {
         const auto& player = *players_[row.id];
-        if (player.profile.empty() ||
+        if (player.profile.empty() || (mode() == MatchMode::Oitc && player.observing) ||
             (survival && (player.team != Team::A || player.is_bot || player.observing)))
             continue;
         const bool won = summary_.winner ==

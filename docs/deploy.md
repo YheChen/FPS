@@ -698,7 +698,9 @@ that no longer existed — while every command involved reported success. The
 job therefore fetches `$FPS_CLIENT_URL/fps_client.wasm` afterwards and
 compares its sha256 against the file it just uploaded, retrying for five
 minutes to allow for CDN propagation and failing the build if they never
-match. It also checks that `/` still serves the client page, since the rewrite
+match. The job compares the live `build.json` digest too, so a change
+to the offline package or update script counts even with unchanged wasm.
+It also checks that `/` still serves the client page, since the rewrite
 can break while the asset is perfectly correct.
 
 ### Manual fallback
@@ -714,8 +716,8 @@ npx vercel@58.9.0 deploy build/web/game --prod
 ```
 
 `scripts/build_web.sh` stages `vercel.json` beside the artifacts; CMake copies
-`favicon.ico` there as a post-build step. The `.data` bundle embeds `assets/`,
-so a rebuild is needed whenever assets change.
+the web manifest, icons, worker, client scripts and arena packages into
+the same directory and writes `build.json`. Rebuild after asset changes.
 
 Vercel serves `.wasm` as `application/wasm` automatically, and `vercel.json`
 maps `/` to the client.
@@ -732,10 +734,22 @@ an already-built output. Vercel stays pure static hosting either way.
 name currently has an `A` record pointing at your house, **delete it first** —
 DNS does not permit a name to hold both a CNAME and an A record.
 
-*Caching.* `vercel.json` sets `max-age=0, must-revalidate` on
-`.wasm/.data/.js`. That looks wasteful and is deliberate: the filenames never
-change between builds. If you ever content-hash the filenames, put the long
-cache back.
+### Offline cache and updates
+
+Keep HTTP revalidation for files whose names stay fixed across deploys.
+On HTTPS or localhost, the service worker serves a complete cached release
+immediately. After the first frame, on reconnect and once a minute while
+visible, the client checks `build.json`. New versions reuse unchanged
+files. A build becomes current only after every core file and the default
+arena pass integrity checks. Each running tab keeps its own version.
+Status, replays, leaderboard requests and the server protocol endpoint
+stay outside the cache.
+
+The update button reloads into the staged release. The protocol mismatch
+button explicitly requests fresh files before reloading. A failed update
+leaves the last complete build available. These checks run in the browser.
+The deploy job still checks the CDN directly and the protocol hold applies
+as before.
 
 ## 5b. Keeping the server current, automatically
 

@@ -20,6 +20,7 @@ public:
     void refresh(const char* address);
     void cancel();
     bool library(float x, float y, float scale);
+    const std::string& replay_map() const { return loaded_->map_path; }
     Replay take_replay();
 
     // Returns true when the viewer requests the session menu.

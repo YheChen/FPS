@@ -221,6 +221,8 @@ add_executable(fps_client
     client/ragdolls.h
     # Browser-only, and guarded by #if __EMSCRIPTEN__ so a native build
     # compiles it away to nothing rather than needing a second source list.
+    client/web_maps.cpp
+    client/web_maps.h
     client/rtc_transport.cpp
     client/rtc_transport.h
 )
@@ -245,7 +247,7 @@ if(EMSCRIPTEN)
     set(fps_shell "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/shell.html")
     configure_file("${CMAKE_SOURCE_DIR}/web/shell.html" "${fps_shell}" @ONLY)
     # WebAssembly client: WebGL2 (GLES3), grow memory, exceptions (Jolt),
-    # and bake the assets directory into the virtual filesystem at /assets
+    # and bake common assets into the virtual filesystem at /assets
     # (find_assets_root() locates it from the MEMFS root cwd).
     # Note: file-path options are separate list items (not "SHELL:-x path")
     # so CMake quotes paths that contain spaces; the repo path may have them.
@@ -279,6 +281,10 @@ if(EMSCRIPTEN)
         "SHELL:-s EXPORTED_RUNTIME_METHODS=HEAPF32"
         "SHELL:-l websocket.js"
         --preload-file "${CMAKE_SOURCE_DIR}/assets@/assets"
+        # Arena GLBs are independent packages. Their original source
+        # textures are already embedded in the GLBs. Keep decals.png.
+        --exclude-file "*/maps/*"
+        "SHELL:--exclude-file '*/textures/[!d]*.png'"
         --shell-file "${fps_shell}"
     )
     target_compile_options(fps_client PRIVATE -fexceptions)
@@ -298,9 +304,27 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/assets/sounds/land*.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/jumppad.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/teleport.wav")
-    file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb" "${CMAKE_SOURCE_DIR}/assets/maps/*.json")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${arena_files})
+    set(web_packages "")
+    foreach(arena IN LISTS arena_files)
+        get_filename_component(name "${arena}" NAME)
+        if(NOT name MATCHES "^[a-zA-Z0-9_-]+[.]glb$")
+            message(FATAL_ERROR "Invalid arena package name: ${name}")
+        endif()
+        file(SHA256 "${arena}" digest)
+        string(APPEND web_packages "{\"maps/${name}\", \"${digest}\"},\n")
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/web_packages.inc" CONTENT "${web_packages}")
+    target_include_directories(fps_client PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    set(web_files favicon.ico app.webmanifest icon-192.png icon-512.png sw.js pwa.js)
+    list(TRANSFORM web_files PREPEND "${CMAKE_SOURCE_DIR}/web/")
+    set(build_id "${CMAKE_SOURCE_DIR}/tools/web_build_id.py")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}
+        ${web_files}
+        "${build_id}"
         ${weapon_files}
         "${CMAKE_SOURCE_DIR}/assets/name_cards.txt"
         "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
@@ -309,14 +333,14 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/assets/ui/Barlow-SemiBold.ttf"
         "${CMAKE_SOURCE_DIR}/assets/ui/BarlowCondensed-Bold.ttf")
 
-    # The favicon is a real HTTP request, so it cannot ride in the --preload-file
-    # bundle (that is a virtual filesystem inside the wasm module, invisible to
-    # the browser's tab chrome). It has to sit next to the .html as a plain file.
+    # Generate the ID last, from the exact bytes the worker will serve.
+    set(site "$<TARGET_FILE_DIR:fps_client>")
     add_custom_command(TARGET fps_client POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_SOURCE_DIR}/web/favicon.ico"
-                "$<TARGET_FILE_DIR:fps_client>/favicon.ico"
-        COMMENT "Copying favicon.ico next to the client"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${web_files} "${site}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${site}/maps"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${arena_files} "${site}/maps"
+        COMMAND "${Python3_EXECUTABLE}" "${build_id}" "${site}"
+        COMMENT "Staging the installable client and arena packages"
         VERBATIM)
 endif()
 

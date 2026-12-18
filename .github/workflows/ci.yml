@@ -166,7 +166,13 @@ jobs:
       - name: Browser smoke test (zero-height canvas at startup)
         run: node tools/web_smoke.mjs --zero-canvas
 
-      # Assembled into one flat directory rather than uploaded as scattered
+      - name: Check installability, offline matches and client updates
+        run: node tools/web_smoke.mjs --pwa
+
+      - name: Check web package identities
+        run: python3 tools/test_web_build_id.py
+
+      # Assembled into one directory rather than uploaded as scattered
       # paths, because this IS the deployable site: what `deploy-web` uploads
       # to Vercel is this directory verbatim. Staging it here means the layout
       # is decided by the job that knows how the build lays out, and the same
@@ -188,7 +194,14 @@ jobs:
              build/web/game/fps_client.wasm \
              build/web/game/fps_client.data \
              build/web/game/favicon.ico \
+             build/web/game/app.webmanifest \
+             build/web/game/icon-192.png \
+             build/web/game/icon-512.png \
+             build/web/game/build.json \
+             build/web/game/pwa.js \
+             build/web/game/sw.js \
              dist/
+          cp -R build/web/game/maps dist/
           cp web/vercel.json dist/
           # What this client speaks, published alongside it. The server's
           # autodeploy on the T14 reads this and REFUSES to ship a server
@@ -384,11 +397,14 @@ jobs:
         run: |
           set -uo pipefail
           expected=$(sha256sum dist/fps_client.wasm | cut -d' ' -f1)
+          manifest=$(sha256sum dist/build.json | cut -d' ' -f1)
           echo "built wasm sha256: $expected"
           for attempt in $(seq 1 20); do
             actual=$(curl -fsSL --max-time 60 "$FPS_CLIENT_URL/fps_client.wasm" \
                      | sha256sum | cut -d' ' -f1 || true)
-            if [ "$actual" = "$expected" ]; then
+            published=$(curl -fsSL --max-time 30 "$FPS_CLIENT_URL/build.json" \
+                         | sha256sum | cut -d' ' -f1 || true)
+            if [ "$actual" = "$expected" ] && [ "$published" = "$manifest" ]; then
               echo "live site matches the build after attempt ${attempt}"
               # The `/` rewrite is configuration too, and it can break on its
               # own while the asset is perfectly correct.
@@ -410,10 +426,10 @@ jobs:
               echo "\`fps_client.wasm\` sha256 \`$expected\` verified live." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "attempt ${attempt}: live site served '${actual:-<fetch failed>}'"
+            echo "attempt ${attempt}: manifest $published, live site served '${actual:-<fetch failed>}'"
             sleep 15
           done
-          echo "::error::$FPS_CLIENT_URL never served the wasm just deployed"
+          echo "::error::$FPS_CLIENT_URL never served the wasm and build manifest just deployed"
           exit 1
 
       # Records WHICH COMMIT's client is live, as a git tag.

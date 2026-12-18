@@ -1,4 +1,5 @@
 #include "game/client/menu.h"
+#include "game/client/web_maps.h"
 
 #include <imgui.h>
 #include <stb_image.h>
@@ -15,6 +16,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "engine/core/log.h"
 #include "engine/core/version.h"
@@ -720,16 +722,20 @@ void logo(const Column& bar) {
 }  // namespace
 
 Menu::Menu(const std::filesystem::path& assets) {
-    // The browser's preloaded assets use the same directory structure as native.
+#if defined(__EMSCRIPTEN__)
+    maps_ = web_map_names();
+#else
     // Directory order is unspecified, so sort before choosing the default.
     std::error_code error;
     for (std::filesystem::directory_iterator it(assets / "maps", error), end; !error && it != end;
          it.increment(error)) {
-        if (it->path().extension() == ".glb" && it->path().filename() != "showcase.glb" &&
-            it->is_regular_file(error))
+        if (it->path().extension() == ".glb" && it->is_regular_file(error))
             maps_.push_back("maps/" + it->path().filename().string());
     }
     std::sort(maps_.begin(), maps_.end());
+#endif
+    // The material showcase is for practice, never a match or room vote.
+    std::erase(maps_, "maps/showcase.glb");
     if (!maps_.empty())
         bots_.map = maps_.front();
     int width = 0;

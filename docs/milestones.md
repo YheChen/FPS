@@ -2620,3 +2620,51 @@ Chrome passed the web smoke and menu interaction tests.
 - No separate queue, seasons or rating decay. Quick Play uses the
   existing room selection policy and keeps live teams intact.
 - Co-op has no human opponent and does not affect rank.
+
+## M98 — install the browser game and play offline ✅
+
+The web build now ships a fullscreen manifest, generated launcher icons,
+a common Emscripten data bundle and one GLB per arena. A generated
+courtyard keeps the first menu independent of the network map loader.
+The loader accepts only build-listed paths. On secure origins it checks
+each SHA-256 before installing the file. A bot match, replay or online
+rotation waits for the right geometry before simulating.
+
+The worker stages a release keyed by all package digests. It reuses
+unchanged files, pins active tabs and promotes complete builds only.
+After the first frame it saves the default arena for offline play.
+The protocol reload fetches fresh bytes. CI stages the complete site
+and verifies both the wasm and build manifest after a deployment.
+
+**What went wrong.** The lobby used to enumerate the preloaded
+directory and load an arena at startup. Removing those files would
+have emptied the bot menu and left no controller. Build-time package
+names and a small procedural scene keep the lobby functional. A
+failed download returns to the menu and can be retried.
+
+**Measured results.** All 862 headless and 865 client-enabled tests passed.
+Five fresh Chrome profiles per build on loopback HTTP, SwiftShader,
+1280×720. Uncompressed first-visit response bodies including the new
+offline cache fill fell from 9,211,632 to 7,068,725 bytes (23.3%).
+The core client files alone went from 9,196,546 to 6,521,422 bytes.
+Median time to menu on a cold profile fell from 1,398 to 1,285 ms.
+A repeat visit on loopback took 970 ms, up from 859 ms. With 100 ms
+added to each HTTP response across five more runs per build, cold
+visits went from 1,385 to 1,371 ms and repeat visits from 1,053 to
+915 ms. These numbers include the first rendered frame.
+The earlier repeat visit revalidated four client files. The new one
+requested only a 1,343-byte manifest in the background.
+
+Chrome passed installability, normal and zero-height startup, offline
+practice, bot games, two simulated releases, a forced protocol reload
+and a second arena fetched once and replayed offline. The three build
+ID tests passed. The deployment script verified the staged wasm,
+manifest, root page and cache headers against a local HTTP origin.
+All 14 staged files matched their hashes.
+
+**Not done, deliberately**
+
+- No production deployment. The live verification step runs on main.
+- No background download of optional arenas. Browsers may evict caches.
+- Browser box maps use Arena01 materials and the editor colors for
+  special surfaces that are absent from that palette.

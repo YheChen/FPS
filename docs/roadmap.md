@@ -71,7 +71,7 @@ and goals that keep players coming back.
 | [x] | [M95 — Catch aimbots and triggerbots](#m95--catch-aimbots-and-triggerbots) | L | M69, M80 |
 | [x] | [M96 — Competitive rules for private matches](#m96--competitive-rules-for-private-matches) | M | M67, M79 |
 | [x] | [M97 — Skill rating and balanced teams](#m97--skill-rating-and-balanced-teams) | M | M81 |
-| [ ] | [M98 — An installable web app](#m98--an-installable-web-app-that-loads-instantly) | M | M78 helps |
+| [x] | [M98 — An installable web app](#m98--an-installable-web-app-that-loads-instantly) | M | M78 helps |
 | [ ] | [M99 — Breakable glass and crates](#m99--breakable-glass-and-crates) | L | M65 |
 | [ ] | [M100 — Infected and One in the Chamber](#m100--infected-and-one-in-the-chamber) | M | M82 |
 | [ ] | [M101 — A first-run tutorial](#m101--a-first-run-tutorial) | M | M73 |

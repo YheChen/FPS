@@ -96,6 +96,7 @@
 #include "game/client/traversal_effects.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/client/web_maps.h"
 #include "game/shared/bot.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -1539,7 +1540,13 @@ int main(int argc, char** argv) {
         if (boxes) {
             if (!game::validate_box_map(*boxes).empty())
                 return false;
+#if defined(__EMSCRIPTEN__)
+            const eng::GltfModel plain;
+            const auto* palette =
+                path == "maps/lobby.json" ? &plain : assets.model("maps/arena01.glb");
+#else
             const auto* palette = assets.model("maps/arena03.glb");
+#endif
             if (!palette)
                 return false;
             generated = game::box_scene(*boxes, *palette);
@@ -1610,6 +1617,17 @@ int main(int argc, char** argv) {
         return true;
     };
 
+#if defined(__EMSCRIPTEN__)
+    // A small generated courtyard keeps a real scene behind the lobby
+    // without making the first menu wait for an arena download.
+    game::WebMaps packages;
+    game::MenuAction deferred = game::MenuAction::None;
+    // Loading the lobby changes map_path before command-line actions run.
+    const auto launch_map = map_path;
+    bool launch_from_args = false;
+    if (!load_arena("maps/lobby.json", std::make_shared<game::BoxMap>(game::starter_box_map())))
+        return 1;
+#else
     const bool json_map = map_path.ends_with(".json");
     if (json_map) {
         const auto content = eng::read_text_file(*assets_root / map_path);
@@ -1627,6 +1645,7 @@ int main(int argc, char** argv) {
     } else if (!load_arena(json_map ? std::string{"maps/arena01.glb"} : map_path)) {
         return 1;
     }
+#endif
     game::PlayerState player;
     player.position = spawn;
     game::PlayerState previous_player = player;
@@ -1872,8 +1891,13 @@ int main(int argc, char** argv) {
     } else if (args.editor) {
         mode = Mode::Editor;
     } else if (args.bots) {
+#if defined(__EMSCRIPTEN__)
+        launch_from_args = true;
+        deferred = game::MenuAction::Bots;
+#else
         if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal))
             mode = Mode::Online;
+#endif
     } else if (args.connect_host || args.room || args.create_private || args.watch) {
         reconnect.host =
             args.connect_host ? *args.connect_host : game::server_host(menu_ip, reconnect.port);
@@ -1898,7 +1922,12 @@ int main(int argc, char** argv) {
     } else if (args.screenshot_marker) {
         mode = Mode::MapPreview;
     } else if (args.run_seconds) {
+#if defined(__EMSCRIPTEN__)
+        launch_from_args = true;
+        deferred = game::MenuAction::Practice;
+#else
         mode = Mode::Offline;  // automated runs go straight to the range
+#endif
     }
     bool online = mode == Mode::Online;
     std::deque<game::InputCommand> recent_commands;  // newest first
@@ -2109,6 +2138,23 @@ int main(int argc, char** argv) {
     // and the browser's requestAnimationFrame callback (emscripten owns the
     // loop there and code must not block).
     const auto frame = [&]() {
+#if defined(__EMSCRIPTEN__)
+        const auto package = packages.poll();
+        if (package == game::WebMaps::State::Loading)
+            return;
+        if (package == game::WebMaps::State::Failed) {
+            if (online)
+                leave_session();
+            if (deferred == game::MenuAction::Replay)
+                theater.take_replay();
+            if (deferred == game::MenuAction::TestMap)
+                leave_session();
+            deferred = game::MenuAction::None;
+            launch_from_args = false;
+            reconnect.stop_waiting();
+            menu_error = packages.error();
+        }
+#endif
         game::ui::colourblind = settings.colourblind;
         if (!window->poll(input, &*imgui)) {
             running = false;
@@ -2325,6 +2371,21 @@ int main(int argc, char** argv) {
             const auto previous_phase = net->match_phase();
             net->advance_effects(static_cast<float>(dt));
             net->poll();
+            // A first map download can defer the rest of this frame.
+            if (was_connecting && !connecting()) {
+                session_menu = reconnect.hello.create_private && !local.active();
+                sync_cursor();
+            }
+#if defined(__EMSCRIPTEN__)
+            // Do not reconcile or simulate a single tick in the old world.
+            // The reliable map-change notification stays queued until the
+            // corresponding package is installed, including on late joins.
+            if (net->state() == game::NetClient::State::InGame && !net->server_map().empty() &&
+                net->server_map() != map_path &&
+                packages.request(net->custom_map(net->server_map()) ? "maps/arena01.glb"
+                                                                    : net->server_map()))
+                return;
+#endif
             if (net->take_pause_reset()) {
                 // Drop actions in flight across either timeout boundary.
                 // Fresh full snapshots restore position and the held weapon.
@@ -2370,10 +2431,6 @@ int main(int argc, char** argv) {
                     remote_footsteps.erase(id);
                     remote_hand_transforms.erase(id);
                 }
-            }
-            if (was_connecting && !connecting()) {
-                session_menu = reconnect.hello.create_private && !local.active();
-                sync_cursor();
             }
             if (net->self_alive()) {
                 kill_cam_elapsed = 0.0f;
@@ -4234,6 +4291,24 @@ int main(int argc, char** argv) {
                 sync_cursor();
             };
 
+#if defined(__EMSCRIPTEN__)
+            if (deferred != MenuAction::None)
+                action = std::exchange(deferred, MenuAction::None);
+            const auto required = [&]() -> std::string {
+                if (launch_from_args)
+                    return launch_map;
+                if (action == MenuAction::Bots)
+                    return menu.bots().map;
+                if (action == MenuAction::Replay)
+                    return theater.replay_map();
+                if (action == MenuAction::TestMap ||
+                    (action == MenuAction::Practice && active_boxes))
+                    return "maps/arena01.glb";
+                return {};
+            }();
+            if (!required.empty() && packages.request(required))
+                deferred = std::exchange(action, MenuAction::None);
+#endif
             if (action == MenuAction::Resume) {
                 session_menu = false;
                 menu.reset();
@@ -4262,14 +4337,29 @@ int main(int argc, char** argv) {
                     sent, sent ? game::custom_map_path(game::write_box_map(editor.map())) : "");
             } else if (action == MenuAction::Bots) {
                 reconnect.stop_waiting();
-                const auto& setup = menu.bots();
+                auto setup = menu.bots();
+#if defined(__EMSCRIPTEN__)
+                if (std::exchange(launch_from_args, false)) {
+                    setup.map = launch_map;
+                    setup.mode = args.bot_mode;
+                    setup.bots = static_cast<std::uint8_t>(args.bots);
+                    setup.skill = static_cast<std::uint8_t>(game::BotSkill::Normal);
+                }
+#endif
                 if (start_bots(setup.map, setup.mode, setup.bots,
                                static_cast<game::BotSkill>(setup.skill)))
                     start_session(Mode::Online);
             } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
-                if (!active_boxes || load_arena("maps/arena01.glb"))
+                std::string practice_map = "maps/arena01.glb";
+#if defined(__EMSCRIPTEN__)
+                if (std::exchange(launch_from_args, false))
+                    practice_map = launch_map;
+#endif
+                if (!active_boxes || load_arena(practice_map))
                     start_session(Mode::Offline);
+                else
+                    menu_error = "Could not load " + practice_map;
             } else if (action == MenuAction::CancelRetry) {
                 reconnect.stop_waiting();
             } else if (action == MenuAction::ApplySettings) {
@@ -4287,7 +4377,8 @@ int main(int argc, char** argv) {
             }
 #if defined(__EMSCRIPTEN__)
             if (action == MenuAction::Reload) {
-                emscripten_run_script("location.reload()");
+                emscripten_run_script(
+                    "window.fpsReloadFresh ? window.fpsReloadFresh() : location.reload()");
             }
 #endif
             if (mode == Mode::Menu && reconnect.waiting()) {

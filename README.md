@@ -98,6 +98,9 @@ server, the build and the deployment pipeline are the project.
 - **Ranked profiles** — earn a Bronze through Diamond tier after ten
   rated matches. Quick Play balances humans using private ratings and
   sends spare bots to the weaker team.
+- **Installable browser client** — launch fullscreen and return to the
+  practice range or a bot match offline. Arenas download separately.
+  Get an update prompt in the lobby when a new build is ready.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -467,7 +470,7 @@ tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
                   self-deploy script, GCC/include lint helpers
 deploy/           Dockerfile, compose stack, Caddyfile, systemd units
-web/              Emscripten shell page, favicon, CDN config
+web/              Browser shell, install manifest, icons, service worker, CDN config
 docs/             Architecture, networking, packet format, build, deploy,
                   rendering, physics, milestones, decision records
 ```
@@ -680,6 +683,11 @@ between career and rating order. Choose Rating on the web lobby to
 see the ten highest placed profiles. `GET /ratings.json` returns names
 and tiers only.
 
+Use Install in the browser menu or Add to Home Screen where supported.
+Choose Practice or Play with Bots offline. Choose **Update ready — reload**
+in the lobby to switch versions. A protocol mismatch offers a fresh reload
+that fetches the full client again.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -834,8 +842,8 @@ Measured numbers that exist today, all reproducible from the repo:
 **Potential measurements** — worth producing, not currently claimed anywhere:
 mean and p99 prediction error at 0/50/150/300 ms simulated latency; server
 tick-time distribution at 8 players versus 8 bots; time-to-hit-registration
-with and without lag compensation; and a wasm bundle size / cold-load time
-figure for the browser client.
+with and without lag compensation. Browser download sizes and lobby times
+appear under M98 in [the measurements](docs/milestones.md).
 
 ## Technical decisions
 
@@ -871,8 +879,8 @@ the code most:
   WebRTC differ enough to matter (UDP vs TCP vs SCTP, and who can even open
   them), and the game layer knows about none of them.
 - **Generated maps.** Layouts live in Python. The kit generator reads a
-  small, versioned set of CC0 source meshes under `tools/kits/`. Only the
-  finished map goes into the web asset bundle.
+  small, versioned set of CC0 source meshes under `tools/kits/`. The web build
+  publishes each finished GLB as a separate download.
 
 ## Credits
 
@@ -881,6 +889,11 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Installation and offline caching require HTTPS or localhost and browser
+storage. The first visit must finish caching. Arena01 is the offline
+default. Play another arena online once to save it for that release.
+Online matches and the public replay archive still require a connection.
 
 Public competitive games count when at least four humans play together.
 Guests occupy a seat at the default skill. Only profiles keep a rating.

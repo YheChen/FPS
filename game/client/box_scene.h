@@ -47,8 +47,16 @@ inline eng::GltfModel box_scene(const BoxMap& map, const eng::GltfModel& palette
         auto& primitive = mesh.primitives.emplace_back();
         const auto material = std::find_if(model.materials.begin(), model.materials.end(),
                                            [&](const auto& m) { return m.name == box.material; });
-        if (material != model.materials.end())
+        if (material != model.materials.end()) {
             primitive.material = static_cast<int>(material - model.materials.begin());
+        } else {
+            // The browser can build the lobby before downloading a texture
+            // library. Preserve the editor swatch for every missing material.
+            primitive.material = static_cast<int>(model.materials.size());
+            auto& fallback = model.materials.emplace_back();
+            fallback.name = box.material;
+            fallback.base_color = glm::vec4(box_swatch(box.material), 1.0f);
+        }
         primitive.mesh = eng::MeshData::unit_cube();
         // Match gen_arena.py's half-repeat per metre. Signs fill the face.
         if (box.material == "mat_launch" || box.material == "mat_entry" ||

@@ -14,6 +14,8 @@ add_library(game_shared STATIC
     shared/input_command.h
     shared/interpolation.cpp
     shared/interpolation.h
+    shared/map_chunks.cpp
+    shared/map_chunks.h
     shared/map_geometry.cpp
     shared/map_geometry.h
     shared/map_markers.cpp
@@ -76,6 +78,8 @@ fps_enable_sanitizers(game_voice_codec)
 
 add_executable(fps_client
     client/main.cpp
+    client/map_renderer.cpp
+    client/map_renderer.h
     client/controller_view.h
     client/settings_store.cpp
     client/settings_store.h

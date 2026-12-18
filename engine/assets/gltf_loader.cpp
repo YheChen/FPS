@@ -13,10 +13,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <numbers>
+#include <span>
 #include <utility>
 
 #include "engine/core/log.h"
@@ -29,37 +34,124 @@ std::string path_string(const std::filesystem::path& path) {
     return path.string();
 }
 
-std::optional<Surface> read_surface(const cgltf_extras& extras) {
-    // glTF permits arbitrary extras. Only an object can have a surface property.
+// glTF permits arbitrary extras. Only a top-level member of an object
+// overrides a default; a duplicate would make that override ambiguous.
+template <typename T>
+bool read_extra(const cgltf_extras& extras, const char* name, T& out,
+                bool (*parse)(yyjson_val*, T&)) {
     if (extras.data == nullptr || extras.data[0] != '{')
-        return Surface::Default;
+        return true;
 
     const std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
         yyjson_read(extras.data, std::strlen(extras.data), YYJSON_READ_NOFLAG), yyjson_doc_free);
     if (!doc)
-        return std::nullopt;
+        return false;
 
     yyjson_val* tag = nullptr;
     auto iter = yyjson_obj_iter_with(yyjson_doc_get_root(doc.get()));
     while (auto* key = yyjson_obj_iter_next(&iter)) {
-        if (yyjson_equals_str(key, "surface")) {
+        if (yyjson_equals_str(key, name)) {
             if (tag != nullptr)
-                return std::nullopt;  // ambiguous duplicate
+                return false;
             tag = yyjson_obj_iter_get_val(key);
         }
     }
-    if (tag == nullptr)
-        return Surface::Default;
+    return tag == nullptr || parse(tag, out);
+}
 
+bool read_surface(yyjson_val* tag, Surface& out) {
     constexpr std::pair<const char*, Surface> names[]{
         {"default", Surface::Default}, {"metal", Surface::Metal}, {"concrete", Surface::Concrete},
         {"brick", Surface::Brick},     {"wood", Surface::Wood},   {"glass", Surface::Glass},
         {"dirt", Surface::Dirt}};
     for (const auto& [name, surface] : names) {
-        if (yyjson_equals_str(tag, name))
-            return surface;
+        if (yyjson_equals_str(tag, name)) {
+            out = surface;
+            return true;
+        }
     }
-    return std::nullopt;
+    return false;
+}
+
+// Upper bound for a single input to the RGBA16F scene target.
+constexpr float kMaxIntensity = 65504.0f;
+
+bool usable_direction(glm::vec3 direction) {
+    const float length_sq = glm::dot(direction, direction);
+    return std::isfinite(length_sq) && length_sq >= 1e-12f;
+}
+
+bool read_lighting(yyjson_val* block, GltfLighting& out) {
+    if (!yyjson_is_obj(block))
+        return false;
+
+    std::size_t fields = 0;
+    const auto vector = [&](const char* name, glm::vec3& value, bool direction = false) {
+        auto* array = yyjson_obj_get(block, name);
+        if (array == nullptr)
+            return true;
+        ++fields;
+        if (yyjson_arr_size(array) != 3)
+            return false;
+        for (glm::length_t i = 0; i < 3; ++i) {
+            auto* component = yyjson_arr_get(array, static_cast<std::size_t>(i));
+            if (!yyjson_is_num(component))
+                return false;
+            const double number = yyjson_get_num(component);
+            if (!std::isfinite(number) || std::abs(number) > std::numeric_limits<float>::max() ||
+                (!direction && (number < 0 || number > 1)))
+                return false;
+            value[i] = static_cast<float>(number);
+        }
+        return true;
+    };
+    if (auto* intensity = yyjson_obj_get(block, "sun_intensity")) {
+        ++fields;
+        const double number = yyjson_get_num(intensity);
+        if (!yyjson_is_num(intensity) || !std::isfinite(number) || number < 0 ||
+            number > kMaxIntensity)
+            return false;
+        out.sun_intensity = static_cast<float>(number);
+    }
+    // Counting the recognized fields also rejects duplicate keys and typos.
+    return vector("sun_direction", out.sun_direction, true) &&
+           usable_direction(out.sun_direction) && vector("sun_color", out.sun_color) &&
+           vector("ambient", out.ambient) && vector("horizon_color", out.horizon_color) &&
+           vector("zenith_color", out.zenith_color) && vector("ground_color", out.ground_color) &&
+           vector("sky_sun_color", out.sky_sun_color) && fields == yyjson_obj_size(block);
+}
+
+std::optional<GltfLamp> read_lamp(const cgltf_light& light, const glm::mat4& world) {
+    GltfLamp lamp;
+    lamp.position = glm::vec3{world[3]};
+    lamp.color = {light.color[0], light.color[1], light.color[2]};
+    lamp.intensity = light.intensity;
+    lamp.range = light.range;
+    lamp.spot = light.type == cgltf_light_type_spot;
+    if ((!lamp.spot && light.type != cgltf_light_type_point) ||
+        !std::isfinite(glm::dot(lamp.position, lamp.position)) ||
+        !glm::all(glm::greaterThanEqual(lamp.color, glm::vec3{0.0f})) ||
+        !glm::all(glm::lessThanEqual(lamp.color, glm::vec3{1.0f})) ||
+        !(lamp.intensity >= 0.0f && lamp.intensity <= kMaxIntensity) ||
+        !(lamp.range >= 0.0f && lamp.range <= 65504.0f))
+        return std::nullopt;
+
+    if (lamp.spot) {
+        // KHR_lights_punctual points down local -Z. The transform places
+        // and aims the light; scale must not change its range or cone.
+        const glm::vec3 direction = -glm::vec3{world[2]};
+        const float inner = light.spot_inner_cone_angle;
+        const float outer = light.spot_outer_cone_angle;
+        if (!usable_direction(direction) ||
+            !(inner >= 0.0f && inner < outer && outer <= std::numbers::pi_v<float> * 0.5f))
+            return std::nullopt;
+        lamp.direction = glm::normalize(direction);
+        lamp.inner_cos = std::cos(inner);
+        lamp.outer_cos = std::cos(outer);
+        if (lamp.inner_cos <= lamp.outer_cos)
+            return std::nullopt;  // no representable falloff interval
+    }
+    return lamp;
 }
 
 std::optional<MeshData> read_primitive(const cgltf_primitive& primitive,
@@ -215,6 +307,29 @@ GltfImage decode_image(const cgltf_image& image, const std::filesystem::path& gl
 
 }  // namespace
 
+std::vector<GltfLamp> nearest_lamps(std::span<const GltfLamp> lamps, glm::vec3 camera) {
+    // Rank by squared distance, then node order. Only the winning eight
+    // indices need storage, regardless of the number of fixtures on a map.
+    std::array<std::pair<float, std::size_t>, kMaxLamps> best{};
+    auto end = best.begin();
+    for (std::size_t i = 0; i < lamps.size(); ++i) {
+        const auto offset = lamps[i].position - camera;
+        const auto candidate = std::pair{glm::dot(offset, offset), i};
+        const auto slot = std::lower_bound(best.begin(), end, candidate);
+        if (slot == best.end())
+            continue;
+        if (end != best.end())
+            ++end;
+        std::move_backward(slot, end - 1, end);
+        *slot = candidate;
+    }
+    std::vector<GltfLamp> result;
+    result.reserve(std::min(lamps.size(), best.size()));
+    for (auto it = best.begin(); it != end; ++it)
+        result.push_back(lamps[it->second]);
+    return result;
+}
+
 std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decode_images) {
     cgltf_options options{};
     cgltf_data* data = nullptr;
@@ -243,6 +358,14 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
 
     GltfModel model;
 
+    const cgltf_scene* scene = data->scene;
+    if (scene == nullptr && data->scenes_count != 0)
+        scene = &data->scenes[0];
+    if (scene != nullptr && !read_extra(scene->extras, "lighting", model.lighting, read_lighting)) {
+        log::error("glTF '{}': invalid or duplicate scene extras.lighting", path.string());
+        return std::nullopt;
+    }
+
     if (decode_images) {
         model.images.reserve(data->images_count);
         for (cgltf_size i = 0; i < data->images_count; ++i) {
@@ -258,13 +381,20 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
         const cgltf_material& material = data->materials[i];
         GltfMaterial out;
         out.name = material.name != nullptr ? material.name : "";
-        const auto surface = read_surface(material.extras);
-        if (!surface) {
+        if (!read_extra(material.extras, "surface", out.surface, read_surface)) {
             log::error("glTF '{}': material {} ('{}') has invalid or duplicate extras.surface",
                        path.string(), i, out.name);
             return std::nullopt;
         }
-        out.surface = *surface;
+        if (material.alpha_mode == cgltf_alpha_mode_mask)
+            out.alpha_mode = AlphaMode::Mask;
+        else if (material.alpha_mode == cgltf_alpha_mode_blend)
+            out.alpha_mode = AlphaMode::Blend;
+        out.alpha_cutoff = material.alpha_cutoff;
+        if (!std::isfinite(out.alpha_cutoff) || out.alpha_cutoff < 0.0f) {
+            log::error("glTF '{}': invalid alphaCutoff on material {}", path.string(), i);
+            return std::nullopt;
+        }
         if (material.has_pbr_metallic_roughness != 0) {
             const cgltf_pbr_metallic_roughness& pbr = material.pbr_metallic_roughness;
             const float* c = pbr.base_color_factor;
@@ -309,11 +439,33 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
         model.meshes.push_back(std::move(out));
     }
 
+    // Keep the original node indices for meshes, joints and animation.
+    // Only lamps descending from a root in the selected scene light it.
+    std::vector<bool> scene_roots;
+    if (scene != nullptr && data->lights_count != 0) {
+        scene_roots.resize(data->nodes_count);
+        for (cgltf_size i = 0; i < scene->nodes_count; ++i)
+            scene_roots[cgltf_node_index(data, scene->nodes[i])] = true;
+    }
     for (cgltf_size i = 0; i < data->nodes_count; ++i) {
         const cgltf_node& node = data->nodes[i];
         GltfNode out;
         out.name = node.name != nullptr ? node.name : "";
         cgltf_node_transform_world(&node, &out.transform[0][0]);
+
+        if (node.light != nullptr && node.light->type != cgltf_light_type_directional) {
+            const cgltf_node* root = &node;
+            while (root->parent != nullptr)
+                root = root->parent;
+            if (scene == nullptr || scene_roots[cgltf_node_index(data, root)]) {
+                const auto lamp = read_lamp(*node.light, out.transform);
+                if (!lamp) {
+                    log::error("glTF '{}': invalid punctual light at node {}", path.string(), i);
+                    return std::nullopt;
+                }
+                model.lamps.push_back(*lamp);
+            }
+        }
 
         // Local TRS as well as the flattened world matrix: animation has to
         // re-pose the hierarchy each frame, which a flattened matrix cannot

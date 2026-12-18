@@ -112,6 +112,10 @@ server, the build and the deployment pipeline are the project.
   survivor shows on radar every ten seconds. Hold out for three minutes.
 - **One in the Chamber** — three lives, a knife and a one-shot pistol.
   Get a kill to refill the chamber. The last player with lives wins.
+- **1v1 Duel** — create a private match, pick *1v1 Duel* and send the
+  invite link. One life a round, a three second freeze, and the same gun
+  for both players: pistol, rifle, sniper, SMG, shotgun, LMG, then around
+  again. Sides swap every round. First to seven. Offline, duel one bot.
 - **Tutorial** — start from the first-run offer or the lobby. Practice
   movement, sliding, mantling, shooting, throwing a frag and planting
   at site B. Finish with an optional match against five Easy bots.
@@ -189,7 +193,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 41.
+  Currently protocol 42.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -486,7 +490,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            986 Catch2 test cases (983 with client off) + a shell test suite
+tests/            997 Catch2 test cases (994 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -541,7 +545,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
-Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|infected|oitc`. A rotation entry can
+Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|infected|oitc|duel`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
@@ -571,7 +575,7 @@ controls or map metadata are required.
 To play Dust II locally with five bots, run
 `./build/debug/game/fps_client --map maps/dust2.glb --mode search --bots 5`.
 A dedicated server takes the same map and mode flags. Hold Use (`E`)
-at the site to plant or defuse. The controls and protocol 41 are unchanged.
+at the site to plant or defuse. The map uses the existing controls and protocol 42.
 
 For a local objective rotation, start the server with
 `--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
@@ -855,8 +859,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**986 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 983, omitting just the three Opus codec tests. Coverage includes
+**997 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 994, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -1083,7 +1087,7 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports sixteen players per room and eleven match modes across
+This personal project supports sixteen players per room and twelve match modes across
 eight arenas. The first three arenas and Twinspan have eight pickups each,
 and Breakwater has six. Arena04, Drydock and Dust II rely on the Search
 buy phase for supplies. New maps can define objectives and up to 16 pickups without a

@@ -81,7 +81,7 @@ bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
         return true;
     }
     return valid_class_mask(mask) || (!mode && std::has_single_bit(mask)) ||
-           ((!mode || mode == MatchMode::Search) && owns_weapon(mask, kKnifeSlot) &&
+           ((!mode || round_mode(*mode)) && owns_weapon(mask, kKnifeSlot) &&
             !owns_weapon(mask, kRocketSlot));
 }
 
@@ -114,7 +114,8 @@ bool valid_player_state(const Snapshot& m, std::uint8_t owner) {
     if (mode == MatchMode::Oitc)
         return m.owned == kChamberWeapons && m.perk == Perk::None && m.rockets.empty();
     return valid_ownership(m.owned, mode) &&
-           (mode == MatchMode::GunGame ? m.perk == Perk::None : valid_perk(m.perk));
+           (mode == MatchMode::GunGame || mode == MatchMode::Duel ? m.perk == Perk::None
+                                                                  : valid_perk(m.perk));
 }
 
 void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
@@ -459,9 +460,12 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
     const auto winner = r.u8();
     const auto number = r.u8();
     const auto ticks = r.u16();
+    // Only a duel can end a round level.
+    const auto last_reason =
+        m.objectives.mode == MatchMode::Duel ? RoundReason::Draw : RoundReason::Defused;
     if (!phase || *phase >= max_ticks.size() || !reason ||
-        *reason > static_cast<std::uint8_t>(RoundReason::Defused) || !attackers || !winner ||
-        *winner > 1 || !number || *number == 0 ||
+        *reason > static_cast<std::uint8_t>(last_reason) || !attackers || !winner || *winner > 1 ||
+        !number || *number == 0 ||
         *attackers != static_cast<std::uint8_t>(round_attackers(*number)) || !ticks ||
         *ticks > max_ticks[*phase]) {
         return false;
@@ -818,8 +822,7 @@ std::uint8_t changed_sections(const Snapshot& m, const Snapshot& old) {
     if (m.rockets != old.rockets) {
         mask |= kRockets;
     }
-    if ((m.objectives.mode == MatchMode::Search &&
-         (m.round != old.round || m.money != old.money)) ||
+    if ((round_mode(m.objectives.mode) && (m.round != old.round || m.money != old.money)) ||
         (m.objectives.mode == MatchMode::Survival &&
          (m.survival != old.survival || m.money != old.money))) {
         mask |= kRound;
@@ -1087,7 +1090,7 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
             write_position(w, rocket.velocity);
         }
     }
-    if ((sections & kRound) && m.objectives.mode == MatchMode::Search) {
+    if ((sections & kRound) && round_mode(m.objectives.mode)) {
         write_round(w, m);
     } else if ((sections & kRound) && m.objectives.mode == MatchMode::Survival) {
         write_survival(w, m);
@@ -1781,7 +1784,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         const auto mask = r.u8();
         if (*base_tick >= *tick || base == history.end() || !index_players(*base, old) ||
             !players || (*players & ~*present) || !mask ||
-            ((*mask & kRound) && base->objectives.mode != MatchMode::Search &&
+            ((*mask & kRound) && !round_mode(base->objectives.mode) &&
              base->objectives.mode != MatchMode::Survival)) {
             return std::nullopt;
         }
@@ -1887,7 +1890,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         return std::nullopt;
     }
     if (sections & kRound) {
-        if ((mode == MatchMode::Search && !read_round(r, m)) ||
+        if ((round_mode(mode) && !read_round(r, m)) ||
             (mode == MatchMode::Survival && !read_survival(r, m))) {
             return std::nullopt;
         }

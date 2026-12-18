@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 41, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 42, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -237,7 +237,7 @@ and whether the bots fit alongside the human players.
 | Field | Type | Validation |
 |-------|------|------------|
 | map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
-| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the Chamber |
+| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the Chamber, 11 Duel |
 | bots  | u8 | 0–15. The server requires 0 in Survival and reserves at least one slot for wave enemies. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 | spectators | u8 | 0 = disabled, 1 = allowed (default) |
@@ -530,8 +530,9 @@ include their own mode and deltas inherit it. This lets the receiver parse
 snapshots even when packets on the two channels arrive in a different
 order. Modes are 0 FFA, 1 team
 deathmatch, 2 capture the flag, 3 Domination, 4 Search & Destroy, 5 Gun Game,
-6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected and 10 One in the
-Chamber. Room settings and votes use the same codes. Other values are invalid.
+6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the
+Chamber and 11 Duel (M116, protocol 42). Room settings and votes use the same
+codes. Other values are invalid.
 
 * **CTF** sends two flags in team order. Each carries status (u8, 0 home,
   1 carried, 2 dropped), carrier (u8, player 0–15 if carried, 255 otherwise),
@@ -568,6 +569,13 @@ Chamber. Room settings and votes use the same codes. Other values are invalid.
   `WeaponStatus` carries ammunition after a shot or kill. Each player's
   remaining lives are three minus the deaths in their latest reliable
   `ScoreUpdate`, with a minimum of zero. The winner is a player ID.
+* **Duel** (M116) seats two players, one per team. It reuses the Search round
+  section below with no bomb: phase 0 is a three second freeze (180 ticks),
+  1 a 60 second live round, 3 the three second result. A carrier, site and
+  actor are always 255 and progress and money are zero. The two scores are
+  rounds won; seven ends the match. Players own the round's weapon, the knife
+  and the pistol (`game/shared/duel.h`) with perk 4. Reason 5 (draw) is legal
+  only in a duel, for a trade or a round that timed out.
 
 Neither party mode adds bytes after the mode in the objectives section.
 Both require zero pickups, streak, rewards, strikes and sentries. Only an
@@ -605,12 +613,12 @@ the interaction. A detonation reuses GrenadeExploded with thrower 255.
 The server sends no kill camera in Search. The client follows a living
 teammate using the ordinary snapshot history.
 
-Only Search snapshots carry these fields after the rockets.
+Only Search and Duel snapshots carry these fields after the rockets.
 
 | Field | Type | Validation |
 |---|---|---|
 | phase | u8 | 0 buy, 1 live, 2 planted, 3 result |
-| reason | u8 | 0 none, 1 elimination, 2 timeout, 3 detonated, 4 defused |
+| reason | u8 | 0 none, 1 elimination, 2 timeout, 3 detonated, 4 defused, 5 draw (Duel only) |
 | attackers, winner | two u8 | 0 team A or 1 team B each |
 | round number | u8 | 1–255, attackers must match the round |
 | remaining ticks | u16 | 0–600 buy, 0–6900 live, 0–2400 planted, 0–180 result |

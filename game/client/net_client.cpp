@@ -489,7 +489,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 return latest_server_tick_ >= cloud.tick &&
                        latest_server_tick_ - cloud.tick >= kSmokeTicks;
             });
-            if (objectives_.mode == match_mode_ && (buy_phase() || round_result())) {
+            if (objectives_.mode == match_mode_ &&
+                (buy_phase() || round_result() || round_freeze())) {
                 grenades_.clear();
                 smoke_clouds_.clear();
                 flash_left_ = 0;
@@ -523,8 +524,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     // Joining an ongoing match or resuming a profile may
                     // put us between lives without a death event.
                     if (!life_known_ && !player.alive &&
-                        (objectives_.mode == MatchMode::Search ||
-                         objectives_.mode == MatchMode::Survival || party_mode(objectives_.mode))) {
+                        (round_mode(objectives_.mode) || objectives_.mode == MatchMode::Survival ||
+                         party_mode(objectives_.mode))) {
                         self_alive_ = false;
                         self_health_ = 0.0f;
                         self_armor_ = 0;

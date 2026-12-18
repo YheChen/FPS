@@ -2856,7 +2856,7 @@ Play [Dust II](maps.md#dust-ii) from the south through Tunnels, Mid or
 Long Doors. Defenders start between the sites. The walk to A climbs
 Catwalk and Short stairs or turns up A Ramp. Cross passes under the deck
 so a defender can rotate toward B without climbing. The map also supports
-full 16-player FFA and TDM games. Protocol 41 and the controls are unchanged.
+full 16-player FFA and TDM games. The map uses the existing controls and protocol 42.
 
 **Design.** The supplied Dust 2 Callouts plan places B northwest and A
 northeast. The standard 4 m kit grid would close narrow doorways and
@@ -2886,7 +2886,7 @@ one restores it. A standing player has a clear 40.74 m ray up Long.
 | A | 8.22–9.46 s | 3.88–4.89 s | 3.33 s |
 | B | 8.37–9.13 s | 3.33–4.33 s | 4.04 s |
 
-**Verification.** All 983 server-only and 986 client-enabled tests passed.
+**Verification.** All 994 server-only and 997 client-enabled tests passed.
 Six bots planted and spent time upstairs. Two teams swapped starts in
 round seven. All 16 players had separate starts in FFA and TDM. See
 [the plan and 18 camera views](maps.md#dust-ii). Regenerating the 17
@@ -2917,3 +2917,72 @@ five-bot match rendered 480 frames in 8 s (16.67 ms per frame).
 - The doorways stay open until moving doors are available. No Domination
   points, pickups, weather or night variant.
 - The maintainer chooses the public rotation. No deployment changes.
+
+## M116 — duel a friend 1v1 from an invite link ✅
+
+Create a private match, choose **1v1 Duel** and send the invite link. The
+room seats exactly two; anyone else who opens the link is turned away as
+full. Offline, the same mode pits you against one bot.
+
+Every round both players spawn at the two spawn points furthest apart, swap
+ends the next round, and hold the same gun: pistol, rifle, sniper, SMG,
+shotgun, LMG, then around again, with a knife and the pistol as a sidearm.
+A three second freeze locks movement and fire. One life each; the survivor
+takes the round. A trade or a 60 second timeout scores nothing. First to
+seven wins. No killstreaks, classes, grenades or pickups.
+
+Duel reuses Search's round section, freeze handling, team camera and
+missed-round rejoin rules through a new `round_mode()` predicate. The round
+flow itself is a pure function in `game/shared/duel.h`. Protocol 42 adds
+mode 11 and round reason 5 (draw), accepted only in duel snapshots.
+
+**What went wrong.** Snapshots from the first build would not decode: duel
+players carry no perk, which the validator allowed only in Gun Game. The
+first-to-seven test then found the rifle round took 25 ticks to fire. The
+block that zeroes inputs during a freeze only ran for Search and Survival,
+so a duel player could walk during the countdown and the previous round's
+pistol was requested again the moment the round went live.
+
+**Measured results.** All 988 headless and 991 client-enabled tests passed,
+including ten new duel cases: the round state machine, the weapon cycle,
+the HUD text, snapshot round-trips, a server freeze that holds position and
+fire, the two-seat cap and a seven-round match. Native screenshots of an
+offline duel showed the freeze banner and the live round HUD.
+
+**Not done, deliberately**
+
+- No public duel queue or matchmaking. Duels are private rooms only.
+
+## M117 — duelists spawn facing each other ✅
+
+Every duel round now starts with both players looking down the arena at
+the other's spawn, not at whatever wall yaw 0 happened to point at.
+
+The server owns positions but each client owns its view angles, so the
+turn happens on the client with no protocol change. `duel_starts()` in
+`game/shared/duel.h` picks the two spawns furthest apart. The server seats
+the duelists there (replacing its own copy of that search) and the client
+uses the same function to find the far end from wherever it spawned. The
+client turns on a duel respawn, and once per round at the freeze when it
+stands at a duel start. That second trigger covers round one, which
+arrives with the match start rather than a respawn.
+
+**What went wrong.** The first screenshot showed round one still facing
+the wall, because there is no respawn event then. The second faced a
+corner: the match went live while the player still stood at its warmup
+spawn, which on arena01 is the *other* duel start, so it turned toward
+its own end and was then teleported. The client now also remembers where
+it turned from and turns again if a teleport moves it during the freeze.
+Movement is locked then, so this never fights the mouse. GCC `-Wshadow`
+caught a lambda parameter named `spawn` inside `main()`.
+
+**Measured results.** All 992 client-enabled tests pass (989 headless),
+including a new case for the furthest pair and the facing target. A native
+offline duel screenshot at the freeze looks diagonally across arena01 at
+the bot's corner.
+
+**Not done, deliberately**
+
+- Pitch resets to level; there is no aim at the opponent's head.
+- Maps whose two furthest spawns have no line of sight still face the
+  far spawn, through the wall.

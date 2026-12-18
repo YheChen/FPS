@@ -323,6 +323,21 @@ struct Column {
             text(draw, at(0, info + 57), 17 * s, muted, "Buy equipment between waves.", kMiddle);
             return;
         }
+        if (setup.mode == MatchMode::Duel) {
+            // A duel seats two. Offline the second seat is a bot; in a private
+            // room it is whoever opens the invite link.
+            setup.bots = static_cast<std::uint8_t>(min_bots ? 1 : 0);
+            if (min_bots)
+                segments(top + 2 * step, "Skill", setup.skill,
+                         std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
+            const float info = top + (min_bots ? 3.0f : 2.0f) * step - 3;
+            text(draw, at(0, info), 20 * s, white,
+                 min_bots ? "You against one bot." : "You against whoever opens your invite.",
+                 kMiddle, true);
+            text(draw, at(0, info + 31), 17 * s, muted,
+                 "One life a round. Same gun for both. First to 7.", kMiddle);
+            return;
+        }
         const int seats = kMaxPlayers - setup.bots;
         const auto count = min_bots == 0
                                ? std::format("{}   ({} human {})", setup.bots, seats,

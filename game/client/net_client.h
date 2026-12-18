@@ -202,7 +202,7 @@ public:
     // partial set of timers with the current arena's marker indices.
     bool has_pickup_state(std::size_t count) const {
         return state_ == State::InGame && match_phase_ == MatchPhase::Playing &&
-               match_mode_ != MatchMode::Search && !party_mode(match_mode_) &&
+               !round_mode(match_mode_) && !party_mode(match_mode_) &&
                objectives_.mode == match_mode_ && pickup_ticks_.size() == count;
     }
     const std::vector<std::uint16_t>& pickup_ticks() const { return pickup_ticks_; }
@@ -234,10 +234,11 @@ public:
     bool quickdraw() const { return quickdraw_; }
     bool infected() const { return match_mode_ == MatchMode::Infected && my_team_ == Team::B; }
     bool fixed_loadout() const {
-        return match_mode_ == MatchMode::GunGame || match_mode_ == MatchMode::Oitc || infected();
+        return match_mode_ == MatchMode::GunGame || match_mode_ == MatchMode::Oitc ||
+               match_mode_ == MatchMode::Duel || infected();
     }
     bool uses_team_camera() const {
-        return match_mode_ == MatchMode::Search || match_mode_ == MatchMode::Survival;
+        return round_mode(match_mode_) || match_mode_ == MatchMode::Survival;
     }
     bool downed(std::uint8_t id) const {
         return match_mode_ == MatchMode::Survival && id < kMaxPlayers &&
@@ -255,10 +256,17 @@ public:
                 (match_mode_ == MatchMode::Survival && match_seconds_ != 0));
     }
     bool round_result() const {
-        return match_phase_ == MatchPhase::Playing && match_mode_ == MatchMode::Search &&
+        return match_phase_ == MatchPhase::Playing && round_mode(match_mode_) &&
                round_.phase == RoundPhase::Result;
     }
-    bool combat_frozen() const { return paused() || buy_phase() || round_result(); }
+    // The duel's countdown before each round: frozen like a buy phase, no shop.
+    bool round_freeze() const {
+        return match_phase_ == MatchPhase::Playing && match_mode_ == MatchMode::Duel &&
+               round_.phase == RoundPhase::Buy;
+    }
+    bool combat_frozen() const {
+        return paused() || buy_phase() || round_result() || round_freeze();
+    }
     const ObjectiveState& objectives() const { return objectives_; }
     std::vector<ObjectiveEventMsg> take_objective_events() {
         return std::exchange(objective_events_, {});

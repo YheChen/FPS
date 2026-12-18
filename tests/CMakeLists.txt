@@ -22,6 +22,7 @@ add_executable(engine_tests
     client/rocket_view_tests.cpp
     client/ping_tests.cpp
     client/mode_display_tests.cpp
+    client/duel_hud_tests.cpp
     client/settings_tests.cpp
     client/tutorial_tests.cpp
     client/challenge_feed_tests.cpp
@@ -52,6 +53,7 @@ add_executable(engine_tests
     game/map_lighting_tests.cpp
     game/map_geometry_tests.cpp
     game/map_markers_tests.cpp
+    game/duel_tests.cpp
     game/match_flow_tests.cpp
     game/nav_tests.cpp
     game/nav_layers_tests.cpp

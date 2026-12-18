@@ -42,7 +42,7 @@ constexpr ActionInfo<Binding> kActions[] = {
     {"sprint", "Sprint", Key::LeftShift},
     {"crouch", "Crouch / slide", Key::LeftControl},
     {"fire", "Fire", MouseButton::Left},
-    {"aim", "Aim", MouseButton::Right},
+    {"aim", "Aim / stab", MouseButton::Right},
     {"reload", "Reload", Key::R},
     {"grenade", "Frag", Key::G},
     {"tactical", "Tactical", Key::Q},
@@ -68,18 +68,12 @@ constexpr ActionInfo<Binding> kActions[] = {
 static_assert(std::size(kActions) == kActionCount);
 
 constexpr ActionInfo<PadButton> kPadActions[] = {
-    {"sprint", "Sprint", PadButton::LeftStick},
-    {"fire", "Fire", PadButton::RT},
-    {"aim", "Aim", PadButton::LT},
-    {"jump", "Jump", PadButton::A},
-    {"crouch", "Crouch / slide", PadButton::B},
-    {"interact", "Reload / hold to use", PadButton::X},
-    {"cycle", "Cycle weapon", PadButton::Y},
-    {"grenade", "Frag", PadButton::RB},
-    {"tactical", "Tactical", PadButton::LB},
-    {"streak", "Streak", PadButton::Up},
-    {"menu", "Menu", PadButton::Start},
-    {"next_class", "Next class", PadButton::Right},
+    {"sprint", "Sprint", PadButton::LeftStick}, {"fire", "Fire", PadButton::RT},
+    {"aim", "Aim / stab", PadButton::LT},       {"jump", "Jump", PadButton::A},
+    {"crouch", "Crouch / slide", PadButton::B}, {"interact", "Reload / hold to use", PadButton::X},
+    {"cycle", "Cycle weapon", PadButton::Y},    {"grenade", "Frag", PadButton::RB},
+    {"tactical", "Tactical", PadButton::LB},    {"streak", "Streak", PadButton::Up},
+    {"menu", "Menu", PadButton::Start},         {"next_class", "Next class", PadButton::Right},
 };
 static_assert(std::size(kPadActions) == kPadActionCount);
 

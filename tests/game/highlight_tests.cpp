@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "game/shared/protocol.h"
+#include "game/shared/weapon.h"
 
 namespace {
 void record(game::HighlightRecorder& h, std::uint32_t tick) {
@@ -55,6 +56,29 @@ TEST_CASE("tied highlights keep the earlier hero across slot reuse", "[highlight
     CHECK(h.best()->score == 100);
     h.clear();
     CHECK_FALSE(h.best());
+}
+
+TEST_CASE("a highlight keeps the stab on the attack and the kill separate", "[highlight]") {
+    game::HighlightRecorder h;
+    game::FireEventMsg knife;
+    knife.slot = game::kKnifeSlot;
+    knife.rays.push_back({{0, 1, 2}, 1});
+    h.fire(3, knife);
+    record(h, 3);
+    knife.stab = true;
+    h.fire(33, knife);
+    h.kill(33, 0, 1, false);
+    record(h, 33);
+
+    REQUIRE(h.best());
+    const auto& events = h.best()->events;
+    REQUIRE(events.size() == 3);
+    CHECK_FALSE(events[0].stab);
+    CHECK(events[1].stab);
+    CHECK(events[1].slot == game::kKnifeSlot);
+    CHECK(events[1].victim == game::kNoPlayer);
+    CHECK_FALSE(events[2].stab);
+    CHECK(events[2].victim == 1);
 }
 
 TEST_CASE("a wrapped highlight freezes eight seconds and keeps the finishing event",

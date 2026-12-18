@@ -880,13 +880,14 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 send_weapon_status(player, net);
             }
             update_grenade_button(id, command, net);
-            const bool aim = wants_ads(command, player.state.sprinting);
+            const bool secondary = wants_secondary(command, arsenal_.at(command.weapon_slot),
+                                                   player.state.sprinting, armed);
             const auto before_kick = player.loadout.recoil;
             const bool reviewing = phase_ == MatchPhase::Playing && !replaying_;
             auto sample = reviewing ? aim_sample(id, command, fire_held) : AimSample{};
             const WeaponTickResult shot =
                 update_loadout(player.loadout, arsenal_, command.weapon_slot, fire_held, reload,
-                               kTickSeconds, aim, player.state.crouching);
+                               kTickSeconds, secondary, player.state.crouching);
             player.weapon_sequence = command.sequence;
             if (shot.fired) {
                 if (!arsenal_.at(player.loadout.slot).melee)
@@ -894,7 +895,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 if (arsenal_.at(player.loadout.slot).rocket)
                     launch(id, command, net);
                 else
-                    fire_hitscan(id, command, sample, net);
+                    fire_hitscan(id, command, shot.stab, sample, net);
             }
             if (reviewing) {
                 const auto& gun = arsenal_.at(player.loadout.slot);
@@ -1717,7 +1718,7 @@ void ServerGame::explode_cover(glm::vec3 origin, float radius, float damage, flo
         sync_cover(previous);
 }
 
-void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
+void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& command, bool stab,
                               AimSample& sample, eng::IServerTransport& net) {
     Player& shooter = *players_[shooter_id];
     const WeaponConfig& weapon = arsenal_.at(shooter.loadout.slot);
@@ -1733,6 +1734,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
     FireEventMsg event;
     event.shooter = shooter_id;
     event.slot = shooter.loadout.slot;
+    event.stab = stab;
     event.input_sequence = command.sequence;
     event.from = eye;
 
@@ -1818,9 +1820,10 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             }
         }
         if (turret != kNoPlayer)
-            damage_sentry(turret, damage_at_distance(weapon, hit_t) * trace.multiplier(hit_t));
+            damage_sentry(turret,
+                          damage_at_distance(weapon, hit_t, stab) * trace.multiplier(hit_t));
         const auto previous = cover_.broken;
-        if (damage_cover(cover_, markers_.breakables, trace, weapon, hit_t))
+        if (damage_cover(cover_, markers_.breakables, trace, weapon, hit_t, stab))
             sync_cover(previous);
         const glm::vec3 impact = eye + dir * hit_t;
         event.rays.push_back(FireRay{impact, hit_id});
@@ -1831,7 +1834,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             // whatever the range left of the bullet, rather than doubling the
             // muzzle damage and then attenuating it. Per pellet at that
             // pellet's OWN distance, which is the whole point for a shotgun.
-            damage_by_victim[hit_id] += damage_at_distance(weapon, hit_t) *
+            damage_by_victim[hit_id] += damage_at_distance(weapon, hit_t, stab) *
                                         zone_damage_multiplier(weapon, zone) *
                                         trace.multiplier(hit_t);
             // First pellet to reach this victim sets the zone outright; later

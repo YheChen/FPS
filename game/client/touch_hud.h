@@ -13,7 +13,7 @@ namespace game {
 // Draw each control directly over the circle used by the input mapper. The same
 // glyphs double as a key on the touch version of the Controls page.
 inline void draw_touch_button(ImDrawList& draw, TouchButton button, ImVec2 center, float radius,
-                              bool active) {
+                              bool active, bool knife = false) {
     const bool fire = button == TouchButton::Fire;
     const ImU32 color = active ? ui::ink : fire ? ui::accent : ui::white;
     const ImU32 edge = active || fire ? ui::accent : IM_COL32(228, 238, 255, 150);
@@ -38,6 +38,10 @@ inline void draw_touch_button(ImDrawList& draw, TouchButton button, ImVec2 cente
             line(1, 6, 4, 3);
             break;
         case TouchButton::Aim:
+            if (knife) {
+                ui::text(&draw, center, 6 * unit, color, "STAB", {0.5f, 0.5f}, true);
+                break;
+            }
             draw.AddCircle(center, 4 * unit, color, 0, stroke);
             line(-6, 0, -2, 0);
             line(2, 0, 6, 0);
@@ -128,8 +132,10 @@ inline void draw_touch_hud(const TouchInput& touch) {
         const auto& hit = touch.layout.buttons[i];
         if (hit.radius <= 0)
             continue;
-        const bool active = button == TouchButton::Aim ? touch.aim : touch.held(button);
-        draw_touch_button(draw, button, {hit.center.x, hit.center.y}, hit.radius, active);
+        const bool active =
+            button == TouchButton::Aim && !touch.knife ? touch.aim : touch.held(button);
+        draw_touch_button(draw, button, {hit.center.x, hit.center.y}, hit.radius, active,
+                          touch.knife);
     }
 }
 

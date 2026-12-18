@@ -300,8 +300,8 @@ void reset_loadout(Loadout& loadout, const Arsenal& arsenal) {
 }
 
 WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::uint8_t desired_slot,
-                                bool fire_held, bool reload_requested, float dt, bool aim_held,
-                                bool crouching) {
+                                bool fire_held, bool reload_requested, float dt,
+                                bool secondary_held, bool crouching) {
     WeaponTickResult result;
     if (arsenal.empty()) {
         return result;
@@ -330,25 +330,32 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
         return result;
     WeaponState& state = loadout.weapons[loadout.slot];
     const WeaponConfig& config = arsenal.at(loadout.slot);
+    // Both buttons share the same gate. Pressing both makes one stab.
+    const bool stab = config.melee && secondary_held;
+    const bool trigger = fire_held || stab;
 
     // Sights track toward held/released every tick, including while the
     // weapon is still being raised and while reloading -- both of which are
     // states you can be aiming through, and neither of which should strand
     // the fraction part-way.
     loadout.ads_fraction =
-        advance_ads(loadout.ads_fraction, config, aim_held, dt, loadout.quickdraw);
+        advance_ads(loadout.ads_fraction, config, secondary_held, dt, loadout.quickdraw);
 
     if (loadout.switch_remaining_seconds > 0.0f) {
         loadout.switch_remaining_seconds = std::max(0.0f, loadout.switch_remaining_seconds - dt);
         // Weapon is still coming up: no firing, no reloading, but the cooldown
         // and trigger state keep tracking so the transition is seamless.
         state.cooldown_seconds = std::max(0.0f, state.cooldown_seconds - dt);
-        state.trigger_was_held = fire_held;
+        state.trigger_was_held = trigger;
         return result;
     }
 
     const WeaponTickResult shot =
-        update_weapon(state, config, fire_held, reload_requested, dt, !loadout.chamber);
+        update_weapon(state, config, trigger, reload_requested, dt, !loadout.chamber);
+    if (shot.fired && stab) {
+        result.stab = true;
+        state.cooldown_seconds = config.stab_seconds();
+    }
     advance_recoil(loadout.recoil, config, shot.fired, loadout.ads_fraction, crouching, dt);
     result.fired = shot.fired;
     result.dry_fired = shot.dry_fired;
@@ -357,10 +364,18 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
     return result;
 }
 
-glm::vec3 shot_direction(const Loadout& loadout, float yaw, float pitch) {
+glm::vec3 recoiled_direction(const Loadout& loadout, float yaw, float pitch) {
     constexpr float limit = glm::radians(89.0f);
     return view_direction(yaw + loadout.recoil.yaw,
                           std::clamp(pitch + loadout.recoil.pitch, -limit, limit));
+}
+
+glm::vec3 shot_direction(const Loadout& loadout, float yaw, float pitch) {
+    // From the first tick of zoom the sniper hits the crosshair. Its kick
+    // still moves the camera after the shot and settles before the next one.
+    if (loadout.slot == kSniperSlot && loadout.ads_fraction > 0.0f)
+        return view_direction(yaw, pitch);
+    return recoiled_direction(loadout, yaw, pitch);
 }
 
 }  // namespace game

@@ -9,14 +9,14 @@
 namespace game {
 
 bool damage_cover(BreakState& state, std::span<const Breakable> pieces, const ShotTrace& trace,
-                  const WeaponConfig& weapon, float hit_distance) {
+                  const WeaponConfig& weapon, float hit_distance, bool stab) {
     const auto before = state.broken;
     for (std::size_t i = 0; i < std::min(trace.piece_count, trace.pieces.size()); ++i) {
         const auto [id, distance] = trace.pieces[i];
         if (id >= pieces.size() || distance > hit_distance)
             continue;
         state.damage(id, pieces[id].kind,
-                     damage_at_distance(weapon, distance) * trace.multiplier(distance));
+                     damage_at_distance(weapon, distance, stab) * trace.multiplier(distance));
     }
     return before != state.broken;
 }

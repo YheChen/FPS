@@ -116,7 +116,8 @@ TEST_CASE("Breakwater has markers for every match mode and its own kill height",
     // The spawn-to-objective routes must include the roof at point B.
     CHECK(markers.objectives.points[1] == glm::vec3(0.0f, 4.2f, 0.0f));
     using enum game::MatchMode;
-    for (const auto mode : {Ffa, Tdm, Ctf, Domination, Search, GunGame, KillConfirmed, Hardpoint}) {
+    for (const auto mode :
+         {Ffa, Tdm, Ctf, Domination, Search, GunGame, KillConfirmed, Hardpoint, Survival}) {
         CAPTURE(mode);
         CHECK_FALSE(game::marker_error(markers, mode));
     }
@@ -128,7 +129,8 @@ TEST_CASE("Twinspan mirrors the two teams' spawns, flags and control points",
     REQUIRE(arena);
     const auto& markers = arena->second;
     using enum game::MatchMode;
-    for (const auto mode : {Ffa, Tdm, Ctf, Domination, GunGame, KillConfirmed, Hardpoint}) {
+    for (const auto mode :
+         {Ffa, Tdm, Ctf, Domination, GunGame, KillConfirmed, Hardpoint, Survival}) {
         CAPTURE(mode);
         CHECK_FALSE(game::marker_error(markers, mode));
     }
@@ -153,7 +155,7 @@ TEST_CASE("Drydock has two bomb sites and flag bases for the Search side swap",
     REQUIRE(arena);
     const auto& markers = arena->second;
     using enum game::MatchMode;
-    for (const auto mode : {Ffa, Tdm, Ctf, Search, GunGame, KillConfirmed, Hardpoint}) {
+    for (const auto mode : {Ffa, Tdm, Ctf, Search, GunGame, KillConfirmed, Hardpoint, Survival}) {
         CAPTURE(mode);
         CHECK_FALSE(game::marker_error(markers, mode));
     }

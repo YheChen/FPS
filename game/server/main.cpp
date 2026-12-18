@@ -238,9 +238,8 @@ int run_replay(const std::filesystem::path& path, const game::Replay& replay,
             if (!player) {
                 continue;  // a command for a player the header never declared
             }
-            game::advance_player(player->state, entry.command, game::kTickSeconds,
-                                 *player->controller, world, game::kMove, map.markers.traversal);
-            game::apply_impulse(player->state, entry.impulse);
+            game::advance_replay_player(player->state, entry, *player->controller, world,
+                                        map.markers.traversal);
         }
     }
 

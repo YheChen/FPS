@@ -58,6 +58,44 @@ TEST_CASE("weapon cycling wraps in both directions and skips unowned slots", "[s
     CHECK(game::cycle_weapon(0, 1, 0) == 0);
 }
 
+TEST_CASE("the intermission shop accepts a single tap or controller purchase",
+          "[settings][survival]") {
+    using game::BuyItem;
+    const Settings settings;
+    eng::InputState input;
+    game::ShopControls shop;
+    input.apply_gamepad(true);
+    input.apply_button(eng::PadButton::Up, true);
+    CHECK(shop.update(settings, input, 1280, 720) == BuyItem::None);
+    input.begin_frame();
+    input.apply_button(eng::PadButton::A, true);
+    CHECK(shop.update(settings, input, 1280, 720) == BuyItem::Grenade);
+    input.begin_frame();
+    CHECK(shop.update(settings, input, 1280, 720) == BuyItem::None);
+    input.apply_button(eng::PadButton::Down, true);
+    CHECK(shop.update(settings, input, 1280, 720) == BuyItem::None);
+    CHECK(shop.selected == 0);
+    input.apply_gamepad(false);
+    for (const float width : {360.0f, 1280.0f, 2560.0f}) {
+        constexpr float height = 720;
+        const float s = game::ShopControls::scale(width, height);
+        float y = game::ShopControls::kFirstRow - game::ShopControls::kHalfHeight;
+        for (const auto& row : game::kShopOptions) {
+            input.begin_frame();
+            input.apply_finger({7, eng::FingerPhase::Down, 0.5f, 0.5f + y * s / height});
+            CHECK(shop.update(settings, input, width, height) == row.item);
+            input.begin_frame();
+            input.apply_finger({7, eng::FingerPhase::Up, 0.5f, 0.5f + y * s / height});
+            CHECK(shop.update(settings, input, width, height) == BuyItem::None);
+            y += game::ShopControls::kRowHeight;
+        }
+        input.begin_frame();
+        input.apply_finger({7, eng::FingerPhase::Down, 0.02f, 0.5f});
+        input.apply_finger({8, eng::FingerPhase::Down, 0.5f, 0.98f});
+        CHECK(shop.update(settings, input, width, height) == BuyItem::None);
+    }
+}
+
 TEST_CASE("three edited classes and the next spawn selection survive a save and reset",
           "[settings][class]") {
     Settings s;

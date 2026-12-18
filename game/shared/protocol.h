@@ -25,7 +25,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 33;
+inline constexpr std::uint16_t kProtocolVersion = 34;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::size_t kMaxPickups = 16;
 inline constexpr std::size_t kMaxNameLength = 16;
@@ -234,7 +234,8 @@ enum class MatchMode : std::uint8_t {
     Search,
     GunGame,
     KillConfirmed,
-    Hardpoint
+    Hardpoint,
+    Survival
 };
 
 constexpr bool free_for_all(MatchMode mode) {
@@ -287,7 +288,7 @@ struct ObjectiveState {
     std::uint8_t hill_index = 0;
     std::uint16_t hill_ticks = kHillTicks;
     glm::vec3 next_hill{0.0f};  // Only sent in the last ten seconds.
-    std::array<std::uint16_t, kMaxPlayers> objective_counts{};  // Kill Confirmed and Hardpoint.
+    std::array<std::uint16_t, kMaxPlayers> objective_counts{};  // Tags, hill seconds or revives.
     bool operator==(const ObjectiveState&) const = default;
 };
 
@@ -416,6 +417,7 @@ struct LeaderboardEntry {
     std::uint32_t kills = 0;
     std::uint32_t deaths = 0;
     std::uint32_t matches = 0;
+    std::uint16_t best_wave = 0;
 };
 
 struct LeaderboardMsg {
@@ -426,6 +428,7 @@ struct ProfileProgressMsg {
     std::uint8_t player_id = 0;
     std::uint32_t xp = 0;
     bool level_up = false;
+    std::uint16_t best_wave = 0;
 };
 
 // The seconds before a death, from the killer's eyes. Samples are oldest
@@ -573,6 +576,21 @@ struct RoundView {
     bool operator==(const RoundView&) const = default;
 };
 
+// Keep the complete wave (4 + 2*n + a possible boss) inside a u16.
+inline constexpr std::uint16_t kMaxSurvivalWave = 32000;
+
+struct SurvivalView {
+    std::uint16_t wave = 0;
+    std::uint16_t remaining = 0;  // Living and queued enemies.
+    std::uint16_t break_ticks = 0;
+    std::uint16_t down_mask = 0;
+    std::uint16_t boss_mask = 0;
+    // Timer pairs are indexed by the downed teammate's slot.
+    std::array<std::uint16_t, kMaxPlayers> bleed_ticks{};
+    std::array<std::uint16_t, kMaxPlayers> revive_ticks{};
+    bool operator==(const SurvivalView&) const = default;
+};
+
 struct Snapshot {
     std::uint32_t server_tick = 0;
     std::uint32_t last_processed_input = 0;  // per recipient
@@ -588,8 +606,9 @@ struct Snapshot {
     std::vector<StrikeView> strikes;
     std::vector<SentryView> sentries;
     std::vector<RocketView> rockets;
-    // Search & Destroy only. The round is public, the account is private.
+    // Search & Destroy and Survival share a section with the recipient's funds.
     RoundView round{};
+    SurvivalView survival{};
     std::uint16_t money = 0;
     // The recipient's current life in every mode, independent of any pending choice.
     std::uint8_t owned = class_weapons(PlayerClass{});

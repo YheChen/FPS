@@ -83,6 +83,7 @@
 #include "game/client/shadow_filter.h"
 #include "game/client/sound_cues.h"
 #include "game/client/streak_hud.h"
+#include "game/client/survival_hud.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/touch.h"
 #include "game/client/touch_hud.h"
@@ -402,9 +403,7 @@ float shortest_yaw_delta(float from, float to) {
 // slow and the moment of the shot lands somewhere other than the end.
 constexpr float kKillCamPlaybackHz = 60.0f / static_cast<float>(game::kKillCamTickStride);
 
-// One replayed player: the same PlayerState and controller the server uses,
-// stepped by the recorded inputs. Positions were never recorded, so what is
-// on screen is genuinely re-simulated rather than played back.
+// Re-simulate each player from recorded inputs, resetting at respawns.
 struct ReplayActor {
     bool active = false;
     std::string name;
@@ -447,11 +446,14 @@ void reset_playback(ReplayPlayback& playback, eng::PhysicsWorld& world) {
     }
     for (const game::ReplayPlayer& recorded : playback.replay.players) {
         ReplayActor& actor = playback.actors[recorded.id];
-        actor.active = true;
         actor.name = recorded.name;
         actor.state = game::PlayerState{};
         actor.state.position = recorded.spawn;
         actor.controller = std::make_unique<eng::CharacterController>(world, recorded.spawn);
+    }
+    if (!playback.replay.frames.empty()) {
+        for (const auto& entry : playback.replay.frames.front().commands)
+            playback.actors[entry.player_id].active = true;
     }
     playback.next_frame = 0;
     playback.frame_debt = 0.0f;
@@ -464,20 +466,26 @@ void step_playback(ReplayPlayback& playback, eng::PhysicsWorld& world,
         return;
     }
     const game::ReplayFrame& frame = playback.replay.frames[playback.next_frame++];
+    // A Survival slot may be empty between two waves. Only draw actors
+    // that the server actually simulated on this tick.
+    for (auto& actor : playback.actors)
+        actor.active = false;
     for (const game::ReplayCommand& entry : frame.commands) {
         ReplayActor& actor = playback.actors[entry.player_id];
-        if (!actor.active) {
+        if (!actor.controller) {
             continue;  // a command for a player the header never declared
         }
+        actor.active = true;
+        if (entry.reset_position)
+            actor.crossing = {};
         actor.yaw = entry.command.yaw;
         actor.pitch = entry.command.pitch;
         actor.weapon_slot = entry.command.weapon_slot;
-        const auto event = game::advance_player(actor.state, entry.command, game::kTickSeconds,
-                                                *actor.controller, world, game::kMove, traversal);
+        const auto event =
+            game::advance_replay_player(actor.state, entry, *actor.controller, world, traversal);
         if (event.exit_yaw || event.launched)
             actor.crossing = event;
         actor.yaw = event.exit_yaw.value_or(actor.yaw);
-        game::apply_impulse(actor.state, entry.impulse);
     }
 }
 
@@ -1743,6 +1751,7 @@ int main(int argc, char** argv) {
     // online runs. There is no other way to put a chosen gun in front of an
     // automated screenshot: the keys 1-8 need a keyboard.
     game::BuyItem pending_buy = game::BuyItem::None;
+    game::ShopControls shop;
     std::uint8_t desired_slot = args.weapon ? arsenal.clamp_slot(*args.weapon) : 0;
 
     // The bang for a weapon slot, straight out of its config. Deliberately not
@@ -1974,9 +1983,6 @@ int main(int argc, char** argv) {
                              target.position + glm::vec3{0.0f, kTargetHeight * 0.5f, 0.0f}, seed);
         }
     };
-    const auto player_name = [&](std::uint8_t id) {
-        return online ? game::match_player_name(*net, id) : std::string("?");
-    };
     const auto body_color = [&](std::uint8_t id) {
         return online ? game::match_player_color(*net, id) : game::player_color(id);
     };
@@ -2160,7 +2166,8 @@ int main(int argc, char** argv) {
             const auto display = ImGui::GetIO().DisplaySize;
             touch.update(input, {display.x, display.y}, settings.touch_sensitivity,
                          online && game::can_choose_class(*net),
-                         online && net->match_mode() == game::MatchMode::GunGame);
+                         online && net->match_mode() == game::MatchMode::GunGame,
+                         online && net->buy_phase() && net->self_alive());
         }
         const bool pad_menu = !menu.capturing() && settings.pressed(input, game::PadAction::Menu);
         const bool pad_back = !menu.capturing() && (mode == Mode::Menu || session_menu) &&
@@ -2199,7 +2206,7 @@ int main(int argc, char** argv) {
             sync_cursor();
         }
         const bool blocked = session_menu || show_debug || connecting() || mode == Mode::Menu;
-        if (online && net->match_mode() == game::MatchMode::Search) {
+        if (online && net->uses_team_camera()) {
             fly_mode = false;
         } else if (input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
             fly_mode = !fly_mode;
@@ -2219,10 +2226,10 @@ int main(int argc, char** argv) {
         } else if (!blocked && !chat_open && !highlight.active()) {
             if (online)
                 game::update_class_picker(*net, settings, input, touch.next_class);
-            const bool buying = online && net->search_frozen() &&
-                                net->round().phase == game::RoundPhase::Buy && net->self_alive();
+            const bool buying = online && net->buy_phase() && net->self_alive();
             if (buying) {
-                const auto item = game::requested_purchase(settings, input);
+                const auto display = ImGui::GetIO().DisplaySize;
+                const auto item = shop.update(settings, input, display.x, display.y);
                 if (item != game::BuyItem::None)
                     pending_buy = item;
             } else {
@@ -2292,7 +2299,7 @@ int main(int argc, char** argv) {
                                : mouse_ready            ? -input.mouse_wheel()
                                                         : 0;
             if (!ping_wheel.captures_look() && cycle &&
-                (!online || (!net->search_frozen() &&
+                (!online || (!net->combat_frozen() &&
                              net->match_phase() != game::MatchPhase::Ended && !scoreboard_held))) {
                 const auto owned = online ? net->owned() : loadout.owned;
                 desired_slot = game::cycle_weapon(desired_slot, cycle, owned);
@@ -2348,8 +2355,7 @@ int main(int argc, char** argv) {
             const auto previous_phase = net->match_phase();
             net->advance_effects(static_cast<float>(dt));
             net->poll();
-            if (net->match_phase() != previous_phase ||
-                (net->search_frozen() && net->round().phase == game::RoundPhase::Result)) {
+            if (net->match_phase() != previous_phase || net->round_result()) {
                 ping_wheel = {};
                 ping_markers = {};
             }
@@ -2396,6 +2402,12 @@ int main(int argc, char** argv) {
             // on a fresh magazine rather than the dead life's.
             loadout.owned = net->owned();
             loadout.quickdraw = net->quickdraw();
+            if (net->match_mode() == game::MatchMode::Survival && net->buy_phase()) {
+                // The wave refill supersedes shots sent in flight when the
+                // last enemy fell. No combat commands run during the break.
+                weapon_history.clear();
+                shot_ledger.clear();
+            }
             if (net->take_loadout_reset()) {
                 // Welcome or respawn: a fresh loadout on the server, and the
                 // shots predicted in the previous life answer to nothing.
@@ -2412,7 +2424,7 @@ int main(int argc, char** argv) {
             }
             if (const auto status = net->take_weapon_status()) {
                 const std::uint8_t slot = arsenal.clamp_slot(status->slot);
-                if (net->search_frozen() || !net->owns_slot(desired_slot)) {
+                if (net->combat_frozen() || !net->owns_slot(desired_slot)) {
                     desired_slot = slot;
                 }
                 if (shot_prediction_enabled && status->magazine != 0 &&
@@ -2659,10 +2671,10 @@ int main(int argc, char** argv) {
                 }
                 // Queue the key edge until a simulation tick, then include
                 // it in the usual redundant input history for packet loss.
-                if (net->search_frozen()) {
+                if (net->combat_frozen()) {
                     command.buttons = 0;
                     command.weapon_slot = loadout.slot;
-                    if (!blocked && !chat_open && net->round().phase == game::RoundPhase::Buy) {
+                    if (!blocked && !chat_open && net->buy_phase() && net->self_alive()) {
                         game::set_buy_item(command, pending_buy);
                     }
                 } else if (!net->owns_slot(command.weapon_slot)) {
@@ -2718,10 +2730,10 @@ int main(int argc, char** argv) {
                     game::has_button(command, game::Button::Reload),
                     aim_held,
                     player.crouching};
-                if (!net->search_frozen()) {
+                if (!net->combat_frozen()) {
                     weapon_history.record(weapon_input);
                 }
-                const bool tick_weapon = net->self_alive() && !net->search_frozen() &&
+                const bool tick_weapon = net->self_alive() && !net->combat_frozen() &&
                                          net->match_phase() != game::MatchPhase::Ended;
                 if (!tick_weapon) {
                     // Frozen, as on the server -- except the sights, which are
@@ -3152,30 +3164,25 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            for (const auto& death : net->take_death_events()) {
+            for (const auto& [death, killer, victim] : net->take_death_events()) {
                 ragdolls.died(death.victim);
                 const bool headshot = death.victim < game::kMaxPlayers &&
                                       last_damage_zone[death.victim] == game::HitZone::Head;
-                kill_feed.push_back({death.killer,
-                                     death.victim,
-                                     player_name(death.killer),
-                                     player_name(death.victim),
-                                     5.0f,
-                                     headshot,
-                                     {},
-                                     death.source});
+                kill_feed.push_back(
+                    {death.killer, death.victim, killer, victim, 5.0f, headshot, {}, death.source});
                 if (death.victim == net->my_id()) {
                     sound("death.wav", 0.9f);
                 }
             }
             for (const auto& event : net->take_objective_events()) {
-                kill_feed.push_back({game::kNoPlayer,
-                                     game::kNoPlayer,
-                                     {},
-                                     {},
-                                     5.0f,
-                                     false,
-                                     game::objective_event_text(event, player_name(event.player))});
+                kill_feed.push_back(
+                    {game::kNoPlayer,
+                     game::kNoPlayer,
+                     {},
+                     {},
+                     5.0f,
+                     false,
+                     game::objective_event_text(event, net->player_name(event.player))});
             }
             ping_markers.advance(dt);
             const auto pings = net->take_pings();
@@ -3189,7 +3196,7 @@ int main(int argc, char** argv) {
                                      {},
                                      5.0f,
                                      false,
-                                     std::format("{}: {}", player_name(ping.player),
+                                     std::format("{}: {}", net->player_name(ping.player),
                                                  game::ping_label(ping.callout, ping.kind))});
             }
             while (kill_feed.size() > 5)
@@ -3282,8 +3289,7 @@ int main(int argc, char** argv) {
         // Drives both the camera below and whether the local player's body is
         // drawn: the two have to agree, because the body is only safe to draw
         // when the view is somewhere other than inside its head.
-        const bool kill_cam_active = online && !showing_highlight &&
-                                     net->match_mode() != game::MatchMode::Search &&
+        const bool kill_cam_active = online && !showing_highlight && !net->uses_team_camera() &&
                                      !net->self_alive() && !net->kill_cam().empty();
 
         if (const auto cue = hit_feedback.update(static_cast<float>(dt))) {
@@ -3712,6 +3718,8 @@ int main(int argc, char** argv) {
                 if (id < game::kMaxPlayers && net->match_mode() == game::MatchMode::GunGame &&
                     net->objectives().mode == net->match_mode())
                     slot = game::kGunLadder[net->objectives().rungs[id]];
+                if (net->boss(id))
+                    slot = game::kRocketSlot;
                 const glm::mat4 weapon_model = model * hand * grip_offset;
                 draw_items.push_back({weapon_model, DrawKind::Weapon,
                                       static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
@@ -4367,7 +4375,10 @@ int main(int argc, char** argv) {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);
                 } else if (net->match_mode() == game::MatchMode::Search) {
-                    game::draw_search_hud(*net, camera, watching, arena_markers.sites, settings);
+                    game::draw_search_hud(*net, camera, watching, arena_markers.sites);
+                } else if (net->match_mode() == game::MatchMode::Survival) {
+                    game::draw_survival_hud(*net, watching, settings, touch_enabled,
+                                            input.gamepad_connected());
                 } else {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);
@@ -4387,6 +4398,9 @@ int main(int argc, char** argv) {
                 net->voice().draw_mic();
             }
             game::draw_match_panels(*net, kill_feed, scores_open);
+            if (!scores_open && net->buy_phase() && net->self_alive())
+                game::search_ui::draw_shop(*net, settings, shop, touch_enabled,
+                                           input.gamepad_connected());
             game::draw_match_chat(*net, chat_log, sim_time, chat_open, chat_focus_pending,
                                   chat_input, scores_open);
         }
@@ -4401,7 +4415,7 @@ int main(int argc, char** argv) {
         // Nothing here applies to a replay: there is no local player whose
         // health, ammo or score any of it could describe.
         if (!fly_mode && !in_menu && mode != Mode::Replay && !scores_open &&
-            (!online || (net->self_alive() && !net->search_frozen()))) {
+            (!online || (net->self_alive() && !net->combat_frozen()))) {
             ImDrawList* overlay = ImGui::GetBackgroundDrawList();
             const ImVec2 center{ImGui::GetIO().DisplaySize.x * 0.5f,
                                 ImGui::GetIO().DisplaySize.y * 0.5f};
@@ -4482,7 +4496,7 @@ int main(int argc, char** argv) {
         }
 #if defined(__EMSCRIPTEN__)
         if (!in_menu && window->relative_mouse() && !locked && !chat_open && !scores_open &&
-            (!online || (net->self_alive() && !net->search_frozen()))) {
+            (!online || (net->self_alive() && !net->combat_frozen()))) {
             const auto size = ImGui::GetIO().DisplaySize;
             const float s = game::ui::scale();
             const float x = size.x * 0.5f;

@@ -40,6 +40,7 @@
 #include "game/shared/search.h"
 #include "game/shared/snapshot_history.h"
 #include "game/shared/streaks.h"
+#include "game/shared/survival.h"
 #include "game/shared/weapon.h"
 
 // Authoritative game server: owns the physics world and ALL game state
@@ -161,6 +162,9 @@ private:
         bool is_bot = false;
         BotState bot_state;
         BotMemory memory;
+        std::optional<SurvivalEnemy> invader;
+        Downed down{};
+        std::uint32_t down_tick = 0;
         float stride = 0.0f;
         PlayerState state;
         std::unique_ptr<eng::CharacterController> controller;
@@ -310,6 +314,13 @@ private:
     void prepare_search_player(Player& player, bool survived);
     void purchase(Player& player, BuyItem item, eng::IServerTransport& net);
     void step_search(eng::IServerTransport& net);
+    std::array<Interaction, kMaxPlayers> hold_inputs() const;
+    void step_survival(eng::IServerTransport& net);
+    void start_wave(eng::IServerTransport& net);
+    bool send_invader(eng::IServerTransport& net);
+    void revive(std::uint8_t id, eng::IServerTransport& net);
+    void between_waves(eng::IServerTransport& net);
+    SurvivalView survival_view(const std::bitset<kMaxPlayers>& visible) const;
     void sample_highlight();
     void end_match(eng::IServerTransport& net);
     void update_match(eng::IServerTransport& net);
@@ -383,6 +394,9 @@ private:
     std::array<std::optional<StrikeView>, kMaxPlayers> strikes_{};
     std::array<std::optional<Sentry>, kMaxPlayers> sentries_{};
     RoundView round_{};
+    SurvivalView survival_{};
+    std::uint16_t spawned_ = 0;
+    std::uint32_t next_invader_tick_ = 0;
     Objectives objectives_;
     std::uint8_t gun_winner_ = kNoPlayer;
     bool warmup_enabled_;

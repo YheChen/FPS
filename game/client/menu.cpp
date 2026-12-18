@@ -272,6 +272,20 @@ struct Column {
         const auto mode = static_cast<std::size_t>(setup.mode);
         setup.mode =
             static_cast<MatchMode>(choice(296, "Mode", kModes[mode].menu, mode, kModes.size()));
+        if (setup.mode == MatchMode::Survival) {
+            // Keep the offline count intact for cycling back to another mode.
+            if (min_bots == 0) {
+                setup.bots = 0;
+                setup.skill = RoomSettingsMsg{}.skill;
+            }
+            text(draw, at(0, 351), 20 * s, white,
+                 min_bots ? "Hold out against waves of bots."
+                          : "Survive together against waves of bots.",
+                 kMiddle, true);
+            text(draw, at(0, 382), 17 * s, muted, "A boss joins every fifth wave.", kMiddle);
+            text(draw, at(0, 408), 17 * s, muted, "Buy equipment between waves.", kMiddle);
+            return;
+        }
         const int seats = kMaxPlayers - setup.bots;
         const auto count = min_bots == 0
                                ? std::format("{}   ({} human {})", setup.bots, seats,

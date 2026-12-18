@@ -2371,3 +2371,35 @@ eight-bot browser check passed.
 
 - No new input, replay field, cooldown pickup or manual activation key.
 - No traversal markers on the other three arenas.
+
+## M91 — survive waves of raiders together and revive fallen teammates ✅
+
+Each wave sends four plus twice its number in raiders. Skills rise every
+three waves up to Deadly. A wave hash picks weapons and every fifth wave
+adds a boss. Enemies queue for a free slot and a concealed spawn. They
+raid the home base and use ordinary vision and hearing to find players.
+
+Hold Use to revive an ally with 50 health. The last down ends the run.
+Kills pay $300, assists $150 and clears $1,000. The break restores health
+and ammo, returns casualties and opens the shop. Protocol 34 carries
+wave state, revival progress and profile records. Stats v3 reads v1 and v2.
+Back up the old file before upgrading. Replay v4 stores a spawn reset on
+the next command so reused enemy slots and revives play back correctly.
+It also reads v3.
+
+**What went wrong.** Scattered starting positions could expose every
+safe entrance in small arenas. Allies now prefer their home end. A player
+could also pause the bleed timer by disconnecting. The server subtracts
+time away and discards partial revive progress on reconnect.
+
+**Measured results.** All 772 headless and 775 client-enabled tests passed.
+All 20 focused Survival cases passed. Six Normal allies reached wave 3
+on arena03. The harness bought armor during a break and tested a dropped
+connection during a revive. A native ENet client saw wave 1 with six
+raiders and $3,000. The last down ended the run, and a fresh server read
+best_wave 1 from the saved leaderboard. Chrome smoke and UI checks passed.
+
+**Not done, deliberately**
+
+- No special enemy classes or permanent upgrades.
+- No relaxation of the visibility or 15 m spawn rule on crowded maps.

@@ -37,6 +37,19 @@ std::uint8_t ServerGame::next_slot(std::string_view profile) const {
             if (held_[id].saved && held_[id].saved->profile == profile)
                 return id;
     }
+    if (mode() == MatchMode::Survival) {
+        // Even a full squad needs a slot to spawn the next enemy.
+        const auto allies = std::count_if(players_.begin(), players_.end(), [](const auto& slot) {
+            return slot && slot->team == Team::A;
+        });
+        if (static_cast<std::size_t>(allies) + reservation_count() >= kMaxPlayers - 1)
+            return kNoPlayer;
+    }
+    // An already advertised Survival option still needs a seat for enemies.
+    if (phase_ == MatchPhase::Ended && player_count() >= kMaxPlayers - 1 &&
+        std::any_of(tally_.choices.begin(), tally_.choices.end(),
+                    [](const auto& choice) { return choice.mode == MatchMode::Survival; }))
+        return kNoPlayer;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
         if (!players_[id] && !held_[id].saved)
             return id;
@@ -105,7 +118,8 @@ void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net
             continue;
         const auto* record = stats_->find_profile(player->profile);
         eng::ByteWriter writer;
-        write(writer, ProfileProgressMsg{id, record ? record->xp : 0u, false});
+        write(writer, ProfileProgressMsg{id, record ? record->xp : 0u, false,
+                                         record ? record->best_wave : std::uint16_t{0}});
         for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
             if ((id == newcomer || recipient == newcomer) && players_[recipient] &&
                 !players_[recipient]->is_bot)
@@ -117,9 +131,12 @@ void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net
 void ServerGame::credit_profiles(eng::IServerTransport& net) {
     if (!stats_)
         return;
+    const bool survival = mode() == MatchMode::Survival;
+    const auto wave = survival ? match_state().score_a : std::uint16_t{0};
     for (const auto& row : summary_.rows) {
         const auto& player = *players_[row.id];
-        if (player.profile.empty())
+        if (player.profile.empty() ||
+            (survival && (player.team != Team::A || player.is_bot || player.observing)))
             continue;
         const bool won = summary_.winner ==
                          (free_for_all(mode()) ? row.id : static_cast<std::uint8_t>(player.team));
@@ -131,11 +148,12 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
         if (mode() == MatchMode::Hardpoint)
             objectives /= 10;  // One objective per ten seconds held.
         const auto award = profile_xp(row.kills, row.assists, objectives, won, true);
-        stats_->record_match(player.name, player.profile, award);
+        stats_->record_match(player.name, player.profile, award, wave);
         if (const auto* updated = stats_->find_profile(player.profile)) {
             eng::ByteWriter writer;
             write(writer,
-                  ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level});
+                  ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level,
+                                     updated->best_wave});
             broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
         }
     }

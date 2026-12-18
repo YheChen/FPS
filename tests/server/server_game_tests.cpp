@@ -2319,6 +2319,96 @@ game::InputCommand grenade_command(bool held) {
 
 }  // namespace
 
+TEST_CASE("survivors can revive in place and bleed out without a normal respawn",
+          "[server][survival]") {
+    auto room = box_map(flat_floor(50), {{0, 0, 0}, {2, 0, 0}});
+    room.mode = game::MatchMode::Survival;
+    Harness h(room);
+    REQUIRE(h.join(1, "medic") == 0);
+    REQUIRE(h.join(2, "scout", code_a) == 1);
+    h.tick(15);
+    const auto latest = [&] {
+        const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        return frames.back();
+    };
+    const auto initial = latest();
+    REQUIRE(initial.players.size() == 2);
+    CHECK(initial.survival.wave == 1);
+    CHECK(initial.survival.remaining == 6);
+    CHECK((initial.players[1].flags & game::kFlagTeamB) == 0);
+    // Flat, exposed floor. The server must hold back the whole wave.
+    REQUIRE(h.drive_until(2, grenade_command(true), MsgType::PlayerDied, 240) > 0);
+    h.tick(3);
+    CHECK(latest().survival.down_mask == 2);
+    CHECK(h.game.player_count() == 2);
+    SECTION("disconnecting does not stop bleeding or bank a partial revival") {
+        game::InputCommand help;
+        game::set_button(help, game::Button::Use, true);
+        h.drive(1, help, 60);
+        h.net.queue_disconnect(2);
+        h.pump();
+        h.tick(300);
+        REQUIRE(h.join(3, "scout", code_a) == 1);
+        h.drive(1, {}, 3);
+        CHECK(latest().survival.bleed_ticks[1] <= 540);
+        CHECK(latest().survival.bleed_ticks[1] > 525);
+        CHECK(latest().survival.revive_ticks[1] == 0);
+    }
+    SECTION("an interruption starts a fresh hold") {
+        game::InputCommand help;
+        game::set_button(help, game::Button::Use, true);
+        h.drive(1, help, 90);
+        CHECK(latest().survival.revive_ticks[1] >= 88);
+        h.drive(1, {}, 3);
+        CHECK(latest().survival.revive_ticks[1] == 0);
+        h.drive(1, help, 179);
+        CHECK(h.net.count(MsgType::PlayerRespawned) == 0);
+        h.drive_tick(1, help);
+        CHECK(h.net.count(MsgType::PlayerRespawned) == 2);
+        h.tick(3);
+        const auto revived = latest();
+        CHECK(revived.survival.down_mask == 0);
+        CHECK(revived.objectives.objective_counts[0] == 1);
+        CHECK(revived.players[1].health == 50);
+        CHECK(glm::distance(revived.players[1].position, initial.players[1].position) < 0.1f);
+    }
+    SECTION("bleeding out locks the seat until the break") {
+        h.tick(900);
+        const auto out = latest();
+        CHECK(out.survival.down_mask == 0);
+        CHECK((out.players[1].flags & game::kFlagAlive) == 0);
+        CHECK(h.net.count(MsgType::PlayerRespawned) == 0);
+        CHECK(h.game.phase() == game::MatchPhase::Playing);
+    }
+}
+
+TEST_CASE("a solo survival run starts and the last down persists the wave reached",
+          "[server][survival]") {
+    auto room = box_map(flat_floor(50), {{0, 0, 0}});
+    room.mode = game::MatchMode::Survival;
+    Harness h(room, test_arsenal(), true);
+    TempDir dir;
+    const auto path = dir.file("survival.bin");
+    auto stats = game::StatsStore::open(path);
+    h.game.set_stats(&stats);
+    REQUIRE(h.join(1, "solo", code_a));
+    h.tick(601);
+    REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+    h.net.clear();
+    REQUIRE(h.drive_until(1, grenade_command(true), MsgType::PlayerDied, 240) > 0);
+    CHECK(h.game.phase() == game::MatchPhase::Ended);
+    const auto final = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(final.empty());
+    CHECK(final.back().score_a == 1);
+    const auto reload = game::StatsStore::open(path);
+    const auto list = reload.top_waves(10);
+    REQUIRE(list.size() == 1);
+    CHECK(list.front().best_wave == 1);
+    h.tick(1200);
+    CHECK(h.game.phase() == game::MatchPhase::Warmup);
+}
+
 TEST_CASE("one grenade per life, restored only on respawn", "[server][grenade]") {
     Harness h;
     const auto id = h.join(1, "thrower");
@@ -2734,6 +2824,33 @@ void play_objective_arena(const std::string& name, game::MatchMode mode,
     for (int i = 0; i < bots; ++i)
         REQUIRE(h.game.add_bot("bot" + std::to_string(i + 1)));
 
+    if (mode == game::MatchMode::Survival) {
+        h.game.set_bot_config(game::bot_config_for(game::BotSkill::Normal));
+        bool bought = false;
+        while (h.game.phase() == game::MatchPhase::Playing && h.game.current_tick() < 60 * 240) {
+            h.tick(30);
+            if (!bought && h.game.status_json().contains("\"seconds_remaining\":20,")) {
+                REQUIRE(h.join(7, "buyer") == bots);
+                game::InputCommand buy;
+                game::set_buy_item(buy, game::BuyItem::Armor);
+                h.drive_tick(7, buy);
+                h.tick(3);
+                const auto states =
+                    decode_to(h.net.sent, 7, MsgType::Snapshot, game::read_snapshot);
+                REQUIRE_FALSE(states.empty());
+                CHECK(states.back().survival.break_ticks > 1100);
+                CHECK(states.back().money == 3000 - game::price(game::BuyItem::Armor));
+                h.net.queue_disconnect(7);
+                h.pump();
+                bought = true;
+            }
+            if (h.game.status_json().contains("\"team_scores\":[3,0]")) {
+                REQUIRE(bought);
+                return;
+            }
+        }
+        FAIL("Normal team did not reach wave 3: " << h.game.status_json());
+    }
     if (mode == game::MatchMode::GunGame || mode == game::MatchMode::KillConfirmed ||
         mode == game::MatchMode::Hardpoint) {
         // No observer to influence targeting, tag collection or control.
@@ -2829,6 +2946,10 @@ void play_objective_arena(const std::string& name, game::MatchMode mode,
 
 TEST_CASE("six bots capture a flag on arena03 in three minutes", "[server][arena][bot][ctf]") {
     play_objective_arena("arena03.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("Normal bots on the human side reach wave three", "[server][survival][bot]") {
+    play_objective_arena("arena03.glb", game::MatchMode::Survival);
 }
 
 TEST_CASE("six bots take a point on arena03 in three minutes", "[server][arena][bot][dom]") {

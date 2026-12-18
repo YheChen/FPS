@@ -233,6 +233,12 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
             }
             senses.objective = sites[site];
         }
+    } else if (mode() == MatchMode::Survival) {
+        // Raid the known home base. Only hearing or seeing an opponent
+        // gives away a survivor's actual location.
+        if (bot.invader && markers_.flags_present.all() &&
+            glm::distance(senses.position, objectives_.layout.bases[0]) > 5.0f)
+            senses.objective = objectives_.layout.bases[0];
     } else if (mode() == MatchMode::Ctf) {
         auto bots = contestants();
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
@@ -284,10 +290,11 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     if (rally && tick_ - rally->tick < 15 * 60)
         senses.objective = rally->position;
     if (!senses.target_visible && bot.health.current < 35.0f) {
-        // Search disables map pickups. Regroup on an ally instead.
+        // Search and Survival disable map pickups. Regroup on an ally instead.
         const auto goal =
-            search ? friendly
-                   : retreat_goal(senses.position, markers_.pickups, pickup_ticks_, friendly);
+            (search || mode() == MatchMode::Survival)
+                ? friendly
+                : retreat_goal(senses.position, markers_.pickups, pickup_ticks_, friendly);
         if (goal) {
             memory.cover.reset();
             senses.objective = *goal;

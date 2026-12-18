@@ -29,8 +29,9 @@ inline constexpr std::array kModes{
     ModeDisplay{"Search & Destroy", "SEARCH & DESTROY"},
     ModeDisplay{"Gun Game", "GUN GAME", "RUNG", "HIGHEST RUNG"},
     ModeDisplay{"Kill Confirmed", "KILL CONFIRMED", "TAGS", "MOST TAGS   /   CONFIRMS + DENIALS"},
-    ModeDisplay{"Hardpoint", "HARDPOINT", "HILL (s)", "MOST TIME ON HILL   /   SECONDS"}};
-static_assert(kModes.size() == static_cast<std::size_t>(MatchMode::Hardpoint) + 1);
+    ModeDisplay{"Hardpoint", "HARDPOINT", "HILL (s)", "MOST TIME ON HILL   /   SECONDS"},
+    ModeDisplay{"Survival", "SURVIVAL", "REVIVES", "MOST REVIVES"}};
+static_assert(kModes.size() == static_cast<std::size_t>(MatchMode::Survival) + 1);
 
 constexpr const ModeDisplay& mode_display(MatchMode mode) {
     return kModes[static_cast<std::size_t>(mode)];

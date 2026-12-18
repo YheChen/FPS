@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <utility>
 
 #include "engine/core/log.h"
@@ -19,6 +22,23 @@ namespace {
 constexpr std::uint8_t kMagic[4] = {'F', 'P', 'S', 'R'};
 
 constexpr std::size_t kMaxMapPathLength = 128;
+constexpr std::uint8_t kImpulse = 1;
+constexpr std::uint8_t kReset = 2;
+
+void write_vec3(eng::ByteWriter& writer, glm::vec3 value) {
+    writer.f32(value.x);
+    writer.f32(value.y);
+    writer.f32(value.z);
+}
+
+std::optional<glm::vec3> read_vec3(eng::ByteReader& reader) {
+    const auto x = reader.f32();
+    const auto y = reader.f32();
+    const auto z = reader.f32();
+    if (!x || !y || !z)
+        return std::nullopt;
+    return glm::vec3{*x, *y, *z};
+}
 
 void write_command(eng::ByteWriter& writer, const ReplayCommand& entry) {
     writer.u8(entry.player_id);
@@ -29,15 +49,17 @@ void write_command(eng::ByteWriter& writer, const ReplayCommand& entry) {
     writer.u8(entry.command.weapon_slot);
     writer.u8(static_cast<std::uint8_t>(entry.command.purchase));
     const bool pushed = entry.impulse != glm::vec3{0.0f};
-    writer.u8(pushed ? 1 : 0);
-    if (pushed) {
-        writer.f32(entry.impulse.x);
-        writer.f32(entry.impulse.y);
-        writer.f32(entry.impulse.z);
-    }
+    std::uint8_t flags = pushed ? kImpulse : 0;
+    if (entry.reset_position)
+        flags |= kReset;
+    writer.u8(flags);
+    if (pushed)
+        write_vec3(writer, entry.impulse);
+    if (entry.reset_position)
+        write_vec3(writer, *entry.reset_position);
 }
 
-std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
+std::optional<ReplayCommand> read_command(eng::ByteReader& reader, std::uint16_t version) {
     const auto player_id = reader.u8();
     const auto sequence = reader.u32();
     const auto yaw = reader.f32();
@@ -45,7 +67,7 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
     const auto buttons = reader.u16();
     const auto weapon_slot = reader.u8();
     const auto purchase = reader.u8();
-    const auto pushed = reader.u8();
+    const auto flags = reader.u8();
     // A poisoned reader means the file ran out mid-command; checking ok()
     // once is enough, because the first failed read poisons every read after
     // it (see byte_buffer.h).
@@ -54,16 +76,20 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
     }
 
     ReplayCommand entry;
-    if (*pushed > 1)
+    // Version 3 stored just the impulse bit in this byte.
+    if (*flags > (version == 3 ? kImpulse : kImpulse | kReset))
         return std::nullopt;
-    if (*pushed) {
-        const auto x = reader.f32();
-        const auto y = reader.f32();
-        const auto z = reader.f32();
-        if (!x || !y || !z || std::abs(*x) > 512.0f || std::abs(*y) > 512.0f ||
-            std::abs(*z) > 512.0f)
+    if (*flags & kImpulse) {
+        const auto impulse = read_vec3(reader);
+        if (!impulse || std::abs(impulse->x) > 512.0f || std::abs(impulse->y) > 512.0f ||
+            std::abs(impulse->z) > 512.0f)
             return std::nullopt;
-        entry.impulse = {*x, *y, *z};
+        entry.impulse = *impulse;
+    }
+    if (*flags & kReset) {
+        entry.reset_position = read_vec3(reader);
+        if (!entry.reset_position)
+            return std::nullopt;
     }
     entry.player_id = *player_id;
     entry.command.sequence = *sequence;
@@ -86,6 +112,19 @@ std::optional<ReplayCommand> read_command(eng::ByteReader& reader) {
 
 void apply_impulse(PlayerState& player, const glm::vec3& impulse) {
     apply_rocket_impulse(player, impulse);
+}
+
+TraversalEvent advance_replay_player(PlayerState& player, const ReplayCommand& entry,
+                                     eng::CharacterController& controller, eng::PhysicsWorld& world,
+                                     const Traversal& traversal) {
+    if (entry.reset_position) {
+        player = {};
+        player.position = *entry.reset_position;
+    }
+    const auto event =
+        advance_player(player, entry.command, kTickSeconds, controller, world, kMove, traversal);
+    apply_impulse(player, entry.impulse);
+    return event;
 }
 
 void ReplayRecorder::record_impulse(std::uint32_t tick, std::uint8_t player_id,
@@ -120,9 +159,7 @@ std::vector<std::uint8_t> encode_replay(const Replay& replay) {
         const ReplayPlayer& player = replay.players[i];
         writer.u8(player.id);
         writer.str(player.name);
-        writer.f32(player.spawn.x);
-        writer.f32(player.spawn.y);
-        writer.f32(player.spawn.z);
+        write_vec3(writer, player.spawn);
     }
 
     writer.u32(static_cast<std::uint32_t>(replay.frames.size()));
@@ -154,10 +191,8 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
     if (!version) {
         return std::nullopt;
     }
-    if (*version != kReplayVersion) {
-        // Guessing at an older layout is how you get a replay that plays back
-        // subtly wrong, which is worse than refusing it.
-        eng::log::error("Replay: version {} is not supported (expected {})", *version,
+    if (*version != 3 && *version != kReplayVersion) {
+        eng::log::error("Replay: version {} is not supported (expected 3 or {})", *version,
                         kReplayVersion);
         return std::nullopt;
     }
@@ -182,16 +217,14 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
         ReplayPlayer player;
         const auto id = reader.u8();
         auto name = reader.str(kMaxNameLength);
-        const auto x = reader.f32();
-        const auto y = reader.f32();
-        const auto z = reader.f32();
-        if (!id || *id >= kMaxPlayers || !name || !x || !y || !z) {
+        const auto spawn = read_vec3(reader);
+        if (!id || *id >= kMaxPlayers || !name || !spawn) {
             eng::log::error("Replay: invalid player entry {}", i);
             return std::nullopt;
         }
         player.id = *id;
         player.name = std::move(*name);
-        player.spawn = {*x, *y, *z};
+        player.spawn = *spawn;
         replay.players.push_back(std::move(player));
     }
 
@@ -224,7 +257,7 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
         frame.tick = *tick;
         frame.commands.reserve(*command_count);
         for (std::uint8_t c = 0; c < *command_count; ++c) {
-            auto entry = read_command(reader);
+            auto entry = read_command(reader, *version);
             if (!entry) {
                 eng::log::error("Replay: invalid command in frame {}", f);
                 return std::nullopt;
@@ -277,26 +310,38 @@ std::optional<Replay> read_replay_file(const std::filesystem::path& path) {
 
 void ReplayRecorder::begin(std::string map_path, std::uint16_t tick_rate_hz) {
     replay_ = Replay{};
+    started_.fill(false);
+    pending_reset_.fill(std::nullopt);
     replay_.map_path = std::move(map_path);
     replay_.tick_rate_hz = tick_rate_hz;
     recording_ = true;
 }
 
 void ReplayRecorder::add_player(std::uint8_t id, std::string name, const glm::vec3& spawn) {
-    if (!recording_) {
+    if (!recording_ || id >= kMaxPlayers) {
         return;
     }
     const auto found = std::find_if(replay_.players.begin(), replay_.players.end(),
                                     [id](const ReplayPlayer& p) { return p.id == id; });
     if (found != replay_.players.end()) {
+        if (started_[id]) {
+            reset_player(id, spawn);
+            return;
+        }
         found->name = std::move(name);
         found->spawn = spawn;
+        pending_reset_[id].reset();
         return;
     }
     if (replay_.players.size() >= kMaxPlayers) {
         return;
     }
     replay_.players.push_back({id, std::move(name), spawn});
+}
+
+void ReplayRecorder::reset_player(std::uint8_t id, glm::vec3 position) {
+    if (recording_ && id < kMaxPlayers)
+        pending_reset_[id] = position;
 }
 
 void ReplayRecorder::record(std::uint32_t tick, std::uint8_t player_id,
@@ -317,7 +362,9 @@ void ReplayRecorder::record(std::uint32_t tick, std::uint8_t player_id,
     if (frame.commands.size() >= kMaxPlayers) {
         return;
     }
-    frame.commands.push_back({player_id, command});
+    frame.commands.push_back(
+        {player_id, command, {}, std::exchange(pending_reset_[player_id], std::nullopt)});
+    started_[player_id] = true;
 }
 
 }  // namespace game

@@ -289,6 +289,7 @@ std::optional<std::string> marker_error(const MapMarkers& markers, MatchMode mod
             if (markers.objectives.hills.size() < 2)
                 append("hill_1");
             break;
+        case MatchMode::Survival:
         case MatchMode::GunGame:
         case MatchMode::KillConfirmed:
         case MatchMode::Tdm:

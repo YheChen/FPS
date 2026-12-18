@@ -49,7 +49,7 @@ public:
     // Sample once per render frame. A tap between fixed ticks survives until
     // apply() merges it with the keyboard and controller on the next tick.
     void update(const eng::InputState& input, glm::vec2 display, float sensitivity,
-                bool class_picker = false, bool gun_game = false);
+                bool class_picker = false, bool gun_game = false, bool shopping = false);
     void apply(InputCommand& command);
     bool held(TouchButton button) const;
 
@@ -75,6 +75,7 @@ private:
     std::array<std::optional<Finger>, kLook + 1> fingers_{};
     glm::vec2 display_{};
     bool gun_game_ = false;
+    bool shopping_ = false;
     std::array<bool, kTouchButtonCount> pending_{};
 
     std::size_t hit_test(glm::vec2 point) const;

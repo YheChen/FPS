@@ -31,7 +31,7 @@ server, the build and the deployment pipeline are the project.
 - **Detailed arenas** — static batches and view culling, cutout fences,
   transparent glass, glowing signs and up to eight nearby lamps.
 - **[Breakwater](docs/maps.md#breakwater)** — cross the rooftop or flank
-  through four service buildings. All eight modes support bots.
+  through four service buildings. All modes support bots.
 - **Multi-floor bot routes** — bots follow stairways, distinguish a bridge
   from the corridor below it and remember the floor of a last sighting.
 - **[Twinspan](docs/maps.md#twinspan) and [Drydock](docs/maps.md#drydock)**
@@ -80,6 +80,9 @@ server, the build and the deployment pipeline are the project.
   for wood, metal and concrete underfoot or turn on visual sound cues.
 - **Arena03 shortcuts** — amber pads launch you over the lane walls onto
   point B. The magenta portal connects the south lane to the north lane.
+- **Survival** — defend as a squad or go solo. Watch the enemy count,
+  revive teammates, spend rewards between waves and face an armored
+  rocket boss every fifth wave. Public profiles rank by best wave.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -105,7 +108,8 @@ server, the build and the deployment pipeline are the project.
   within 20 m. See who is talking, mute players and adjust voice volume.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
-  rounds won), Gun Game, Kill Confirmed and Hardpoint. Bots use arena routes to attack, defend and escort. Markers
+  rounds won), Gun Game, Kill Confirmed, Hardpoint and Survival.
+  Bots use arena routes to attack, defend and escort. Markers
   and the event feed track objectives.
 - **Objective arenas** — arena03 has twin flag rooms, two flanking routes
   and a raised Domination point B. Arena04 has two bomb sites 80 m apart
@@ -145,7 +149,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 40 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 33.
+  Currently protocol 34.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -159,7 +163,7 @@ server, the build and the deployment pipeline are the project.
   layer, driven either by CLI flags or by live ImGui sliders, alongside a
   prediction-error plot.
 - **Deterministic replays** — [`game/shared/replay.cpp`](game/shared/replay.cpp):
-  matches record inputs and external impulses, then replay through the same movement
+  matches record inputs, spawn resets and external impulses, then replay through the same movement
   code, so a divergent replay is a determinism bug. There is a viewer with
   scrubbing, speed control and per-player cameras.
 - **Bots** — [`game/shared/bot.cpp`](game/shared/bot.cpp): a pure
@@ -364,9 +368,8 @@ state can be re-simulated. The same requirement rules out convenient
 non-determinism everywhere else — weapon spread is a hash of
 `(tick, shooter, pellet)` rather than a PRNG with state
 ([`rng.h`](game/shared/rng.h)), and bot decisions are a pure function of
-senses plus a seed. The payoff is a replay format that stores no positions at
-all: a replay that lands somewhere different *is* a determinism regression, and
-the test suite uses one that way.
+senses plus a seed. Replays store positions only at a spawn or revive.
+If movement lands somewhere different, the determinism test fails.
 
 **2. Rewinding time without trusting the client.** Lag compensation means
 letting the shooter's stale view of the world decide who got hit, which is a
@@ -443,7 +446,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            800 Catch2 test cases (797 with client off) + a shell test suite
+tests/            821 Catch2 test cases (818 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -482,7 +485,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
-Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint`. A rotation entry can
+Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
@@ -590,6 +593,13 @@ Try `--map maps/arena03.glb`. Step onto an amber plate to launch. Release
 movement to follow its arc or steer in the air. Enter the magenta ring
 with inward arrows to cross the map at your current speed.
 
+Choose Play vs Bots → Survival or run `--bots 1 --mode survival` locally.
+Use `--mode survival` on a server. The wave sets the enemies and skill.
+Hold Use (`E`, controller X or touch USE) within 2.5 m for three seconds.
+Keep still and avoid damage. After 15 seconds a fallen player must wait
+for the wave to end. During the 20-second break, use the Search shop
+keys, D-pad and A, or tap an item.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -642,7 +652,8 @@ the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Without a file, public profiles
 last until the server stops. Names are display labels. Old records remain
-on the leaderboard, and a new profile never inherits one.
+on the leaderboard, and a new profile never inherits one. Back up v1 or v2
+files before upgrading. The next save writes v3 with best Survival waves.
 The browser polls every ten seconds while the lobby is visible.
 
 **Touch** turns on automatically with a coarse primary pointer. Append
@@ -692,8 +703,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**800 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 797, omitting just the three Opus codec tests. Coverage includes
+**821 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 818, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -768,7 +779,8 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 3 stores inputs and knockback.** After movement, each
+- **Replay version 4 records new spawns and revives.** A reset before the
+  next input lets multiple raiders reuse one slot. After movement, each
   affected player receives the combined impulse for that tick. Replaying
   the same order lets us compare every snapshot with the live simulation.
 - **`ServerGame` as a library, not just an executable.** Combat, scoring and
@@ -789,6 +801,10 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Survival supports 1–15 allies. A room keeps at least one enemy slot.
+Regroup on small maps if enemies cannot spawn unseen at least 15 m away.
+Local play and private rooms do not update the public leaderboard.
 
 Jump pads and teleporters are map features. Both the local and remote
 servers simulate them, and bots can route through them in one direction.
@@ -825,8 +841,8 @@ The practice range keeps every weapon available for testing.
 
 The server resolves rocket contact, splash and knockback at 60 Hz. The
 client draws a launch from the fire event and corrects flight from snapshots.
-Movement after a blast arrives with the authoritative update. Older replay
-files cannot provide these impulses and require their original viewer.
+Movement after a blast arrives with the authoritative update. The viewer also reads
+version 3. Earlier files require their original viewer.
 
 Career records belong to a profile on one server. The recovery code is a
 **bearer token**. Anyone who reads it can use your profile. ENet sends it
@@ -859,7 +875,7 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports sixteen players per room and eight match modes across
+This personal project supports sixteen players per room and nine match modes across
 seven arenas. The first three arenas and Twinspan have eight pickups each,
 and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
 for supplies. New maps can define objectives and up to 16 pickups without a

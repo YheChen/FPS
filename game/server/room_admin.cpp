@@ -98,6 +98,8 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
          (arsenal_.size() != kMaxWeapons || !arsenal_.at(4).melee)))
         return false;
     auto& room = rooms_.front();
+    if (map.mode == MatchMode::Survival && room.peers.size() >= kMaxPlayers)
+        return false;
     if (!room.game->write_replay())
         return false;
     room.game->save_stats();
@@ -106,7 +108,9 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
     replacement->set_bot_config(config_);
     if (rotation_.size() > 1)
         replacement->set_map_rotation(rotation_);
-    const auto count = room.game->player_count() - room.peers.size();
+    const auto count = map.mode == MatchMode::Survival || room.game->mode() == MatchMode::Survival
+                           ? 0u
+                           : room.game->player_count() - room.peers.size();
     for (std::size_t i = 0; i < count; ++i)
         replacement->add_bot("bot" + std::to_string(i + 1));
     replacement->resume_players(*room.game, net);

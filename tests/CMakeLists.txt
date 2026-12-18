@@ -15,6 +15,7 @@ add_executable(engine_tests
     audio/audio_listener_tests.cpp
     audio/occlusion_tests.cpp
     client/sound_cues_tests.cpp
+    game/survival_tests.cpp
     game/surface_tests.cpp
     client/atmosphere_tests.cpp
     client/gamepad_tests.cpp

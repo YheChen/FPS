@@ -80,6 +80,8 @@ std::optional<std::string> random_code() {
 
 void add_bots(ServerGame& game, int count, const BotConfig& config) {
     game.set_bot_config(config);
+    if (game.mode() == MatchMode::Survival)
+        return;
     for (int i = 0; i < count; ++i)
         game.add_bot("bot" + std::to_string(i + 1));
 }
@@ -173,6 +175,8 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
         (room.changed_at && now - *room.changed_at < kSettingsCooldown) ||
+        (settings.mode == MatchMode::Survival &&
+         (room.peers.size() >= kMaxPlayers || settings.bots != 0)) ||
         room.peers.size() + settings.bots > kMaxPlayers)
         return false;
     const auto& old = room.settings;

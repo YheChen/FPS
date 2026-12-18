@@ -22,6 +22,8 @@ add_library(game_shared STATIC
     shared/traversal.h
     shared/survival.cpp
     shared/survival.h
+    shared/zombies.cpp
+    shared/zombies.h
     shared/surface.cpp
     shared/surface.h
     shared/health.h
@@ -99,6 +101,7 @@ add_library(game_server STATIC
     server/replay_archive.cpp
     server/replay_archive.h
     server/server_survival.cpp
+    server/server_zombies.cpp
     server/server_modes.cpp
     server/server_bots.cpp
     server/server_pings.cpp
@@ -329,7 +332,8 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/assets/sounds/glass.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/crate.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/jumppad.wav"
-        "${CMAKE_SOURCE_DIR}/assets/sounds/teleport.wav")
+        "${CMAKE_SOURCE_DIR}/assets/sounds/teleport.wav"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/zombie_*.wav")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${arena_files})

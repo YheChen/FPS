@@ -91,6 +91,8 @@ std::string_view match_mode_name(MatchMode mode) {
             return "oitc";
         case MatchMode::Duel:
             return "duel";
+        case MatchMode::Zombies:
+            return "zombies";
     }
     return "unknown";
 }
@@ -120,6 +122,8 @@ std::optional<MatchMode> match_mode_from_name(std::string_view name) {
         return MatchMode::Oitc;
     if (name == "duel" || name == "1v1")
         return MatchMode::Duel;
+    if (name == "zombies")
+        return MatchMode::Zombies;
     return std::nullopt;
 }
 

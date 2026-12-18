@@ -83,6 +83,10 @@ server, the build and the deployment pipeline are the project.
 - **Survival** — defend as a squad or go solo. Watch the enemy count,
   revive teammates, spend rewards between waves and face an armored
   rocket boss every fifth wave. Public profiles rank by best wave.
+- **Zombies** — hold out with up to eight players against a horde that
+  grows every round. Headshots do double damage. Step back when a zombie
+  raises its arm and the swing misses. Revive teammates; anyone who bleeds
+  out returns next round. Public profiles rank by best round.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
   Share a compressed code or send the map to a private room.
@@ -148,8 +152,8 @@ server, the build and the deployment pipeline are the project.
   within 20 m. See who is talking, mute players and adjust voice volume.
 - **Match modes** — team deathmatch (default), free-for-all, Capture the Flag
   (three captures), Domination (200 points) and Search & Destroy (seven
-  rounds won), Gun Game, Kill Confirmed, Hardpoint, Survival, Infected
-  and One in the Chamber.
+  rounds won), Gun Game, Kill Confirmed, Hardpoint, Survival, Zombies,
+  Infected and One in the Chamber.
   Bots use arena routes to attack, defend and escort. Markers
   and the event feed track objectives.
 - **Objective arenas** — arena03 has twin flag rooms, two flanking routes
@@ -190,7 +194,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 42.
+  Currently protocol 43.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -487,7 +491,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            992 Catch2 test cases (989 with client off) + a shell test suite
+tests/            1021 Catch2 test cases (1018 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -538,7 +542,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
-Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|infected|oitc|duel`. A rotation entry can
+Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|zombies|infected|oitc|duel`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
@@ -653,6 +657,13 @@ Keep still and avoid damage. After 15 seconds a fallen player must wait
 for the wave to end. During the 20-second break, use the Search shop
 keys, D-pad and A, or tap an item.
 
+Choose Play vs Bots → Zombies or run `--bots 1 --mode zombies` locally
+(`?bots=1&mode=zombies` in a browser). Use `--mode zombies` on a server and
+`--zombie-round N` to start runs at a later round. Zombies rise out of
+sight at least 15 m away. A raised arm and a growl come before each swing,
+which misses if you are out of reach when it lands. Revive works as in
+Survival. Round breaks last ten seconds.
+
 Open MAP EDITOR from the lobby, run `fps_client --editor`, or add
 `--map maps/arena01.json` to start with an exported layout. Right-drag
 to look around and fly with WASD and Space/Shift. Click to select or
@@ -745,7 +756,8 @@ optional `fps_balance_sim` target.
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
-`--run-seconds N`, `--verbose`.
+`--zombie-round N`, `--zombie-crowd N` (keeps N zombies alive, for
+measurement), `--run-seconds N`, `--verbose`.
 
 Useful client flags: `--connect HOST --port N --name X`, `--map`,
 `--fake-latency MS --fake-jitter MS --fake-loss PCT`, `--no-vsync`,
@@ -847,8 +859,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**992 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 989, omitting just the three Opus codec tests. Coverage includes
+**1021 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1018, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -1002,6 +1014,12 @@ reachability on every layer of the bot grid. Public rooms use built-in maps.
 Survival supports 1–15 allies. A room keeps at least one enemy slot.
 Regroup on small maps if enemies cannot spawn unseen at least 15 m away.
 Local play and private rooms do not update the public leaderboard.
+
+Zombies seats one team of up to eight humans, with no bots yet. The horde
+has 64 slots, and up to 20 zombies are up at once for one player, plus six
+per extra player. Each client is sent at most 48: everything within 30 m,
+then the nearest within 90 m in front. Zombies has no pickups, killstreaks
+or rating. The run ends at round 999 or when nobody is standing.
 
 Jump pads and teleporters are map features. Both the local and remote
 servers simulate them, and bots can route through them in one direction.

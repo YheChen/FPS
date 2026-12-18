@@ -47,6 +47,8 @@ std::string_view weapon_name(KillSource source, std::uint8_t weapon) {
             return "sentry";
         case KillSource::Rocket:
             return "rocket";
+        case KillSource::Zombie:
+            return "zombie";
     }
     return "world";
 }
@@ -173,7 +175,7 @@ std::string ServerGame::balance_result() {
     const auto winner = summary_.winner;
     const bool individual = free_for_all(mode());
     std::string margin;
-    if (mode() == MatchMode::Survival) {
+    if (coop_mode(mode())) {
         margin = "null";  // Cooperative, no opposing score.
     } else if (winner == kNoPlayer) {
         margin = "0";

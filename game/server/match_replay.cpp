@@ -25,6 +25,8 @@ void MatchReplay::restart() {
     g.tick_ = replay_.start_tick;
     g.overtime_ = replay_.overtime;
     g.next_spawn_ = replay_.next_spawn;
+    g.zombie_start_round_ = replay_.zombie_round;
+    g.zombie_crowd_ = replay_.zombie_crowd;
     g.set_bot_config(replay_.bots);
     for (const auto& seat : replay_.players) {
         auto& p = g.players_[seat.id].emplace();

@@ -2918,3 +2918,118 @@ the bot's corner.
 - Pitch resets to level; there is no aim at the opponent's head.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
+
+## M126 — hold off a zombie horde with your squad ✅
+
+Zombies is a new co-op mode. Up to eight players share team A against a
+horde that grows every round. A zombie rises out of sight at least 15 m
+away, chases the nearest standing player, raises its arm with a growl and
+swings. The swing lands only if its target is still within reach.
+Headshots do double damage and legs three quarters. A downed player is
+revived as in Survival. Anyone who bleeds out returns at the start of the
+next round, and the run ends when nobody is standing. Profiles keep their
+best round, which has its own `top_rounds` leaderboard and earns XP with
+every kill and round.
+
+**Design.** Zombies are not player slots. `game/shared/zombies.h` holds a
+fixed pool of 64 small structs. Each has a state machine (rising, chasing,
+winding up, recovering, dying), health, a speed rolled from `hash_float01`
+of its serial, and its own 32-entry position history for lag
+compensation. Each tick `step_horde` runs the pool in order:
+
+- A flow field over the navigation grid points every cell toward the
+  nearest standing player. It is rebuilt every 15 ticks with Dial's
+  algorithm over step links cached per grid. The search stops once the
+  cells the horde stands on have settled.
+- Separation pushes zombies apart using their positions at the start of
+  the tick, so pool order never decides who gives way.
+- Each move is swept against the grid, which is already eroded by the
+  0.4 m radius players and zombies share. A blocked move slides along
+  whichever axis is open.
+
+Rounds are pure functions in `game/shared`: the size scales with team
+size, health grows 30 a round to round 10 and 7% after that, speed widens
+with the round, and there is a ten-second break between rounds. Everything
+random comes from `rng.h`, and the replay checksum covers the pool.
+
+Shots rewind a zombie's capsule to the shooter's view tick, like players,
+using the same head, body and limb zones. Grenades, rockets and the knife
+hurt zombies too. A zombie's swing never hurts another zombie.
+
+Snapshot section 8 carries the zombies near or in front of the recipient:
+everything within 30 m, then the nearest within 90 m inside a 150° cone,
+at most 48. Each row is 7 bytes as a delta from the acknowledged baseline,
+or 10 bytes absolute. The section mask grew to 16 bits for it, which is
+the protocol 43 change. The leaderboard and profile progress messages
+also gained the best round.
+
+The look is a placeholder: the generated character, hunched and tinted
+green, leaning into its wind-up. Zombies is registered everywhere a mode
+is listed: the menu, the vote, room settings, the admin map change, the
+status JSON and the web shell's server panel and leaderboard. It refuses
+bots and has no pickups, killstreaks or rating.
+
+**What went wrong.**
+
+- The first bench spent 13.5 ms a tick with no zombies at all. The flow
+  field re-derived every grid neighbour on each rebuild, about 200 ms in
+  Debug on a 100 m floor every 15 ticks. Caching the step links and
+  stopping the search once the horde's cells settle brought a rebuild on
+  arena01 to about 0.2 ms.
+- The first rebuild of each run still cost 33–58 ms on arena01. Ending
+  warmup restarts the match, and the restart dropped the cached links.
+  They are now built at map load and dropped only when the grid really
+  changes: a new map in the rotation, or broken cover.
+- A solo run outlived its last player by a tick, because the swing that
+  downs them lands after the check for anyone standing. The check now runs
+  again after swings.
+- Widening the section mask moved every later byte of a delta snapshot,
+  and the malformed-snapshot tests caught each shifted offset.
+- `--zombie-round` changed the horde but was not in the replay, so a
+  replay of such a run would have diverged. Replay version 10 records the
+  start round and the measurement crowd.
+- The 48-zombie browser measurement found the client dropping every
+  snapshot: a crowd round reported 48 zombies left in round 1, more than
+  the client's bound for that round. The bound now allows 64.
+- Two local test clients started from one folder share
+  `fps_settings.cfg`, so the second was refused as a profile already in
+  use. That is correct behaviour; each test client needs its own folder.
+  The browser client asks before joining a custom server, which stalled
+  headless Chrome until the smoke tool learned to accept that prompt.
+
+**Measured results.** All on a Debug build on an M-series Mac.
+
+| Setup | Zombies | Mean tick | Peak or p95 | Bytes/s per client |
+|---|---:|---:|---:|---:|
+| Bench: 50 m floor, two clients acking every snapshot | 0 | 0.097 ms | 0.09 ms p95 | 400 |
+| | 24 | 0.196 ms | 0.56 ms p95 | 3,780 |
+| | 48 | 0.258 ms | 0.67 ms p95 | 7,140 |
+| arena01, two desktop clients, one at 150 ms | up to 21 (round 12) | 0.46–0.79 ms | 6–11 ms | — |
+| arena01, same two clients in TDM | — | 0.31–0.95 ms | 3–10 ms | — |
+| arena01, browser client, `--zombie-crowd 48` | 48 | 0.48–0.50 ms | 2–3 ms | 7,200 on the wire |
+
+- A zombie costs about 0.0034–0.0042 ms a tick. The M87 bots cost about
+  0.17 ms each, so a zombie costs roughly 1/40 of a bot. Each zombie adds
+  about 7.4 bytes to every snapshot.
+- Round start on arena01 peaked at 7.5 ms, down from 48 ms.
+- Browser, headless Chrome with software rendering at 960×600, same view:
+  40.1 ms a frame with no zombies (54 draws), 49.7 ms with 48 up (198
+  draws). The plain smoke test passes at 35.3 ms in the lobby, and the
+  zero-canvas run passes too.
+- Screenshots show the hunched, tinted horde crossing arena01 on the
+  desktop and in the browser, the round bar, and the run-over summary
+  with the best round and XP.
+- All 1021 client-enabled tests pass (1018 headless), 29 of them new.
+
+**Not done, deliberately**
+
+- No points, wall weapons or barriers (M127), map (M128), special zombies
+  (M129), perks (M130), models and animations (M131), bot teammates
+  (M132), or traps and an escape (M133).
+- The sweep tests the eroded navigation grid, not the physics world.
+  Zombies do not jump, mantle or use pads and teleporters.
+- Breaking cover mid-round relinks the flow field on that tick.
+- With 64 zombies up, a client is sent at most 48 and the farthest behind
+  it go unseen.
+- Hit zones are capsule bands, not per-limb hitboxes.
+- `--zombie-crowd` exists for measurement, not play.

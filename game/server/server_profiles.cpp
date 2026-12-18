@@ -50,6 +50,9 @@ std::uint8_t ServerGame::next_slot(std::string_view profile) const {
     // A duel seats exactly two. Anyone else who follows the link can watch.
     if (mode() == MatchMode::Duel && player_count() + reservation_count() >= 2)
         return kNoPlayer;
+    // A zombies team is at most eight.
+    if (mode() == MatchMode::Zombies && player_count() + reservation_count() >= kMaxZombiePlayers)
+        return kNoPlayer;
     // An already advertised Survival option still needs a seat for enemies.
     if (phase_ == MatchPhase::Ended && player_count() >= kMaxPlayers - 1 &&
         std::any_of(tally_.choices.begin(), tally_.choices.end(),
@@ -141,7 +144,8 @@ void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net
               ProfileProgressMsg{id, record ? record->xp : 0u, false,
                                  record ? record->best_wave : std::uint16_t{0},
                                  record ? rank_tier(record->rating) : RankTier::Unranked,
-                                 record ? challenge_badge(record->challenges) : std::uint8_t{0}});
+                                 record ? challenge_badge(record->challenges) : std::uint8_t{0},
+                                 record ? record->best_round : std::uint16_t{0}});
         for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
             if ((id == newcomer || recipient == newcomer) && players_[recipient] &&
                 !players_[recipient]->is_bot)
@@ -154,8 +158,9 @@ void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net
 void ServerGame::credit_profiles(eng::IServerTransport& net) {
     if (!stats_)
         return;
-    const bool survival = mode() == MatchMode::Survival;
-    const auto wave = survival ? match_state().score_a : std::uint16_t{0};
+    const bool survival = coop_mode(mode());
+    const auto wave = mode() == MatchMode::Survival ? match_state().score_a : std::uint16_t{0};
+    const auto round = mode() == MatchMode::Zombies ? match_state().score_a : std::uint16_t{0};
     for (const auto& row : summary_.rows) {
         const auto& player = *players_[row.id];
         if (player.profile.empty() || (mode() == MatchMode::Oitc && player.observing) ||
@@ -175,14 +180,17 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
             objectives = 0;  // Ladder kills have already earned XP.
         if (mode() == MatchMode::Hardpoint)
             objectives /= 10;  // One objective per ten seconds held.
-        const auto award = profile_xp(row.kills, row.assists, objectives, won, true);
-        stats_->record_match(player.name, player.profile, award, wave);
+        // Zombies pays by the round reached rather than by winning.
+        const auto award = mode() == MatchMode::Zombies
+                               ? zombies_xp(row.kills, row.objectives, round)
+                               : profile_xp(row.kills, row.assists, objectives, won, true);
+        stats_->record_match(player.name, player.profile, award, wave, round);
         if (const auto* updated = stats_->find_profile(player.profile)) {
             eng::ByteWriter writer;
             write(writer,
                   ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level,
                                      updated->best_wave, rank_tier(updated->rating),
-                                     challenge_badge(updated->challenges)});
+                                     challenge_badge(updated->challenges), updated->best_round});
             broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
         }
     }

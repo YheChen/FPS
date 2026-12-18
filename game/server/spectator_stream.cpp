@@ -47,7 +47,7 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
                         if (const auto* row = game.stats_->find_profile(p->profile))
                             frame.profiles[id] = encode_observer(ProfileProgressMsg{
                                 id, row->xp, false, row->best_wave, rank_tier(row->rating),
-                                challenge_badge(row->challenges)});
+                                challenge_badge(row->challenges), row->best_round});
                     }
                     frame.scores[id] =
                         encode_observer(ScoreUpdateMsg{id, p->stats.kills, p->stats.deaths});

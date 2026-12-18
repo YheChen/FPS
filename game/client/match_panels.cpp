@@ -109,6 +109,8 @@ void draw_progress(ImDrawList* draw, ImVec2 center, float s, const NetClient& ne
         std::format("{} {}   /   {} XP", up ? "LEVEL UP TO" : "LEVEL", level, *it->second.xp);
     if (net.match_mode() == MatchMode::Survival && it->second.best_wave)
         text += std::format("   /   BEST WAVE {}", it->second.best_wave);
+    if (net.match_mode() == MatchMode::Zombies && it->second.best_round)
+        text += std::format("   /   BEST ROUND {}", it->second.best_round);
     if (up) {
         const float half = ui::measure(16 * s, text, true).x * 0.5f + 10 * s;
         draw->AddRectFilled({center.x - half, center.y - 14 * s},
@@ -129,6 +131,8 @@ std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
     }
     if (net.match_mode() == MatchMode::Survival)
         return std::format("RUN OVER   /   WAVE {}", net.team_score(Team::A));
+    if (net.match_mode() == MatchMode::Zombies)
+        return std::format("RUN OVER   /   ROUND {}", net.team_score(Team::A));
     // Wait for the server's winner. One survivor can beat fifteen infected,
     // and two Gun Game players can finish on the same rung.
     if (net.match_mode() == MatchMode::GunGame || party_mode(net.match_mode()))
@@ -161,6 +165,9 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
     const float deaths = right - 14 * s;
     float y = origin.y;
     for (const Team team : {net.my_team(), other_team(net.my_team())}) {
+        // The horde has no seats: Zombies lists the players' team only.
+        if (net.match_mode() == MatchMode::Zombies && team != Team::A)
+            continue;
         const glm::vec3 rgb = ui::team_tint(team);
         const ImU32 tint =
             ffa ? ui::accent : ImGui::ColorConvertFloat4ToU32({rgb.r, rgb.g, rgb.b, 1});
@@ -175,6 +182,10 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
         } else if (net.match_mode() == MatchMode::Survival) {
             ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white,
                      team == Team::A ? "SURVIVORS" : "WAVE ENEMIES", {0, 0.5f}, true);
+        } else if (net.match_mode() == MatchMode::Zombies) {
+            ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, "SURVIVORS", {0, 0.5f}, true);
+            ui::text(draw, {x + 165 * s, mid}, 19 * s, ui::accent,
+                     std::format("ROUND {}", net.team_score(Team::A)), {0, 0.5f}, true);
         } else {
             ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white,
                      std::format("TEAM {}", team_name(team)), {0, 0.5f}, true);
@@ -262,7 +273,8 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
                   bool rated, bool touch_scores) {
     const float x = origin.x;
     const float right = x + width;
-    const bool survival = net.match_mode() == MatchMode::Survival;
+    const bool survival = coop_mode(net.match_mode());
+    const bool rounds = net.match_mode() == MatchMode::Zombies;
     const float extra = right - 220 * s;
     const float kills = right - 153 * s;
     const float deaths = right - 84 * s;
@@ -275,7 +287,11 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
                         : "ALL-TIME",
              {0, 0.5f}, true);
     if (rated || survival)
-        ui::text(draw, {extra, mid}, 14 * s, ui::accent, rated ? "TIER" : "WAVE", {1, 0.5f}, true);
+        ui::text(draw, {extra, mid}, 14 * s, ui::accent,
+                 rated    ? "TIER"
+                 : rounds ? "ROUND"
+                          : "WAVE",
+                 {1, 0.5f}, true);
     ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
     ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
     ui::text(draw, {matches, mid}, 14 * s, ui::muted, "MATCHES", {1, 0.5f}, true);
@@ -295,8 +311,8 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
         if (rated)
             cell(draw, {extra, cy}, 60 * s, 16 * s, ui::accent, rank_name(entry.tier), true, true);
         else if (survival)
-            cell(draw, {extra, cy}, 60 * s, 16 * s, ui::accent, std::to_string(entry.best_wave),
-                 true, true);
+            cell(draw, {extra, cy}, 60 * s, 16 * s, ui::accent,
+                 std::to_string(rounds ? entry.best_round : entry.best_wave), true, true);
         cell(draw, {kills, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.kills), true);
         cell(draw, {deaths, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.deaths), true);
         cell(draw, {matches, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.matches), true);
@@ -352,7 +368,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     };
     const bool ffa = free_for_all(net.match_mode());
     std::string result = "DRAW";
-    const bool survival = net.match_mode() == MatchMode::Survival;
+    const bool survival = coop_mode(net.match_mode());
     const bool infected = net.match_mode() == MatchMode::Infected;
     const bool chamber = net.match_mode() == MatchMode::Oitc;
     if (survival) {
@@ -373,8 +389,10 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     draw_progress(draw, at(560, 26), s, net);
     label(22, 60, 410, 42, ui::white, result);
     if (survival) {
-        label(446, 60, 290, 30, ui::accent,
-              std::format("WAVE {} REACHED", net.team_score(Team::A)));
+        label(
+            446, 60, 290, 30, ui::accent,
+            std::format("{} {} REACHED", net.match_mode() == MatchMode::Zombies ? "ROUND" : "WAVE",
+                        net.team_score(Team::A)));
     } else if (infected) {
         label(446, 60, 290, 21, ui::muted,
               std::format("{}   /   {} INFECTED", survivor_count(net.team_score(Team::A)),
@@ -523,7 +541,7 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
                                     [](const auto& entry) { return entry.second.badge != 0; });
     const float roster_width = (mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f) +
                                (ranks ? 58.0f : 0.0f) + (titles ? 58.0f : 0.0f);
-    const bool survival = net.match_mode() == MatchMode::Survival;
+    const bool survival = coop_mode(net.match_mode());
     const float career_width = survival || rated ? 487.0f : 420.0f;
     const float both_width = roster_width + 60 + career_width;
     const bool stacked = careers && display.x < both_width * ui::scale() && display.x < display.y;

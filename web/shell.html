@@ -397,7 +397,7 @@
     const modes = {
       ffa: 'FFA', tdm: 'TDM', ctf: 'CTF', domination: 'Domination', search: 'Search & Destroy',
       gungame: 'Gun Game', killconfirmed: 'Kill Confirmed', hardpoint: 'Hardpoint', survival: 'Survival',
-      infected: 'Infected', oitc: 'One in the Chamber'
+      zombies: 'Zombies', infected: 'Infected', oitc: 'One in the Chamber'
     };
     const compact = matchMedia('(max-width: 700px), (max-aspect-ratio: 6/5), (max-height: 500px)');
     board.open = !compact.matches;
@@ -435,6 +435,7 @@
       const seconds = Math.max(0, data.seconds_remaining);
       clock.textContent = data.phase === 'warmup' ? 'Warmup' : data.phase === 'ended' ? 'Results' :
         data.mode === 'survival' ? 'Wave ' + (data.team_scores?.[0] || 0) :
+        data.mode === 'zombies' ? 'Round ' + (data.team_scores?.[0] || 0) :
         data.mode === 'gungame' || data.mode === 'oitc' ? 'In play' :
         Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' left';
       const arena = data.map.split('/').pop().replace(/\.glb$/i, '');
@@ -450,11 +451,14 @@
     }
 
     function showScores(entries) {
-      const waves = !byRating && Array.isArray(entries) && Number.isInteger(entries[0]?.best_wave);
-      if (!byRating) career.textContent = waves ? 'Best wave' : 'Career kills';
+      // A co-op server ranks its best runs: Survival waves or Zombies rounds.
+      const rounds = !byRating && Array.isArray(entries) && Number.isInteger(entries[0]?.best_round);
+      const waves = rounds || (!byRating && Array.isArray(entries) && Number.isInteger(entries[0]?.best_wave));
+      const best = rounds ? 'Best round' : 'Best wave';
+      if (!byRating) career.textContent = waves ? best : 'Career kills';
       table.setAttribute('aria-label', byRating ? 'Top players by rating' :
-        waves ? 'Best Survival waves' : 'Top players by career kills');
-      table.tHead.rows[0].cells[1].textContent = byRating ? 'Tier' : waves ? 'Best wave' : 'Kills';
+        rounds ? 'Best Zombies rounds' : waves ? 'Best Survival waves' : 'Top players by career kills');
+      table.tHead.rows[0].cells[1].textContent = byRating ? 'Tier' : waves ? best : 'Kills';
       table.tHead.rows[0].cells[2].textContent = waves ? 'Kills' : 'Deaths';
       table.tHead.rows[0].cells[2].hidden = byRating;
       const rows = document.createDocumentFragment();
@@ -472,7 +476,7 @@
           if (byRating) {
             row.insertCell().textContent = entry.tier;
           } else {
-            row.insertCell().textContent = waves ? entry.best_wave : entry.kills;
+            row.insertCell().textContent = rounds ? entry.best_round : waves ? entry.best_wave : entry.kills;
             row.insertCell().textContent = waves ? entry.kills : entry.deaths;
           }
           rows.appendChild(row);

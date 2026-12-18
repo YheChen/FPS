@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstddef>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +53,7 @@
 #include "game/shared/streaks.h"
 #include "game/shared/survival.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 
 // Authoritative game server: owns the physics world and ALL game state
 // (positions, health, weapons, deaths, scores, match timer); consumes
@@ -125,6 +128,21 @@ public:
     std::uint32_t timeline_tick() const { return tick_ + paused_elapsed_; }
     std::uint32_t current_tick() const { return tick_; }
     std::uint32_t last_snapshot_rays() const { return last_snapshot_rays_; }
+
+    // Zombies (M126). The horde as the server holds it, for tests and logs.
+    std::span<const std::optional<Zombie>> zombies() const { return zombies_; }
+    std::uint16_t zombie_round() const { return survival_.wave; }
+    std::uint16_t zombies_left() const { return survival_.remaining; }
+    // The first round of each run (--zombie-round), for trying late rounds.
+    // For measurement: keep up to `count` zombies alive at once, rising one a
+    // tick, whatever the round and team size. 0 restores the normal rules.
+    void set_zombie_crowd(std::uint8_t count) { zombie_crowd_ = std::min(count, kMaxZombieCrowd); }
+    void set_zombie_start_round(std::uint16_t round) {
+        zombie_start_round_ = std::clamp<std::uint16_t>(round, 1, kMaxZombieRound);
+    }
+    // Places one rising zombie at the walkable cell nearest `feet`, outside
+    // the round's count. Tests and benchmarks only.
+    bool add_zombie(glm::vec3 feet);
 
     // Adds a bot in a normal player slot. Returns false when the server is
     // full. Bots are ordinary players whose commands are synthesized, so
@@ -216,6 +234,7 @@ private:
         std::optional<SurvivalEnemy> invader;
         Downed down{};
         std::uint32_t down_tick = 0;
+        std::uint32_t hurt_tick = 0;  // the last tick any damage landed
         float stride = 0.0f;
         PlayerState state;
         std::unique_ptr<eng::CharacterController> controller;
@@ -418,6 +437,17 @@ private:
     void revive(std::uint8_t id, eng::IServerTransport& net);
     void between_waves(eng::IServerTransport& net);
     SurvivalView survival_view(const std::bitset<kMaxPlayers>& visible) const;
+    // Zombies (M126): server_zombies.cpp. Rounds share survival_'s view.
+    void step_zombies(eng::IServerTransport& net);
+    void start_zombie_round(eng::IServerTransport& net);
+    void zombie_round_cleared(eng::IServerTransport& net);
+    bool spawn_zombie();
+    void clear_zombies();
+    void damage_zombie(std::size_t index, std::uint8_t attacker, float amount, HitZone zone,
+                       eng::IServerTransport& net);
+    std::vector<ZombieView> zombie_views(std::uint8_t viewer) const;
+    std::size_t zombie_team() const;
+    std::size_t live_zombies() const;
     void sample_highlight();
     void end_match(eng::IServerTransport& net);
     void update_match(eng::IServerTransport& net);
@@ -557,6 +587,13 @@ private:
     SurvivalView survival_{};
     std::uint16_t spawned_ = 0;
     std::uint32_t next_invader_tick_ = 0;
+    std::array<std::optional<Zombie>, kMaxZombies> zombies_{};
+    FlowField flow_;
+    std::uint16_t zombie_serial_ = 0;
+    std::uint16_t zombie_queue_ = 0;  // still to rise this round
+    std::uint32_t next_zombie_tick_ = 0;
+    std::uint16_t zombie_start_round_ = 1;
+    std::uint8_t zombie_crowd_ = 0;
     Objectives objectives_;
     void start_party(eng::IServerTransport& net);
     void step_party(eng::IServerTransport& net);

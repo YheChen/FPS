@@ -15,6 +15,7 @@
 #include <deque>
 #include <format>
 #include <functional>
+#include <map>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -102,6 +103,7 @@
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
 #include "game/client/web_maps.h"
+#include "game/client/zombie_tracks.h"
 #include "game/shared/bot.h"
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
@@ -124,6 +126,7 @@
 #include "game/shared/shot_prediction.h"
 #include "game/shared/surface.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 
 namespace {
 
@@ -1504,6 +1507,13 @@ int main(int argc, char** argv) {
     // Animation phase has to persist per player across frames, or every
     // figure resets to the start of its cycle every frame and never moves.
     std::unordered_map<std::uint8_t, CharacterAnimation> remote_animations;
+    // Zombies (M126), by serial. A figure not drawn this frame is dropped.
+    struct ZombieFigure {
+        CharacterAnimation animation;
+        std::uint32_t frame = 0;
+    };
+    std::map<std::uint16_t, ZombieFigure> zombie_figures;
+    std::uint32_t zombie_frame = 0;
     // Which weapon each remote player is drawn holding. A snapshot does not
     // carry a slot for other players. Infer it from the fire events, which
     // already say who shot with what.
@@ -1618,6 +1628,7 @@ int main(int argc, char** argv) {
         ragdolls.clear();
         self_animation = {};
         remote_animations.clear();
+        zombie_figures.clear();
         world = eng::PhysicsWorld{};
         cover.install(world, arena_markers.breakables);
         seen_cover = false;
@@ -2943,6 +2954,10 @@ int main(int argc, char** argv) {
                     const float spread = glm::radians(
                         game::effective_spread_degrees(weapon_config, loadout.ads_fraction));
                     const auto& capsule = controller->config();
+                    // Zombies are tested where they are drawn, too.
+                    const auto zombie_poses = net->match_mode() == game::MatchMode::Zombies
+                                                  ? net->zombie_tracks().sample(remote_render_tick)
+                                                  : std::vector<game::ZombiePose>{};
                     for (int pellet = 0; pellet < weapon_config.pellets; ++pellet) {
                         const std::uint32_t seed =
                             game::pellet_seed(command.sequence, net->my_id(), pellet);
@@ -2974,6 +2989,16 @@ int main(int argc, char** argv) {
                             const float height = crouched ? capsule.crouch_height : capsule.height;
                             const auto t =
                                 game::ray_vertical_capsule(eye, dir, feet, capsule.radius, height);
+                            if (t && *t < hit_t) {
+                                hit_t = *t;
+                                hit_player = true;
+                            }
+                        }
+                        for (const auto& zombie : zombie_poses) {
+                            if (zombie.state == game::ZombieState::Dying)
+                                continue;
+                            const auto t = game::ray_vertical_capsule(
+                                eye, dir, zombie.feet, game::kZombieRadius, game::kZombieHeight);
                             if (t && *t < hit_t) {
                                 hit_t = *t;
                                 hit_player = true;
@@ -3313,6 +3338,11 @@ int main(int argc, char** argv) {
             for (const auto& hit : net->take_hit_confirms()) {
                 hit_feedback.confirm(hit.kind);
             }
+            // A zombie's wind-up is heard as well as seen: the swing lands
+            // only on a player still in reach when it ends.
+            for (const auto& feet : net->zombie_tracks().take_windups())
+                sound_at("zombie_swing.wav", feet + glm::vec3{0.0f, 1.5f, 0.0f}, 0.9f, 1.0f,
+                         eng::SoundKind::Other, 30.0f);
             for (auto& line : net->take_chat_lines()) {
                 const bool mine = !observing() && line.sender == net->my_id();
                 chat_log.push_back({std::move(line.name), std::move(line.text), sim_time, mine,
@@ -3346,7 +3376,14 @@ int main(int argc, char** argv) {
                 const bool headshot = death.victim < game::kMaxPlayers &&
                                       last_damage_zone[death.victim] == game::HitZone::Head;
                 kill_feed.push_back(
-                    {death.killer, death.victim, killer, victim, 5.0f, headshot, {}, death.source});
+                    {death.killer,
+                     death.victim,
+                     death.source == game::KillSource::Zombie ? std::string("Zombie") : killer,
+                     victim,
+                     5.0f,
+                     headshot,
+                     {},
+                     death.source});
                 if (death.victim == net->my_id()) {
                     sound("death.wav", 0.9f);
                 }
@@ -3962,6 +3999,45 @@ int main(int argc, char** argv) {
                 remote_hand_transforms[id] = weapon_model;
             }
         }
+
+        // Zombies (M126): the generated character, hunched and tinted, drawn
+        // where it was at the render tick -- the tick the server rewinds a
+        // shot to. A placeholder until M131 brings models.
+        const auto draw_zombie = [&](const game::ZombiePose& pose) {
+            ZombieFigure& figure = zombie_figures[pose.serial];
+            figure.frame = zombie_frame;
+            update_character_animation(
+                figure.animation,
+                CharacterMotion{pose.feet, pose.velocity, pose.yaw, true, false,
+                                pose.state != game::ZombieState::Dying},
+                game::kMove.max_speed, static_cast<float>(dt));
+            const bool dead = figure.animation.dead;
+            glm::mat4 model =
+                glm::translate(glm::mat4{1.0f}, dead ? figure.animation.death_position : pose.feet);
+            // Negative yaw, as for players: the model faces -Z.
+            model = glm::rotate(model, -(dead ? figure.animation.death_yaw : pose.yaw),
+                                glm::vec3{0.0f, 1.0f, 0.0f});
+            // The hunch: turning by a negative angle about +X tips the head
+            // toward -Z, the way the figure faces.
+            if (!dead)
+                model = glm::rotate(model, -game::zombie_lean(pose), glm::vec3{1.0f, 0.0f, 0.0f});
+            glm::mat4 hand{1.0f};
+            const int offset = append_character_pose(figure.animation, joint_pool, hand);
+            draw_items.push_back({model, DrawKind::Character, -1, game::zombie_tint(pose), offset,
+                                  static_cast<int>(character_skeleton->joint_count())});
+        };
+        ++zombie_frame;
+        if (online && !showing_highlight && net->match_mode() == game::MatchMode::Zombies) {
+            for (const auto& pose : net->zombie_tracks().sample(remote_render_tick))
+                draw_zombie(pose);
+        } else if (mode == Mode::Replay && playback && !showing_highlight) {
+            // Replays re-run the server, horde included.
+            for (const auto& zombie : playback->cursor.game().zombies())
+                if (zombie)
+                    draw_zombie(game::zombie_pose(*zombie));
+        }
+        std::erase_if(zombie_figures,
+                      [&](const auto& entry) { return entry.second.frame != zombie_frame; });
 
         const auto draw_rocket = [&](const game::RocketView& rocket) {
             game::submit_rocket(rocket, camera.position, static_cast<float>(clock.elapsed()),
@@ -4693,7 +4769,7 @@ int main(int argc, char** argv) {
                                          arena_markers.objectives);
                 } else if (net->match_mode() == game::MatchMode::Search) {
                     game::draw_search_hud(*net, camera, watching, arena_markers.sites);
-                } else if (net->match_mode() == game::MatchMode::Survival) {
+                } else if (game::coop_mode(net->match_mode())) {
                     game::draw_survival_hud(*net, watching, settings, touch_enabled,
                                             input.gamepad_connected());
                 } else {

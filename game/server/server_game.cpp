@@ -104,6 +104,8 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup)
         game::add_map_collision(world_, map.meshes);
     nav_ = build_nav(map.meshes, map_name_, markers_.traversal);
     nav_.block_breakables(markers_.breakables, 0);
+    if (map.mode == MatchMode::Zombies)
+        flow_.prepare(nav_);
     objectives_.reset(map.mode, markers_.objectives);
     if (map.mode == MatchMode::Duel)
         start_duel_round(round_, 1);
@@ -277,7 +279,7 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         player.selected.primary = kRifleSlot;
     const bool returning = held_[slot].saved != nullptr;
     if (returning) {
-        if (mode() == MatchMode::Survival) {
+        if (coop_mode(mode())) {
             const auto left = held_[slot].saved->down.bleed_ticks;
             const auto elapsed = tick_ - held_[slot].since;
             if (left > elapsed)
@@ -289,8 +291,8 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
             player.team = Team::B;
         else if (preserved_team)
             player.team = *preserved_team;
-        else if (replay_sides_ || (stats_ && !free_for_all(mode()) &&
-                                   mode() != MatchMode::Survival && !party_mode(mode())))
+        else if (replay_sides_ ||
+                 (stats_ && !free_for_all(mode()) && !coop_mode(mode()) && !party_mode(mode())))
             player.team = split_teams(net, slot, profile);
         else
             player.team = assign_team();
@@ -525,7 +527,7 @@ void ServerGame::handle_input(Player& player, eng::ByteReader& reader, eng::ISer
 }
 
 bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
-    if (mode() == MatchMode::Survival)
+    if (coop_mode(mode()))
         return false;  // wave composition belongs to the simulation
     std::size_t bots = 0;
     for (const auto& p : players_)
@@ -653,7 +655,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     }
     players_[player_id].reset();
     if (phase_ == MatchPhase::Warmup && (stats_ || replay_sides_) && !free_for_all(mode()) &&
-        mode() != MatchMode::Survival && !party_mode(mode()))
+        !coop_mode(mode()) && !party_mode(mode()))
         split_teams(net);
     for (auto& slot : players_) {
         if (slot) {
@@ -691,6 +693,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
     const bool search = mode() == MatchMode::Search && phase_ != MatchPhase::Warmup;
     const bool duel = mode() == MatchMode::Duel && phase_ != MatchPhase::Warmup;
     const bool survival = mode() == MatchMode::Survival && phase_ != MatchPhase::Warmup;
+    const bool zombies = mode() == MatchMode::Zombies && phase_ != MatchPhase::Warmup;
     const bool shopping =
         (search && round_.phase == RoundPhase::Buy) || (survival && survival_.break_ticks > 0);
     // A duel freezes like a Search buy phase, but there is no shop.
@@ -712,8 +715,9 @@ void ServerGame::tick(eng::IServerTransport& net) {
             slot->stats.longest_ticks = std::max(slot->stats.longest_ticks, slot->life_ticks);
         }
     }
+    // Zombies has no streak rewards: kills of zombies are not kills of players.
     if (phase_ == MatchPhase::Playing && !frozen && mode() != MatchMode::GunGame &&
-        mode() != MatchMode::Duel && !party_mode(mode()))
+        mode() != MatchMode::Duel && mode() != MatchMode::Zombies && !party_mode(mode()))
         step_rewards(net);
 
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
@@ -781,7 +785,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 player.starved_ticks = 0;
             }
         }
-        if (search || duel || survival) {
+        if (search || duel || survival || zombies) {
             // Allow ordinary packet jitter, but a single sample cannot
             // keep planting or defusing after input stops arriving.
             if (command.sequence != player.last_command.sequence) {
@@ -815,7 +819,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
         player.view_pitch = command.pitch;
 
         if (!player.alive) {
-            if (search || duel || survival || phase_ != MatchPhase::Playing ||
+            if (search || duel || survival || zombies || phase_ != MatchPhase::Playing ||
                 (mode() == MatchMode::Oitc && !lives_left(player.stats.deaths)))
                 continue;
             player.respawn_remaining -= kTickSeconds;
@@ -871,7 +875,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
             // cone it rolls below depends on it. Trusting a client-reported
             // aim flag would be trusting a client-reported spread.
             if (phase_ == MatchPhase::Playing && activate && mode() != MatchMode::GunGame &&
-                !party_mode(mode()))
+                mode() != MatchMode::Zombies && !party_mode(mode()))
                 activate_reward(id, command);
             if (tactical && !player.cooking && !wants_grenade(command) &&
                 player.wallet.tactical != GrenadeKind::Frag) {
@@ -931,6 +935,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             step_duel(net);
         else if (survival)
             step_survival(net);
+        else if (zombies)
+            step_zombies(net);
         else if (party_mode(mode()))
             step_party(net);
         else
@@ -1083,7 +1089,7 @@ void ServerGame::step_pickups(eng::IServerTransport& net) {
 // players keep their own viewpoint and still receive the separate killcam.
 std::uint8_t ServerGame::viewpoint(std::uint8_t recipient) const {
     const auto& player = *players_[recipient];
-    if ((round_mode(mode()) || mode() == MatchMode::Survival) && !player.alive) {
+    if ((round_mode(mode()) || coop_mode(mode())) && !player.alive) {
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (players_[id] && players_[id]->alive && players_[id]->team == player.team)
                 return id;
@@ -1164,15 +1170,17 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         all.server_tick = tick_;
         all.broken = cover_.broken;
         all.objectives = objectives_.state;
-        if (!party_mode(mode()))
+        if (!party_mode(mode()) && mode() != MatchMode::Zombies)
             all.pickup_ticks = pickup_ticks_;
         if (mode() == MatchMode::Oitc) {
             all.owned = kChamberWeapons;
             all.perk = Perk::None;
         }
         all.round = round_;
-        if (mode() == MatchMode::Survival)
+        if (coop_mode(mode()))
             all.survival = survival_view(std::bitset<kMaxPlayers>{}.set());
+        if (mode() == MatchMode::Zombies)
+            all.zombies = zombie_views(kNoPlayer);
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (!players_[id])
                 continue;
@@ -1254,16 +1262,19 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         if (tick_ % 300 == 0)
             eng::log::info("Visibility: player {} sent {} enemies", recipient, enemies);
         snapshot.objectives = objectives_.state;
-        if (mode() == MatchMode::Survival)
+        if (coop_mode(mode()))
             snapshot.survival = survival_view(slot->replicated);
+        if (mode() == MatchMode::Zombies)
+            snapshot.zombies = zombie_views(source);
         if (mode() == MatchMode::KillConfirmed || mode() == MatchMode::Hardpoint ||
-            mode() == MatchMode::Survival) {
+            coop_mode(mode())) {
             for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
                 if (players_[id])
                     snapshot.objectives.objective_counts[id] = players_[id]->stats.objectives;
             }
         }
-        if (!party_mode(mode()))
+        // Zombies has no pickups, so it sends no timers to draw them by.
+        if (!party_mode(mode()) && mode() != MatchMode::Zombies)
             snapshot.pickup_ticks = pickup_ticks_;
         snapshot.round = round_;
         // Objective markers also contain positions. Do not let a carrier
@@ -1340,15 +1351,16 @@ LeaderboardMsg ServerGame::leaderboard() const {
     LeaderboardMsg message;
     if (!stats_)
         return message;
-    const auto records = mode() == MatchMode::Survival ? stats_->top_waves(kLeaderboardSize)
-                                                       : stats_->top(kLeaderboardSize);
+    const auto records = mode() == MatchMode::Survival  ? stats_->top_waves(kLeaderboardSize)
+                         : mode() == MatchMode::Zombies ? stats_->top_rounds(kLeaderboardSize)
+                                                        : stats_->top(kLeaderboardSize);
     for (const PlayerRecord& record : records) {
         message.entries.push_back({record.name, record.kills, record.deaths, record.matches,
-                                   record.best_wave, rank_tier(record.rating)});
+                                   record.best_wave, rank_tier(record.rating), record.best_round});
     }
     for (const auto& record : stats_->top_ratings(kLeaderboardSize)) {
         message.rated.push_back({record.name, record.kills, record.deaths, record.matches,
-                                 record.best_wave, rank_tier(record.rating)});
+                                 record.best_wave, rank_tier(record.rating), record.best_round});
     }
     return message;
 }
@@ -1384,7 +1396,7 @@ MatchStateMsg ServerGame::match_state() const {
     const auto& scores = mode() == MatchMode::Tdm ? team_kills_ : objectives_.scores;
     m.score_a = scores[0];
     m.score_b = scores[1];
-    if (mode() == MatchMode::Survival) {
+    if (coop_mode(mode())) {
         m.score_a = survival_.wave;
         if (phase_ == MatchPhase::Playing)
             m.seconds_remaining = static_cast<std::uint16_t>((survival_.break_ticks + 59) / 60);
@@ -1395,7 +1407,7 @@ MatchStateMsg ServerGame::match_state() const {
 Team ServerGame::assign_team() const {
     if (mode() == MatchMode::Infected && party_started_)
         return Team::B;
-    if (mode() == MatchMode::Survival)
+    if (coop_mode(mode()))
         return Team::A;
     int counts[2]{};
     for (const auto& slot : players_) {
@@ -1427,7 +1439,7 @@ glm::vec3 ServerGame::pick_spawn(Team team) {
     // spawn near home, then fall back to the ordinary rule on custom maps.
     if (markers_.flags_present.all() &&
         (mode() == MatchMode::Ctf || mode() == MatchMode::Domination ||
-         mode() == MatchMode::Search || mode() == MatchMode::Survival)) {
+         mode() == MatchMode::Search || coop_mode(mode()))) {
         const auto side =
             mode() == MatchMode::Search && round_.attackers == Team::B ? other_team(team) : team;
         const auto home = objectives_.layout.bases[static_cast<std::size_t>(side)];
@@ -1677,6 +1689,14 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
         if (amount > 0 && blast_visible(world_, grenade.position, target))
             damage_sentry(id, amount);
     }
+    for (std::size_t z = 0; z < zombies_.size(); ++z) {
+        if (!zombies_[z] || zombies_[z]->state == ZombieState::Dying)
+            continue;
+        const glm::vec3 chest = zombie_body(*zombies_[z]) + glm::vec3{0, 0.6f * kZombieHeight, 0};
+        const float amount = grenade_damage_at(glm::distance(chest, grenade.position));
+        if (amount > 0.0f && blast_visible(world_, grenade.position, chest))
+            damage_zombie(z, grenade.thrower, amount, HitZone::Torso, net);
+    }
     explode_cover(grenade.position, kGrenadeBlastRadius, kGrenadeDamage, kGrenadeRadius);
 }
 
@@ -1685,6 +1705,7 @@ void ServerGame::sync_cover(std::uint64_t previous) {
         return;
     cover_collision_.apply(world_, cover_.broken);
     nav_.block_breakables(markers_.breakables, cover_.broken);
+    flow_.unlink();
     for (auto& player : players_)
         if (player && player->is_bot)
             player->bot_state.route = {};
@@ -1742,6 +1763,10 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
     // The best zone any pellet of this shot reached, per victim.
     std::array<HitZone, kMaxPlayers> zone_by_victim{};
     std::array<bool, kMaxPlayers> hit_any{};
+    // The same, per zombie pool slot (M126).
+    std::array<float, kMaxZombies> damage_by_zombie{};
+    std::array<HitZone, kMaxZombies> zone_by_zombie{};
+    std::array<bool, kMaxZombies> zombie_hit{};
 
     // The cone the shooter had raised at the moment of the shot, not the
     // weapon's hip-fire cone. This is the authoritative half of ADS.
@@ -1817,13 +1842,42 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
                 hit_id = kNoPlayer;
             }
         }
+        // Zombies are rewound exactly as players are: the shooter aimed at
+        // the zombie they saw, an interpolation delay behind the server.
+        std::size_t zombie = kMaxZombies;
+        for (std::size_t z = 0; z < zombies_.size(); ++z) {
+            if (!zombies_[z] || zombies_[z]->state == ZombieState::Dying)
+                continue;
+            const glm::vec3 feet =
+                zombies_[z]->history.at(rewind_tick).value_or(zombie_body(*zombies_[z]));
+            const auto t = ray_vertical_capsule(eye, dir, feet, kZombieRadius, kZombieHeight);
+            if (t && *t < hit_t) {
+                hit_t = *t;
+                zombie = z;
+                turret = kNoPlayer;
+                hit_id = kNoPlayer;
+                hit_feet = feet;
+                hit_radius = kZombieRadius;
+                hit_height = kZombieHeight;
+            }
+        }
         if (turret != kNoPlayer)
             damage_sentry(turret, damage_at_distance(weapon, hit_t) * trace.multiplier(hit_t));
         const auto previous = cover_.broken;
         if (damage_cover(cover_, markers_.breakables, trace, weapon, hit_t))
             sync_cover(previous);
         const glm::vec3 impact = eye + dir * hit_t;
-        event.rays.push_back(FireRay{impact, hit_id});
+        event.rays.push_back(FireRay{impact, zombie != kMaxZombies ? kZombieTarget : hit_id});
+        if (zombie != kMaxZombies) {
+            const HitZone zone =
+                classify_hit_zone(impact, eye, dir, hit_feet, hit_radius, hit_height);
+            damage_by_zombie[zombie] += damage_at_distance(weapon, hit_t) *
+                                        zone_damage_multiplier(weapon, zone) *
+                                        trace.multiplier(hit_t);
+            if (!zombie_hit[zombie] || zone_rank(zone) > zone_rank(zone_by_zombie[zombie]))
+                zone_by_zombie[zombie] = zone;
+            zombie_hit[zombie] = true;
+        }
         if (hit_id != kNoPlayer) {
             const HitZone zone =
                 classify_hit_zone(impact, eye, dir, hit_feet, hit_radius, hit_height);
@@ -1853,7 +1907,8 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
         // One trigger pull counts once even if several pellets hit.
         highlight_.fire(tick_, event);
         ++shooter.stats.shots;
-        if (std::any_of(hit_any.begin(), hit_any.end(), [](bool hit) { return hit; }))
+        if (std::any_of(hit_any.begin(), hit_any.end(), [](bool hit) { return hit; }) ||
+            std::any_of(zombie_hit.begin(), zombie_hit.end(), [](bool hit) { return hit; }))
             ++shooter.stats.hits;
     }
     if (rewind_tick != tick_) {
@@ -1870,6 +1925,9 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             mode() == MatchMode::Oitc && event.slot == kPistolSlot ? 100.0f : damage_by_victim[id],
             zone_by_victim[id], net, KillSource::Weapon, event.slot);
     }
+    for (std::size_t z = 0; z < zombies_.size(); ++z)
+        if (zombie_hit[z])
+            damage_zombie(z, shooter_id, damage_by_zombie[z], zone_by_zombie[z], net);
 }
 
 void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount,
@@ -1880,6 +1938,7 @@ void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, fl
         source == KillSource::Airstrike)
         amount = blast_damage(amount, victim.perk);
     victim.damaged = true;
+    victim.hurt_tick = tick_;
     const float absorbed = absorbed_damage(victim.health, amount, zone);
     const float before = victim.health.current;
     const bool died = apply_damage(victim.health, amount, zone);
@@ -1946,7 +2005,7 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     victim.recent_kills = {};
     if (mode() == MatchMode::Infected && victim.team == Team::A)
         infect(victim_id, net);
-    if (mode() == MatchMode::Survival && victim.team == Team::A) {
+    if (coop_mode(mode()) && victim.team == Team::A) {
         victim.down = Downed{kBleedTicks};
         victim.down_tick = tick_;
     }
@@ -1998,7 +2057,7 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     // the time their client puts up the death overlay. Skipped for bots (they
     // have no peer) and for deaths with no killer -- falling out of the world
     // has no viewpoint worth showing.
-    if (!round_mode(mode()) && mode() != MatchMode::Survival && !victim.is_bot && credited) {
+    if (!round_mode(mode()) && !coop_mode(mode()) && !victim.is_bot && credited) {
         KillCamMsg cam;
         cam.killer = killer_id;
         cam.samples = players_[killer_id]->trail.recent(kKillCamSamples);
@@ -2417,6 +2476,9 @@ void ServerGame::open_vote() {
             std::all_of(players_.begin(), players_.end(),
                         [](const auto& p) { return p && !p->is_bot; }))
             continue;
+        // Zombies seats eight. Never offer it to a room that cannot fit.
+        if (entry.mode == MatchMode::Zombies && player_count() > kMaxZombiePlayers)
+            continue;
         const auto duplicate = [&](const VoteChoice& choice) {
             return choice.map == entry.name && choice.mode == entry.mode;
         };
@@ -2513,7 +2575,7 @@ void ServerGame::end_match(eng::IServerTransport& net) {
     }
     if (party_mode(mode()))
         summary_.winner = party_winner_;
-    else if (mode() == MatchMode::Survival)
+    else if (coop_mode(mode()))
         summary_.winner = static_cast<std::uint8_t>(Team::B);
     else if (!free_for_all(mode()) && state.score_a != state.score_b)
         summary_.winner =
@@ -2558,14 +2620,14 @@ void ServerGame::update_match(eng::IServerTransport& net) {
                 human_b = true;
         }
         const auto previous = warmup_.seconds();
-        if (warmup_.advance(human_a, human_b || (mode() == MatchMode::Survival && human_a)))
+        if (warmup_.advance(human_a, human_b || (coop_mode(mode()) && human_a)))
             restart_match(net);
         else if (previous != warmup_.seconds())
             broadcast_reliable(encode(match_state()), net);
         return;
     }
     if (phase_ == MatchPhase::Playing) {
-        if (!round_mode(mode()) && mode() != MatchMode::GunGame && mode() != MatchMode::Survival &&
+        if (!round_mode(mode()) && mode() != MatchMode::GunGame && !coop_mode(mode()) &&
             !party_mode(mode()))
             match_remaining_ -= kTickSeconds;
         if (match_remaining_ <= 0.0f)
@@ -2631,6 +2693,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
         game::add_map_collision(world_, next.meshes);
     nav_ = rotation_nav_[rotation_index_];
     nav_.block_breakables(next.markers.breakables, 0);
+    flow_.unlink();
 
     markers_ = next.markers;
     map_name_ = next.name;
@@ -2682,9 +2745,10 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         eng::log::info("Vote won by {}:{} with {} votes", winner.map, match_mode_name(winner.mode),
                        winner.votes);
     }
-    const bool was_survival = mode() == MatchMode::Survival;
+    const auto previous_mode = mode();
+    const bool was_survival = coop_mode(previous_mode);
     const bool next_survival =
-        rotate ? tally_.choices[winning_option(tally_)].mode == MatchMode::Survival : was_survival;
+        rotate ? coop_mode(tally_.choices[winning_option(tally_)].mode) : was_survival;
     // Neither fixed filler bots nor wave enemies can change roles on rotation.
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
         if (players_[id] &&
@@ -2693,6 +2757,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     next_grenade_id_ = 1;
     survival_ = {};
     spawned_ = 0;
+    clear_zombies();
     phase_ = rotate && warmup_enabled_ ? MatchPhase::Warmup : MatchPhase::Playing;
     warmup_ = {};
     hold_warmup_ = ready_up_ || series_;
@@ -2735,6 +2800,9 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Only now is the next match's mode known.
     if (mode() == MatchMode::Duel)
         start_duel_round(round_, 1);
+    // Between matches, not on the first tick of round 1.
+    if (mode() == MatchMode::Zombies)
+        flow_.prepare(nav_);
     pickup_ticks_.assign(markers_.pickups.size(), 0);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id]) {
@@ -2771,7 +2839,8 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     }
     broadcast_reliable(encode(match_state()), net);
     track_entrants();
-    if (stats_ && next_survival != was_survival)
+    // Survival and Zombies each have their own table.
+    if (stats_ && previous_mode != mode() && (coop_mode(previous_mode) || coop_mode(mode())))
         broadcast_reliable(encode(leaderboard()), net);
     if (phase_ == MatchPhase::Playing && (replay_sink_ || review_sink_ || !replay_path_.empty()))
         begin_replay(true);

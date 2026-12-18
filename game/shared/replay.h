@@ -21,7 +21,7 @@ namespace game {
 
 // Version 9 adds Infected and One in the Chamber. Starting teams, the tick
 // and recorded inputs determine conversions, lives and ammunition.
-inline constexpr std::uint16_t kReplayVersion = 9;
+inline constexpr std::uint16_t kReplayVersion = 10;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;
@@ -82,6 +82,10 @@ struct Replay {
     std::size_t next_spawn = 0;
     bool overtime = false;
     bool restarted = false;  // The first tick has already run update_match().
+    // Zombies only: the round a run starts from, and the measurement crowd
+    // (0 for none). Both change the horde, so playback must use them.
+    std::uint16_t zombie_round = 1;
+    std::uint8_t zombie_crowd = 0;
 };
 
 bool valid_replay_map(std::string_view path);

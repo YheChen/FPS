@@ -323,6 +323,23 @@ struct Column {
             text(draw, at(0, info + 57), 17 * s, muted, "Buy equipment between waves.", kMiddle);
             return;
         }
+        if (setup.mode == MatchMode::Zombies) {
+            // The horde is the server's, so there is no bot count to pick.
+            if (min_bots == 0) {
+                setup.bots = 0;
+                setup.skill = RoomSettingsMsg{}.skill;
+            }
+            const float info = top + 2 * step - 3;
+            text(draw, at(0, info), 20 * s, white,
+                 min_bots ? "Hold out alone against the horde."
+                          : "Up to eight players against the horde.",
+                 kMiddle, true);
+            text(draw, at(0, info + 31), 17 * s, muted,
+                 "Each round sends more of them, faster and tougher.", kMiddle);
+            text(draw, at(0, info + 57), 17 * s, muted,
+                 "Revive the fallen. The run ends when everyone is down.", kMiddle);
+            return;
+        }
         if (setup.mode == MatchMode::Duel) {
             // A duel seats two. Offline the second seat is a bot; in a private
             // room it is whoever opens the invite link.

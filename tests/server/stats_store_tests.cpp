@@ -26,6 +26,9 @@ using test::TempDir;
 
 // v5 appends 1 day, 6 + 40 counts and 40 dates to each profile.
 constexpr std::size_t kChallengeStateBytes = 256;
+// v6 (M126) appends the best Zombies round after the challenge state.
+constexpr std::size_t kBestRoundBytes = 2;
+constexpr std::size_t kAfterRatingBytes = kChallengeStateBytes + kBestRoundBytes;
 
 void write_bytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -186,7 +189,7 @@ TEST_CASE("v3 profiles start placements from zero and preserve exact skill acros
     CHECK(player->xp == 500);
     CHECK(player->best_wave == 11);
     CHECK(player->rating == rating);
-    CHECK(loaded.serialize()[8] == 5);
+    CHECK(loaded.serialize()[8] == 6);
 
     bytes.back() = 0xff;
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
@@ -200,8 +203,8 @@ TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats
     store.record_rating("name", profile, rating);
     // A one-profile v4 file ends immediately after its rating.
     auto bytes = store.serialize();
-    REQUIRE(bytes.size() > kChallengeStateBytes);
-    bytes.resize(bytes.size() - kChallengeStateBytes);
+    REQUIRE(bytes.size() > kAfterRatingBytes);
+    bytes.resize(bytes.size() - kAfterRatingBytes);
     bytes[8] = 4;
     const auto loaded = game::StatsStore::deserialize(bytes);
     REQUIRE(loaded);
@@ -212,6 +215,65 @@ TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats
     CHECK(player->best_wave == 12);
     CHECK(player->challenges == game::ChallengeProgress{});
     CHECK(loaded->serialize() == store.serialize());
+}
+
+TEST_CASE("v5 profiles keep everything and start with no Zombies round", "[stats][zombies]") {
+    const auto profile = eng::sha1_hex("survivor");
+    game::StatsStore store;
+    store.record_match("name", profile, 150, 12);
+    store.record_rating("name", profile, {1400.5, 120.5, 10});
+    // A one-profile v5 file ends immediately after its challenge state.
+    auto bytes = store.serialize();
+    REQUIRE(bytes.size() > kBestRoundBytes);
+    bytes.resize(bytes.size() - kBestRoundBytes);
+    bytes[8] = 5;
+    const auto loaded = game::StatsStore::deserialize(bytes);
+    REQUIRE(loaded);
+    const auto* player = loaded->find_profile(profile);
+    REQUIRE(player);
+    CHECK(player->xp == 150);
+    CHECK(player->best_wave == 12);
+    CHECK(player->best_round == 0);
+    CHECK(loaded->top_rounds(10).empty());
+    CHECK(loaded->serialize() == store.serialize());
+
+    // A v6 file that ends inside the round is damaged, not old.
+    auto cut = store.serialize();
+    cut.pop_back();
+    CHECK_FALSE(game::StatsStore::deserialize(cut));
+    // So is a round no run can reach.
+    auto bad = store.serialize();
+    bad[bad.size() - 2] = 0xe8;  // 1000
+    bad[bad.size() - 1] = 0x03;
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+}
+
+TEST_CASE("Zombies ranks each profile's best round apart from Survival waves",
+          "[stats][profile][zombies][status]") {
+    game::StatsStore store;
+    const std::string a(40, 'a');
+    const std::string b(40, 'b');
+    store.record_match("waves only", eng::sha1_hex("waves"), 10, 9);
+    store.record_match("tie", b, 10, 0, 7);
+    store.record_match("tie", a, 10, 0, 7);
+    store.record_match("tie", a, 10, 0, 3);  // A worse run keeps the best.
+    store.record_match("champ", eng::sha1_hex("champ"), 10, 0, game::kMaxZombieRound);
+    store.record_match("impossible", eng::sha1_hex("x"), 10, 0, game::kMaxZombieRound + 1);
+    const auto board = store.top_rounds(10);
+    REQUIRE(board.size() == 3);
+    CHECK(board[0].name == "champ");
+    CHECK(board[0].best_round == game::kMaxZombieRound);
+    CHECK(board[1].profile == a);
+    CHECK(board[1].best_round == 7);
+    CHECK(board[2].profile == b);
+    CHECK(store.top_rounds(0).empty());
+    CHECK(store.top_waves(10).size() == 1);
+    const auto json = game::leaderboard_json(store, game::MatchMode::Zombies);
+    CHECK(
+        json.starts_with(R"([{"name":"champ","kills":0,"deaths":0,"matches":1,"best_round":999})"));
+    CHECK_FALSE(json.contains("waves only"));
+    CHECK_FALSE(json.contains("best_wave"));
+    CHECK_FALSE(game::leaderboard_json(store, game::MatchMode::Survival).contains("best_round"));
 }
 
 TEST_CASE("challenge rewards survive restart, pay once and saturate career XP",
@@ -270,7 +332,7 @@ TEST_CASE("invalid challenge counters and dates cannot update a profile or load 
     store.apply_challenges("renamed", profile, state, 100);
     CHECK(store.serialize() == bytes);
 
-    const auto start = bytes.size() - kChallengeStateBytes;
+    const auto start = bytes.size() - kAfterRatingBytes;
     auto bad = bytes;
     bad[start + 4] = 1;  // A challenge count with no rotation date.
     CHECK_FALSE(game::StatsStore::deserialize(bad));
@@ -280,10 +342,10 @@ TEST_CASE("invalid challenge counters and dates cannot update a profile or load 
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
     bad[start] = 1;
-    bad.back() = 1;  // Achievement date beyond the rotation date.
+    bad[bytes.size() - kBestRoundBytes - 1] = 1;  // Achievement date beyond the rotation date.
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     for (std::size_t cut = 1; cut <= kChallengeStateBytes; ++cut) {
-        bad.resize(bytes.size() - cut);
+        bad.resize(bytes.size() - kBestRoundBytes - cut);
         CHECK_FALSE(game::StatsStore::deserialize(bad));
     }
 }
@@ -300,16 +362,16 @@ TEST_CASE("invalid skills cannot change a profile or enter through the stats fil
     CHECK(store.serialize() == bytes);
 
     // Mean and deviation as f64s, then a u32 match count, precede the v5 counters.
-    REQUIRE(bytes.size() > kChallengeStateBytes + 20);
+    REQUIRE(bytes.size() > kAfterRatingBytes + 20);
     auto bad = bytes;
-    std::fill_n(bad.end() - kChallengeStateBytes - 20, 8, 0xff);  // NaN
+    std::fill_n(bad.end() - kAfterRatingBytes - 20, 8, 0xff);  // NaN
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
-    std::fill_n(bad.end() - kChallengeStateBytes - 12, 8, 0);  // zero deviation
+    std::fill_n(bad.end() - kAfterRatingBytes - 12, 8, 0);  // zero deviation
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
     for (std::size_t missing = 1; missing <= 20; ++missing) {
-        bad.resize(bytes.size() - kChallengeStateBytes - missing);
+        bad.resize(bytes.size() - kAfterRatingBytes - missing);
         CHECK_FALSE(game::StatsStore::deserialize(bad));
     }
 }

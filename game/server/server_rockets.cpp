@@ -62,6 +62,9 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
                 targets.push_back({sentries_[id]->view.position - glm::vec3{0, kSentryRadius, 0},
                                    kSentryRadius, 2.0f * kSentryRadius});
         }
+        for (const auto& zombie : zombies_)
+            if (zombie && zombie->state != ZombieState::Dying)
+                targets.push_back({zombie_body(*zombie), kZombieRadius, kZombieHeight});
         if (!step_rocket(*it, world_, targets)) {
             ++it;
             continue;
@@ -90,6 +93,19 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
             impulses[id] += blast.impulse;
             hit = hit || id != shooter;
             damage_player(id, shooter, blast.damage, HitZone::Torso, net, KillSource::Rocket);
+        }
+        for (std::size_t z = 0; z < zombies_.size(); ++z) {
+            if (!zombies_[z] || zombies_[z]->state == ZombieState::Dying)
+                continue;
+            const glm::vec3 feet = zombie_body(*zombies_[z]);
+            const RocketTarget body{feet, kZombieRadius, kZombieHeight};
+            const float gap = body.distance_to(position);
+            const auto chest = feet + glm::vec3{0, 0.6f * kZombieHeight, 0};
+            const float amount = rocket_damage_at(gap <= kRocketRadius + 0.0001f ? 0.0f : gap);
+            if (amount > 0.0f && blast_visible(world_, position, chest)) {
+                hit = true;
+                damage_zombie(z, shooter, amount, HitZone::Torso, net);
+            }
         }
         explode_cover(position, kRocketBlastRadius, rocket_damage_at(0.0f), kRocketRadius);
         if (hit && phase_ == MatchPhase::Playing && players_[shooter])

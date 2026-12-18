@@ -326,6 +326,7 @@ std::optional<std::string> marker_error(const MapMarkers& markers, MatchMode mod
         case MatchMode::Oitc:
         case MatchMode::Duel:
         case MatchMode::Survival:
+        case MatchMode::Zombies:
         case MatchMode::GunGame:
         case MatchMode::KillConfirmed:
         case MatchMode::Tdm:

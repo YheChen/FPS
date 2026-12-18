@@ -15,6 +15,7 @@
 #include "game/shared/box_map.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/weapon.h"
 
@@ -42,7 +43,8 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     std::shared_ptr<const BoxMap> custom) {
     stop();
     error.clear();
-    const bool survival = mode == MatchMode::Survival;
+    // Co-op modes bring their own enemies: Survival's bots, Zombies' horde.
+    const bool survival = coop_mode(mode);
     if (!survival && (bots < 1 || bots >= kMaxPlayers)) {
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
         return nullptr;
@@ -74,7 +76,7 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     auto state = std::make_unique<State>(map, arsenal, std::move(pair.server));
     if (survival) {
         // Wave enemies join after the local player, under server control.
-        eng::log::info("Local survival on '{}'", path);
+        eng::log::info("Local {} on '{}'", match_mode_name(mode), path);
     } else {
         state->server.set_bot_config(bot_config_for(skill));
         for (int i = 1; i <= bots; ++i) {

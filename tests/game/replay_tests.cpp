@@ -153,6 +153,34 @@ TEST_CASE("timeouts preserve order, duration and overtime settings in replays",
     CHECK(game::encode_replay(replay).empty());
 }
 
+TEST_CASE("a Zombies replay keeps its start round and crowd", "[replay][zombies]") {
+    auto replay = empty_replay();
+    replay.mode = game::MatchMode::Zombies;
+    replay.zombie_round = 12;
+    replay.zombie_crowd = 48;
+    const auto loaded = game::decode_replay(game::encode_replay(replay));
+    REQUIRE(loaded);
+    CHECK(loaded->zombie_round == 12);
+    CHECK(loaded->zombie_crowd == 48);
+    replay.zombie_round = 0;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_round = 1000;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_round = 999;
+    replay.zombie_crowd = 65;
+    CHECK(game::encode_replay(replay).empty());
+    // Other modes have no horde to start.
+    replay.mode = game::MatchMode::Tdm;
+    replay.zombie_round = 2;
+    replay.zombie_crowd = 0;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_round = 1;
+    replay.zombie_crowd = 1;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_crowd = 0;
+    CHECK_FALSE(game::encode_replay(replay).empty());
+}
+
 TEST_CASE("full match setup, ordered events and timeline round-trip", "[replay]") {
     const auto original = small_replay();
     const auto bytes = game::encode_replay(original);

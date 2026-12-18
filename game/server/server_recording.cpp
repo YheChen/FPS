@@ -71,6 +71,10 @@ void ServerGame::begin_replay(bool restarted) {
     replay.arsenal = arsenal_;
     replay.bots = bot_config_;
     replay.next_spawn = next_spawn_;
+    if (mode() == MatchMode::Zombies) {
+        replay.zombie_round = zombie_start_round_;
+        replay.zombie_crowd = zombie_crowd_;
+    }
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id])
             continue;
@@ -104,8 +108,7 @@ void ServerGame::record_event(ReplayEvent event) {
 
 void ServerGame::record_input(const eng::NetEvent& event) {
     const auto remember_sides = [&](ReplayEvent& record) {
-        if (stats_ && !free_for_all(mode()) && mode() != MatchMode::Survival &&
-            !party_mode(mode())) {
+        if (stats_ && !free_for_all(mode()) && !coop_mode(mode()) && !party_mode(mode())) {
             auto& sides = record.team_a.emplace(0);
             for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
                 if (players_[id] && players_[id]->team == Team::A)
@@ -198,6 +201,22 @@ void ServerGame::finish_replay_tick() {
         scalar(p.state.velocity.y);
         scalar(p.state.velocity.z);
     }
+    // The horde is simulated, never recorded, so it must replay exactly.
+    for (const auto& zombie : zombies_) {
+        if (!zombie)
+            continue;
+        mix(zombie->serial);
+        mix(static_cast<std::uint32_t>(zombie->state) |
+            (static_cast<std::uint32_t>(zombie->state_ticks) << 8u));
+        mix(zombie->target);
+        scalar(zombie->health);
+        scalar(zombie->position.x);
+        scalar(zombie->position.y);
+        scalar(zombie->position.z);
+        scalar(zombie->yaw);
+    }
+    mix(zombie_queue_);
+    mix(survival_.remaining);
     if (!recording_)
         return;
     auto& r = *recording_;

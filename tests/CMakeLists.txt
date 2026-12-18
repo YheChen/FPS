@@ -16,6 +16,7 @@ add_executable(engine_tests
     audio/occlusion_tests.cpp
     client/sound_cues_tests.cpp
     game/survival_tests.cpp
+    game/zombies_tests.cpp
     game/surface_tests.cpp
     client/atmosphere_tests.cpp
     client/gamepad_tests.cpp
@@ -23,6 +24,7 @@ add_executable(engine_tests
     client/ping_tests.cpp
     client/mode_display_tests.cpp
     client/duel_hud_tests.cpp
+    client/zombie_tracks_tests.cpp
     client/settings_tests.cpp
     client/tutorial_tests.cpp
     client/challenge_feed_tests.cpp

@@ -89,7 +89,7 @@ void ServerGame::challenge_event(std::uint8_t id, eng::IServerTransport& net,
         eng::ByteWriter writer;
         write(writer, ProfileProgressMsg{id, updated->xp, profile_level(updated->xp) > level,
                                          updated->best_wave, rank_tier(updated->rating),
-                                         challenge_badge(progress)});
+                                         challenge_badge(progress), updated->best_round});
         broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
     }
 }

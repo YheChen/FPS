@@ -670,11 +670,39 @@ def traversal_sounds(root):
                   normalize(fade_out(attack_ramp(samples, 0.002), 0.025), 0.67))
 
 
+def zombie_sounds(root):
+    # The wind-up (M126): a rasping growl that swells for the 0.6 s a zombie
+    # rears back before it swings. A low voiced buzz shaken by a 23 Hz flutter
+    # carries it; breath through a mid band gives it texture. The pitch rises
+    # into the swing so the cue says "now" rather than "near". Its own seed
+    # keeps the rest of the bank byte-identical.
+    rng = random.Random(12601)
+    duration = 0.6
+    n = seconds(duration)
+    voice = []
+    phase = 0.0
+    for i in range(n):
+        t = i / RATE
+        hz = 78 + 52 * (t / duration) ** 1.6
+        phase += hz / RATE
+        buzz = 2.0 * (phase % 1.0) - 1.0
+        flutter = 0.55 + 0.45 * math.sin(2 * math.pi * 23 * t + 1.4 * math.sin(2 * math.pi * 3 * t))
+        swell = math.sin(math.pi * min(1.0, 0.15 + 0.85 * t / duration)) ** 0.6
+        voice.append(buzz * flutter * swell)
+    voice = band_pass(band_pass(voice, 110, 1500), 110, 1500)
+    breath = band_pass(white_noise(duration, rng), 500, 2300)
+    breath = [x * (0.3 + 0.7 * i / n) for i, x in enumerate(breath)]
+    growl = soft_clip(mix(normalize(voice, 0.75), normalize(breath, 0.28)), 1.7)
+    write_wav(root / "zombie_swing.wav",
+              normalize(fade_out(attack_ramp(growl, 0.008), 0.04), 0.78))
+
+
 def main():
     root = Path(__file__).resolve().parent.parent / "assets" / "sounds"
     rng = random.Random(42)
     break_sounds(root)
     traversal_sounds(root)
+    zombie_sounds(root)
 
     # Per-weapon fire. Each owns its RNG seed, so re-cutting one gun cannot
     # change another gun's bytes.

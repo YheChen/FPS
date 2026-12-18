@@ -328,7 +328,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     if (!senses.target_visible && bot.health.current < 35.0f) {
         // Search and Survival disable map pickups. Regroup on an ally instead.
         const auto goal =
-            (search || mode() == MatchMode::Survival)
+            (search || coop_mode(mode()))
                 ? friendly
                 : retreat_goal(senses.position, markers_.pickups, pickup_ticks_, friendly);
         if (goal) {

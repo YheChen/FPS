@@ -96,8 +96,9 @@ std::string ServerGame::status_json() const {
 
 std::string leaderboard_json(const StatsStore& stats, MatchMode mode) {
     std::string result{"["};
-    const auto rows = mode == MatchMode::Survival ? stats.top_waves(kLeaderboardSize)
-                                                  : stats.top(kLeaderboardSize);
+    const auto rows = mode == MatchMode::Survival  ? stats.top_waves(kLeaderboardSize)
+                      : mode == MatchMode::Zombies ? stats.top_rounds(kLeaderboardSize)
+                                                   : stats.top(kLeaderboardSize);
     for (const auto& record : rows) {
         if (result.back() != '[')
             result += ',';
@@ -106,6 +107,8 @@ std::string leaderboard_json(const StatsStore& stats, MatchMode mode) {
                         json_string(record.name), record.kills, record.deaths, record.matches);
         if (mode == MatchMode::Survival)
             result += std::format(R"(,"best_wave":{})", record.best_wave);
+        if (mode == MatchMode::Zombies)
+            result += std::format(R"(,"best_round":{})", record.best_round);
         result += '}';
     }
     result += ']';

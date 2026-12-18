@@ -5,6 +5,8 @@ dist/
 
 # Local user state
 fps_settings.cfg
+fps_bans.txt
+fps_bans.txt.tmp
 # The context handover, and the hand-made backups that accumulate beside it.
 # The glob rather than the bare name: `handover.json` alone left
 # handover.json.bak, .bak2 and .bak3 showing as untracked, which is both noise

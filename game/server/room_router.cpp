@@ -63,6 +63,9 @@ public:
     std::uint32_t rtt_ms(std::uint32_t peer) const override {
         return peers_.contains(peer) ? net_.rtt_ms(peer) : 0;
     }
+    std::string remote_address(std::uint32_t peer) const override {
+        return peers_.contains(peer) ? net_.remote_address(peer) : std::string{};
+    }
     std::size_t peer_count() const override { return peers_.size(); }
     const eng::NetStats& stats() const override { return net_.stats(); }
 
@@ -233,9 +236,19 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         if (!awaiting_hello_.erase(peer))
             return;
         RejectReason reason{};
-        const auto hello = read_client_hello(reader, &reason);
+        auto hello = read_client_hello(reader, &reason);
         if (!hello) {
             reject(peer, reason, net);
+            return;
+        }
+        const auto address = net.remote_address(peer);
+        // A socket can close in the same poll that queued its hello.
+        if (address.empty()) {
+            net.disconnect(peer);
+            return;
+        }
+        if (bans_.banned(address, wall_seconds())) {
+            reject(peer, RejectReason::Banned, net);
             return;
         }
         auto* room = select_room(*hello, peer);
@@ -246,10 +259,20 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                    net);
             return;
         }
+        const auto requested_name = hello->name;
+        hello->name = sanitize_chat(hello->name);
+        if (hello->name.empty() || filter_.matches(hello->name))
+            hello->name = "Player " + std::to_string(room->game->next_slot());
+        room->names.emplace(peer, hello->name);
         room->peers.insert(peer);
         room->empty_ticks = 0;
         RoomTransport view{net, room->peers};
-        room->game->handle_event(event, view);
+        eng::ByteWriter writer;
+        write(writer, *hello);
+        room->game->handle_event(
+            {event.type, peer, event.channel, {writer.data().begin(), writer.data().end()}}, view);
+        if (hello->name != requested_name)
+            room->game->send_identity(peer, view);
         if (!room->code.empty())
             room->send_info(peer, view);
         eng::log::info("{} room {}: '{}' joined, {} humans, {} players",
@@ -264,9 +287,18 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         RoomTransport view{net, room.peers};
         if (event.type == eng::NetEvent::Type::Disconnected) {
             room.peers.erase(peer);
+            room.names.erase(peer);
+            room.last_command.erase(peer);
+            room.muted.erase(peer);
+            if (room.vote.disconnect(peer, room.peers.size()))
+                announce(room, view, "Vote cancelled.");
             if (room.owner == peer)
                 room.owner.reset();
         }
+        if (type == MessageType::VoiceFrame && room.muted.contains(peer))
+            return;
+        if (type == MessageType::ChatSend && handle_chat(room, event, view))
+            return;
         if (type == MessageType::RoomSettings) {
             if (room.owner == peer) {
                 const auto settings = read_room_settings(reader);
@@ -295,6 +327,8 @@ void RoomRouter::tick(eng::IServerTransport& net) {
         }
         RoomTransport view{net, it->peers};
         it->game->tick(view);
+        if (it->vote.expire(it->game->current_tick()))
+            announce(*it, view, "Vote expired.");
         ++it;
     }
 }

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <utility>
@@ -74,6 +75,7 @@ struct Rooms {
     }
 
     void join(std::uint32_t peer, std::string name, std::string code = {}, bool create = false) {
+        net.addresses.try_emplace(peer, "192.0.2." + std::to_string(peer));
         net.queue_connect(peer);
         send(peer, game::ClientHello{std::move(name), std::move(code), create});
     }
@@ -312,4 +314,71 @@ TEST_CASE("Recording belongs to the permanent public room, including its initial
     REQUIRE(replay->players.size() == game::kMaxPlayers);
     CHECK(replay->players.front().name == "bot1");
     CHECK(replay->players.back().name == "first");
+}
+
+TEST_CASE("A successful vote blocks the target's address at the next hello", "[server][rooms]") {
+    Rooms h;
+    h.join(1, "caller");
+    h.join(2, "other");
+    h.join(3, "target");
+    h.send(1, game::ChatSendMsg{"/votekick target"});
+    CHECK(h.net.disconnected.empty());
+    h.send(2, game::ChatSendMsg{"/yes"});
+    REQUIRE(h.net.disconnected == std::vector<std::uint32_t>{3});
+    h.leave(3);
+    h.net.addresses[4] = h.net.addresses[3];
+    h.join(4, "alias", {}, true);
+    CHECK(h.last(4, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
+    CHECK(h.router.admin("unban 192.0.2.3", h.net));
+    h.net.addresses[5] = h.net.addresses[3];
+    h.join(5, "alias");
+    CHECK(h.net.count_to(5, Type::ServerWelcome) == 1);
+}
+
+TEST_CASE("A private room owner can kick a guest without a quorum", "[server][rooms]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.join(3, "guest");
+    h.net.clear();
+    h.send(1, game::ChatSendMsg{"/votekick guest"});
+    REQUIRE(h.net.disconnected == std::vector<std::uint32_t>{2});
+    CHECK_FALSE(h.net.anything_sent_to(3));
+}
+
+TEST_CASE("Authoritative display names, filtered chat and server mutes reach room peers",
+          "[server][rooms]") {
+    Rooms h;
+    test::TempDir dir;
+    std::ofstream(dir.file("words")) << "bad\n";
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(1, "b@d");
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 0");
+    h.join(2, "friend");
+    CHECK(h.last(2, Type::PlayerJoined, game::read_player_joined).name == "Player 0");
+    h.send(1, game::ChatSendMsg{"B@D badge"});
+    CHECK(h.last(2, Type::ChatMessage, game::read_chat_message).text == "*** badge");
+    h.tick(game::kChatCooldownTicks + 1);
+    REQUIRE(h.router.admin("mute 1", h.net));
+    h.net.clear();
+    h.send(1, game::ChatSendMsg{"hey"});
+    h.send(1, game::VoiceFrameMsg{game::kNoPlayer, 1, {1, 2}});
+    CHECK_FALSE(h.net.anything_sent_to(2));
+    REQUIRE(h.router.admin("say news", h.net));
+    CHECK(h.last(2, Type::ChatMessage, game::read_chat_message).sender == game::kNoPlayer);
+}
+
+TEST_CASE("Console changes preserve humans and only use configured maps", "[server][rooms]") {
+    Rooms h;
+    h.join(1, "kept");
+    CHECK(h.router.admin("bots 3", h.net));
+    CHECK(h.router.player_count() == 4);
+    CHECK_FALSE(h.router.admin("map nowhere ffa", h.net));
+    REQUIRE(h.router.admin("map second ffa", h.net));
+    CHECK(h.router.first().map_name() == "maps/second.glb");
+    CHECK(h.net.count_to(1, Type::ServerWelcome) == 2);
+    CHECK(h.router.admin("bots 0", h.net));
+    CHECK(h.router.player_count() == 1);
+    CHECK(h.router.admin("ban 1 5", h.net));
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1});
 }

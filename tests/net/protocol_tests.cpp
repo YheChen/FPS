@@ -50,7 +50,8 @@ void check_framing(const Message& message, game::MessageType type, Decoder read)
 TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
     for (const game::RejectReason reason :
          {game::RejectReason::VersionMismatch, game::RejectReason::ServerFull,
-          game::RejectReason::BadName, game::RejectReason::RoomNotFound}) {
+          game::RejectReason::BadName, game::RejectReason::RoomNotFound,
+          game::RejectReason::Banned}) {
         const auto bytes = encode(game::ServerReject{reason});
         eng::ByteReader r{{bytes.data(), bytes.size()}};
         REQUIRE(game::read_message_type(r) == game::MessageType::ServerReject);
@@ -58,7 +59,7 @@ TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
         REQUIRE(m.has_value());
         CHECK(m->reason == reason);
     }
-    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(5)}),
+    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(6)}),
                        game::MessageType::ServerReject, game::read_server_reject));
 }
 
@@ -107,7 +108,7 @@ TEST_CASE("hello/welcome/joined/left round-trip", "[protocol]") {
         CHECK(m->team == game::Team::B);
     }
     {
-        const auto bytes = encode(game::PlayerJoined{5, "bob", game::Team::B});
+        auto bytes = encode(game::PlayerJoined{5, "bob", game::Team::B, true});
         eng::ByteReader r{{bytes.data(), bytes.size()}};
         REQUIRE(game::read_message_type(r) == game::MessageType::PlayerJoined);
         const auto m = game::read_player_joined(r);
@@ -115,6 +116,11 @@ TEST_CASE("hello/welcome/joined/left round-trip", "[protocol]") {
         CHECK(m->player_id == 5);
         CHECK(m->name == "bob");
         CHECK(m->team == game::Team::B);
+        CHECK(m->bot);
+        bytes.back() = 2;
+        CHECK_FALSE(decode(bytes, game::MessageType::PlayerJoined, game::read_player_joined));
+        bytes.pop_back();
+        CHECK_FALSE(decode(bytes, game::MessageType::PlayerJoined, game::read_player_joined));
     }
     {
         const auto bytes = encode(game::PlayerLeft{2});
@@ -1839,6 +1845,16 @@ TEST_CASE("chat messages round-trip", "[protocol][chat]") {
     REQUIRE(message);
     CHECK(message->sender == 3);
     CHECK(message->text == "nice shot");
+}
+
+TEST_CASE("server announcements reserve the no-player id", "[protocol][chat]") {
+    const auto message = decode(encode(game::ChatMessageMsg{game::kNoPlayer, "Vote passed"}),
+                                game::MessageType::ChatMessage, game::read_chat_message);
+    REQUIRE(message);
+    CHECK(message->sender == game::kNoPlayer);
+    CHECK(message->text == "Vote passed");
+    CHECK_FALSE(decode(encode(game::ChatMessageMsg{game::kNoPlayer, ""}),
+                       game::MessageType::ChatMessage, game::read_chat_message));
 }
 
 TEST_CASE("a chat message claiming an impossible sender is rejected", "[protocol][chat]") {

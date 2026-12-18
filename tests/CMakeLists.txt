@@ -69,6 +69,8 @@ if(NOT EMSCRIPTEN)
     target_sources(engine_tests PRIVATE
         server/loopback_match_tests.cpp
         server/room_router_tests.cpp
+        server/moderation_tests.cpp
+        server/vote_kick_tests.cpp
         server/server_game_tests.cpp
         server/signalling_router_tests.cpp
         server/stats_store_tests.cpp

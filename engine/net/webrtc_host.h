@@ -55,8 +55,9 @@ public:
     // --- signalling in ----------------------------------------------------
     // Accepts a client's offer and allocates a peer. Returns nullopt when the
     // host is full or the SDP is rejected. The answer and any candidates come
-    // back out of take_signals().
-    std::optional<std::uint32_t> accept_offer(const std::string& sdp);
+    // back out of take_signals(). The address comes from the signalling
+    // transport and stays with the peer even if that socket closes.
+    std::optional<std::uint32_t> accept_offer(const std::string& sdp, const std::string& address);
     void add_remote_candidate(std::uint32_t peer, const std::string& candidate,
                               const std::string& mid);
 
@@ -71,6 +72,7 @@ public:
               bool reliable) override;
     void broadcast(std::span<const std::uint8_t> data, NetChannel channel, bool reliable) override;
     void disconnect(std::uint32_t peer) override;
+    std::string remote_address(std::uint32_t peer) const override;
     std::size_t peer_count() const override;
     const NetStats& stats() const override;
 

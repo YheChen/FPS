@@ -45,6 +45,12 @@ void CompositeTransport::disconnect(std::uint32_t peer) {
     }
 }
 
+std::string CompositeTransport::remote_address(std::uint32_t peer) const {
+    const auto index = child_of(peer);
+    return index < children_.size() ? children_[index]->remote_address(local_of(peer))
+                                    : std::string{};
+}
+
 std::uint32_t CompositeTransport::rtt_ms(std::uint32_t peer) const {
     const auto index = child_of(peer);
     return index < children_.size() ? children_[index]->rtt_ms(local_of(peer)) : 0;

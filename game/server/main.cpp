@@ -28,6 +28,7 @@
 #endif
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
+#include "game/server/moderation.h"
 #include "game/server/room_router.h"
 #include "game/server/server_game.h"
 #include "game/server/signalling_router.h"
@@ -273,8 +274,9 @@ class WebRtcSignallingHost final : public game::SignallingHost {
 public:
     explicit WebRtcSignallingHost(eng::WebRtcHost& host) : host_(host) {}
 
-    std::optional<std::uint32_t> accept_offer(const std::string& sdp) override {
-        return host_.accept_offer(sdp);
+    std::optional<std::uint32_t> accept_offer(const std::string& sdp,
+                                              const std::string& address) override {
+        return host_.accept_offer(sdp, address);
     }
     void add_remote_candidate(std::uint32_t peer, const std::string& candidate,
                               const std::string& mid) override {
@@ -388,6 +390,11 @@ int main(int argc, char** argv) try {
         stats = game::StatsStore::open(*args.stats_path);
     game::RoomRouter server(std::move(rotation), std::move(arsenal), args.max_rooms, args.bots,
                             bot_config, stats ? &*stats : nullptr, args.record_path);
+    const auto bans_path =
+        args.stats_path ? std::filesystem::path(*args.stats_path).parent_path() / "fps_bans.txt"
+                        : std::filesystem::path("fps_bans.txt");
+    server.enable_moderation(bans_path, *assets_root / "moderation.txt");
+    game::AdminConsole console;
     // One spare handshake gets a reasoned rejection even when games are full.
     const auto capacity = args.max_rooms * game::kMaxPlayers + 1;
 
@@ -453,7 +460,7 @@ int main(int argc, char** argv) try {
     std::optional<game::SignallingRouter> signalling;
     if (webrtc_host != nullptr) {
         signalling_host.emplace(*webrtc_host);
-        signalling.emplace(*signalling_host);
+        signalling.emplace(*signalling_host, net);
     }
 #endif
 
@@ -466,6 +473,9 @@ int main(int argc, char** argv) try {
 
     bool running = true;
     while (running) {
+        for (const auto& command : console.poll_console())
+            if (!server.admin(command, net))
+                eng::log::warn("Invalid command, target or settings");
         events.clear();
         net.poll(events);
         for (const eng::NetEvent& event : events) {
@@ -483,7 +493,7 @@ int main(int argc, char** argv) try {
         // candidates are produced asynchronously by the ICE agent, and ICE
         // stalls if they are not delivered.
         if (signalling) {
-            signalling->pump(net);
+            signalling->pump();
         }
 #endif
 

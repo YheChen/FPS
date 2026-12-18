@@ -38,6 +38,7 @@ struct NetPlayer {
     glm::vec3 last_hit_ray{0.0f};
     std::optional<DeathImpact> death_impact;
     std::string name;
+    bool bot = false;
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
     float yaw = 0.0f;
@@ -258,6 +259,7 @@ private:
 
     std::unique_ptr<eng::IClientTransport> transport_;
     std::unique_ptr<VoiceChat> voice_ = std::make_unique<VoiceChat>();
+    std::deque<bool> resumed_mutes_;
     ClientHello hello_;
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;

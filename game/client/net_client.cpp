@@ -70,6 +70,8 @@ const char* NetClient::state_name() const {
 }
 
 std::string NetClient::rejection_message() const {
+    if (reject_reason_ == RejectReason::Banned)
+        return "You are banned from this server.";
     if (!hello_.room.empty()) {
         if (reject_reason_ == RejectReason::RoomNotFound)
             return "Room " + hello_.room + " was not found. Check the code and server.";
@@ -141,9 +143,15 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::ServerWelcome: {
             if (const auto welcome = read_server_welcome(reader)) {
                 if (state_ == State::InGame) {
-                    // Private settings rebuild the match. IDs may be reused,
-                    // so discard the entire roster and every queued event.
-                    *this = attach(std::move(transport_), std::move(hello_));
+                    // resume_players assigns new IDs after any bots. Other
+                    // humans' reliable PlayerJoined messages arrive in old
+                    // slot order, even if two people have the same name.
+                    auto next = attach(std::move(transport_), std::move(hello_));
+                    for (const auto& [id, player] : players_) {
+                        if (id != my_id_ && !player.bot && !player.name.empty())
+                            next.resumed_mutes_.push_back(muted(id));
+                    }
+                    *this = std::move(next);
                     room_reset_ = true;
                 }
                 my_id_ = welcome->player_id;
@@ -171,10 +179,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;  // only clients send these
         case MessageType::ChatMessage: {
             if (const auto chat = read_chat_message(reader)) {
-                const auto it = players_.find(chat->sender);
-                chat_lines_.push_back({chat->sender,
-                                       it != players_.end() ? it->second.name : std::string("?"),
-                                       chat->text});
+                if (chat->sender == kNoPlayer) {
+                    chat_lines_.push_back({kNoPlayer, "Server", chat->text});
+                } else if (!muted(chat->sender)) {
+                    const auto it = players_.find(chat->sender);
+                    chat_lines_.push_back(
+                        {chat->sender, it != players_.end() ? it->second.name : std::string("?"),
+                         chat->text});
+                }
             }
             break;
         }
@@ -272,9 +284,17 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::PlayerJoined: {
             if (const auto joined = read_player_joined(reader)) {
+                if (joined->player_id == my_id_)
+                    hello_.name = joined->name;
                 players_[joined->player_id].name = joined->name;
                 players_[joined->player_id].team = joined->team;
+                players_[joined->player_id].bot = joined->bot;
                 scores_.try_emplace(joined->player_id);
+                if (!joined->bot && joined->player_id != my_id_ && !resumed_mutes_.empty()) {
+                    if (resumed_mutes_.front() && !muted(joined->player_id))
+                        toggle_mute(joined->player_id);
+                    resumed_mutes_.pop_front();
+                }
                 eng::log::info("Player {} '{}' joined", joined->player_id, joined->name);
             }
             break;
@@ -541,7 +561,9 @@ void NetClient::send_voice(const VoiceFrameMsg& frame) {
 }
 
 void NetClient::toggle_mute(std::uint8_t id) {
-    if (state_ != State::InGame || id == my_id_ || id >= kMaxPlayers || !players_.contains(id))
+    const auto it = players_.find(id);
+    if (state_ != State::InGame || id == my_id_ || id >= kMaxPlayers || it == players_.end() ||
+        it->second.bot)
         return;
     // Flush queued speech locally first. An in-flight packet may still
     // arrive before the relay receives our preference.

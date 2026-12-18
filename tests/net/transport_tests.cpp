@@ -3,9 +3,21 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <string_view>
 #include <thread>
 
 namespace {
+
+TEST_CASE("remote addresses compare by IP without ports or names", "[transport]") {
+    CHECK(eng::normalize_address("192.0.2.8") == "192.0.2.8");
+    CHECK(eng::normalize_address("::ffff:c000:208") == "192.0.2.8");
+    CHECK(eng::normalize_address("2001:0DB8:0000::8") == "2001:db8::8");
+    CHECK(eng::normalize_address("192.0.2.8:80").empty());
+    CHECK(eng::normalize_address("[2001:db8::8]:80").empty());
+    CHECK(eng::normalize_address("999.0.0.1").empty());
+    CHECK(eng::normalize_address("localhost").empty());
+    CHECK(eng::normalize_address(std::string_view{"127.0.0.1\0x", 11}).empty());
+}
 
 // Real loopback UDP through ENet, both endpoints pumped in-process.
 TEST_CASE("client connects, exchanges messages, and disconnects", "[transport]") {
@@ -42,6 +54,7 @@ TEST_CASE("client connects, exchanges messages, and disconnects", "[transport]")
     REQUIRE(client_connected);
     REQUIRE(client_peer_on_server != 0);
     CHECK(server->peer_count() == 1);
+    CHECK(server->remote_address(client_peer_on_server) == "127.0.0.1");
 
     // Client -> server on the reliable channel.
     const std::vector<std::uint8_t> hello = {1, 2, 3, 4};
@@ -106,6 +119,7 @@ TEST_CASE("client connects, exchanges messages, and disconnects", "[transport]")
     }
     CHECK(server_saw_disconnect);
     CHECK(server->peer_count() == 0);
+    CHECK(server->remote_address(client_peer_on_server).empty());
 }
 
 }  // namespace

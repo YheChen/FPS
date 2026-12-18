@@ -24,6 +24,10 @@
 // messages as the ENet transport. Main thread only.
 namespace eng {
 
+// The socket provides the numeric peer IP. Only a loopback proxy may
+// override it with the address it appended to X-Forwarded-For.
+std::string websocket_client_address(std::string_view tcp_peer, std::string_view forwarded_for);
+
 class WebSocketHost final : public IServerTransport {
 public:
     // How long a connection may sit accepted-but-not-upgraded before it is
@@ -55,6 +59,7 @@ public:
               bool reliable) override;
     void broadcast(std::span<const std::uint8_t> data, NetChannel channel, bool reliable) override;
     void disconnect(std::uint32_t peer) override;
+    std::string remote_address(std::uint32_t peer) const override;
     std::size_t peer_count() const override;
     const NetStats& stats() const override;
 

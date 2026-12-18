@@ -3054,7 +3054,8 @@ int main(int argc, char** argv) {
             }
             for (auto& line : net->take_chat_lines()) {
                 const bool mine = line.sender == net->my_id();
-                chat_log.push_back({std::move(line.name), std::move(line.text), sim_time, mine});
+                chat_log.push_back({std::move(line.name), std::move(line.text), sim_time, mine,
+                                    line.sender == game::kNoPlayer});
                 // Bounded: a long match should not accumulate an unbounded
                 // history of strings nobody can scroll back to anyway.
                 while (chat_log.size() > kChatLogLines) {

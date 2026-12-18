@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -75,6 +77,12 @@ public:
     }
 
     void disconnect(std::uint32_t peer) override { disconnected.push_back(peer); }
+
+    std::string remote_address(std::uint32_t peer) const override {
+        const auto it = addresses.find(peer);
+        return it == addresses.end() ? std::string{} : it->second;
+    }
+    std::map<std::uint32_t, std::string> addresses;
 
     std::size_t peer_count() const override { return peer_count_value; }
     const eng::NetStats& stats() const override { return stats_; }

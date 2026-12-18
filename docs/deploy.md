@@ -11,8 +11,8 @@ Two pieces (see [ADR 0005](decisions/0005-web-client.md)):
 ```
 browser ──https://fps.yanzhenchen.ca──▶ Vercel (static .wasm/.js/.data)
    │
-   └──wss://fps-server.yanzhenchen.ca──▶ Caddy (TLS) ──ws://server:7778──▶ fps_server
-                                        └───────── docker compose ─────────┘
+   └──wss://fps-server.yanzhenchen.ca──▶ Caddy (TLS) ──ws://127.0.0.1:7778──▶ fps_server
+                                        └────────── Docker Compose ───────────┘
 ```
 
 **Two hostnames, and mixing them up is the likeliest way to break this:**
@@ -24,9 +24,9 @@ browser ──https://fps.yanzhenchen.ca──▶ Vercel (static .wasm/.js/.data
 
 Consequences worth internalising:
 
-- **`fps-server` in a browser returns 502, and that is correct.** It speaks the
-  WebSocket upgrade and nothing else; a plain `GET /` gets refused. Scanners
-  will hit it constantly and fill the Caddy log with 502s. Not a fault.
+- **Check `/status.json` on the server hostname.** A plain `GET /` returns
+  404. A 502 can occur while the game server is starting. If it persists,
+  check the server logs and the proxy upstream in §1.
 - **Only `fps-server` is dynamic.** The DDNS timer (§4) must maintain that
   record. Point it at `fps` and it will replace the Vercel CNAME with an A
   record for your house, every five minutes.
@@ -128,9 +128,18 @@ docker compose -f deploy/compose.yaml logs -f server
 ```
 
 The server container is `read_only`, drops all capabilities, sets
-`no-new-privileges`, and is capped at 512 MB. It is **not** published to the
-host — only Caddy reaches it, over the compose network — so there is no plain
-`ws://` listener on your LAN.
+`no-new-privileges`, and is capped at 512 MB. Only Caddy publishes ports
+to the host. Keep the plain WebSocket port 7778 private.
+
+Deploy [compose.yaml](../deploy/compose.yaml) and
+[Caddyfile.docker](../deploy/Caddyfile.docker) together. Compose
+[starts Caddy first](https://docs.docker.com/compose/how-tos/startup-order/).
+The server joins its network namespace with `network_mode: "service:caddy"`,
+so Caddy can proxy to `127.0.0.1:7778`. The server accepts the final IP in
+[`X-Forwarded-For`](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults)
+only from a loopback peer. This gives browser players individual addresses
+for bans and HTTP rate limits. Caddy's [admin API](https://caddyserver.com/docs/api)
+uses a Unix socket inside its own container at `/run/caddy-admin.sock`.
 
 Two Fedora-specific notes. Bind mounts in `compose.yaml` carry `:z` because
 SELinux is enforcing; without it the container gets a permission denial whose
@@ -138,8 +147,37 @@ message does not mention SELinux. And the certificate lives in a **named
 volume**, so `docker compose down` does not throw it away and re-hit Let's
 Encrypt rate limits on the next start.
 
-Then skip to §3 for TLS — Caddy is already running, it just needs a reachable
-domain.
+### Server console
+
+On the Docker host, run `docker attach fps-server`. Compose keeps stdin open
+and allocates a terminal (`stdin_open: true` and `tty: true`). Type `status`
+and press Enter to list rooms, connected players, their IDs and addresses.
+Use the ID from that list. The console accepts one command per line and logs
+each command. Only operators with access to the server's stdin can use it.
+
+**To detach and leave the game running, press Ctrl-P, then Ctrl-Q.**
+Ctrl-C while attached can stop the server. See
+[Docker's attach guide](https://docs.docker.com/reference/cli/docker/container/attach/).
+For read-only monitoring, use `docker logs -f fps-server`.
+
+| Command | Effect |
+|---|---|
+| `kick <id>` | Disconnect the player. They can reconnect immediately. |
+| `ban <id> [minutes]` | Disconnect the player and block their IP server-wide. Omit the duration for a permanent ban. |
+| `unban <address>` | Remove the ban for an IPv4 or IPv6 address. |
+| `mute <id>` | Toggle the player's chat and voice for everyone in the room. |
+| `say <text>` | Send an announcement to every room. |
+| `map <map> [mode]` | Switch the first public room to a configured map and optional mode. |
+| `bots <n>` | Set the bot count in the first public room. |
+
+Address bans include everyone sharing the same public IP. Check `status`
+before banning, especially with a tunnel or another proxy in front of Caddy.
+The Docker health check connects from `127.0.0.1`. Banning that address
+would also block the probe. The `fps-stats` volume keeps
+`/var/lib/fps/fps_bans.txt` beside `stats.bin` across restarts. Protect
+access to that file and the console logs, which can contain player IPs.
+
+Continue to §3 for TLS once the server passes its health check.
 
 <details>
 <summary><b>Alternative: build and run natively (no Docker)</b></summary>
@@ -202,6 +240,13 @@ The unit runs `--ws-port 7778` for browser players and keeps ENet on UDP 7777
 for native ones. **For a home server, prefer browser-only**: add `--no-enet`
 to `ExecStart` and you have one fewer port to forward and one fewer listener
 exposed.
+
+Run `fps_server` in a terminal to use the console on a native install.
+The supplied systemd unit has no interactive stdin and keeps `/opt/fps`
+read-only. To persist vote-kick bans under systemd, add
+[`StateDirectory=fps`](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)
+under `[Service]` and append `--stats /var/lib/fps/stats.bin` to `ExecStart`.
+This gives the service a writable directory for stats and `fps_bans.txt`.
 
 </details>
 
@@ -422,11 +467,12 @@ tailscale funnel --bg 443
 tailscale funnel status                                   # prints the public URL
 ```
 
-On the **Docker** path the server is deliberately not published to the host, so
-Funnel has nothing to point at. Either publish it to loopback only — add
-`ports: ["127.0.0.1:7778:7778"]` to the `server` service — or point Funnel at
-Caddy instead and let it keep terminating TLS. Publishing to `127.0.0.1` is the
-simpler of the two, and it stays off the LAN.
+The command above assumes the game runs on the host. In **Compose**, the
+`caddy` service owns the network namespace and publishes the ports. To
+use a host-side tunnel directly, add `"127.0.0.1:7778:7778"` to `caddy.ports`
+and keep port 7778 off the LAN. Check player addresses with `status` before
+using bans. A forwarded connection that reaches the container via a bridge
+address will share that address with other tunnel users.
 
 Then verify before you trust it, because Funnel is an HTTPS proxy and the
 question that matters is whether it carries the WebSocket upgrade:

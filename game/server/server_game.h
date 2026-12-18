@@ -44,6 +44,7 @@
 // entirely server-side (rate, ammo, reload, range, alive checks).
 namespace game {
 
+inline constexpr std::uint32_t kChatCooldownTicks = 45;  // 0.75 s for chat and commands
 inline constexpr float kMatchSeconds = 300.0f;
 inline constexpr float kRespawnSeconds = 3.0f;
 inline constexpr float kMatchRestartSeconds = 20.0f;
@@ -98,6 +99,9 @@ public:
     // snapshots, hit detection, scoring and replay recording need no special
     // cases for them.
     bool add_bot(std::string name);
+    bool set_bot_count(std::size_t count, eng::IServerTransport& net);
+    std::uint8_t next_slot() const;
+    void send_identity(std::uint32_t peer, eng::IServerTransport& net) const;
 
     // Applies to every bot, including ones already in the match. Difficulty
     // is a property of the server, not of an individual bot.

@@ -32,7 +32,7 @@ private:
         std::uint32_t tick = 0;
         std::string map;
         std::array<Packet, kMaxPlayers> names;
-        std::array<Packet, kMaxPlayers> scores;
+        std::array<Packet, kMaxPlayers> scores, profiles;
         Packet match, summary, snapshot, grenades, competition;
     };
     struct Batch {

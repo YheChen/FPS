@@ -190,6 +190,18 @@
     scrollbar-color: #536372 transparent;
   }
   #standings p { margin: .5rem 0 0; color: var(--muted); font-size: .75rem; }
+  #sort { display: flex; gap: .25rem; margin: .55rem 0 .3rem; }
+  #sort button {
+    flex: 1;
+    padding: .4rem;
+    background: #192635;
+    color: var(--muted);
+    border: 0;
+    cursor: pointer;
+    font: 700 .75rem/1.4 system-ui, sans-serif;
+  }
+  #sort button:hover, #sort button:focus-visible { color: #ffcf45; }
+  #sort button[aria-pressed="true"] { background: #ffcf45; color: #0b1017; }
   #server table { width: 100%; border-collapse: collapse; table-layout: fixed; }
   #server th, #server td {
     text-align: right;
@@ -245,6 +257,10 @@
   <details id="board">
     <summary>Leaderboard</summary>
     <div id="standings">
+      <div id="sort" role="group" aria-label="Sort leaderboard by">
+        <button id="career" aria-pressed="true">Career kills</button>
+        <button id="rating" aria-pressed="false">Rating</button>
+      </div>
       <table hidden aria-label="Top players by career kills">
         <thead><tr><th scope="col">Player</th><th scope="col">Kills</th><th scope="col">Deaths</th></tr></thead>
         <tbody></tbody>
@@ -363,6 +379,9 @@
     }
     const table = board.querySelector('table');
     const note = board.querySelector('p');
+    const career = document.getElementById('career');
+    const rating = document.getElementById('rating');
+    let byRating = false;
     const modes = {
       ffa: 'FFA', tdm: 'TDM', ctf: 'CTF', domination: 'Domination', search: 'Search & Destroy',
       gungame: 'Gun Game', killconfirmed: 'Kill Confirmed', hardpoint: 'Hardpoint', survival: 'Survival'
@@ -418,10 +437,13 @@
     }
 
     function showScores(entries) {
-      const waves = Array.isArray(entries) && Number.isInteger(entries[0]?.best_wave);
-      table.setAttribute('aria-label', waves ? 'Best Survival waves' : 'Top players by career kills');
-      table.tHead.rows[0].cells[1].textContent = waves ? 'Best wave' : 'Kills';
+      const waves = !byRating && Array.isArray(entries) && Number.isInteger(entries[0]?.best_wave);
+      if (!byRating) career.textContent = waves ? 'Best wave' : 'Career kills';
+      table.setAttribute('aria-label', byRating ? 'Top players by rating' :
+        waves ? 'Best Survival waves' : 'Top players by career kills');
+      table.tHead.rows[0].cells[1].textContent = byRating ? 'Tier' : waves ? 'Best wave' : 'Kills';
       table.tHead.rows[0].cells[2].textContent = waves ? 'Kills' : 'Deaths';
+      table.tHead.rows[0].cells[2].hidden = byRating;
       const rows = document.createDocumentFragment();
       if (Array.isArray(entries)) {
         for (const [index, entry] of entries.slice(0, 10).entries()) {
@@ -434,15 +456,22 @@
           const name = document.createElement('bdi');
           name.textContent = entry.name;
           row.insertCell().append(rank, name);
-          row.insertCell().textContent = waves ? entry.best_wave : entry.kills;
-          row.insertCell().textContent = waves ? entry.kills : entry.deaths;
+          if (byRating) {
+            row.insertCell().textContent = entry.tier;
+          } else {
+            row.insertCell().textContent = waves ? entry.best_wave : entry.kills;
+            row.insertCell().textContent = waves ? entry.kills : entry.deaths;
+          }
           rows.appendChild(row);
         }
       }
       table.tBodies[0].replaceChildren(rows);
       table.hidden = !table.tBodies[0].rows.length;
-      note.textContent = !table.hidden ? (waves ? 'Best runs · Names may repeat' : 'Profiles and legacy records · Names may repeat') :
-        Array.isArray(entries) ? 'No scores recorded yet' : 'Scores unavailable';
+      if (!Array.isArray(entries)) note.textContent = 'Scores unavailable';
+      else if (byRating) note.textContent = (table.hidden ? 'No ranked players yet. ' : '') +
+        'Play 10 rated matches to earn a tier.';
+      else if (table.hidden) note.textContent = 'No scores recorded yet';
+      else note.textContent = waves ? 'Best runs · Names may repeat' : 'Profiles and legacy records · Names may repeat';
     }
 
     // Neither request participates in the game loader. A missing stats
@@ -461,9 +490,28 @@
         clearTimeout(timeout);
       }
     }
+    let scoreRequest = 0;
+    function refreshScores() {
+      const request = ++scoreRequest;
+      read(byRating ? '/ratings.json' : '/leaderboard.json', entries => {
+        // A slow reply for the previous sort must not replace the current table.
+        if (request === scoreRequest) showScores(entries);
+      });
+    }
+    function sortScores(ranked) {
+      if (byRating === ranked) return;
+      byRating = ranked;
+      career.setAttribute('aria-pressed', String(!byRating));
+      rating.setAttribute('aria-pressed', String(byRating));
+      table.hidden = true;
+      note.textContent = 'Loading scores…';
+      refreshScores();
+    }
+    career.onclick = () => sortScores(false);
+    rating.onclick = () => sortScores(true);
     function refresh() {
       read('/status.json', showStatus);
-      read('/leaderboard.json', showScores);
+      refreshScores();
     }
     let timer;
     Module.setLobby = function (visible) {

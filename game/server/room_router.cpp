@@ -510,6 +510,7 @@ void RoomRouter::tick(eng::IServerTransport& net) {
     for (auto it = rooms_.begin(); it != rooms_.end();) {
         if (it != rooms_.begin() && it->peers.empty() && ++it->empty_ticks >= kEmptyTicks) {
             eng::log::info("Room {} closed after 60 seconds without human players", it->number);
+            it->game->forfeit_absentees();
             it->game->flush_review();
             it->close_spectators(RejectReason::RoomNotFound, net);
             it = rooms_.erase(it);

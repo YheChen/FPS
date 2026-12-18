@@ -56,6 +56,8 @@ add_library(game_shared STATIC
     shared/secure_random.h
     shared/protocol.cpp
     shared/protocol.h
+    shared/rating.cpp
+    shared/rating.h
     shared/replay.cpp
     shared/replay.h
     shared/rocket.h
@@ -91,6 +93,7 @@ add_library(game_server STATIC
     server/server_bots.cpp
     server/server_pings.cpp
     server/server_profiles.cpp
+    server/server_ratings.cpp
     server/server_rockets.cpp
     server/server_game.h
     # Deliberately NOT gated on FPS_ENABLE_WEBRTC: the router talks to a

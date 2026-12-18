@@ -62,9 +62,12 @@ void ServerGame::prevent_rejoin(std::uint32_t peer) {
 }
 
 void ServerGame::expire_reservations() {
-    for (auto& entry : held_) {
-        if (entry.saved && tick_ - entry.since >= static_cast<std::uint32_t>(60 * kTickRate))
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        auto& entry = held_[id];
+        if (entry.saved && tick_ - entry.since >= static_cast<std::uint32_t>(60 * kTickRate)) {
+            forfeit(id);
             entry = {};
+        }
     }
 }
 
@@ -119,7 +122,8 @@ void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net
         const auto* record = stats_->find_profile(player->profile);
         eng::ByteWriter writer;
         write(writer, ProfileProgressMsg{id, record ? record->xp : 0u, false,
-                                         record ? record->best_wave : std::uint16_t{0}});
+                                         record ? record->best_wave : std::uint16_t{0},
+                                         record ? rank_tier(record->rating) : RankTier::Unranked});
         for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
             if ((id == newcomer || recipient == newcomer) && players_[recipient] &&
                 !players_[recipient]->is_bot)
@@ -153,7 +157,7 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
             eng::ByteWriter writer;
             write(writer,
                   ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level,
-                                     updated->best_wave});
+                                     updated->best_wave, rank_tier(updated->rating)});
             broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
         }
     }

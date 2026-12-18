@@ -9,6 +9,7 @@
 #include "game/server/stats_store.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
+#include "game/shared/rating.h"
 
 namespace game {
 namespace {
@@ -113,6 +114,22 @@ std::string leaderboard_json(const StatsStore& stats, MatchMode mode) {
 
 std::string ServerGame::leaderboard_json() const {
     return stats_ ? game::leaderboard_json(*stats_, mode()) : "[]";
+}
+
+std::string ratings_json(const StatsStore& stats) {
+    std::string result{"["};
+    for (const auto& record : stats.top_ratings(kLeaderboardSize)) {
+        if (result.back() != '[')
+            result += ',';
+        result += std::format(R"({{"name":{},"tier":{}}})", json_string(record.name),
+                              json_string(rank_name(rank_tier(record.rating))));
+    }
+    result += ']';
+    return result;
+}
+
+std::string ServerGame::ratings_json() const {
+    return stats_ ? game::ratings_json(*stats_) : "[]";
 }
 
 }  // namespace game

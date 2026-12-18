@@ -52,6 +52,7 @@ public:
                 bool class_picker = false, bool gun_game = false, bool shopping = false);
     void apply(InputCommand& command);
     bool held(TouchButton button) const;
+    bool ranking_drag() const;
 
     TouchLayout layout;
     glm::vec2 look{};  // this frame's yaw and pitch delta in radians

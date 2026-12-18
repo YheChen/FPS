@@ -19,9 +19,8 @@
 
 namespace game {
 
-// Version 6 records overtime and timeouts. Timeline ticks include pauses,
-// while ServerGame's simulation clock stops during a timeout.
-inline constexpr std::uint16_t kReplayVersion = 6;
+// Version 7 records team decisions without storing profile ratings.
+inline constexpr std::uint16_t kReplayVersion = 7;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;
@@ -50,6 +49,7 @@ struct ReplayEvent {
     // bot in the slot indicated by event.peer.
     std::string add_bot{};
     ReplayControl control = ReplayControl::None;
+    std::optional<std::uint16_t> team_a{};  // Only for balanced joins and warmup departures.
 };
 
 // Timeline hints only. The simulation computes its own kills and objectives.

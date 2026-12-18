@@ -63,8 +63,9 @@ void cell(ImDrawList* draw, ImVec2 pos, float width, float size, ImU32 color, st
 
 using Row = std::pair<std::uint8_t, NetClient::Scores>;
 
-void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, std::uint8_t level,
+void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, NameCard card,
                     std::string_view name, bool mine) {
+    const auto level = card.level;
     if (level != 0) {
         draw->AddRectFilled({pos.x, pos.y - 10 * s}, {pos.x + 38 * s, pos.y + 10 * s},
                             ui::name_card_color(level), 2 * s);
@@ -72,6 +73,11 @@ void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, std::uin
                  {0.5f, 0.5f}, true);
         pos.x += 45 * s;
         width -= 45 * s;
+    }
+    if (card.tier != RankTier::Unranked) {
+        cell(draw, pos, 52 * s, 14 * s, ui::accent, rank_name(card.tier), false, true);
+        pos.x += 58 * s;
+        width -= 58 * s;
     }
     cell(draw, pos, width, 18 * s, mine ? ui::accent : ui::white, name, false, level != 0);
 }
@@ -210,7 +216,7 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             }
             const float space = status - x - (ready_up || muted || talking ? 122 : 58) * s;
             draw_name_card(draw, {x + 58 * s, cy}, space, s,
-                           it == net.players().end() ? std::uint8_t{} : it->second.level(),
+                           it == net.players().end() ? NameCard{} : it->second.name_card(),
                            net.player_name(id), mine);
             if (!stat.empty()) {
                 const auto value = live_objective_score(net.match_mode(), net.objectives(), id);
@@ -230,26 +236,31 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
     }
 }
 
-void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net) {
+void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net,
+                  bool rated, bool touch_scores) {
     const float x = origin.x;
     const float right = x + width;
     const bool survival = net.match_mode() == MatchMode::Survival;
-    const float wave = right - 220 * s;
+    const float extra = right - 220 * s;
     const float kills = right - 153 * s;
     const float deaths = right - 84 * s;
     const float matches = right - 12 * s;
     const float mid = origin.y + 19 * s;
     draw->AddRectFilled(origin, {right, mid + 19 * s}, fade(ui::white, 0.09f));
-    ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white, survival ? "BEST RUNS" : "ALL-TIME",
+    ui::text(draw, {x + 14 * s, mid}, 19 * s, ui::white,
+             rated      ? "BY RATING"
+             : survival ? "BEST RUNS"
+                        : "ALL-TIME",
              {0, 0.5f}, true);
-    if (survival)
-        ui::text(draw, {wave, mid}, 14 * s, ui::accent, "WAVE", {1, 0.5f}, true);
+    if (rated || survival)
+        ui::text(draw, {extra, mid}, 14 * s, ui::accent, rated ? "TIER" : "WAVE", {1, 0.5f}, true);
     ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
     ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
     ui::text(draw, {matches, mid}, 14 * s, ui::muted, "MATCHES", {1, 0.5f}, true);
     float y = mid + 19 * s;
     int rank = 0;
-    for (const auto& entry : net.leaderboard()) {
+    const auto& board = net.leaderboard();
+    for (const auto& entry : rated ? board.rated : board.entries) {
         ++rank;
         if (rank % 2 == 1) {
             draw->AddRectFilled({x, y}, {right, y + 29 * s}, fade(ui::white, 0.035f));
@@ -257,18 +268,29 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
         const float cy = y + 14.5f * s;
         ui::text(draw, {x + 20 * s, cy}, 14 * s, ui::muted, std::to_string(rank), {0.5f, 0.5f},
                  true);
-        cell(draw, {x + 40 * s, cy}, width - (survival ? 328 : 261) * s, 16 * s, ui::white,
+        cell(draw, {x + 40 * s, cy}, width - (rated || survival ? 328 : 261) * s, 16 * s, ui::white,
              entry.name);
-        if (survival)
-            cell(draw, {wave, cy}, 60 * s, 16 * s, ui::accent, std::to_string(entry.best_wave),
+        if (rated)
+            cell(draw, {extra, cy}, 60 * s, 16 * s, ui::accent, rank_name(entry.tier), true, true);
+        else if (survival)
+            cell(draw, {extra, cy}, 60 * s, 16 * s, ui::accent, std::to_string(entry.best_wave),
                  true, true);
         cell(draw, {kills, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.kills), true);
         cell(draw, {deaths, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.deaths), true);
         cell(draw, {matches, cy}, 60 * s, 16 * s, ui::muted, std::to_string(entry.matches), true);
         y += 29 * s;
     }
-    cell(draw, {x + 12 * s, y + 19 * s}, width - 24 * s, 14 * s, ui::muted,
-         "Profiles and legacy records. Names may repeat.");
+    if (rank == 0) {
+        cell(draw, {x + 12 * s, y + 15 * s}, width - 24 * s, 16 * s, ui::muted,
+             rated ? "Ranks unlock after 10 rated matches." : "No completed runs yet.");
+        y += 29 * s;
+    }
+    const auto hint = touch_scores ? (rated ? "Drag back to return" : "Drag from Scores for rating")
+                      : !rated     ? "[L] Show rating"
+                      : survival   ? "[L] Show waves"
+                                   : "[L] Show kills";
+    cell(draw, {x + 12 * s, y + 19 * s}, width - 164 * s, 15 * s, ui::accent, hint, false, true);
+    cell(draw, {right - 12 * s, y + 19 * s}, 136 * s, 14 * s, ui::muted, "Names may repeat.", true);
 }
 
 // The rows and awards belong to the finished match. A player may have
@@ -358,7 +380,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
           [](const MatchRow& row) { return std::to_string(row.objectives); });
 
     label(36, 196, 170, 16, ui::muted, "PLAYER");
-    constexpr std::array<float, 8> columns{268, 332, 396, 480, 608, 704, 804, 924};
+    constexpr std::array<float, 8> columns{326, 390, 454, 536, 642, 734, 826, 924};
     const std::array<std::string_view, 8> headings{"KILLS",
                                                    "DEATHS",
                                                    "ASSISTS",
@@ -380,7 +402,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         if (!ffa) {
             label(46, cy, 15, 16, ui::muted, team_name(row.team));
         }
-        draw_name_card(draw, at(62, cy), 148 * s, s, net.summary_level(row.id), row.name, mine);
+        draw_name_card(draw, at(62, cy), 206 * s, s, net.summary_card(row.id), row.name, mine);
         const auto seconds = row.longest_ticks / 60;
         const std::array values{std::to_string(row.kills),
                                 std::to_string(row.deaths),
@@ -391,7 +413,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
                                 std::to_string(row.objectives),
                                 std::format("{}:{:02}", seconds / 60, seconds % 60)};
         for (std::size_t i = 0; i < columns.size(); ++i) {
-            label(columns[i], cy, i == 4 ? 116.0f : 56.0f, 19, ui::white, values[i], true);
+            label(columns[i], cy, i == 4 ? 98.0f : 56.0f, 19, ui::white, values[i], true);
         }
         top += row_height;
     }
@@ -441,13 +463,18 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     }
 }
 
-void draw_scores(ImDrawList* draw, const NetClient& net) {
+void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_scores) {
     const auto display = ImGui::GetIO().DisplaySize;
     const bool ended = net.match_phase() == MatchPhase::Ended;
-    const bool careers = !net.leaderboard().empty();
-    const float roster_width = mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f;
+    const auto& board = net.leaderboard();
+    const bool careers = !board.entries.empty() || !board.rated.empty();
+    const bool ranks =
+        std::any_of(net.players().begin(), net.players().end(),
+                    [](const auto& entry) { return entry.second.tier != RankTier::Unranked; });
+    const float roster_width =
+        (mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f) + (ranks ? 58.0f : 0.0f);
     const bool survival = net.match_mode() == MatchMode::Survival;
-    const float career_width = survival ? 487.0f : 420.0f;
+    const float career_width = survival || rated ? 487.0f : 420.0f;
     const float both_width = roster_width + 60 + career_width;
     const bool stacked = careers && display.x < both_width * ui::scale() && display.x < display.y;
     std::vector<Row> rows(net.scores().begin(), net.scores().end());
@@ -465,10 +492,13 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     const float row_height = score_row_height(rows.size(), 448);
     const float roster =
         (free_for_all(net.match_mode()) ? 38 : 88) + static_cast<float>(rows.size()) * row_height;
-    const float records = careers ? 76 + static_cast<float>(net.leaderboard().size()) * 29 : 0;
+    const auto record_count = rated ? board.rated.size() : board.entries.size();
+    const float records = careers ? 76 + std::max(1.0f, static_cast<float>(record_count)) * 29 : 0;
     const float h =
         (ended ? 120.0f : 146.0f) + (stacked ? roster + 14 + records : std::max(roster, records));
-    const float w = !careers ? 612.0f : stacked ? roster_width + 40 : both_width;
+    const float w = !careers  ? std::max(612.0f, roster_width + 40)
+                    : stacked ? roster_width + 40
+                              : both_width;
     const float s = std::min({ui::scale(), display.x / (w + 32), display.y / (h + 32)});
     if (s <= 0.0f) {
         return;
@@ -514,7 +544,7 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     if (careers) {
         const ImVec2 pos = stacked ? ImVec2{origin.x, origin.y + (roster + 14) * s}
                                    : ImVec2{origin.x + (roster_width + 20) * s, origin.y};
-        draw_careers(draw, pos, (stacked ? w - 40 : career_width) * s, s, net);
+        draw_careers(draw, pos, (stacked ? w - 40 : career_width) * s, s, net, rated, touch_scores);
     }
     if (!ended) {
         const float footer = y + (h - 22) * s;
@@ -631,7 +661,7 @@ void draw_pause(ImDrawList* draw, const NetClient& net) {
 }  // namespace
 
 void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& feed,
-                       bool scores_open) {
+                       bool scores_open, bool rating_order, bool touch_scores) {
     const auto display = ImGui::GetIO().DisplaySize;
     if (display.x <= 0 || display.y <= 0) {
         return;
@@ -640,7 +670,7 @@ void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& fe
     if (scores_open && net.match_phase() == MatchPhase::Ended && net.summary()) {
         draw_summary(draw, net, *net.summary());
     } else if (scores_open) {
-        draw_scores(draw, net);
+        draw_scores(draw, net, rating_order, touch_scores);
     } else {
         draw_feed(draw, net, feed);
         if (!net.spectator() && !net.self_alive() && !net.uses_team_camera()) {

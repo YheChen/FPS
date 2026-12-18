@@ -1,6 +1,7 @@
 #include "game/server/stats_store.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include "engine/core/log.h"
 #include "engine/net/byte_buffer.h"
 #include "game/shared/protocol.h"
+#include "game/shared/rating.h"
 
 namespace game {
 
@@ -24,7 +26,23 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 3;
+constexpr std::uint16_t kStatsVersion = 4;
+
+// Keep both doubles bit-exact across restarts. The network buffer only has
+// f32, so use two little-endian words per value on disk.
+void write_f64(eng::ByteWriter& writer, double value) {
+    const auto bits = std::bit_cast<std::uint64_t>(value);
+    writer.u32(static_cast<std::uint32_t>(bits));
+    writer.u32(static_cast<std::uint32_t>(bits >> 32));
+}
+
+std::optional<double> read_f64(eng::ByteReader& reader) {
+    const auto low = reader.u32();
+    const auto high = reader.u32();
+    if (!low || !high)
+        return std::nullopt;
+    return std::bit_cast<double>((static_cast<std::uint64_t>(*high) << 32) | *low);
+}
 
 constexpr std::size_t kProfileLength = 40;
 bool valid_profile(std::string_view profile) {
@@ -33,7 +51,9 @@ bool valid_profile(std::string_view profile) {
 }
 
 std::uint64_t activity(const PlayerRecord& record) {
-    return static_cast<std::uint64_t>(record.kills) + record.deaths + record.matches;
+    // Rated losses for leaving can outnumber finished career matches.
+    return static_cast<std::uint64_t>(record.kills) + record.deaths +
+           std::max(record.matches, record.rating.matches);
 }
 
 }  // namespace
@@ -45,7 +65,7 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
     }
     writer.u16(kStatsVersion);
     // Keep the v1 name table intact. V2 appended a separate profile table
-    // with digests and XP. V3 extends only those profile rows.
+    // with digests and XP. V3 adds best wave and v4 rating to profiles only.
     const auto write_rows = [&](const Records& rows) {
         writer.u32(static_cast<std::uint32_t>(rows.size()));
         for (const auto& [key, record] : rows) {
@@ -57,6 +77,9 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
                 writer.str(record.profile);
                 writer.u32(record.xp);
                 writer.u16(record.best_wave);
+                write_f64(writer, record.rating.mean);
+                write_f64(writer, record.rating.deviation);
+                writer.u32(record.rating.matches);
             }
         }
     };
@@ -107,6 +130,16 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                         return false;
                     }
                     record.best_wave = *wave;
+                }
+                if (*version >= 4) {
+                    const auto mean = read_f64(reader);
+                    const auto deviation = read_f64(reader);
+                    const auto rated = reader.u32();
+                    if (!mean || !deviation || !rated)
+                        return false;
+                    record.rating = {*mean, *deviation, *rated};
+                    if (!valid_rating(record.rating))
+                        return false;
                 }
             }
             const auto& key = profiled ? record.profile : record.name;
@@ -247,6 +280,16 @@ void StatsStore::record_match(std::string_view name, std::string_view profile,
     }
 }
 
+void StatsStore::record_rating(std::string_view name, std::string_view profile,
+                               const SkillRating& rating) {
+    if (!valid_rating(rating))
+        return;
+    // A leaver can have a rated loss without a completed career match.
+    const auto updated = rating;  // touch() can evict the source row.
+    if (auto* record = touch(name, profile))
+        record->rating = updated;
+}
+
 const PlayerRecord* StatsStore::find_profile(std::string_view profile) const {
     const auto it = profiles_.find(profile);
     return it == profiles_.end() ? nullptr : &it->second;
@@ -308,6 +351,22 @@ std::vector<PlayerRecord> StatsStore::top_waves(std::size_t count) const {
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
         if (a.best_wave != b.best_wave)
             return a.best_wave > b.best_wave;
+        return a.name != b.name ? a.name < b.name : a.profile < b.profile;
+    });
+    if (ordered.size() > count)
+        ordered.resize(count);
+    return ordered;
+}
+
+std::vector<PlayerRecord> StatsStore::top_ratings(std::size_t count) const {
+    std::vector<PlayerRecord> ordered;
+    for (const auto& [key, record] : profiles_) {
+        if (rank_tier(record.rating) != RankTier::Unranked)
+            ordered.push_back(record);
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
+        if (a.rating.mean != b.rating.mean)
+            return a.rating.mean > b.rating.mean;
         return a.name != b.name ? a.name < b.name : a.profile < b.profile;
     });
     if (ordered.size() > count)

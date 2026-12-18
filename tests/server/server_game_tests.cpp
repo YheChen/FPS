@@ -34,6 +34,7 @@
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
+#include "game/shared/rating.h"
 #include "game/shared/replay.h"
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
@@ -3978,6 +3979,140 @@ TEST_CASE("Search reconnect restores purchases and the remaining wallet", "[serv
     REQUIRE_FALSE(snapshots.empty());
     CHECK(snapshots.back().money == 800);
     CHECK(snapshots.back().owned == 17);
+}
+
+TEST_CASE("Rated play needs four simultaneous humans and penalizes missing finishers",
+          "[server][rating]") {
+    game::StatsStore store;
+    Harness h;
+    h.game.set_stats(&store);
+    h.tick(17970);
+    REQUIRE(h.join(1, "one", code_a) == 0);
+    REQUIRE(h.join(2, "two", code_b) == 1);
+    REQUIRE(h.join(3, "three") == 2);
+    const auto profile = eng::sha1_hex(code_a);
+    SECTION("a bot cannot be the fourth") {
+        REQUIRE(h.game.add_bot("four"));
+        h.tick(45);
+        REQUIRE(store.find_profile(profile));
+        CHECK(store.find_profile(profile)->rating.matches == 0);
+        CHECK(store.size() == 2);
+    }
+    SECTION("a leaver loses a tied match") {
+        REQUIRE(h.join(4, "four") == 3);
+        h.net.queue_disconnect(1);
+        h.pump();
+        h.tick(45);
+        REQUIRE(store.find_profile(profile));
+        CHECK(store.find_profile(profile)->rating.matches == 1);
+        CHECK(store.find_profile(profile)->rating.mean < 1500.0);
+        CHECK(store.find_profile(profile)->matches == 0);
+        REQUIRE(store.find_profile(eng::sha1_hex(code_b)));
+        CHECK(store.find_profile(eng::sha1_hex(code_b))->rating.mean == 1500.0);
+    }
+    SECTION("returning in time restores the result") {
+        REQUIRE(h.join(4, "four") == 3);
+        h.net.queue_disconnect(1);
+        h.pump();
+        h.tick(5);
+        REQUIRE(h.join(5, "back", code_a) == 0);
+        h.tick(45);
+        REQUIRE(store.find_profile(profile));
+        CHECK(store.find_profile(profile)->rating.matches == 1);
+        CHECK(store.find_profile(profile)->rating.mean == 1500.0);
+        CHECK(store.find_profile(profile)->rating.deviation < 350.0);
+    }
+}
+
+TEST_CASE("A forfeited seat cannot earn two results after the reservation expires",
+          "[server][rating]") {
+    game::StatsStore store;
+    Harness h;
+    h.game.set_stats(&store);
+    h.tick(14370);
+    REQUIRE(h.join(1, "one", code_a) == 0);
+    for (std::uint32_t i = 2; i <= 4; ++i)
+        REQUIRE(h.join(i, "guest"));
+    h.net.queue_disconnect(1);
+    h.pump();
+    const auto profile = eng::sha1_hex(code_a);
+    h.tick(3599);
+    CHECK_FALSE(store.find_profile(profile));
+    h.tick();
+    REQUIRE(store.find_profile(profile));
+    auto loss = store.find_profile(profile)->rating;
+    CHECK(loss.matches == 1);
+    CHECK(loss.mean < 1500.0);
+    REQUIRE(h.join(5, "late", code_a) == 0);
+    h.tick(60);
+    CHECK(store.find_profile(profile)->rating == loss);
+}
+
+TEST_CASE("Placement compares human finishes and the tenth match unlocks a tier",
+          "[server][rating]") {
+    game::StatsStore store;
+    auto map = box_map(flat_floor(60), default_spawns());
+    map.mode = game::MatchMode::Ffa;
+    Harness h(map);
+    h.game.set_stats(&store);
+    const auto profile = eng::sha1_hex(code_a);
+    store.record_rating("one", profile, {1500.0, 100.0, 9});
+    h.tick(17970);
+    REQUIRE(h.join(1, "one", code_a) == 0);
+    REQUIRE(h.join(2, "two", code_b) == 1);
+    REQUIRE(h.join(3, "three") == 2);
+    REQUIRE(h.join(4, "four") == 3);
+    h.net.queue_disconnect(2);
+    h.pump();
+    h.tick(45);
+    REQUIRE(store.find_profile(profile));
+    CHECK(store.find_profile(profile)->rating.matches == 10);
+    CHECK(store.find_profile(profile)->rating.mean > 1500.0);
+    const auto updates =
+        decode_to(h.net.sent, 1, MsgType::ProfileProgress, game::read_profile_progress);
+    REQUIRE_FALSE(updates.empty());
+    CHECK(updates.front().tier == game::RankTier::Unranked);
+    CHECK(updates.back().tier == game::RankTier::Gold);
+    const auto boards = decode_to(h.net.sent, 1, MsgType::Leaderboard, game::read_leaderboard);
+    REQUIRE_FALSE(boards.empty());
+    REQUIRE(boards.back().rated.size() == 1);
+    CHECK(boards.back().rated.front().tier == game::RankTier::Gold);
+}
+
+TEST_CASE("Quick Play balances humans and replays the assigned side of late joiners",
+          "[server][rating][replay]") {
+    game::StatsStore store;
+    const auto map = box_map(flat_floor(50), default_spawns());
+    Harness h(map, test_arsenal(), true);
+    TempDir dir;
+    const auto file = dir.file("teams.replay");
+    h.game.set_stats(&store);
+    h.game.start_recording(file);
+    store.record_rating("strong", eng::sha1_hex(code_a), {2000.0, 100.0, 12});
+    store.record_rating("new", eng::sha1_hex(code_b), {1100.0, 100.0, 12});
+    REQUIRE(h.join(1, "strong", code_a) == 0);
+    REQUIRE(h.join(2, "new", code_b) == 1);
+    REQUIRE(h.join(3, "three") == 2);
+    REQUIRE(h.join(4, "four") == 3);
+    h.tick(660);
+    REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+    // A averages 1550 and B 1500. Adding 1750 to B gives the smaller gap.
+    constexpr std::string_view late = "33333333333333333333333333333333";
+    store.record_rating("late", eng::sha1_hex(late), {1750.0, 100.0, 15});
+    REQUIRE(h.join(5, "late", late) == 4);
+    h.tick(10);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(file);
+    REQUIRE(replay);
+    REQUIRE(replay->players.size() == 4);
+    CHECK(replay->players[0].team == replay->players[1].team);
+    CHECK(replay->players[0].team != replay->players[2].team);
+    game::MatchReplay player(map, *replay);
+    while (!player.finished())
+        player.step();
+    CHECK(player.actor(4).team == game::Team::B);
+    CHECK(player.game().status_json() == h.game.status_json());
+    CHECK(player.checksum() == h.game.replay_checksum());
 }
 
 TEST_CASE("Only the returning profile receives earned XP and a level up", "[server][profiles]") {

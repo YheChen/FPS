@@ -105,7 +105,7 @@ game::Replay small_replay() {
     return replay;
 }
 
-TEST_CASE("timeouts preserve order, duration and overtime settings in replay v6",
+TEST_CASE("timeouts preserve order, duration and overtime settings in replays",
           "[replay][competitive]") {
     auto replay = empty_replay();
     replay.mode = game::MatchMode::Search;

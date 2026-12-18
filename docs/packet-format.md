@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 37, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 38, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -27,7 +27,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 1  | ClientHello     | C→S | R | once | 52 B | version, name, room action, optional room code and profile secret, initial class, spectator flag and public room ID |
 | 2  | ServerWelcome   | S→C | R | join or private room reset | 74 B | id, rates, tick, map, team |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
-| 4  | PlayerJoined    | S→C | R | on join | 21 B | id, name, team, bot (u8, 0 or 1) |
+| 4  | PlayerJoined    | S→C | R | on join or team reassignment | 21 B | id, name, team, bot (u8, 0 or 1) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
 | 7  | Snapshot        | S→C | U | 20/s | 2,615 B | full or delta against this recipient's acknowledged snapshot |
@@ -38,7 +38,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
 | 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 116 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw and weapon mask |
-| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 31·rows B, ≤ 10 rows | career kills, deaths, matches and best Survival wave |
+| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 3 + 32·rows B, ≤ 10 rows per list | career records and tiers, ordered by kills or waves and separately by rating |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
 | 18 | RtcAnswer       | S→C | R | once per WebRTC join (M19b) | 8195 B | SDP |
@@ -59,7 +59,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | up to once per second | 74 B | private room creator requests map, mode, bots, spectator access and competitive rules |
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 80 B | code, recipient's ownership and settings |
-| 36 | ProfileProgress | S→C | R | join and match end | 9 B | player id, career XP, level-up flag and best Survival wave |
+| 36 | ProfileProgress | S→C | R | join and match end | 10 B | player id, career XP, level-up flag, best Survival wave and rank tier |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
@@ -137,6 +137,8 @@ to PlayerJoined so the scoreboard can track human mutes when a room host
 changes the bot count. If the server changes the
 requested name, it also sends the player their own PlayerJoined entry
 after the welcome so that the local scoreboard shows the assigned name.
+A balanced team change refreshes the affected `PlayerJoined` entries
+even for players outside the recipient's visibility set.
 
 ### ServerWelcome (S→C, reliable)
 
@@ -149,7 +151,7 @@ after the welcome so that the local scoreboard shows the assigned name.
 | map_name         | string ≤ 64 | map to load for the assigned room |
 | team             | u8   | 0 = A, 1 = B, ignored for spectators |
 
-### Spectator stream (M94, protocol 36)
+### Spectator stream (M94, extended in M97, protocol 38)
 
 Each room has 16 spectator places independent of its 16 player slots.
 Spectators have no team, vote or player ID. The client checks that the
@@ -157,14 +159,14 @@ welcome matches the role it requested. The room accepts only `ChatSend`
 from a spectator after the handshake. Spectator traffic stays out of replays.
 
 The server holds full, unfiltered snapshots and gameplay events for at
-least 1,800 ticks (30 seconds at 60 Hz). Roster, score and competition
-updates follow the same timeline. The delay clock advances even when a
+least 1,800 ticks (30 seconds at 60 Hz). Roster, score, profile tiers and
+competition updates follow the same timeline. The delay clock advances even when a
 pause holds the simulation clock. A new spectator starts from the latest
 eligible frame. While the buffer fills, the welcome identifies the map
 with tick zero and the server withholds match state. Spectator chat is
 immediate and separate.
 
-### ProfileProgress (M81, extended in M91, protocol 34, S→C, reliable)
+### ProfileProgress (M81, extended in M91 and M97, protocol 38, S→C, reliable)
 
 | Field | Type | Validation |
 |-------|------|------------|
@@ -172,6 +174,7 @@ immediate and separate.
 | xp | u32 | total career XP, including any award just earned |
 | level_up | u8 | 1 when an award raised the player's level, otherwise 0 |
 | best_wave | u16 | 0–32000, highest wave reached in a completed Survival run, 0 if none |
+| tier | u8 | 0 Unranked, 1 Bronze, 2 Silver, 3 Gold, 4 Platinum, 5 Diamond |
 
 On join, the new client receives one message per profile in the room. If
 the newcomer has a profile, the server also sends its progress to existing
@@ -180,13 +183,22 @@ totals and flags any level increases. Clients derive the displayed level
 from XP. Recovery codes and profile keys stay out of both this message and
 the leaderboard, where profiles and older records can share a display name.
 
-### Leaderboard (M29, extended in M91, protocol 34, S→C, reliable)
+The server reports Unranked until the profile has completed ten rated
+matches. The numeric rating, its uncertainty and the rated match count
+stay on the server.
 
-The row count (u8, 0–10) precedes the rows in rank order. Each row carries
+### Leaderboard (M29, extended in M91 and M97, protocol 38, S→C, reliable)
+
+Two lists follow the message type. Each starts with its own row count
+(u8, 0–10) followed by the rows in server order. Each row carries
 the display name (string, 1–16 bytes), career kills, deaths and matches
-(three u32 values), then `best_wave` (u16, 0–32000). In Survival the server
-sends each qualifying profile once, highest wave first, omitting profiles
-without a completed run. Other modes retain the career ranking by kills.
+(three u32 values), `best_wave` (u16, 0–32000) and `tier` (u8, as above).
+
+The first list ranks career kills, except in Survival where it ranks
+completed runs by highest wave per profile. The second list ranks
+profiles by descending skill rating and rejects Unranked rows. Each
+list can contain players absent from the other. The client can switch
+between the two orders without learning any exact rating.
 
 ### Private rooms (M79, extended in M96, protocol 37)
 

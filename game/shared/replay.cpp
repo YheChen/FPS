@@ -211,6 +211,10 @@ bool read_player(eng::ByteReader& r, ReplayPlayer& p) {
 
 bool valid_event(const ReplayEvent& entry) {
     const auto& event = entry.event;
+    if (entry.team_a && event.type != eng::NetEvent::Type::Disconnected &&
+        (event.type != eng::NetEvent::Type::Message || event.data.empty() ||
+         event.data.front() != static_cast<std::uint8_t>(MessageType::ClientHello)))
+        return false;
     if (entry.control != ReplayControl::None)
         return entry.control >= ReplayControl::PauseA && entry.control <= ReplayControl::Resume &&
                entry.add_bot.empty() && !event.peer && event.data.empty();
@@ -237,7 +241,10 @@ void write_event(eng::ByteWriter& w, const ReplayEvent& entry) {
         return;
     }
     w.u8(static_cast<std::uint8_t>(entry.event.type));
-    w.u8(static_cast<std::uint8_t>(entry.event.channel));
+    w.u8(static_cast<std::uint8_t>(static_cast<unsigned>(entry.event.channel) |
+                                   (entry.team_a ? 0x80u : 0u)));
+    if (entry.team_a)
+        w.u16(*entry.team_a);
     w.u8(static_cast<std::uint8_t>(entry.event.data.size()));
     for (auto byte : entry.event.data)
         w.u8(byte);
@@ -257,7 +264,10 @@ bool read_event(eng::ByteReader& r, ReplayEvent& entry) {
         entry.add_bot = r.str(kMaxNameLength).value_or("");
     } else {
         entry.event.type = static_cast<eng::NetEvent::Type>(*type);
-        entry.event.channel = static_cast<eng::NetChannel>(r.u8().value_or(0));
+        const auto flags = r.u8().value_or(0);
+        entry.event.channel = static_cast<eng::NetChannel>(flags & 0x7fu);
+        if (flags & 0x80u)
+            entry.team_a = r.u16();
         const auto size = r.u8();
         if (!size || *size > kMaxMessage || *size > r.remaining())
             return false;
@@ -378,7 +388,8 @@ std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     previous = replay.start_tick;
     for (const auto& entry : replay.events) {
         if (entry.tick < previous || entry.tick > replay.end_tick || !valid_event(entry) ||
-            w.size() + 11 + entry.event.data.size() + entry.add_bot.size() > kMaxReplayBytes)
+            w.size() + (entry.team_a ? 13u : 11u) + entry.event.data.size() + entry.add_bot.size() >
+                kMaxReplayBytes)
             return {};
         write_event(w, entry);
         previous = entry.tick;

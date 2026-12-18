@@ -36,7 +36,7 @@ struct ChatEntry {
 glm::vec3 match_player_color(const NetClient& net, std::uint8_t id);
 
 void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& feed,
-                       bool scores_open);
+                       bool scores_open, bool rating_order, bool touch_scores);
 void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double time, bool& open,
                      bool& focus_pending, std::span<char> input, bool scores_open);
 

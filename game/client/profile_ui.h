@@ -3,6 +3,7 @@
 #include <imgui.h>
 
 #include <array>
+#include <optional>
 #include <string>
 
 #include "game/client/settings.h"
@@ -18,7 +19,7 @@ struct ProfileEditor {
     std::array<char, kProfileSecretLength + 2> draft{};  // Reject overlong pastes.
 
     void draw(ImDrawList* draw, ImVec2 origin, float width, float scale, Settings& settings,
-              bool lobby);
+              bool lobby, std::optional<RankTier> tier);
 };
 
 void copy_text(const std::string& value, const char* prompt);

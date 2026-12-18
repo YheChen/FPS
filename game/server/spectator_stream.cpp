@@ -42,6 +42,11 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
                 if (const auto& p = game.players_[id]) {
                     frame.names[id] =
                         encode_observer(PlayerJoined{id, p->name, p->team, p->is_bot});
+                    if (game.stats_ && !p->profile.empty()) {
+                        if (const auto* row = game.stats_->find_profile(p->profile))
+                            frame.profiles[id] = encode_observer(ProfileProgressMsg{
+                                id, row->xp, false, row->best_wave, rank_tier(row->rating)});
+                    }
                     frame.scores[id] =
                         encode_observer(ScoreUpdateMsg{id, p->stats.kills, p->stats.deaths});
                 }
@@ -67,6 +72,9 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
             } else if (previous->scores[id] != frame.scores[id]) {
                 reliable(frame.scores[id]);
             }
+            if (!previous || previous->profiles[id] != frame.profiles[id] ||
+                previous->names[id] != frame.names[id])
+                reliable(frame.profiles[id]);
         }
         if (!previous || previous->match != frame.match)
             reliable(frame.match);

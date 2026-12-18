@@ -341,13 +341,13 @@ TEST_CASE("a forged class is rejected both at join and between spawns", "[protoc
     CHECK(reason == game::RejectReason::BadClass);
 }
 
-TEST_CASE("profile progress carries XP, level-up and the best wave", "[protocol][profile]") {
+TEST_CASE("profile progress carries XP, level-up, best wave and rank tier", "[protocol][profile]") {
     constexpr auto type = game::MessageType::ProfileProgress;
     constexpr auto read = game::read_profile_progress;
     for (const auto& message :
          {game::ProfileProgressMsg{0, 0, false},
           game::ProfileProgressMsg{7, std::numeric_limits<std::uint32_t>::max(), true,
-                                   game::kMaxSurvivalWave}}) {
+                                   game::kMaxSurvivalWave, game::RankTier::Diamond}}) {
         check_framing(message, type, read);
         const auto decoded = decode(encode(message), type, read);
         REQUIRE(decoded);
@@ -355,16 +355,20 @@ TEST_CASE("profile progress carries XP, level-up and the best wave", "[protocol]
         CHECK(decoded->xp == message.xp);
         CHECK(decoded->level_up == message.level_up);
         CHECK(decoded->best_wave == message.best_wave);
+        CHECK(decoded->tier == message.tier);
     }
     auto bytes = encode(game::ProfileProgressMsg{1, 500, true});
-    REQUIRE(bytes.size() == 9);
+    REQUIRE(bytes.size() == 10);
     bytes[1] = game::kMaxPlayers;
     CHECK_FALSE(decode(bytes, type, read));
     bytes[1] = 1;
     bytes[6] = 2;
     CHECK_FALSE(decode(bytes, type, read));
     bytes[6] = 1;
-    bytes.back() = 0xff;
+    bytes[8] = 0xff;
+    CHECK_FALSE(decode(bytes, type, read));
+    bytes[8] = 0;
+    bytes.back() = 6;
     CHECK_FALSE(decode(bytes, type, read));
 }
 
@@ -2920,6 +2924,44 @@ TEST_CASE("the leaderboard round-trips and rejects hostile input", "[protocol]")
         game::read_message_type(reader);
         CHECK(game::read_leaderboard(reader) == std::nullopt);
     }
+}
+
+TEST_CASE("the rating leaders are a separate top ten with public tiers only",
+          "[protocol][profile]") {
+    constexpr auto type = game::MessageType::Leaderboard;
+    constexpr auto read = game::read_leaderboard;
+    game::LeaderboardMsg sent;
+    sent.entries.push_back({"alice", 500, 100, 10, 0, game::RankTier::Bronze});
+    sent.rated.push_back({"chris", 210, 30, 12, 8, game::RankTier::Diamond});
+    sent.rated.push_back(sent.entries.front());
+    check_framing(sent, type, read);
+    const auto got = decode(encode(sent), type, read);
+    REQUIRE(got);
+    REQUIRE(got->entries.size() == 1);
+    CHECK(got->entries.front().tier == game::RankTier::Bronze);
+    REQUIRE(got->rated.size() == 2);
+    CHECK(got->rated[0].name == "chris");
+    CHECK(got->rated[0].tier == game::RankTier::Diamond);
+    CHECK(got->rated[0].best_wave == 8);
+    CHECK(got->rated[1].name == "alice");
+
+    sent.entries.clear();
+    sent.rated.resize(game::kLeaderboardSize + 1, got->rated.front());
+    const auto capped = encode(sent);
+    const auto board = decode(capped, type, read);
+    REQUIRE(board);
+    CHECK(board->rated.size() == game::kLeaderboardSize);
+    auto bytes = capped;
+    bytes[2] = 11;
+    CHECK_FALSE(decode(bytes, type, read));
+    bytes = capped;
+    bytes.back() = 0;  // Unranked profiles cannot appear in the rating order.
+    CHECK_FALSE(decode(bytes, type, read));
+    bytes.back() = 6;
+    CHECK_FALSE(decode(bytes, type, read));
+    sent.entries.push_back(got->entries.front());
+    sent.entries.front().tier = static_cast<game::RankTier>(6);
+    CHECK_FALSE(decode(encode(sent), type, read));
 }
 
 TEST_CASE("the killcam round-trips and rejects hostile input", "[protocol]") {

@@ -95,6 +95,9 @@ server, the build and the deployment pipeline are the project.
 - **Competitive private rooms** — require ready-up, take turns
   banning and picking maps, and run a best of one, three or five.
   Search & Destroy can extend a 6–6 tie in two-round sets.
+- **Ranked profiles** — earn a Bronze through Diamond tier after ten
+  rated matches. Quick Play balances humans using private ratings and
+  sends spare bots to the weaker team.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -161,7 +164,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 43 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 37.
+  Currently protocol 38.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -458,7 +461,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            895 Catch2 test cases (892 with client off) + a shell test suite
+tests/            911 Catch2 test cases (908 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -671,6 +674,12 @@ A disconnect during play triggers an immediate technical pause when
 pauses are enabled. The host can choose UNPAUSE MATCH before time runs
 out. Choose NEW SERIES after the final map.
 
+Check your rank under Settings → Profile. With the scoreboard open,
+press L or drag away from the held Scores button on touch to switch
+between career and rating order. Choose Rating on the web lobby to
+see the ten highest placed profiles. `GET /ratings.json` returns names
+and tiers only.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -723,8 +732,8 @@ the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Without a file, public profiles
 last until the server stops. Names are display labels. Old records remain
-on the leaderboard, and a new profile never inherits one. Back up v1 or v2
-files before upgrading. The next save writes v3 with best Survival waves.
+on the leaderboard, and a new profile never inherits one. Back up v1–v3
+files before upgrading. The next save writes v4 with skill ratings.
 The browser polls every ten seconds while the lobby is visible.
 
 **Touch** turns on automatically with a coarse primary pointer. Append
@@ -774,8 +783,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**895 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 892, omitting just the three Opus codec tests. Coverage includes
+**911 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 908, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -850,7 +859,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 6 preserves pauses and overtime.** A fresh server consumes the
+- **Replay version 7 preserves team assignments, pauses and overtime.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -872,6 +881,11 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Public competitive games count when at least four humans play together.
+Guests occupy a seat at the default skill. Only profiles keep a rating.
+A player still absent when the 60-second reservation expires or when
+the match ends takes a loss. Survival and private games are unrated.
 
 Private hosts can enable rules independently. Series use up to 16
 compatible maps from the server rotation in one team mode. Teams

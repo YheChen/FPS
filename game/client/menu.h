@@ -97,6 +97,7 @@ private:
     Feedback feedback_ = Feedback::Ready;
     std::vector<std::string> maps_;
     ProfileEditor profile_;
+    std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     int preferences_ = 0;
     int controls_ = 0;
     std::optional<Action> capture_;

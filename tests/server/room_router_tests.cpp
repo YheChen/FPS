@@ -180,7 +180,17 @@ TEST_CASE("Quick Play opens a public room on overflow and prefers the fullest wi
         h.leave(peer);
     h.net.clear();
     h.join(first + 4, "last");
-    CHECK(h.net.count_to(first + 1, Type::PlayerJoined) == 1);
+    // The balanced split also refreshes the existing human and bot
+    // changing teams. Only the newcomer gets a fresh slot.
+    const auto roster =
+        test::decode_to(h.net.sent, first + 1, Type::PlayerJoined, game::read_player_joined);
+    REQUIRE(roster.size() == 3);
+    CHECK(roster[0].name == "other");
+    CHECK(roster[0].team == game::Team::A);
+    CHECK(roster[1].bot);
+    CHECK(roster[1].team == game::Team::B);
+    CHECK(roster[2].name == "last");
+    CHECK(roster[2].player_id == 5);
     CHECK_FALSE(h.net.anything_sent_to(first - 1));
     CHECK(h.net.count(Type::RoomInfo) == 0);
     const auto status = h.router.status_json();

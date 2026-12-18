@@ -21,7 +21,6 @@
 #include <limits>
 #include <memory>
 #include <numbers>
-#include <ranges>
 #include <span>
 #include <utility>
 
@@ -311,14 +310,19 @@ GltfImage decode_image(const cgltf_image& image, const std::filesystem::path& gl
 std::vector<GltfLamp> nearest_lamps(std::span<const GltfLamp> lamps, glm::vec3 camera) {
     // Rank by squared distance, then node order. Only the winning eight
     // indices need storage, regardless of the number of fixtures on a map.
-    const auto candidates =
-        std::views::iota(std::size_t{0}, lamps.size()) | std::views::transform([&](std::size_t i) {
-            const auto offset = lamps[i].position - camera;
-            return std::pair{glm::dot(offset, offset), i};
-        });
     std::array<std::pair<float, std::size_t>, kMaxLamps> best{};
-    const auto end =
-        std::partial_sort_copy(candidates.begin(), candidates.end(), best.begin(), best.end());
+    auto end = best.begin();
+    for (std::size_t i = 0; i < lamps.size(); ++i) {
+        const auto offset = lamps[i].position - camera;
+        const auto candidate = std::pair{glm::dot(offset, offset), i};
+        const auto slot = std::lower_bound(best.begin(), end, candidate);
+        if (slot == best.end())
+            continue;
+        if (end != best.end())
+            ++end;
+        std::move_backward(slot, end - 1, end);
+        *slot = candidate;
+    }
     std::vector<GltfLamp> result;
     result.reserve(std::min(lamps.size(), best.size()));
     for (auto it = best.begin(); it != end; ++it)

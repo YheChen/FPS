@@ -23,7 +23,9 @@ void ServerGame::ladder_kill(std::uint8_t killer, std::uint8_t victim, std::uint
         player.weapon_sequence = player.last_processed_input;
         send_weapon_status(player, net);
         eng::ByteWriter writer;
-        write(writer, ObjectiveEventMsg{kind, rungs[id], id, player.team});
+        const ObjectiveEventMsg event{kind, rungs[id], id, player.team};
+        balance_objective(event);
+        write(writer, event);
         broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
     };
     if (before != rungs[killer])
@@ -50,6 +52,7 @@ void ServerGame::step_objectives(eng::IServerTransport& net) {
     const auto previous = objectives_.scores;
     const auto hill = objectives_.state.hill;
     for (const auto& event : objectives_.advance(active)) {
+        balance_objective(event);
         if (event.player < kMaxPlayers && players_[event.player] &&
             (event.kind == ObjectiveKind::Captured || event.kind == ObjectiveKind::Returned ||
              event.kind == ObjectiveKind::PointCaptured || event.kind == ObjectiveKind::Confirmed ||
@@ -67,6 +70,12 @@ void ServerGame::step_objectives(eng::IServerTransport& net) {
                 highlight_.objective(tick_, event.player);
         }
         send(event);
+    }
+    if (mode() == MatchMode::Hardpoint || mode() == MatchMode::Domination) {
+        for (std::size_t side = 0; side < previous.size(); ++side)
+            if (objectives_.scores[side] != previous[side])
+                balance_objective("points", kNoPlayer, static_cast<Team>(side),
+                                  objectives_.scores[side]);
     }
     // Rotation and a point can coincide. Credit the occupants of the
     // scoring hill, even when the snapshot now shows the next one.

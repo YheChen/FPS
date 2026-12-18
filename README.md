@@ -115,6 +115,10 @@ server, the build and the deployment pipeline are the project.
 - **Challenges** — three daily and three weekly goals, 40 permanent
   achievements and four scoreboard titles. Finish a goal for XP and a
   notice. Check the date of each achievement from the pause menu.
+- **[Balance reports](docs/balance.md)** — opt-in public match logs
+  feed a standard-library Python report. Compare kill share, distance,
+  headshots, time to kill, match duration and winning margins. Inspect
+  [kill and death heatmaps](docs/balance-m103/report.md) for each arena.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -479,7 +483,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            972 Catch2 test cases (969 with client off) + a shell test suite
+tests/            981 Catch2 test cases (978 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -727,6 +731,13 @@ UTC. Three dailies reset at 00:00 UTC, three weeklies on Monday at
 scoreboard at 1, 5, 15 and 30 achievements. Use `--stats PATH` to keep
 progress across server restarts.
 
+Collect public games with `--balance-dir PATH` on the dedicated server.
+Run `python3 tools/balance_report.py PATH --out build/balance` and open
+`build/balance/report.md`. Heatmaps cover all seven arenas, using the
+generated GLBs for kit maps. Add `--exclude-bots` for human play. The
+[operator guide](docs/balance.md) explains retention, metrics and the
+optional `fps_balance_sim` target.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -832,8 +843,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**972 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 969, omitting just the three Opus codec tests. Coverage includes
+**981 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 978, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -930,6 +941,10 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Balance reporting is an operator tool. Only public matches on an enabled
+server contribute. Raw logs contain profile hashes and stay on disk.
+Reports show aggregate statistics and positions.
 
 Challenge progress belongs to a profile. Public games need two playing
 humans. Guests count toward that minimum. Bot kills and assists against

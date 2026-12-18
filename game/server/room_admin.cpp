@@ -110,9 +110,11 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
     if (!room.game->write_replay())
         return false;
     room.game->flush_review();
+    room.game->flush_balance();
     room.game->save_stats();
     auto replacement = std::make_unique<ServerGame>(map, arsenal_);
     replacement->set_stats(stats_);
+    replacement->set_balance_sink(balance_sink_);
     replacement->set_bot_config(config_);
     if (rotation_.size() > 1)
         replacement->set_map_rotation(rotation_);

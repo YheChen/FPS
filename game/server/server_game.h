@@ -160,6 +160,11 @@ public:
     // Detection is evidence for an operator, never an input to the simulation.
     using ReviewSink = std::function<void(const Replay&, std::string_view)>;
     void set_review_sink(ReviewSink sink);
+    // Opt-in, public matches only. The callback consumes one JSONL document
+    // before returning. An interrupted match has no end record.
+    using BalanceSink = std::function<void(std::string_view)>;
+    void set_balance_sink(BalanceSink sink);
+    void flush_balance();
     void flush_review();
     std::string suspects() const;
     AimReport aim_report(std::uint8_t id) const;
@@ -199,6 +204,7 @@ private:
         std::string name;
         std::string profile;  // SHA-1 of the recovery code, never the code itself
         bool allow_resume = true;
+        std::string balance_alias;  // Anonymous slot occupant, never a name or address.
         // A bot has no peer: nothing is ever sent to it, and its commands
         // come from decide() instead of the network.
         bool is_bot = false;
@@ -482,6 +488,29 @@ private:
     void record_mark(bool kill, std::uint8_t id);
     void finish_replay_tick();
     std::string replay_alias(const std::string& profile);
+    struct Balance {
+        std::uint32_t start = 0;
+        std::uint32_t aliases = 0;
+        std::size_t humans = 0;
+        std::size_t bots = 0;
+        // Per victim, the first tick each attacker hit this life. Zero is unused.
+        std::array<std::array<std::uint32_t, kMaxPlayers>, kMaxPlayers> first{};
+        std::string events;
+        bool truncated = false;
+    };
+    BalanceSink balance_sink_;
+    std::unique_ptr<Balance> balance_;
+    void balance_tick();
+    void balance_depart(std::uint8_t id);
+    std::string balance_identity(std::uint8_t id);
+    void balance_append(std::string line);
+    void balance_combat(std::uint8_t victim, std::uint8_t attacker, KillSource source,
+                        std::uint8_t weapon, bool headshot, std::optional<float> damage = {},
+                        float absorbed = 0);
+    void balance_objective(const ObjectiveEventMsg& event);
+    void balance_objective(std::string_view kind, std::uint8_t id, Team team,
+                           std::uint16_t index = 0);
+    std::string balance_result();
     std::function<void(const Replay&)> replay_sink_;
     std::optional<Replay> recording_;
     std::map<std::string, std::string> aliases_;

@@ -1007,12 +1007,14 @@ TEST_CASE("Recording belongs to the permanent public room, including its initial
 }
 
 TEST_CASE("Completed matches from both public rooms enter the archive, private matches stay out",
-          "[server][rooms][replay]") {
+          "[server][rooms][replay][balance]") {
+    std::vector<std::string> logs;
     std::vector<std::string> names;
     Rooms h{3, 0, std::nullopt, [&](const game::Replay& replay) {
                 for (const auto& player : replay.players)
                     names.push_back(player.name);
             }};
+    h.router.enable_balance([&](std::string_view match) { logs.emplace_back(match); });
     for (std::uint32_t peer = 1; peer <= game::kMaxPlayers; ++peer)
         h.join(peer, "first");
     h.join(20, "overflow");
@@ -1028,6 +1030,14 @@ TEST_CASE("Completed matches from both public rooms enter the archive, private m
     h.tick(100);
     REQUIRE(h.last(30, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Ended);
     CHECK(names == std::vector<std::string>{"first", "first", "overflow", "overflow"});
+    h.router.flush_balance();
+    REQUIRE(logs.size() == 2);
+    for (const auto& log : logs) {
+        CHECK(log.starts_with(R"({"type":"header")"));
+        CHECK(log.contains(R"("humans":2)"));
+        CHECK(log.contains(R"("type":"end")"));
+        CHECK_FALSE(log.contains("overflow"));
+    }
     h.watch(40);
     h.net.clear();
     h.send(40, game::VoteCastMsg{0});

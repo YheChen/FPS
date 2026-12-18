@@ -37,6 +37,8 @@ public:
 
     void enable_reviews(ReplayArchive& archive);
     void flush_reviews();
+    void enable_balance(ServerGame::BalanceSink sink);
+    void flush_balance();
     void enable_moderation(const std::filesystem::path& bans, const std::filesystem::path& words);
     bool admin(std::string_view line, eng::IServerTransport& net);
     void handle_event(const eng::NetEvent& event, eng::IServerTransport& net);
@@ -110,6 +112,7 @@ private:
     StatsStore* stats_;
     std::function<void(const Replay&)> replay_sink_;
     ServerGame::ReviewSink review_sink_;
+    ServerGame::BalanceSink balance_sink_;
     ReplayArchive* review_archive_ = nullptr;
     std::size_t next_number_ = 1;
     std::vector<Room> rooms_;

@@ -15,8 +15,6 @@ cat > bin/vercel <<'SH'
 #!/usr/bin/env bash
 set -eu
 echo "$VERCEL_TOKEN" >&2
-scope=""
-if [[ $VERCEL_ORG_ID == team_* ]]; then scope=" --scope $VERCEL_ORG_ID"; fi
 case "$*" in
     "deploy dist --prod --skip-domain --yes --json --token $VERCEL_TOKEN")
         echo deploy >> calls
@@ -28,14 +26,6 @@ case "$*" in
             flat) echo '{"id":"dpl_new"}' ;;
             *) echo '{"deployment":{"id":"dpl_new"}}' ;;
         esac ;;
-    "promote $2 --yes --timeout 3m$scope --token $VERCEL_TOKEN")
-        echo "promote $2" >> calls
-        echo "$VERCEL_TOKEN"
-        case ${CLI_MODE:-} in
-            error) exit 1 ;;
-            stale) exit 0 ;;
-            *) echo "$2" > domain-id ;;
-        esac ;;
     *) exit 2 ;;
 esac
 SH
@@ -44,10 +34,65 @@ cat > bin/curl <<'SH'
 set -eu
 echo "$VERCEL_TOKEN" >&2
 [[ "$*" == *"Authorization: Bearer $VERCEL_TOKEN"* ]]
-base=https://api.vercel.com/v13/deployments/
+base=https://api.vercel.com
 query=""
 if [[ $VERCEL_ORG_ID == team_* ]]; then query="?teamId=$VERCEL_ORG_ID"; fi
 url=${!#}
+if [[ " $* " == *" --request POST "* ]]; then
+    # Only the explicit projects endpoints may change the domain. Pin the
+    # team query string, deployment ID and action independently.
+    case $url in
+        "$base/v10/projects/$VERCEL_PROJECT_ID/promote/$FPS_STAGED_ID$query")
+            id=$FPS_STAGED_ID
+            echo "post promote $id" >> calls ;;
+        "$base/v1/projects/$VERCEL_PROJECT_ID/rollback/$FPS_PRIOR_ID$query")
+            id=$FPS_PRIOR_ID
+            echo "post rollback $id" >> calls ;;
+        *) echo "post unexpected" >> calls; exit 1 ;;
+    esac
+    [[ " $* " != *" --retry"* && " $* " == *" --max-time 25 "* ]]
+    status=201
+    case ${POST_MODE:-} in
+        transport) exit 28 ;;
+        denied) status=403 ;;
+        conflict) status=409 ;;
+        queued) status=202; echo "$id" > pending ;;
+        delayed) echo "$id" > pending ;;
+        stale) ;;
+        foreign) echo dpl_foreign > domain-id ;;
+        *) echo "$id" > domain-id ;;
+    esac
+    if [[ " $* " != *" -o /dev/null "* && " $* " != *" --output /dev/null "* ]]; then
+        printf '{"error":{"message":"secret_api_body","code":"forbidden"}}\n'
+    fi
+    printf '%s' "$status"
+    exit 0
+fi
+if [[ -n ${TRANSIENT:-} ]] && grep -q '^post ' calls && ! grep -q '^transient$' calls; then
+    echo transient >> calls
+    if [[ $TRANSIENT == network ]]; then exit 28; fi
+    printf '{"message":"secret_api_body"}\n%s' "$TRANSIENT"
+    exit 0
+fi
+if [[ $url == "$base/v9/projects/$VERCEL_PROJECT_ID$query" ]]; then
+    echo project >> calls
+    project=$VERCEL_PROJECT_ID
+    id=$(cat domain-id)
+    case ${PROJECT_MODE:-} in
+        denied) printf '{"message":"secret_api_body"}\n403'; exit 0 ;;
+        bad) project=prj_other ;;
+        absent) id=absent ;;
+        foreign) id=dpl_foreign ;;
+        raced) if grep -q '^post ' calls; then id=dpl_foreign; fi ;;
+    esac
+    if [[ $id == absent ]]; then
+        printf '{"id":"%s","targets":{}}\n200' "$project"
+    else
+        printf '{"id":"%s","targets":{"production":{"id":"%s"}}}\n200' "$project" "$id"
+    fi
+    exit 0
+fi
+base="$base/v13/deployments/"
 [[ $url == "$base"*"$query" ]]
 key=${url#"$base"}
 key=${key%"$query"}
@@ -76,6 +121,13 @@ fi
 printf '{"id":"%s","projectId":"%s","target":"%s","readyState":"%s"}\n200' \
        "$id" "$project" "$target" "$ready"
 SH
+cat > bin/sleep <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ $* == 2 ]]
+echo poll >> calls
+if [[ -s pending ]]; then mv pending domain-id; fi
+SH
 cat > bin/git <<'SH'
 #!/usr/bin/env bash
 set -eu
@@ -93,19 +145,20 @@ run() {
     local rc=0
     count=$((count + 1))
     : > calls
+    : > pending
     : > "$GITHUB_OUTPUT"
     "$release" "$1" > log 2>&1 || rc=$?
     [[ $rc == "$2" ]] || fail "$1 returned $rc, expected $2"
-    if grep -Eq 'secret_token|prj_example|team_example' log "$GITHUB_OUTPUT"; then
+    if grep -Eq 'secret_token|prj_example|team_example|secret_api_body' log "$GITHUB_OUTPUT"; then
         fail "credential in logs or outputs"
     fi
     if [[ $rc != 0 || $1 != stage ]]; then
         [[ ! -s $GITHUB_OUTPUT ]] || fail "unexpected stage outputs"
     fi
     if [[ -z ${3:-} ]]; then
-        if grep -q '^promote ' calls; then fail "unexpected promotion"; fi
+        if grep -q '^post ' calls; then fail "unexpected POST"; fi
     else
-        [[ $(grep '^promote ' calls) == "promote $3" ]] || fail "wrong promotion"
+        [[ $(grep '^post ' calls) == "post $3" ]] || fail "wrong or repeated POST"
     fi
 }
 
@@ -113,16 +166,37 @@ echo dpl_old > domain-id
 echo "$FPS_PREVIOUS" > tag
 run stage 0
 [[ $(cat "$GITHUB_OUTPUT") == $'staged=dpl_new\nprior=dpl_old' ]] || fail "wrong stage outputs"
-[[ $(paste -sd ' ' calls) == 'lookup fps.yanzhenchen.ca deploy lookup dpl_new lookup fps.yanzhenchen.ca' ]] ||
+[[ $(grep -v '^project$' calls | paste -sd ' ' -) == 'lookup fps.yanzhenchen.ca deploy lookup dpl_new lookup fps.yanzhenchen.ca' ]] ||
     fail "stage did not check both sides of deployment"
+grep -q '^project$' calls || fail "stage did not verify project target"
 VERCEL_ORG_ID=personal CLI_MODE=flat run stage 0
-run promote 0 dpl_new
+run promote 0 "promote dpl_new"
 [[ $(cat domain-id) == dpl_new ]] || fail "staged deployment did not become live"
-run revert 0 dpl_old
-VERCEL_ORG_ID=personal run promote 0 dpl_new
-VERCEL_ORG_ID=personal run revert 0 dpl_old
+run revert 0 "rollback dpl_old"
+[[ $(cat domain-id) == dpl_old ]] || fail "rollback did not restore the prior deployment"
+POST_MODE=queued run promote 0 "promote dpl_new"
+grep -q '^poll$' calls || fail "queued promotion did not wait"
+[[ $(cat domain-id) == dpl_new ]] || fail "queued promotion never became live"
+POST_MODE=delayed run revert 0 "rollback dpl_old"
+grep -q '^poll$' calls || fail "rollback did not wait"
+[[ $(cat domain-id) == dpl_old ]] || fail "delayed rollback never became live"
+for code in 429 503 network; do
+    TRANSIENT=$code run promote 0 "promote dpl_new"
+    grep -q '^transient$' calls || fail "missing read failure"
+    grep -q '^poll$' calls || fail "did not retry transient read"
+    run revert 0 "rollback dpl_old"
+done
+VERCEL_ORG_ID=personal run promote 0 "promote dpl_new"
+VERCEL_ORG_ID=personal run revert 0 "rollback dpl_old"
 run revert 0
 
+for mode in denied bad absent foreign; do
+    PROJECT_MODE=$mode run stage 1
+    if grep -q '^deploy$' calls; then fail "staged with mismatched project target"; fi
+    PROJECT_MODE=$mode run promote 1
+done
+PROJECT_MODE=raced run promote 1 "promote dpl_new"
+echo dpl_old > domain-id
 for reason in error denied malformed project target state; do
     BAD_KEY=fps.yanzhenchen.ca BAD="$reason" run stage 1
     if grep -q '^deploy$' calls; then fail "staged with unknown production deployment"; fi
@@ -132,8 +206,15 @@ for reason in error missing malformed project target state id; do
     BAD_KEY=dpl_new BAD="$reason" run promote 1
 done
 for mode in error invalid unsafe; do CLI_MODE="$mode" run stage 1; done
-CLI_MODE=error run promote 1 dpl_new
-CLI_MODE=stale run promote 1 dpl_new
+POST_MODE=transport run promote 1 "promote dpl_new"
+POST_MODE=denied run promote 1 "promote dpl_new"
+grep -q 'HTTP 403' log || fail "missing promotion HTTP status"
+POST_MODE=stale run promote 1 "promote dpl_new"
+grep -q '^poll$' calls || fail "promotion skipped propagation checks"
+POST_MODE=foreign run promote 1 "promote dpl_new"
+[[ $(cat domain-id) == dpl_foreign ]] || fail "overwrote an unrelated deployment"
+echo dpl_old > domain-id
+VERCEL_PROJECT_ID=prj_example/other run promote 1
 FPS_STAGED_ID=--option run promote 1
 FPS_PRIOR_ID='' run promote 1
 FPS_STAGED_ID=dpl_old run promote 1
@@ -144,7 +225,14 @@ MOVE_DURING_STAGE=dpl_foreign run stage 1
 run promote 1
 run revert 1
 echo dpl_new > domain-id
+PROJECT_MODE=foreign run revert 1
+POST_MODE=conflict run revert 1 "rollback dpl_old"
+grep -q 'HTTP 409' log || fail "missing rollback HTTP status"
+POST_MODE=transport run revert 1 "rollback dpl_old"
+POST_MODE=queued run revert 1 "rollback dpl_old"
+[[ $(cat domain-id) == dpl_new ]] || fail "unexpected rollback on an invalid response"
 BAD_KEY=dpl_old BAD=project run revert 1
+BAD_KEY=dpl_old BAD=id run revert 1
 TAG_ERROR=1 run revert 1
 echo 2222222222222222222222222222222222222222 > tag
 run revert 1
@@ -156,8 +244,10 @@ echo absent > domain-id
 run stage 1
 export FPS_PREVIOUS="" FPS_PRIOR_ID=""
 BAD_KEY=fps.yanzhenchen.ca BAD=denied run stage 1
+PROJECT_MODE=foreign run stage 1
+PROJECT_MODE=foreign run promote 1
 run stage 0
 [[ $(cat "$GITHUB_OUTPUT") == $'staged=dpl_new\nprior=' ]] || fail "bad bootstrap outputs"
-run promote 0 dpl_new
+run promote 0 "promote dpl_new"
 run revert 0
 echo "$count release site checks passed"

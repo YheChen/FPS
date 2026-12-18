@@ -247,7 +247,7 @@ jobs:
     concurrency:
       group: deploy-web
       cancel-in-progress: false
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       # The `secrets` context is not available in a job-level `if`, so the
       # gate has to be a step. An unconfigured repository (a fork, or this one
@@ -312,7 +312,7 @@ jobs:
       - name: Wait for the protocol upgrade
         id: wait
         if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.upgrade == 'true'
-        timeout-minutes: 21
+        timeout-minutes: 27
         env:
           FPS_PREVIOUS: ${{ steps.plan.outputs.previous }}
         run: tools/publish_gate.sh wait

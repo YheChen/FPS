@@ -3015,6 +3015,42 @@ the game server. The live handshake accepted protocol 42.
 - A protocol change still interrupts matches. Rollback waits for evidence of
   the previous public client when the deployment outcome is uncertain.
 
+## M32e — Verify promotion and drain the game server safely ✅
+
+**What went wrong.** During the first 42 → 43 release, CI staged the
+client and the T14 switched first. The server accepted the required probes.
+The Vercel CLI exited unsuccessfully on promotion and suppressed its
+diagnostic. The public client stayed on 42. The T14 restored the previous
+image automatically on both attempts. Later, the server's new shutdown
+grace period triggered the configuration guard before the next restart.
+
+**Design.** CI checks that the Vercel project target and public domain agree
+before and after staging. It submits a single project-scoped promotion
+request and verifies both destinations before recording success. Recovery
+uses Vercel's separate rollback endpoint. Transient reads can retry. Writes
+are never repeated on timeout. Error logs report HTTP status without
+printing response bodies or credentials.
+
+The T14 compares the two resolved Compose configurations. Only the addition
+of the server's eleven-minute stop allowance can accompany a protocol
+change. It checks the same waiting job after draining and starts the
+approved manifest with the original project paths. A cancelled release
+restores the previous image and configuration when the old client is proven.
+
+**Measured results.** The T14's two methods of loading its existing Compose
+file produced identical service hashes. The old and new configurations
+passed the migration check without changing the running container. All
+1,032 headless tests passed on the branch along with 64 updater assertions,
+120 publication assertions, 76 Vercel checks, 34 Python tests and the
+isolated installer suite.
+
+**Not done, deliberately**
+
+- No forced protocol upgrade or production alias change to test the patch.
+  A successful live promotion still needs the merged main workflow.
+- No general migration of proxy settings, privileges, mounts or networks.
+  Those changes still hold the release for separate review.
+
 ## M134 — Nuketown ✅
 
 Players can cross a moving truck, fight from either upstairs window or

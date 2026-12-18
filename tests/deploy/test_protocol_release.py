@@ -34,7 +34,12 @@ class ProtocolReleaseTest(unittest.TestCase):
                 shutil.copyfile(TOOLS / name, "tools/" + name)
             header = Path("game/shared/protocol.h")
             header.parent.mkdir(parents=True)
+            Path("deploy").mkdir()
             for version in (42, 43, 44):
+                server = {"image": "fps-server:local"}
+                if version > 42:
+                    server["stop_grace_period"] = "11m0s"
+                Path("deploy/compose.yaml").write_text(json.dumps({"services": {"server": server}}))
                 header.write_text(f"inline constexpr std::uint16_t kProtocolVersion = {version};\n")
                 run("git", "add", ".")
                 run("git", "commit", "-qm", str(version))
@@ -65,6 +70,9 @@ class ProtocolReleaseTest(unittest.TestCase):
         self.images = {worker.LOCAL: "old", worker.CANDIDATE: "candidate"}
         self.running = "old"
         self.switches = []
+        self.stops = []
+        self.started_configs = []
+        self.new_config_override = {}
         self.timer = "inactive"
         self.bad = set()
         self.status = "in_progress"
@@ -110,7 +118,22 @@ class ProtocolReleaseTest(unittest.TestCase):
                     "{{.State.Health.Status}}": "unhealthy" if self.running in self.bad
                     else "healthy"}[args[-2]]
         if args[:2] == ("docker", "compose"):
+            self.assertEqual(args[2:8], ("--project-directory", str(Path("deploy").resolve()),
+                                        "--env-file", str(Path("deploy/.env").resolve()), "-f", "-"))
+            manifest = json.loads(kwargs["input_text"])
+            server = manifest["services"]["server"]
+            if "config" in args:
+                if "stop_grace_period" in server:
+                    server.update(self.new_config_override)
+                return json.dumps(manifest)
             self.assertTrue(worker.PENDING.exists())
+            if "stop" in args:
+                self.assertEqual(args[-2:], ("stop", "server"))
+                self.assertGreater(kwargs["timeout"], 660)
+                self.stops.append(self.running)
+                self.running = None
+                return ""
+            self.started_configs.append(server)
             self.assertIn("--no-build", args)
             self.assertIn("--wait", args)
             self.running = self.images[worker.LOCAL]
@@ -139,6 +162,35 @@ class ProtocolReleaseTest(unittest.TestCase):
         self.confirmed(self.target)
         worker.tick()
         self.assertEqual(self.switches, ["candidate"])
+
+    def test_drain_rechecks_authorization_and_uses_new_manifest(self):
+        worker.tick()
+        self.assertEqual(self.stops, ["old"])
+        self.assertEqual(self.started_configs[0]["stop_grace_period"], "11m0s")
+        self.request.assert_called_with(self.target, finishing=REQUEST)
+        self.assertEqual(self.running, "candidate")
+
+    def test_cancelled_drain_restarts_original_with_original_config(self):
+        self.request.side_effect = [REQUEST, REQUEST, None]
+        with self.assertRaisesRegex(RuntimeError, "changed during drain"):
+            worker.tick()
+        self.assertEqual(self.stops, ["old"])
+        self.assertEqual(self.switches, ["old"])
+        self.assertNotIn("stop_grace_period", self.started_configs[0])
+        self.confirmed(self.previous)
+
+    def test_unrelated_compose_changes_always_hold(self):
+        for config in ({"stop_grace_period": "5s"}, {"image": "other"},
+                       {"privileged": True}, {"volumes": ["changed"]}):
+            self.new_config_override = config
+            with self.subTest(config=config), self.assertRaises(RuntimeError):
+                worker.tick()
+        self.build.assert_not_called()
+        self.assertFalse(self.stops)
+        self.confirmed(self.previous)
+
+    def test_identical_stack_still_allowed(self):
+        worker.validate_stack(self.target, self.newer)
 
     def test_recover_interrupted_commit(self):
         worker.tick()
@@ -199,7 +251,7 @@ class ProtocolReleaseTest(unittest.TestCase):
     def test_new_site_without_tag_preserves_compatible_server(self):
         worker.tick()
         self.site = {"commit": self.target, "protocol": 43}
-        self.clock += 1300
+        self.clock += 1600
         self.status = "completed"
         with self.assertRaises(RuntimeError):
             worker.tick()

@@ -933,6 +933,8 @@ A push to `main` must pass all ten build, test, image and formatting jobs.
 The single `deploy-web` job stages that run’s smoke-tested artifact with
 `vercel deploy --prod --skip-domain`. The public domain stays on the old
 deployment. CI verifies both deployment IDs, project ownership and readiness.
+It compares the project's production target with the public domain both
+before and after staging. A mismatch stops the job before the server drains.
 
 `tools/publish_gate.sh` checks the exact main commit, artifact version and
 `client-live`. It probes the game through the public TLS WebSocket with
@@ -954,18 +956,22 @@ must accept either the previous protocol or the new one.
    It builds a Git archive of the exact candidate into a separate image.
    The old image is retained as `fps-server:previous`. The worker copies the
    existing stats file, when present, to `~/.local/state/fps/stats-before-protocol.bin`.
-3. **Restart only the game server.** The worker rechecks the authorization
-   and records the attempt and image IDs before switching. Compose waits for
-   the server’s WebSocket health check. The ordinary timer, checkout, stamp
-   and `client-live` stay unchanged during the switch. A restart ends current
-   matches. Old clients may see “Server is updating” until promotion completes.
-4. **Publish and confirm.** CI waits up to 20 minutes for two successful
-   probes 20 seconds apart and checks again immediately before promotion.
-   If main or the live tag moves before promotion, the job stands down.
-   After public verification CI records the served commit in `client-live`.
-   The worker confirms the public version and tag, fast-forwards the host
-   checkout and records the healthy commit. The ordinary timer can also
-   finish this step once publication is confirmed.
+3. **Drain only the game server.** The worker rechecks authorization,
+   records the attempt and image IDs, then stops just the server. An M118
+   server has up to eleven minutes to finish matches and save. The first
+   update from an older server can interrupt matches. After the stop, the
+   same attempt must still be waiting on the same commit. The worker starts
+   the new image with the candidate's Compose file and waits for health.
+   The checkout, deployment record and `client-live` stay unchanged.
+4. **Publish and confirm.** CI allows up to 26 minutes for the build,
+   drain, restart and two successful WebSocket probes 20 seconds apart.
+   It checks main, the tag and the handshake again before promotion.
+   `tools/release_site.sh` sends one project-scoped promotion request to
+   Vercel and waits for both the project target and public domain to point
+   at the staged deployment. Only read requests retry on transient errors.
+   CI verifies the public files before updating `client-live`. The worker
+   then records the healthy commit and fast-forwards the checkout. The
+   ordinary timer can also finish once publication is confirmed.
 
 ### Install the protocol worker once on the T14
 
@@ -991,9 +997,11 @@ once there is no pending switch. No host credentials are stored in Actions.
 ### Recovery
 
 - A failed health check restores the previous image when the old public
-  site and tag still match. A failed promotion or verification asks Vercel
-  to restore the prior deployment only if the domain still points to this
-  attempt and the live tag is unchanged.
+  site and tag still match. If verification fails after a domain switch,
+  the separate Vercel rollback request requires the project target and
+  domain to still point to this attempt and the live tag to be unchanged.
+  On a rejected request, inspect the HTTP status in the job. A successful
+  upload alone does not prove authorization to promote.
 - If CI disappears, the next cron runs read `~/.local/state/fps/protocol-pending.json`.
   With a healthy candidate, rollback waits for the attempt to finish, at least
   90 seconds for late alias changes, no other active deployment and fresh
@@ -1003,9 +1011,12 @@ once there is no pending switch. No host credentials are stored in Actions.
 - A new site with a failed tag write keeps its matching server. Correct the
   cause, then use **Re-run all jobs** on the current main push. A partial
   rerun cannot authorize a fresh server switch. Each attempt can switch once.
-- Roll out changes to Compose or Caddy separately from protocol bumps.
-  Automatic switches require a forward version change with unchanged running
-  service configuration. Rollbacks never overwrite the live stats volume.
+- Keep Caddy and service configuration changes separate from protocol
+  bumps. The worker compares the resolved Compose projects, including
+  mounts, networks and environment. The only permitted transition adds
+  the M118 server's 11-minute shutdown allowance. Every other effective
+  configuration change holds the release. Recovery uses the previous
+  manifest and image and never overwrites the stats volume.
 
 ## 6. End-to-end check
 

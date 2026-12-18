@@ -239,8 +239,8 @@ server, the build and the deployment pipeline are the project.
   published to a CDN by CI only after a headless-Chrome smoke test loads it;
   the server ships as a Docker image behind a TLS reverse proxy and redeploys
   itself. [Protocol releases](docs/deploy.md#a-protocol-bump-releases-itself-server-first)
-  stage the client, restart the server first and verify both sides before
-  recording a successful deployment.
+  stage the client, let the server finish matches, then verify the new
+  server and public client before recording a successful deployment.
 
 The server filters each view before encoding changes to it. Visibility
 filtering limits what a modified client can see through walls.
@@ -472,9 +472,10 @@ builds the WebRTC path under ASan/UBSan and repeats the live loopback test
 the same protocol. CI stages the tested client without moving the public
 domain. The home server checks the exact main commit and the active deployment
 before switching images. CI waits for repeated WebSocket handshakes, promotes
-the client and verifies the live build before moving `client-live`. The host
-keeps the previous image and a recovery record across restarts. A protocol
-upgrade ends active matches and briefly interrupts joins.
+the client and checks that the Vercel project and public domain agree.
+It verifies the live build before moving `client-live`. The host keeps
+the previous image and a recovery record across restarts. New joins pause
+during a protocol upgrade.
 
 ## Project structure
 
@@ -1042,7 +1043,8 @@ rooms, warmups and intermissions close immediately. Players in a live match
 finish the current map, including in a series. After ten minutes or a second
 signal the server saves and exits even if a match is still running.
 [Deployment instructions](docs/deploy.md) cover the stop timeout and the
-first upgrade from a server without drain support.
+first upgrade from a server without drain support. Only the deployment
+that authorized a drain can complete that protocol switch.
 
 Balance reporting is an operator tool. Only public matches on an enabled
 server contribute. Raw logs contain profile hashes and stay on disk.

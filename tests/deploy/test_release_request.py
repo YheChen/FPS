@@ -70,11 +70,11 @@ class ReleaseRequestTest(unittest.TestCase):
         ]
         self.attempt = {"total_count": 11, "jobs": self.jobs}
 
-    def read(self, final=None):
+    def read(self, final=None, *, finishing=None):
         self.gh.reset_mock()
         self.gh.side_effect = [response(self.runs), response(self.attempt),
                                response(self.runs if final is None else final)]
-        return request.active_request(SHA)
+        return request.active_request(SHA, finishing=finishing)
 
     def test_full_rerun(self):
         self.assertEqual(self.read(), "50228755716:2")
@@ -176,6 +176,15 @@ class ReleaseRequestTest(unittest.TestCase):
             self.reject_fields(self.wait, started_at=stamp)
         del self.wait["started_at"]
         self.assertIsNone(self.read())
+
+    def test_only_current_attempt_can_finish_an_existing_drain(self):
+        self.now.return_value = START + 1300
+        self.assertIsNone(self.read())
+        self.assertIsNone(self.read(finishing="50228755716:1"))
+        self.assertIsNone(self.read(finishing="999:2"))
+        self.assertEqual(self.read(finishing="50228755716:2"), "50228755716:2")
+        self.now.return_value = START + 1350
+        self.assertIsNone(self.read(finishing="50228755716:2"))
 
     def test_gh_errors_and_bad_json_at_each_read(self):
         for error in (FileNotFoundError(), subprocess.TimeoutExpired("gh", 10),

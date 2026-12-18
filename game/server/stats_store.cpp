@@ -16,6 +16,7 @@
 
 #include "engine/core/log.h"
 #include "engine/net/byte_buffer.h"
+#include "game/shared/challenges.h"
 #include "game/shared/protocol.h"
 #include "game/shared/rating.h"
 
@@ -26,7 +27,7 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 4;
+constexpr std::uint16_t kStatsVersion = 5;
 
 // Keep both doubles bit-exact across restarts. The network buffer only has
 // f32, so use two little-endian words per value on disk.
@@ -50,6 +51,10 @@ bool valid_profile(std::string_view profile) {
            profile.find_first_not_of("0123456789abcdef") == std::string_view::npos;
 }
 
+void award_xp(PlayerRecord& record, std::uint32_t amount) {
+    record.xp += std::min(amount, std::numeric_limits<std::uint32_t>::max() - record.xp);
+}
+
 std::uint64_t activity(const PlayerRecord& record) {
     // Rated losses for leaving can outnumber finished career matches.
     return static_cast<std::uint64_t>(record.kills) + record.deaths +
@@ -65,7 +70,8 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
     }
     writer.u16(kStatsVersion);
     // Keep the v1 name table intact. V2 appended a separate profile table
-    // with digests and XP. V3 adds best wave and v4 rating to profiles only.
+    // with digests and XP. V3 adds best wave, v4 rating and v5 challenge
+    // progress to profiles only.
     const auto write_rows = [&](const Records& rows) {
         writer.u32(static_cast<std::uint32_t>(rows.size()));
         for (const auto& [key, record] : rows) {
@@ -80,6 +86,7 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
                 write_f64(writer, record.rating.mean);
                 write_f64(writer, record.rating.deviation);
                 writer.u32(record.rating.matches);
+                write_challenge_state(writer, record.challenges);
             }
         }
     };
@@ -140,6 +147,12 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                     record.rating = {*mean, *deviation, *rated};
                     if (!valid_rating(record.rating))
                         return false;
+                }
+                if (*version >= 5) {
+                    const auto state = read_challenge_state(reader);
+                    if (!state)
+                        return false;
+                    record.challenges = *state;
                 }
             }
             const auto& key = profiled ? record.profile : record.name;
@@ -274,7 +287,7 @@ void StatsStore::record_match(std::string_view name, std::string_view profile,
                               std::uint32_t xp_award, std::uint16_t wave) {
     if (auto* record = touch(name, profile)) {
         ++record->matches;
-        record->xp += std::min(xp_award, std::numeric_limits<std::uint32_t>::max() - record->xp);
+        award_xp(*record, xp_award);
         if (wave <= kMaxSurvivalWave)
             record->best_wave = std::max(record->best_wave, wave);
     }
@@ -288,6 +301,18 @@ void StatsStore::record_rating(std::string_view name, std::string_view profile,
     const auto updated = rating;  // touch() can evict the source row.
     if (auto* record = touch(name, profile))
         record->rating = updated;
+}
+
+void StatsStore::apply_challenges(std::string_view name, std::string_view profile,
+                                  const ChallengeProgress& state, std::uint32_t xp_award) {
+    if (!state.day || !valid_challenges(state))
+        return;
+    const auto updated = state;  // touch() can evict the source row.
+    auto* record = touch(name, profile);
+    if (!record || updated.day < record->challenges.day || updated == record->challenges)
+        return;
+    record->challenges = updated;
+    award_xp(*record, xp_award);
 }
 
 const PlayerRecord* StatsStore::find_profile(std::string_view profile) const {

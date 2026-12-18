@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 40, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 41, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -59,7 +59,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | up to once per second | 74 B | private room creator requests map, mode, bots, spectator access and competitive rules |
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 80 B | code, recipient's ownership and settings |
-| 36 | ProfileProgress | S→C | R | join and match end | 10 B | player id, career XP, level-up flag, best Survival wave and rank tier |
+| 36 | ProfileProgress | S→C | R | join, challenge or achievement reward and match end | 11 B | player id, career XP, level-up flag, best Survival wave, rank tier and badge |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
@@ -67,6 +67,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 41 | MapChunk | C↔S | R | 1–8 per custom map transfer | 8201 B | total file size, offset and JSON bytes |
 | 42 | CompetitionAction | C→S | R | on request | 3 B | toggle ready, choose a map, pause or resume |
 | 43 | CompetitionState | S→C | R | private join and changes | 1,062 B | ready players, series, scores and pauses |
+| 44 | ChallengeProgress | S→**profile owner** | R | public join, rotation and progress changes | 265 B | UTC day, challenge and achievement counters, earned dates and completion notices |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -152,7 +153,7 @@ even for players outside the recipient's visibility set.
 | map_name         | string ≤ 64 | map to load for the assigned room |
 | team             | u8   | 0 = A, 1 = B, ignored for spectators |
 
-### Spectator stream (M94, extended in M97, protocol 38)
+### Spectator stream (M94, extended in M97 and M102, protocol 41)
 
 Each room has 16 spectator places independent of its 16 player slots.
 Spectators have no team, vote or player ID. The client checks that the
@@ -160,14 +161,14 @@ welcome matches the role it requested. The room accepts only `ChatSend`
 from a spectator after the handshake. Spectator traffic stays out of replays.
 
 The server holds full, unfiltered snapshots and gameplay events for at
-least 1,800 ticks (30 seconds at 60 Hz). Roster, score, profile tiers and
+least 1,800 ticks (30 seconds at 60 Hz). Roster, score, profile tiers, badges and
 competition updates follow the same timeline. The delay clock advances even when a
 pause holds the simulation clock. A new spectator starts from the latest
 eligible frame. While the buffer fills, the welcome identifies the map
 with tick zero and the server withholds match state. Spectator chat is
 immediate and separate.
 
-### ProfileProgress (M81, extended in M91 and M97, protocol 38, S→C, reliable)
+### ProfileProgress (M81, extended in M91, M97 and M102, protocol 41, S→C, reliable)
 
 | Field | Type | Validation |
 |-------|------|------------|
@@ -176,10 +177,12 @@ immediate and separate.
 | level_up | u8 | 1 when an award raised the player's level, otherwise 0 |
 | best_wave | u16 | 0–32000, highest wave reached in a completed Survival run, 0 if none |
 | tier | u8 | 0 Unranked, 1 Bronze, 2 Silver, 3 Gold, 4 Platinum, 5 Diamond |
+| badge | u8 | 0 for none, 1–4 for earning at least 1, 5, 15 or 30 permanent achievements respectively |
 
 On join, the new client receives one message per profile in the room. If
 the newcomer has a profile, the server also sends its progress to existing
-clients. The flag is clear on join. At match end, the server broadcasts the updated
+clients. The flag is clear on join. When a player earns a challenge or
+achievement reward and at match end, the server broadcasts the updated
 totals and flags any level increases. Clients derive the displayed level
 from XP. Recovery codes and profile keys stay out of both this message and
 the leaderboard, where profiles and older records can share a display name.
@@ -187,6 +190,28 @@ the leaderboard, where profiles and older records can share a display name.
 The server reports Unranked until the profile has completed ten rated
 matches. The numeric rating, its uncertainty and the rated match count
 stay on the server.
+
+### ChallengeProgress (M102, protocol 41, S→profile owner, reliable)
+
+The server sends the full state to the profile owner in public rooms.
+Guests, other players and spectators receive no copy. Only the server
+counts match events and awards XP. Clients use the server's UTC day to
+look up the same goals and descriptions in `game/shared/challenge_catalog.inc`.
+
+| Field | Type | Validation |
+|-------|------|------------|
+| day | u32 | 1–2,932,896 UTC days since 1970-01-01 |
+| challenges | 6 × u16 | Three dailies, then three weeklies, each from zero to the selected goal |
+| achievements | 40 × u16 | Permanent counters in catalog order, each from zero to its goal |
+| earned | 40 × u32 | Zero until the corresponding achievement reaches its goal, then a UTC day from 1 through `day` |
+| completed | 2 × u32 | Low word first. Bits 0–5 indicate newly completed challenges and 6–45 newly earned achievements. Bits 46–63 must be zero. |
+
+Only slots at their goal can trigger notices. Newly earned achievements
+must be dated `day`. A single event can set several bits.
+Joining or rotating sends zero notice bits so reconnecting
+does not repeat a celebration. Stats version 5 saves the same 256-byte
+state per profile without the notice bits. An all-zero state on disk
+means the profile has no progress yet, including profiles from older files.
 
 ### Leaderboard (M29, extended in M91 and M97, protocol 38, S→C, reliable)
 

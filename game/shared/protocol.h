@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 
 #include "engine/net/byte_buffer.h"
+#include "game/shared/challenges.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
@@ -26,7 +27,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 40;
+inline constexpr std::uint16_t kProtocolVersion = 41;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -104,7 +105,7 @@ enum class MessageType : std::uint8_t {
     VoiceMute = 33,          // client -> server, reliable
     RoomSettings = 34,       // private room creator -> server, reliable
     RoomInfo = 35,           // server -> private room members, reliable
-    ProfileProgress = 36,    // server -> room, reliable on join and at match end
+    ProfileProgress = 36,    // server -> room, reliable on join and XP awards
     RocketExploded = 37,     // server -> everyone, reliable on impact
     ClassChoice = 38,        // client -> server, reliable for the next spawn
     PingRequest = 39,        // client -> server, reliable
@@ -112,6 +113,7 @@ enum class MessageType : std::uint8_t {
     MapChunk = 41,           // private creator -> server -> room, reliable
     CompetitionAction = 42,  // private room player -> server, reliable
     CompetitionState = 43,   // server -> private room members, reliable
+    ChallengeProgress = 44,  // server -> profile owner, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -126,7 +128,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::CompetitionState;
+inline constexpr MessageType kLastMessageType = MessageType::ChallengeProgress;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -514,7 +516,19 @@ struct ProfileProgressMsg {
     bool level_up = false;
     std::uint16_t best_wave = 0;
     RankTier tier = RankTier::Unranked;
+    std::uint8_t badge = 0;
 };
+
+struct ChallengeProgressMsg {
+    ChallengeProgress progress{};
+    // Newly completed only. Bits 0–5 are challenges, 6–45 are achievements.
+    std::uint64_t completed = 0;
+};
+
+// Stats v5 shares the counters and dates, without the transient notices.
+// Only a stored profile can have an empty, undated state.
+void write_challenge_state(eng::ByteWriter& w, const ChallengeProgress& state);
+std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r);
 
 // The seconds before a death, from the killer's eyes. Samples are oldest
 // first at the snapshot rate. Empty when the killer is gone or the death had
@@ -926,6 +940,7 @@ void write(eng::ByteWriter& w, const VoteCastMsg& m);
 void write(eng::ByteWriter& w, const VoteTallyMsg& m);
 void write(eng::ByteWriter& w, const LeaderboardMsg& m);
 void write(eng::ByteWriter& w, const ProfileProgressMsg& m);
+void write(eng::ByteWriter& w, const ChallengeProgressMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const HighlightMsg& m);
 void write(eng::ByteWriter& w, const WeaponStatusMsg& m);
@@ -975,6 +990,7 @@ std::optional<VoteCastMsg> read_vote_cast(eng::ByteReader& r);
 std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r);
 std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r);
 std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r);
+std::optional<ChallengeProgressMsg> read_challenge_progress(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);

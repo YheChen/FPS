@@ -112,6 +112,9 @@ server, the build and the deployment pipeline are the project.
 - **Tutorial** — start from the first-run offer or the lobby. Practice
   movement, sliding, mantling, shooting, throwing a frag and planting
   at site B. Finish with an optional match against five Easy bots.
+- **Challenges** — three daily and three weekly goals, 40 permanent
+  achievements and four scoreboard titles. Finish a goal for XP and a
+  notice. Check the date of each achievement from the pause menu.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -176,10 +179,10 @@ server, the build and the deployment pipeline are the project.
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 43 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 40.
+  Currently protocol 41.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -476,7 +479,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            953 Catch2 test cases (950 with client off) + a shell test suite
+tests/            972 Catch2 test cases (969 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -717,6 +720,13 @@ the tutorial. Prompts follow your bindings. Use the rifle through the
 sights lesson. At site B, stand still and hold Use for three seconds.
 For a scripted run, see [Tutorial walkthrough](docs/build.md#tutorial-walkthrough).
 
+In a public match, open **Esc → Challenges** for progress and rewards.
+Select **Achievements** and page through the list to see earned dates in
+UTC. Three dailies reset at 00:00 UTC, three weeklies on Monday at
+00:00 UTC. Scout, Ranger, Elite and Legend appear automatically on the
+scoreboard at 1, 5, 15 and 30 achievements. Use `--stats PATH` to keep
+progress across server restarts.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -770,8 +780,9 @@ the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Without a file, public profiles
 last until the server stops. Names are display labels. Old records remain
-on the leaderboard, and a new profile never inherits one. Back up v1–v3
-files before upgrading. The next save writes v4 with skill ratings.
+on the leaderboard, and a new profile never inherits one. Back up v1–v4
+files before upgrading. The next save writes v5 with ratings, challenge
+progress and achievement dates.
 The browser polls every ten seconds while the lobby is visible.
 
 **Touch** turns on automatically with a coarse primary pointer. Append
@@ -821,8 +832,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**953 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 950, omitting just the three Opus codec tests. Coverage includes
+**972 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 969, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -919,6 +930,11 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Challenge progress belongs to a profile. Public games need two playing
+humans. Guests count toward that minimum. Bot kills and assists against
+bots never advance combat goals. Private rooms, offline practice, warmup,
+spectators and replay playback award nothing.
 
 The tutorial runs offline on Arena01. Settings remember the first offer,
 including a skip. Reopen **Tutorial** in the lobby to start over.

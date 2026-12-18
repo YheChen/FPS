@@ -17,6 +17,7 @@
 
 #include "engine/core/sha1.h"
 #include "game/shared/box_map.h"
+#include "game/shared/challenges.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_class.h"
 #include "game/shared/replay.h"
@@ -345,13 +346,14 @@ TEST_CASE("a forged class is rejected both at join and between spawns", "[protoc
     CHECK(reason == game::RejectReason::BadClass);
 }
 
-TEST_CASE("profile progress carries XP, level-up, best wave and rank tier", "[protocol][profile]") {
+TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
+          "[protocol][profile]") {
     constexpr auto type = game::MessageType::ProfileProgress;
     constexpr auto read = game::read_profile_progress;
     for (const auto& message :
          {game::ProfileProgressMsg{0, 0, false},
           game::ProfileProgressMsg{7, std::numeric_limits<std::uint32_t>::max(), true,
-                                   game::kMaxSurvivalWave, game::RankTier::Diamond}}) {
+                                   game::kMaxSurvivalWave, game::RankTier::Diamond, 4}}) {
         check_framing(message, type, read);
         const auto decoded = decode(encode(message), type, read);
         REQUIRE(decoded);
@@ -360,9 +362,10 @@ TEST_CASE("profile progress carries XP, level-up, best wave and rank tier", "[pr
         CHECK(decoded->level_up == message.level_up);
         CHECK(decoded->best_wave == message.best_wave);
         CHECK(decoded->tier == message.tier);
+        CHECK(decoded->badge == message.badge);
     }
     auto bytes = encode(game::ProfileProgressMsg{1, 500, true});
-    REQUIRE(bytes.size() == 10);
+    REQUIRE(bytes.size() == 11);
     bytes[1] = game::kMaxPlayers;
     CHECK_FALSE(decode(bytes, type, read));
     bytes[1] = 1;
@@ -372,8 +375,82 @@ TEST_CASE("profile progress carries XP, level-up, best wave and rank tier", "[pr
     bytes[8] = 0xff;
     CHECK_FALSE(decode(bytes, type, read));
     bytes[8] = 0;
-    bytes.back() = 6;
+    bytes[9] = 6;
     CHECK_FALSE(decode(bytes, type, read));
+    bytes[9] = 0;
+    bytes[10] = 5;
+    CHECK_FALSE(decode(bytes, type, read));
+}
+
+TEST_CASE("challenge progress separates saved completions from new notices",
+          "[protocol][challenges]") {
+    constexpr auto type = game::MessageType::ChallengeProgress;
+    constexpr auto read = game::read_challenge_progress;
+    game::ChallengeProgressMsg message;
+    auto& state = message.progress;
+    state.day = 20'000;
+    state.challenges[0] = game::challenge_definition(state.day, 0).goal;
+    state.challenges[5] = game::challenge_definition(state.day, 5).goal;
+    state.achievements[0] = game::achievement_definition(0).goal;
+    state.earned[0] = state.day - 1;
+    state.achievements[39] = game::achievement_definition(39).goal;
+    state.earned[39] = state.day;
+    const auto initial = decode(encode(message), type, read);
+    REQUIRE(initial);
+    CHECK(initial->progress == state);
+    CHECK(initial->completed == 0);
+
+    message.completed = (std::uint64_t{1} << 45) | (1u << 5) | 1u;
+    const auto bytes = encode(message);
+    REQUIRE(bytes.size() == 265);
+    CHECK(bytes.front() == 44);
+    check_framing(message, type, read);
+    const auto decoded = decode(bytes, type, read);
+    REQUIRE(decoded);
+    CHECK(decoded->progress == state);
+    CHECK(decoded->completed == message.completed);
+}
+
+TEST_CASE("challenge progress rejects bad dates, impossible counters and false notices",
+          "[protocol][challenges]") {
+    constexpr auto type = game::MessageType::ChallengeProgress;
+    constexpr auto read = game::read_challenge_progress;
+    game::ChallengeProgressMsg message;
+    auto& state = message.progress;
+    CHECK_FALSE(decode(encode(message), type, read));
+    state.day = game::kLastChallengeDay + 1;
+    CHECK_FALSE(decode(encode(message), type, read));
+    state.day = 20'000;
+    REQUIRE(decode(encode(message), type, read));
+
+    SECTION("counters above goal") {
+        state.challenges[3] = std::numeric_limits<std::uint16_t>::max();
+        CHECK_FALSE(decode(encode(message), type, read));
+        state.challenges[3] = 0;
+        state.achievements[0] = std::numeric_limits<std::uint16_t>::max();
+        CHECK_FALSE(decode(encode(message), type, read));
+    }
+    SECTION("achievement date missing, in the future or attached to an incomplete goal") {
+        state.achievements[0] = game::achievement_definition(0).goal;
+        CHECK_FALSE(decode(encode(message), type, read));
+        state.earned[0] = state.day + 1;
+        CHECK_FALSE(decode(encode(message), type, read));
+        state.earned[0] = state.day;
+        state.achievements[0] = 0;
+        CHECK_FALSE(decode(encode(message), type, read));
+    }
+    SECTION("unfinished and unknown slots cannot trigger notices") {
+        for (const auto bit : {0, 6, 45, 46, 63}) {
+            message.completed = std::uint64_t{1} << bit;
+            CHECK_FALSE(decode(encode(message), type, read));
+        }
+    }
+    SECTION("an old achievement cannot trigger a new notice") {
+        state.achievements[0] = game::achievement_definition(0).goal;
+        state.earned[0] = state.day - 1;
+        message.completed = 1u << 6;
+        CHECK_FALSE(decode(encode(message), type, read));
+    }
 }
 
 TEST_CASE("shared SHA-1 produces lowercase digest strings across block boundaries", "[profile]") {

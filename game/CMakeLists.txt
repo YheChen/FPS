@@ -57,6 +57,9 @@ add_library(game_shared STATIC
     shared/player_movement.h
     shared/prediction.cpp
     shared/prediction.h
+    shared/challenges.cpp
+    shared/challenges.h
+    shared/challenge_catalog.inc
     shared/profile.cpp
     shared/profile.h
     shared/secure_random.h
@@ -98,6 +101,7 @@ add_library(game_server STATIC
     server/server_modes.cpp
     server/server_bots.cpp
     server/server_pings.cpp
+    server/server_challenges.cpp
     server/server_profiles.cpp
     server/server_ratings.cpp
     server/server_rockets.cpp
@@ -153,6 +157,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/stick.h
         client/tutorial.cpp
         client/tutorial.h
+        client/challenge_feed.h
+        client/challenge_feed.cpp
         client/touch.cpp
         client/touch.h
         client/voice_jitter.cpp
@@ -206,6 +212,8 @@ add_executable(fps_client
     client/tutorial_hud.h
     client/tutorial_capture.h
     client/tutorial_range.h
+    client/challenge_ui.cpp
+    client/challenge_ui.h
     client/match_hud.cpp
     client/match_hud.h
     client/survival_hud.h

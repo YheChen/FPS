@@ -2768,3 +2768,38 @@ back to the lobby. No physical controller was tested.
 - No permanent tutorial progress or rewards. The saved flag remembers
   the offer, and each replay starts at the first lesson.
 - No separate training map or online protocol changes.
+
+## M102 — earn rotating challenges, achievements and scoreboard titles ✅
+
+The server turns kills, assists, objectives, waves and match results into
+progress. Three daily goals and three weekly goals come from a shared
+30-entry pool. A UTC date hash picks the same six for everyone, without
+overlapping metrics. The calendar runs outside the simulation. The same
+catalog holds 40 permanent achievements. A triple kill takes three human
+kills in one life within five seconds. A flawless victory requires a human
+kill and no deaths.
+
+Only public play with at least two active humans counts. The server pays
+XP once per goal, dates achievements and unlocks four cosmetic scoreboard
+titles. Only the owner gets the 265-byte progress message. The other
+players see the title and XP. Stats v5 reads v1–v4, adding 256 bytes per
+profile. Back up the previous file before the first save.
+
+**What went wrong.** The calendar conversion initially mixed signed days and
+unsigned protocol values. The warnings-as-errors build caught it. Another
+edge case was a level-up notice getting cleared by ordinary end-of-match
+XP. The client now keeps that notice through the results screen.
+
+**Measured results.** All 923 headless and 926 client-enabled tests passed.
+The 19 challenge tests passed 1,296 assertions, including a server kill
+on two successive UTC dates with exactly one First Blood payout. A
+22-second live TDM session with six bots and two WebSocket players ran at
+60 Hz. Native screenshot, web and offline PWA smoke checks passed. Chrome
+also joined a public server and navigated both challenge tabs and pages.
+
+**Not done, deliberately**
+
+- No gameplay advantages, separate currency, title picker or rerolls.
+- Goals need a profile. Guests can help meet the minimum player count.
+- The server saves at its usual career checkpoints. In-memory servers
+  forget progress on shutdown.

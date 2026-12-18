@@ -75,7 +75,7 @@ and goals that keep players coming back.
 | [x] | [M99 — Breakable glass and crates](#m99--breakable-glass-and-crates) | L | M65 |
 | [x] | [M100 — Infected and One in the Chamber](#m100--infected-and-one-in-the-chamber) | M | M82 |
 | [x] | [M101 — A first-run tutorial](#m101--a-first-run-tutorial) | M | M73 |
-| [ ] | [M102 — Challenges and achievements](#m102--challenges-and-achievements) | M | M81 |
+| [x] | [M102 — Challenges and achievements](#m102--challenges-and-achievements) | M | M81 |
 | [ ] | [M103 — Heatmaps and balance reports](#m103--heatmaps-and-weapon-balance-reports) | M | — |
 | — | [R — Split ServerGame and the client by mode](#r--split-servergame-and-the-client-by-mode-on-demand) | M | on demand |
 

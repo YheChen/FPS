@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "engine/core/sha1.h"
+#include "game/shared/challenges.h"
 #include "game/shared/protocol.h"
 #include "game/shared/rating.h"
 #include "tests/server/temp_dir.h"
@@ -22,6 +23,9 @@
 namespace {
 
 using test::TempDir;
+
+// v5 appends 1 day, 6 + 40 counts and 40 dates to each profile.
+constexpr std::size_t kChallengeStateBytes = 256;
 
 void write_bytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -152,7 +156,7 @@ TEST_CASE("version two career profiles gain a best wave without losing XP or leg
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
 }
 
-TEST_CASE("v3 profiles start placements from zero and v4 preserves exact skill across restarts",
+TEST_CASE("v3 profiles start placements from zero and preserve exact skill across restarts",
           "[stats][profile][rating]") {
     const auto profile = eng::sha1_hex("old player");
     // One v3 profile with 30 career matches, 500 XP and a best wave of 11.
@@ -182,10 +186,106 @@ TEST_CASE("v3 profiles start placements from zero and v4 preserves exact skill a
     CHECK(player->xp == 500);
     CHECK(player->best_wave == 11);
     CHECK(player->rating == rating);
-    CHECK(loaded.serialize()[8] == 4);
+    CHECK(loaded.serialize()[8] == 5);
 
     bytes.back() = 0xff;
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
+}
+
+TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats][challenges]") {
+    const auto profile = eng::sha1_hex("veteran");
+    const game::SkillRating rating{1400.5, 120.5, 10};
+    game::StatsStore store;
+    store.record_match("name", profile, 150, 12);
+    store.record_rating("name", profile, rating);
+    // A one-profile v4 file ends immediately after its rating.
+    auto bytes = store.serialize();
+    REQUIRE(bytes.size() > kChallengeStateBytes);
+    bytes.resize(bytes.size() - kChallengeStateBytes);
+    bytes[8] = 4;
+    const auto loaded = game::StatsStore::deserialize(bytes);
+    REQUIRE(loaded);
+    const auto* player = loaded->find_profile(profile);
+    REQUIRE(player);
+    CHECK(player->rating == rating);
+    CHECK(player->xp == 150);
+    CHECK(player->best_wave == 12);
+    CHECK(player->challenges == game::ChallengeProgress{});
+    CHECK(loaded->serialize() == store.serialize());
+}
+
+TEST_CASE("challenge rewards survive restart, pay once and saturate career XP",
+          "[stats][challenges]") {
+    TempDir dir;
+    const auto path = dir.file("stats.bin");
+    const auto profile = eng::sha1_hex("one");
+    const auto other = eng::sha1_hex("two");
+    auto store = game::StatsStore::open(path);
+    store.record_match("player", profile, 120);
+    store.record_match("player", other, 90);
+    game::ChallengeProgress state;
+    state.day = 20'000;
+    state.challenges[1] = 1;
+    state.challenges[5] = 1;
+    state.achievements[39] = game::achievement_definition(39).goal;
+    state.earned[39] = state.day;
+    store.apply_challenges("renamed", profile, state, 200);
+    REQUIRE(store.save());
+
+    auto loaded = game::StatsStore::open(path);
+    REQUIRE(loaded.healthy());
+    const auto* player = loaded.find_profile(profile);
+    REQUIRE(player);
+    CHECK(player->name == "renamed");
+    CHECK(player->challenges == state);
+    CHECK(player->xp == 320);
+    CHECK(player->matches == 1);
+    REQUIRE(loaded.find_profile(other));
+    CHECK(loaded.find_profile(other)->xp == 90);
+    CHECK(loaded.find_profile(other)->challenges == game::ChallengeProgress{});
+    loaded.apply_challenges("renamed", profile, state, 200);
+    CHECK(player->xp == 320);
+
+    constexpr auto max = std::numeric_limits<std::uint32_t>::max();
+    loaded.record_match("renamed", profile, max - 321);
+    state.achievements[0] = game::achievement_definition(0).goal;
+    state.earned[0] = state.day;
+    loaded.apply_challenges("renamed", profile, state, 100);
+    CHECK(player->xp == max);
+    CHECK(player->challenges == state);
+}
+
+TEST_CASE("invalid challenge counters and dates cannot update a profile or load from disk",
+          "[stats][challenges]") {
+    const auto profile = eng::sha1_hex("player");
+    game::StatsStore store;
+    store.record_match("player", profile, 120);
+    const auto bytes = store.serialize();
+    REQUIRE(bytes.size() > kChallengeStateBytes);
+    game::ChallengeProgress state;
+    state.day = 20'000;
+    store.apply_challenges("player", "", state, 100);
+    store.apply_challenges("renamed", profile, {}, 100);
+    state.earned[0] = state.day;
+    store.apply_challenges("renamed", profile, state, 100);
+    CHECK(store.serialize() == bytes);
+
+    const auto start = bytes.size() - kChallengeStateBytes;
+    auto bad = bytes;
+    bad[start + 4] = 1;  // A challenge count with no rotation date.
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+    bad[start] = 1;
+    bad[start + 4] = 0xff;
+    bad[start + 5] = 0xff;
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+    bad = bytes;
+    bad[start] = 1;
+    bad.back() = 1;  // Achievement date beyond the rotation date.
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+    for (std::size_t cut = 1; cut <= kChallengeStateBytes; ++cut) {
+        bad.resize(bytes.size() - cut);
+        CHECK_FALSE(game::StatsStore::deserialize(bad));
+    }
 }
 
 TEST_CASE("invalid skills cannot change a profile or enter through the stats file",
@@ -199,17 +299,17 @@ TEST_CASE("invalid skills cannot change a profile or enter through the stats fil
     store.record_rating("legacy", "", {1450.0, 120.0, 10});
     CHECK(store.serialize() == bytes);
 
-    // The v4 suffix contains mean and deviation as f64s, then a u32 match count.
-    REQUIRE(bytes.size() > 20);
+    // Mean and deviation as f64s, then a u32 match count, precede the v5 counters.
+    REQUIRE(bytes.size() > kChallengeStateBytes + 20);
     auto bad = bytes;
-    std::fill_n(bad.end() - 20, 8, 0xff);  // NaN
+    std::fill_n(bad.end() - kChallengeStateBytes - 20, 8, 0xff);  // NaN
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
-    std::fill_n(bad.end() - 12, 8, 0);  // zero deviation
+    std::fill_n(bad.end() - kChallengeStateBytes - 12, 8, 0);  // zero deviation
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     bad = bytes;
     for (std::size_t missing = 1; missing <= 20; ++missing) {
-        bad.resize(bytes.size() - missing);
+        bad.resize(bytes.size() - kChallengeStateBytes - missing);
         CHECK_FALSE(game::StatsStore::deserialize(bad));
     }
 }

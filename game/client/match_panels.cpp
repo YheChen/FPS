@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "game/client/challenge_feed.h"
+#include "game/client/challenge_ui.h"
 #include "game/client/competition_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
@@ -75,8 +77,21 @@ void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, NameCard
         pos.x += 45 * s;
         width -= 45 * s;
     }
-    if (card.tier != RankTier::Unranked) {
-        cell(draw, pos, 52 * s, 14 * s, ui::accent, rank_name(card.tier), false, true);
+    // Keep a long name legible in the narrower end-of-match results. Two
+    // small labels share one column only when a player has both distinctions.
+    const bool ranked = card.tier != RankTier::Unranked;
+    const bool stack = ranked && card.badge && width < 210 * s;
+    if (ranked) {
+        cell(draw, {pos.x, pos.y - (stack ? 5.5f : 0.0f) * s}, 52 * s, (stack ? 12.0f : 14.0f) * s,
+             ui::accent, rank_name(card.tier), false, true);
+        if (!stack) {
+            pos.x += 58 * s;
+            width -= 58 * s;
+        }
+    }
+    if (card.badge) {
+        cell(draw, {pos.x, pos.y + (stack ? 5.5f : 0.0f) * s}, 52 * s, (stack ? 12.0f : 14.0f) * s,
+             kTitleColor, badge_name(card.badge), false, true);
         pos.x += 58 * s;
         width -= 58 * s;
     }
@@ -504,8 +519,10 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
     const bool ranks =
         std::any_of(net.players().begin(), net.players().end(),
                     [](const auto& entry) { return entry.second.tier != RankTier::Unranked; });
-    const float roster_width =
-        (mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f) + (ranks ? 58.0f : 0.0f);
+    const bool titles = std::any_of(net.players().begin(), net.players().end(),
+                                    [](const auto& entry) { return entry.second.badge != 0; });
+    const float roster_width = (mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f) +
+                               (ranks ? 58.0f : 0.0f) + (titles ? 58.0f : 0.0f);
     const bool survival = net.match_mode() == MatchMode::Survival;
     const float career_width = survival || rated ? 487.0f : 420.0f;
     const float both_width = roster_width + 60 + career_width;
@@ -605,13 +622,16 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
     }
 }
 
-void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeedEntry>& feed) {
+void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeedEntry>& feed,
+               const ChallengeNotice* notice) {
     const auto display = ImGui::GetIO().DisplaySize;
     const float s = std::min(ui::scale(), display.x / 380);
     const float right = display.x - 22 * s;
     const float max_width = std::min(398 * s, display.x - 44 * s);
     // Leave room for the objective strip at the top centre.
     float y = (display.x < 1200 * s ? 122 : 20) * s;
+    if (notice)
+        y += draw_challenge_notice(draw, {right, y}, s, *notice);
     for (const auto& entry : feed) {
         const float alpha = std::clamp(entry.ttl, 0.0f, 1.0f);
         const float cy = y + 15 * s;
@@ -703,25 +723,28 @@ void draw_pause(ImDrawList* draw, const NetClient& net) {
 
 }  // namespace
 
-void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& feed,
-                       bool scores_open, bool rating_order, bool touch_scores) {
+void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bool scores_open,
+                       bool rating_order, bool touch_scores) {
     const auto display = ImGui::GetIO().DisplaySize;
     if (display.x <= 0 || display.y <= 0) {
         return;
     }
     auto* draw = ImGui::GetBackgroundDrawList();
+    const auto notice = net.challenges().show(ImGui::GetIO().DeltaTime);
     if (scores_open && net.match_phase() == MatchPhase::Ended && net.summary()) {
         draw_summary(draw, net, *net.summary());
     } else if (scores_open) {
         draw_scores(draw, net, rating_order, touch_scores);
     } else {
-        draw_feed(draw, net, feed);
+        draw_feed(draw, net, feed, notice ? &*notice : nullptr);
         if (!net.spectator() && !net.self_alive() && !net.uses_team_camera()) {
             draw_death(draw, net);
         }
         if (net.competition().pause_team != kNoPlayer)
             draw_pause(draw, net);
     }
+    if (scores_open && notice)
+        draw_challenge_banner(draw, *notice);
 }
 
 void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double time, bool& open,

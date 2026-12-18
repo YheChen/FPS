@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -24,6 +25,7 @@
 #include "game/shared/bot_tactics.h"
 #include "game/shared/break_collision.h"
 #include "game/shared/breakables.h"
+#include "game/shared/challenges.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
 #include "game/shared/highlight.h"
@@ -145,7 +147,11 @@ public:
     // server behaves exactly as it did before, which is what keeps the
     // feature from being a new way for the server to fail to start.
     // The process owns a single store for all public rooms.
-    void set_stats(StatsStore* store) { stats_ = store; }
+    void set_stats(StatsStore* store);
+    // Calendar time is supplied outside the simulation. Only the public
+    // stats store sees it. Playback and prediction never use it.
+    static std::uint32_t utc_day();
+    void refresh_challenges(std::uint32_t day, eng::IServerTransport& net);
     MatchPhase phase() const { return phase_; }
     // Flushed at match end and on the last player leaving, not per kill --
     // a save is a file rewrite, and a 60 Hz server has better things to do.
@@ -249,6 +255,9 @@ private:
         bool alive = true;
         float respawn_remaining = 0.0f;
         MatchRow stats{};
+        std::uint16_t human_streak = 0;
+        std::array<std::uint32_t, 2> recent_kills{};
+        bool human_kill = false;
         float damage_dealt = 0.0f;
         std::uint32_t life_ticks = 0;
         AssistTracker assists;
@@ -320,6 +329,18 @@ private:
     void restore_player(Player& player, Reservation& reservation);
     void send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const;
     void credit_profiles(eng::IServerTransport& net);
+    std::uint32_t challenge_day_ = 0;
+    bool counts_for_challenges(std::uint8_t id) const;
+    void send_challenges(std::uint8_t id, eng::IServerTransport& net,
+                         std::uint64_t completed = 0) const;
+    struct Credit {
+        Metric metric;
+        std::uint16_t amount = 1;
+    };
+    void challenge_event(std::uint8_t id, eng::IServerTransport& net,
+                         std::initializer_list<Credit> credits);
+    void challenge_kill(std::uint8_t id, KillSource source, std::uint8_t weapon, bool headshot,
+                        eng::IServerTransport& net);
     void join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
                      eng::IServerTransport& net, const std::string& profile,
                      const PlayerClass& choice, std::optional<Team> preserved_team = {});

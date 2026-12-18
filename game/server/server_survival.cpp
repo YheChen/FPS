@@ -44,6 +44,9 @@ SurvivalView ServerGame::survival_view(const std::bitset<kMaxPlayers>& visible) 
 
 void ServerGame::start_wave(eng::IServerTransport& net) {
     ++survival_.wave;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+        if (players_[id] && players_[id]->team == Team::A)
+            challenge_event(id, net, {{Metric::SurvivalWave, survival_.wave}});
     survival_.remaining = survival_wave_size(survival_.wave);
     spawned_ = 0;
     next_invader_tick_ = tick_;

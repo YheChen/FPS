@@ -797,6 +797,8 @@ bool Menu::back() {
 
 const char* Menu::page_name(bool paused) const {
     switch (page_) {
+        case Page::Challenges:
+            return challenges_.achievements ? "achievements" : "challenges";
         case Page::Settings:
             return "settings";
         case Page::Controls:
@@ -848,6 +850,10 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
     }
     const bool joining = status.context == MenuContext::Connecting;
+    const bool has_challenges = status.context == MenuContext::Match && status.net &&
+                                status.net->challenges().progress().has_value();
+    if (page_ == Page::Challenges && !has_challenges)
+        reset();
     MenuAction action = MenuAction::None;
     ImGui::SetNextWindowPos({0, 0});
     ImGui::SetNextWindowSize(display);
@@ -902,9 +908,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             }
             const bool selected =
-                page_ == page ||
-                ((page_ == Page::Bots || page_ == Page::JoinRoom || page_ == Page::Recent) &&
-                 page == Page::Play);
+                page_ == page || ((page_ == Page::Bots || page_ == Page::JoinRoom ||
+                                   page_ == Page::Recent || page_ == Page::Challenges) &&
+                                  page == Page::Play);
             if (selected) {
                 const float half = width * 0.43f;
                 draw->AddRectFilledMultiColor(bar.at(center - half, 12), bar.at(center + half, 80),
@@ -993,6 +999,22 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                                          : "RETURN TO LOBBY",
                         Icon::Power)) {
             action = lobby ? MenuAction::Quit : MenuAction::Leave;
+        }
+    } else if (page_ == Page::Challenges) {
+        body.title("CHALLENGES", 119, 54);
+        body.segments(197, nullptr, challenges_.achievements,
+                      std::array{"DAILY + WEEKLY", "ACHIEVEMENTS"});
+        const auto& players = status.net->players();
+        const bool solo = std::none_of(players.begin(), players.end(), [&](const auto& entry) {
+            return entry.first != status.net->my_id() && !entry.second.bot;
+        });
+        const auto pages =
+            challenges_.draw(body.at(0, 0), s, *status.net->challenges().progress(), solo);
+        if (pages) {
+            if (body.half_button(618, false, "PREVIOUS"))
+                challenges_.page = (challenges_.page + pages - 1) % pages;
+            if (body.half_button(618, true, "NEXT"))
+                challenges_.page = (challenges_.page + 1) % pages;
         }
     } else if (page_ == Page::Controls && status.touch) {
         body.touch_controls();
@@ -1188,7 +1210,12 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (body.button(371, "RESUME", Icon::Play, true)) {
             action = MenuAction::Resume;
         }
-        if (body.button(450, status.testing ? "RETURN TO EDITOR" : "RETURN TO LOBBY", Icon::Back)) {
+        if (has_challenges && body.button(450, "CHALLENGES", Icon::Practice)) {
+            challenges_ = {};
+            page_ = Page::Challenges;
+        }
+        if (body.button(has_challenges ? 519.0f : 450.0f,
+                        status.testing ? "RETURN TO EDITOR" : "RETURN TO LOBBY", Icon::Back)) {
             page_ = Page::Confirm;
         }
     }
@@ -1226,7 +1253,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const bool gamepad = input.gamepad_connected();
         if (status.touch) {
             text(draw, footer.at(0, 31), 19 * s, muted,
-                 "Left side to move    /    Right side to look", kMiddle);
+                 page_ == Page::Challenges ? "Tap Session to go back"
+                                           : "Left side to move    /    Right side to look",
+                 kMiddle);
         } else if (tutorial) {
             hint(0, gamepad ? "B" : "ESC", lobby ? "Skip" : "Lobby");
         } else if (capturing()) {

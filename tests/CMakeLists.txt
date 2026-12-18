@@ -26,6 +26,7 @@ add_executable(engine_tests
     client/duel_hud_tests.cpp
     client/settings_tests.cpp
     client/tutorial_tests.cpp
+    client/update_retry_tests.cpp
     client/challenge_feed_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp

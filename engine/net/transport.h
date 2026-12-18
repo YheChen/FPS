@@ -69,6 +69,9 @@ public:
     virtual void broadcast(std::span<const std::uint8_t> data, NetChannel channel,
                            bool reliable) = 0;
     virtual void disconnect(std::uint32_t peer) = 0;
+    // A final reliable message explains a planned restart. An immediate
+    // disconnect can discard queued messages on transports such as ENet.
+    virtual void disconnect_after_send(std::uint32_t peer) { disconnect(peer); }
     // Numeric IP without a port. Empty for unknown peers or local transports.
     virtual std::string remote_address(std::uint32_t) const { return {}; }
     // Zero for transports without a peer round-trip estimate.
@@ -101,6 +104,7 @@ public:
 
     // Graceful disconnect; the Disconnected event arrives via poll().
     void disconnect(std::uint32_t peer) override;
+    void disconnect_after_send(std::uint32_t peer) override;
     std::string remote_address(std::uint32_t peer) const override;
 
     // Round-trip time estimate for a peer, milliseconds (0 if unknown).

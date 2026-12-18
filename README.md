@@ -51,6 +51,8 @@ server, the build and the deployment pipeline are the project.
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
   share its four-letter code or send friends an invite link.
+- **Server updates** — finish the current match, then return to Quick Play
+  automatically. A server message warns everyone before the restart.
 - **Moderation** — mute another player's chat, voice and pings, start a kick vote
   or remove a guest from your own private room. Operators have a local
   console, persistent bans and a configurable word filter.
@@ -496,7 +498,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,027 Catch2 test cases (1,024 with client off) + a shell test suite
+tests/            1,035 Catch2 test cases (1,032 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -627,14 +629,17 @@ and needs three humans and a majority of the other players. The caller
 votes yes and must wait five minutes to start another vote. A private
 room creator can remove a guest immediately. Both block rejoining for
 ten minutes. Use the [server console](docs/deploy.md#server-console) for
-`status`, `kick`, `ban`, `unban`, `mute`, `say`, `map` and `bots`.
+`status`, `kick`, `ban`, `unban`, `mute`, `say`, `map`, `bots` and `drain`.
 Edit `assets/moderation.txt` and restart to change the filtered words.
 
 **Settings → Profile** lets you reveal or copy your private 32-digit hex
 recovery code. In the lobby, enter that code on another device to replace
 the current profile. Back up the current code first. If the settings file
 or browser storage is unavailable, the code may only last for the session.
-After a drop, choose Quick Play again or enter the same private room code.
+After an ordinary drop, choose Quick Play again or enter the same private
+room code. During a planned update, stay in the game. The client retries
+Quick Play for about 14 minutes. Private rooms close when the server exits,
+so the host needs to create a new room and share the new code.
 A second active sign-in is rejected.
 
 Public matches award 100 XP per kill, 50 per assist, 150 per objective
@@ -893,8 +898,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,027 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,024, omitting just the three Opus codec tests. Coverage includes
+**1,035 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,032, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -1005,6 +1010,13 @@ keep their usual restrictions. Both knife attacks reach 2.2 m and work
 from any angle. The hit resolves immediately. Recovery takes 0.4 seconds
 after a slash and 0.8 seconds after a stab, even if you alternate buttons.
 Hit zones and armor still affect damage.
+
+The server console command `drain`, SIGTERM or SIGINT stops new joins. Empty
+rooms, warmups and intermissions close immediately. Players in a live match
+finish the current map, including in a series. After ten minutes or a second
+signal the server saves and exits even if a match is still running.
+[Deployment instructions](docs/deploy.md) cover the stop timeout and the
+first upgrade from a server without drain support.
 
 Balance reporting is an operator tool. Only public matches on an enabled
 server contribute. Raw logs contain profile hashes and stay on disk.

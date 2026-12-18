@@ -258,6 +258,18 @@ TEST_CASE("a DataChannel peer connects, and both channels carry traffic", "[webr
     CHECK(host->stats().packets_sent >= 2);
     CHECK(host->stats().packets_received >= 2);
     CHECK(host->stats().bytes_received > 0);
+
+    host->send(*peer, bytes_of("last-notice"), eng::NetChannel::Reliable, true);
+    host->disconnect_after_send(*peer);
+    REQUIRE(wait_for([&] {
+        events.clear();
+        host->poll(events);
+        return std::any_of(events.begin(), events.end(), [&](const eng::NetEvent& event) {
+            return event.peer == *peer && event.type == eng::NetEvent::Type::Disconnected;
+        });
+    }));
+    CHECK(client.has_received("last-notice"));
+    CHECK(host->peer_count() == 0);
 }
 
 TEST_CASE("a full host refuses further offers", "[webrtc]") {

@@ -47,6 +47,9 @@ EM_JS(int, fps_rtc_start, (), {
         };
         s.reliable.onmessage = receive(0);
         s.sequenced.onmessage = receive(1);
+        // Data channels can close before ICE detects a lost connection.
+        // Keep the queue intact for the last poll, including any update notice.
+        s.reliable.onclose = s.sequenced.onclose = function() { s.failed = true; };
 
         s.pc.onicecandidate = function(event) {
             if (event.candidate && event.candidate.candidate) {
@@ -166,6 +169,8 @@ EM_JS(void, fps_rtc_close, (), {
     if (s.pc) {
         s.pc.onicecandidate = null;
         s.pc.onconnectionstatechange = null;
+        if (s.reliable) { s.reliable.onclose = null; }
+        if (s.sequenced) { s.sequenced.onclose = null; }
         s.pc.close();
     }
     Module.__fpsRtc = null;

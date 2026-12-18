@@ -161,6 +161,8 @@ std::optional<AdminCommand> parse_admin(std::string_view line) {
     const auto verb = take_word(line);
     if (verb == "status") {
         command.action = AdminAction::Status;
+    } else if (verb == "drain") {
+        command.action = AdminAction::Drain;
     } else if (verb == "suspects") {
         command.action = AdminAction::Suspects;
     } else if (verb == "kick" || verb == "mute" || verb == "ban") {

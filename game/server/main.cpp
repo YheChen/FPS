@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -43,6 +45,19 @@
 #include "game/shared/weapon.h"
 
 namespace {
+
+// Signal handlers can interrupt a network callback, allocator or logger. Only
+// touch a lock-free counter here. Drain rooms on the simulation thread.
+static_assert(std::atomic<unsigned>::is_always_lock_free);
+std::atomic<unsigned> shutdown_requests{0};
+
+void request_shutdown([[maybe_unused]] int number) {
+#ifdef _WIN32
+    // The Microsoft CRT resets a signal's disposition before calling us.
+    std::signal(number, request_shutdown);
+#endif
+    shutdown_requests.fetch_add(1, std::memory_order_relaxed);
+}
 
 struct ServerArgs {
     std::uint16_t port = 7777;             // ENet/UDP (native clients)
@@ -280,6 +295,11 @@ int main(int argc, char** argv) try {
     eng::log::info("FPS dedicated server starting (engine v{})", eng::version_string());
 
     const ServerArgs args = parse_args(argc, argv);
+    if (!args.replay_path && (std::signal(SIGTERM, request_shutdown) == SIG_ERR ||
+                              std::signal(SIGINT, request_shutdown) == SIG_ERR)) {
+        eng::log::error("Cannot register server shutdown signals");
+        return 1;
+    }
     if (args.max_rooms == 0 || args.max_rooms > 64) {
         eng::log::error("--max-rooms must be between 1 and 64");
         return 1;
@@ -493,11 +513,25 @@ int main(int argc, char** argv) try {
     double next_balance_prune = 60.0;
     std::uint32_t ticks_at_last_log = 0;
 
+    std::optional<double> drain_deadline;
     bool running = true;
     while (running) {
+        const auto requests = shutdown_requests.load(std::memory_order_relaxed);
+        if (requests && !server.draining())
+            server.begin_drain(net);
         for (const auto& command : console.poll_console())
             if (!server.admin(command, net))
                 eng::log::warn("Invalid command, target or settings");
+        // The router also bounds the number of simulation ticks. An overloaded
+        // server can run slower than real time, so cap wall time separately.
+        if (server.draining()) {
+            if (!drain_deadline)
+                drain_deadline = clock.elapsed() + game::RoomRouter::kDrainSeconds;
+            if (requests >= 2 || clock.elapsed() >= *drain_deadline)
+                server.force_drain(net);
+            if (server.drained())
+                break;
+        }
         events.clear();
         net.poll(events);
         for (const eng::NetEvent& event : events) {
@@ -520,9 +554,11 @@ int main(int argc, char** argv) try {
 #endif
 
         step.advance(clock.tick());
-        while (step.consume_tick()) {
+        while (!server.drained() && step.consume_tick()) {
             server.tick(net);
         }
+        if (server.drained())
+            break;
 
         const double elapsed = clock.elapsed();
         if (balance && elapsed >= next_balance_prune) {
@@ -545,13 +581,24 @@ int main(int argc, char** argv) try {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
+    if (server.drained()) {
+        // ENet needs another service pass to send a queued notice and process
+        // its acknowledgement. Never wait for an unresponsive peer to exit.
+        const double until = clock.elapsed() + 0.25;
+        do {
+            events.clear();
+            net.poll(events);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (net.peer_count() && clock.elapsed() < until);
+    }
+
     // Stats are flushed at match end and when a player leaves, but a match
     // runs five minutes and a restart lands wherever it lands -- without this
     // a clean shutdown would drop everything since the last flush, which is
     // most of what happened. Found by playing a match and getting an empty
     // file, not by reasoning about it.
-    if (args.stats_path)
-        stats.save();
+    if (args.stats_path && stats.save())
+        eng::log::info("Saved player stats before shutdown");
 
     server.flush_reviews();
     server.flush_balance();

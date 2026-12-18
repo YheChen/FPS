@@ -100,6 +100,7 @@
 #include "game/client/tutorial_hud.h"
 #include "game/client/tutorial_range.h"
 #include "game/client/ui.h"
+#include "game/client/update_retry.h"
 #include "game/client/weapon_controls.h"
 #include "game/client/weapon_effects.h"
 #include "game/client/web_maps.h"
@@ -1851,33 +1852,8 @@ int main(int argc, char** argv) {
     // so the keystroke that OPENED chat cannot also land inside it.
     bool chat_focus_pending = false;
 
-    // A ServerReject(VersionMismatch) is not a dead end, it is a race. Client
-    // and server ship separately and there is no in-protocol compatibility,
-    // so a protocol bump has a window -- minutes, while the other half
-    // deploys -- in which one of them is ahead. Dropping the player into the
-    // menu with "server rejected the connection" during that window is
-    // accurate and useless: nothing they can do from there helps, and the
-    // thing that WILL fix it is already happening. So wait it out and say so.
-    // docs/deploy.md, "a protocol bump is a deliberate two-step".
-    struct Reconnect {
-        std::string host;  // the address to go back to; outlives the waiting
-        std::uint16_t port = 0;
-        game::ClientHello hello;
-        int attempts = 0;
-        float seconds_until = 0.0f;
-        bool waiting() const { return attempts > 0; }
-        void stop_waiting() {
-            attempts = 0;
-            seconds_until = 0.0f;
-        }
-    };
-    Reconnect reconnect;
+    game::Reconnect reconnect;
     reconnect.port = args.port;
-    // Linear, capped. The window is bounded by a CI run, so backing off past
-    // a few seconds only adds dead time to the recovery it is waiting for.
-    const auto retry_delay = [](int attempts) {
-        return std::min(15.0f, 1.5f * static_cast<float>(attempts));
-    };
     char menu_name[game::kMaxNameLength + 1]{};
     char menu_ip[game::kAddressCapacity]{};
     std::snprintf(menu_name, sizeof(menu_name), "%s", settings.name.c_str());
@@ -2640,38 +2616,28 @@ int main(int argc, char** argv) {
                 eng::log::info("Reconnected after {} attempt(s)", reconnect.attempts);
                 reconnect.stop_waiting();
             }
-            const bool version_mismatch =
-                net->state() == game::NetClient::State::Rejected &&
-                net->reject_reason() == game::RejectReason::VersionMismatch;
             // Server gone or refused us: back to the menu.
-            if (map_error || net->state() == game::NetClient::State::Disconnected ||
-                net->state() == game::NetClient::State::Rejected) {
+            const bool rejected = net->state() == game::NetClient::State::Rejected;
+            if (map_error || net->state() == game::NetClient::State::Disconnected || rejected) {
+                const auto reason = rejected ? std::optional{net->reject_reason()} : std::nullopt;
                 if (map_error) {
                     reconnect.stop_waiting();
                     eng::log::error("{}", *map_error);
                     menu_error = *map_error;
-                } else if (net->state() == game::NetClient::State::Rejected && !version_mismatch) {
-                    reconnect.stop_waiting();
-                    menu_error = net->rejection_message();
-                } else if (version_mismatch || reconnect.waiting()) {
-                    // A fresh mismatch, or a connection that dropped while we
-                    // were already waiting one out -- a server mid-restart
-                    // refuses the socket before it can refuse the hello, and
-                    // reporting that as its own error would stack a red
-                    // "disconnected" line on top of the countdown explaining
-                    // it. Same story, same wait, one attempt further along.
-                    menu_error.clear();
-                    ++reconnect.attempts;
-                    reconnect.seconds_until = retry_delay(reconnect.attempts);
-                } else if (!observing() && !net->server_map().empty() &&
-                           net->match_phase() == game::MatchPhase::Playing) {
-                    menu_error =
-                        reconnect.hello.room.empty()
-                            ? "Disconnected. Choose Quick Play within 60s to rejoin."
-                            : std::format("Disconnected. Join with code {} within 60s to rejoin.",
-                                          reconnect.hello.room);
-                } else {
-                    menu_error = "Disconnected from server.";
+                } else if (!reconnect.handle_failure(menu_error, net->updating(), reason)) {
+                    if (rejected) {
+                        menu_error = net->rejection_message();
+                    } else if (!observing() && !net->server_map().empty() &&
+                               net->match_phase() == game::MatchPhase::Playing) {
+                        menu_error =
+                            reconnect.hello.room.empty()
+                                ? "Disconnected. Choose Quick Play within 60s to rejoin."
+                                : std::format(
+                                      "Disconnected. Join with code {} within 60s to rejoin.",
+                                      reconnect.hello.room);
+                    } else {
+                        menu_error = "Disconnected from server.";
+                    }
                 }
                 leave_session();
             }
@@ -4631,8 +4597,7 @@ int main(int argc, char** argv) {
                     if (connect()) {
                         start_session(Mode::Online);
                     } else {
-                        ++reconnect.attempts;
-                        reconnect.seconds_until = retry_delay(reconnect.attempts);
+                        reconnect.handle_failure(menu_error);
                     }
                 }
             }

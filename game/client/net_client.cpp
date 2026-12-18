@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "engine/core/log.h"
+#include "game/client/update_retry.h"
 #include "game/shared/box_map.h"
 #include "game/shared/party.h"
 #if defined(__EMSCRIPTEN__)
@@ -297,6 +298,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::ChatMessage: {
             if (const auto chat = read_chat_message(reader)) {
                 if (chat->sender == kNoPlayer) {
+                    if (is_update_notice(*chat)) {
+                        updating_ = true;
+                        eng::log::info("{}", chat->text);
+                    }
                     chat_lines_.push_back({kNoPlayer, spectator() ? "" : "Server", chat->text});
                 } else if (!muted(chat->sender)) {
                     const auto it = players_.find(chat->sender);
@@ -428,8 +433,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::ServerReject: {
             if (const auto reject = read_server_reject(reader)) {
-                eng::log::error("Server rejected connection: {}",
-                                reject_reason_name(reject->reason));
+                if (!updating_ || reject->reason != RejectReason::ServerFull)
+                    eng::log::error("Server rejected connection: {}",
+                                    reject_reason_name(reject->reason));
                 reject_reason_ = reject->reason;
                 state_ = State::Rejected;
             }

@@ -106,6 +106,9 @@ TEST_CASE("composite routes send/disconnect to the owning child", "[composite]")
     REQUIRE(b_raw->disconnected.size() == 1);
     CHECK(b_raw->disconnected[0] == 42);
     CHECK(a_raw->disconnected.empty());
+    composite.disconnect_after_send(peer_a);
+    REQUIRE(a_raw->disconnected.size() == 1);
+    CHECK(a_raw->disconnected.front() == 7);
 }
 
 TEST_CASE("composite broadcast hits every child; stats and counts aggregate", "[composite]") {

@@ -48,9 +48,9 @@ ExecStart=/opt/fps/tools/server_autodeploy.sh
 # real failure.
 SuccessExitStatus=2
 
-# A build is minutes, not seconds, and the timer must not stack another run on
-# top of one already going.
-TimeoutStartSec=1800
+# The oneshot waits in ExecStart. Keep the original 30-minute build budget
+# plus up to 11 minutes each for the deploy and a possible rollback to drain.
+TimeoutStartSec=3120
 
 # Deliberately NOT sandboxed the way porkbun-ddns.service is. That unit makes
 # two HTTPS calls and can afford ProtectHome=true; this one drives git and

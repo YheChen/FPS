@@ -3200,3 +3200,49 @@ separate Pool package and measured 215 draw calls per frame at the first spawn.
 - Water is visual. Players use the same movement and weapons on the submerged floor.
 - The source image's numbers and caption are annotations. They do not appear in the arena.
 - No changes to the default server rotation or protocol 43.
+
+## M118 — Updates that don't end matches ✅
+
+**Shipped.** Players see a server message at the start of an update and
+every 30 seconds during play. A public client returns to Quick Play on its
+own. A private client sees why the room closed. A host can use `drain` in
+the console, SIGTERM or SIGINT. The deploy script builds first, waits for
+the old process to stop, then starts the new image and checks its health.
+
+**Design.** The signal handler only increments a lock-free counter. The
+simulation thread closes idle rooms immediately and freezes each active
+room after its final tick. A series stops at the end of the current map.
+The router refuses new joins, including spectators, and reports draining
+in `/status.json`. A 36,000-tick limit and an independent ten-minute clock
+bound the wait even if simulation falls behind. A second signal ends it
+early. Interrupted games save earned stats without declaring a winner.
+The existing shutdown path writes reviews, balance logs and recordings.
+Compose and systemd allow eleven minutes for the drain and final writes.
+
+**What went wrong.** Immediately disconnecting an ENet peer can discard a
+queued reliable message. The server now asks ENet to finish sending first.
+DataChannels get a bounded send window, and the browser reads queued data
+even when the channels close in the same frame. Only exact system notices
+start automatic retries. A player typing the same words has no effect.
+Reusing system chat and the existing reject leaves protocol 43 unchanged.
+
+**Measured results.** With six bots and two clients, SIGTERM arrived two
+seconds into a CTF match. The server kept playing for 168.25 seconds, wrote
+the 3–2 result and stats, then exited 0. The archive and `--record` file
+both replayed to checksum `9ec77ee0`. Idle stops took 29–45 ms. A second
+signal closed an active match in 60 ms including the first signal.
+The deployment suite passed 64 assertions in 16 cases.
+
+In Chrome a late join during a live Infected game received an update
+notice and rejection. The connected browser received 781 snapshots and
+the seven-player summary before the old server exited. The first retry
+hit a closed port. The second rejoined automatically after 5.62 seconds
+total. The new server loaded the stats, and both recordings matched
+byte for byte and replayed to checksum `22008792`.
+
+**Not done, deliberately**
+
+- Active matches never migrate to a second server. The next game starts
+  fresh and private codes expire.
+- The protocol deployment guard stays in place. The first upgrade from an
+  old server still needs scheduling because that binary cannot drain.

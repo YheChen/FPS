@@ -26,7 +26,7 @@
 // Usage:
 //   node tools/web_smoke.mjs [--dir build/web/game] [--chrome /path/to/chrome]
 //                            [--zero-canvas] [--keep-open] [--verbose]
-//                            [--ui [--screenshots DIR]]
+//                            [--ui [--screenshots DIR]] [--map maps/NAME.glb]
 //
 //   --zero-canvas  hold the canvas at zero height for the first few seconds,
 //                  recreating the startup race deliberately (CI runs both).
@@ -86,6 +86,11 @@ const has = (name) => args.includes(name);
 const VERBOSE = has('--verbose');
 const KEEP_OPEN = has('--keep-open');
 const UI = has('--ui');
+// Optional practice-map benchmark. Keep the published page and regular CI run untouched.
+const MAP = flag('--map');
+if (MAP && !/^maps\/[a-zA-Z0-9_-]+\.glb$/.test(MAP)) {
+    throw new Error('Expected --map maps/NAME.glb');
+}
 const SCREENSHOTS = flag('--screenshots');
 const ZERO_CANVAS = has('--zero-canvas');
 const ZERO_CANVAS_MS = 3_000;
@@ -129,7 +134,14 @@ function startFileServer(root) {
             return;
         }
         try {
-            const body = await readFile(path);
+            let body = await readFile(path);
+            if (MAP && rel === PAGE) {
+                // Set argv before the generated Emscripten loader consumes Module.
+                const argv = ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300'];
+                body = Buffer.from(body.toString().replace(
+                    /<script\b[^>]*src=["']?fps_client\.js[^>]*>/i,
+                    (tag) => `<script>Module.arguments = ${JSON.stringify(argv)}</script>${tag}`));
+            }
             res.writeHead(200, {
                 'content-type': MIME[extname(path)] ?? 'application/octet-stream',
                 'content-length': body.length,
@@ -280,7 +292,7 @@ class Cdp {
 // Reaches into the module the same way a human would in the console.
 const READ_SMOKE = `(() => {
   try {
-    return (typeof Module !== 'undefined' && Module.fpsSmoke) ? Module.fpsSmoke : null;
+    return (typeof Module !== 'undefined' && Module.fpsSmoke) ? { ...Module.fpsSmoke, draws: window.webglDraws } : null;
   } catch (e) { return null; }
 })()`;
 
@@ -525,6 +537,21 @@ async function main() {
 
         const bots = Number(flag('--bots', 0));
         const url = `http://127.0.0.1:${port}/${PAGE}` + (bots ? `?bots=${bots}` : '');
+        if (MAP) {
+            await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+                source: `
+                    window.webglDraws = 0;
+                    const gl = WebGL2RenderingContext.prototype;
+                    for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced',
+                                        'drawArraysInstanced', 'drawRangeElements']) {
+                        const draw = gl[name];
+                        gl[name] = function (...args) {
+                            ++window.webglDraws;
+                            return draw.apply(this, args);
+                        };
+                    }`,
+            }, sessionId);
+        }
         log(`loading ${url}`);
         await cdp.send('Page.navigate', { url }, sessionId);
 
@@ -619,6 +646,14 @@ async function main() {
             const dSeconds = after.seconds - before.seconds;
             const fps = dSeconds > 0 ? dFrames / dSeconds : 0;
             log(`fps:     ${fps.toFixed(1)} (${dFrames} frames in ${dSeconds.toFixed(1)}s)`);
+            if (MAP) {
+                if (!consoleLines.some((line) => line.text.includes(`Map: ${MAP}`)) ||
+                    !(after.draws > before.draws && dFrames > 0)) {
+                    throw new Error(`No measured draws for ${MAP}`);
+                }
+                const draws = (after.draws - before.draws) / dFrames;
+                log(`${MAP}  ${draws.toFixed(1)} draws/frame, ${(1000 / fps).toFixed(2)} ms/frame`);
+            }
             if (fps < MIN_FPS) {
                 failures.push(
                     `${fps.toFixed(2)} fps (need >= ${MIN_FPS}) -- this threshold is set low ` +

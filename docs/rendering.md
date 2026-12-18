@@ -229,15 +229,15 @@ One directional light, one 2048² depth map, no cascades. The arena is ~45 m
 across, so a single tightly fitted projection gives roughly 2 cm per texel;
 cascades only pay for their complexity on maps too large for one projection.
 
-The frame is two passes over **one** draw list. Building the list once
-(`DrawItem`, in the client) is deliberate: a caster present in the lit pass
-but missing from the depth pass is the classic shadow bug, and sharing the
-list makes that impossible by construction.
+Actors share one `DrawItem` list between passes. The map renderer
+uploads static batches once per map load. Each pass tests their bounds
+against its own frustum, so an offscreen caster can still shade the player.
 
-1. **Depth pass** — bind the shadow map, render every caster with a
-   position-only shader from the light's point of view.
-2. **Lit pass** — normal render, sampling the depth map to decide whether
-   the sun reaches each fragment.
+1. **Depth pass** — draw opaque casters from the sun and apply the same
+   alpha cutoff to masked fragments as in the lit pass.
+2. **Lit pass** — draw opaque and masked surfaces with the sun, ambient and
+   up to eight nearby lamps, then the sky and back-to-front glass. Blended
+   pieces leave depth untouched and cast no shadows.
 
 `directional_light_view_projection` (in `engine/rendering/light.h`, headless
 and unit-tested) fits an orthographic box to the scene bounds as seen from
@@ -303,8 +303,10 @@ Three details that are easy to get wrong:
   Samplers use `REPEAT` wrap, and the source textures are generated seamless
   (`tools/gen_textures.py` wraps its noise lattice modulo the tile size).
 
-Texture binds are the only per-draw GL state in the scene pass, so the draw
-loop tracks the bound texture and only switches when the material changes.
+The client batches repeated pieces by material and 20 m cell, setting the
+albedo, normal texture, coverage and emissive colour per batch. See
+[map authoring](maps.md) for the GLB fields and [browser tests](build.md#the-browser-smoke-test)
+for measuring draw calls.
 
 ### Headless loads
 

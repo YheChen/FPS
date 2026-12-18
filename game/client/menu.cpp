@@ -554,7 +554,8 @@ Menu::Menu(const std::filesystem::path& assets) {
     std::error_code error;
     for (std::filesystem::directory_iterator it(assets / "maps", error), end; !error && it != end;
          it.increment(error)) {
-        if (it->path().extension() == ".glb" && it->is_regular_file(error))
+        if (it->path().extension() == ".glb" && it->path().filename() != "showcase.glb" &&
+            it->is_regular_file(error))
             maps_.push_back("maps/" + it->path().filename().string());
     }
     std::sort(maps_.begin(), maps_.end());

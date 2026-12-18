@@ -1,21 +1,24 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "engine/assets/surface.h"
 #include "engine/rendering/mesh_data.h"
 
 // Minimal glTF 2.0 import (via cgltf), headless-safe: produces CPU data
 // only. Supported subset: .glb/.gltf, POSITION/NORMAL/TEXCOORD_0
 // attributes, indexed triangles, pbrMetallicRoughness (baseColorFactor,
-// baseColorTexture, metallic/roughness factors), normalTexture and emissive
-// factor. Cameras are intentionally ignored until the game needs them.
+// baseColorTexture, metallic/roughness factors), normalTexture, emissive
+// factor, alpha modes and KHR_lights_punctual point and spot lights.
 //
 // Tangents are always derived from positions and UVs rather than read from
 // a TANGENT accessor: nothing this project generates authors one, and one
@@ -34,6 +37,8 @@ struct GltfImage {
     bool valid() const { return width > 0 && height > 0 && !pixels.empty(); }
 };
 
+enum class AlphaMode : std::uint8_t { Opaque, Mask, Blend };
+
 struct GltfMaterial {
     std::string name;
     glm::vec4 base_color{1.0f};
@@ -47,6 +52,9 @@ struct GltfMaterial {
     float metallic = 0.0f;
     float roughness = 1.0f;
     glm::vec3 emissive{0.0f};
+    Surface surface = Surface::Default;  // extras.surface, independent of the PBR factors
+    AlphaMode alpha_mode = AlphaMode::Opaque;
+    float alpha_cutoff = 0.5f;  // MASK compares this to base_color.a * texture.a
 };
 
 struct GltfPrimitive {
@@ -106,6 +114,36 @@ struct GltfAnimation {
     std::vector<GltfAnimationChannel> channels;
 };
 
+// The selected scene's extras.lighting can override any of these defaults.
+// Colours are linear RGB. sun_direction points along the light rays and need
+// not be unit length. sky_sun_color is the visible disc in the sky.
+struct GltfLighting {
+    glm::vec3 sun_direction{-0.4f, -1.0f, -0.3f};
+    glm::vec3 sun_color{1.0f, 0.97f, 0.9f};
+    float sun_intensity = 1.0f;
+    glm::vec3 ambient{0.20f, 0.22f, 0.26f};
+    glm::vec3 horizon_color{0.38f, 0.44f, 0.54f};
+    glm::vec3 zenith_color{0.09f, 0.18f, 0.40f};
+    glm::vec3 ground_color{0.13f, 0.13f, 0.14f};
+    glm::vec3 sky_sun_color{1.0f, 0.94f, 0.82f};
+};
+
+// One world-space instance per node, even when nodes share a light definition.
+struct GltfLamp {
+    glm::vec3 position{0.0f};
+    glm::vec3 direction{0.0f, 0.0f, -1.0f};  // unit vector along the spotlight
+    glm::vec3 color{1.0f};
+    float intensity = 1.0f;
+    float range = 0.0f;  // metres, zero for unlimited
+    float inner_cos = 1.0f;
+    float outer_cos = 0.70710678f;
+    bool spot = false;
+};
+
+// Closest first, in file order for ties. Keep the shader arrays in step.
+inline constexpr std::size_t kMaxLamps = 8;
+std::vector<GltfLamp> nearest_lamps(std::span<const GltfLamp> lamps, glm::vec3 camera);
+
 struct GltfModel {
     std::vector<GltfImage> images;
     std::vector<GltfMaterial> materials;
@@ -113,6 +151,8 @@ struct GltfModel {
     std::vector<GltfNode> nodes;
     std::vector<GltfSkin> skins;
     std::vector<GltfAnimation> animations;
+    GltfLighting lighting;
+    std::vector<GltfLamp> lamps;
 };
 
 // Loads a glTF file. Returns nullopt (with error logs) on any parse or

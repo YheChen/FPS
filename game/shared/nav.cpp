@@ -27,14 +27,21 @@ struct Triangle {
     glm::vec3 c;
     glm::vec3 min;
     glm::vec3 max;
+    std::size_t piece = 0;
+    bool player_clip = false;
     glm::vec3 normal;  // unit, or zero for a degenerate triangle
 };
 
-std::vector<Triangle> world_triangles(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes) {
+std::vector<Triangle> world_triangles(std::span<const MapMesh> meshes) {
     std::vector<Triangle> triangles;
-    for (const auto& [mesh, transform] : meshes) {
+    for (std::size_t id = 0; id < meshes.size(); ++id) {
+        const auto& piece = meshes[id];
+        const auto& mesh = piece.mesh;
+        const auto& transform = piece.transform;
         for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
             Triangle t;
+            t.piece = id;
+            t.player_clip = piece.player_clip;
             t.a = glm::vec3{transform * glm::vec4{mesh.vertices[mesh.indices[i]].position, 1.0f}};
             t.b =
                 glm::vec3{transform * glm::vec4{mesh.vertices[mesh.indices[i + 1]].position, 1.0f}};
@@ -125,58 +132,67 @@ bool triangle_intersects_box(const glm::vec3& a, const glm::vec3& b, const glm::
     return !separated_on(glm::cross(edges[0], edges[1]));
 }
 
-std::optional<glm::ivec2> NavGrid::cell_of(const glm::vec3& position) const {
-    if (width_ == 0 || depth_ == 0) {
+std::size_t NavGrid::storage_bytes() const {
+    const auto bytes = [](const auto& v) { return v.capacity() * sizeof(v.front()); };
+    std::size_t memory = sizeof(*this) + bytes(offsets_) + bytes(columns_) + bytes(floor_) +
+                         bytes(walkable_) + bytes(region_) + bytes(walkable_cells_) +
+                         bytes(region_cells_);
+    for (const auto& cells : region_cells_)
+        memory += bytes(cells);
+    return memory;
+}
+
+std::optional<NavCell> NavGrid::cell_of(const glm::vec3& position) const {
+    if (empty())
         return std::nullopt;
-    }
-    const glm::ivec2 cell{static_cast<int>(std::floor((position.x - origin_.x) / cell_size_)),
-                          static_cast<int>(std::floor((position.z - origin_.y) / cell_size_))};
-    if (!in_bounds(cell)) {
+    const float x = std::floor((position.x - origin_.x) / cell_size_);
+    const float z = std::floor((position.z - origin_.y) / cell_size_);
+    if (!(x >= 0 && z >= 0 && x < static_cast<float>(width_) && z < static_cast<float>(depth_)))
         return std::nullopt;
-    }
+    NavCell cell{static_cast<int>(x), static_cast<int>(z)};
+    const auto layers = layer_count(cell.x, cell.y);
+    // The centre of a sloping cell can lie a fraction above the feet.
+    while (cell.layer + 1 < layers && floor_height(cell) > position.y + step_height_)
+        ++cell.layer;
     return cell;
 }
 
-glm::vec3 NavGrid::center_of(glm::ivec2 cell) const {
+glm::vec3 NavGrid::center_of(NavCell cell) const {
     return {origin_.x + (static_cast<float>(cell.x) + 0.5f) * cell_size_, floor_[index_of(cell)],
             origin_.y + (static_cast<float>(cell.y) + 0.5f) * cell_size_};
 }
 
-bool NavGrid::can_step(glm::ivec2 from, glm::ivec2 to) const {
-    if (!walkable(from) || !walkable(to)) {
+bool NavGrid::can_step(NavCell from, NavCell to) const {
+    if (!walkable(from) || !walkable(to))
         return false;
-    }
-    const glm::ivec2 delta = to - from;
-    if (delta == glm::ivec2{0, 0} || std::abs(delta.x) > 1 || std::abs(delta.y) > 1) {
+    const int dx = to.x - from.x;
+    const int dz = to.y - from.y;
+    if ((dx == 0 && dz == 0) || std::abs(dx) > 1 || std::abs(dz) > 1 ||
+        std::abs(floor_height(to) - floor_height(from)) > step_height_)
         return false;
-    }
-    const auto rise_ok = [&](glm::ivec2 a, glm::ivec2 b) {
-        return std::abs(floor_[index_of(b)] - floor_[index_of(a)]) <= step_height_;
-    };
-    if (!rise_ok(from, to)) {
-        return false;
-    }
-    if (delta.x != 0 && delta.y != 0) {
-        // The two cells the diagonal passes the corner of. Both must be
-        // steppable too, or the route cuts through the edge of a wall.
-        const glm::ivec2 side_x{from.x + delta.x, from.y};
-        const glm::ivec2 side_z{from.x, from.y + delta.y};
-        if (!walkable(side_x) || !walkable(side_z) || !rise_ok(from, side_x) ||
-            !rise_ok(from, side_z)) {
-            return false;
-        }
-    }
-    return true;
+    // Each side of a diagonal must support the agent on this level too.
+    return dx == 0 || dz == 0 ||
+           (neighbour(from, {dx, 0}).has_value() && neighbour(from, {0, dz}).has_value());
 }
 
-NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
-                       const NavParams& params) {
+std::optional<NavCell> NavGrid::neighbour(NavCell from, glm::ivec2 offset) const {
+    NavCell next{from.x + offset.x, from.y + offset.y};
+    const auto layers = layer_count(next.x, next.y);
+    for (; next.layer < layers; ++next.layer) {
+        if (can_step(from, next))
+            return next;
+    }
+    return std::nullopt;
+}
+
+NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params) {
     NavGrid grid;
     grid.cell_size_ = params.cell_size;
     grid.step_height_ = params.step_height;
 
     const std::vector<Triangle> triangles = world_triangles(meshes);
-    if (triangles.empty() || params.cell_size <= 0.0f) {
+    if (triangles.empty() || params.cell_size <= 0.0f || params.step_height < 0.0f ||
+        params.agent_height <= params.step_height || params.agent_radius < 0.0f) {
         return grid;
     }
 
@@ -195,7 +211,7 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
         static_cast<std::int64_t>(std::ceil((max.x - grid.origin_.x) / cell)) + 1;
     const std::int64_t depth =
         static_cast<std::int64_t>(std::ceil((max.z - grid.origin_.y) / cell)) + 1;
-    if (width <= 0 || depth <= 0 || width * depth > kMaxCells) {
+    if (width <= 0 || depth <= 0 || width > kMaxCells / depth) {
         eng::log::warn("Nav grid: geometry spans {}x{} cells of {} m; refusing to build it", width,
                        depth, cell);
         return NavGrid{};
@@ -203,13 +219,18 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
     grid.width_ = static_cast<int>(width);
     grid.depth_ = static_cast<int>(depth);
     const std::size_t count = static_cast<std::size_t>(width * depth);
-    grid.floor_.assign(count, -kInfinity);
-    grid.walkable_.assign(count, 0);
-
-    // Pass one: the floor under each cell centre, the HIGHEST upward-facing
-    // surface there. Walls and pillars have tops, so their cells get a floor
-    // too -- an unreachable one, metres above the neighbours, which the step
-    // rule leaves disconnected.
+    // Pass one: sample each column through all upward and downward faces.
+    // Pair tops with undersides from the same piece. Testing triangle
+    // intersections alone would leave a phantom floor inside a tall solid.
+    struct Hit {
+        std::size_t piece;
+        float height;
+        float bottom;
+        bool underside;
+        bool support;
+    };
+    std::vector<std::vector<Hit>> hits(count);
+    std::size_t hit_count = 0;
     const float min_normal_y = std::cos(glm::radians(params.max_slope_degrees));
     const auto cell_range = [&](float lo, float hi, float origin, int limit, int& first,
                                 int& last) {
@@ -217,7 +238,7 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
         last = std::clamp(static_cast<int>(std::floor((hi - origin) / cell)), 0, limit - 1);
     };
     for (const Triangle& t : triangles) {
-        if (t.normal.y < min_normal_y) {
+        if (std::abs(t.normal.y) < 1e-6f) {
             continue;
         }
         int x0 = 0;
@@ -228,15 +249,61 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
         cell_range(t.min.z, t.max.z, grid.origin_.y, grid.depth_, z0, z1);
         for (int z = z0; z <= z1; ++z) {
             for (int x = x0; x <= x1; ++x) {
-                const glm::vec3 center = grid.center_of({x, z});
-                if (!contains_xz(t, center.x, center.z)) {
+                const float cx = grid.origin_.x + (static_cast<float>(x) + 0.5f) * cell;
+                const float cz = grid.origin_.y + (static_cast<float>(z) + 0.5f) * cell;
+                if (!contains_xz(t, cx, cz))
                     continue;
+                if (++hit_count > static_cast<std::size_t>(4 * kMaxCells)) {
+                    eng::log::warn("Nav grid: excessive vertical overlap");
+                    return NavGrid{};
                 }
-                float& floor = grid.floor_[grid.index_of({x, z})];
-                floor = std::max(floor, height_at(t, center.x, center.z));
+                const float height = height_at(t, cx, cz);
+                hits[static_cast<std::size_t>(z * grid.width_ + x)].push_back(
+                    {t.piece, height, height, t.normal.y < 0.0f,
+                     !t.player_clip && t.normal.y >= min_normal_y});
             }
         }
     }
+
+    grid.floor_.reserve(count);
+    grid.columns_.reserve(count);
+    grid.offsets_.reserve(count + 1);
+    for (std::size_t column = 0; column < count; ++column) {
+        grid.offsets_.push_back(static_cast<std::uint32_t>(grid.floor_.size()));
+        auto& faces = hits[column];
+        // One piece can contain multiple separate slabs. A single unpaired
+        // sheet is its own underside and can still be walked beneath.
+        std::sort(faces.begin(), faces.end(), [](const Hit& a, const Hit& b) {
+            return a.piece != b.piece ? a.piece < b.piece : a.height < b.height;
+        });
+        const Hit* underside = nullptr;
+        for (auto& face : faces) {
+            if (face.underside)
+                underside = &face;
+            else if (underside != nullptr && face.piece == underside->piece) {
+                face.bottom = underside->height;
+                underside = nullptr;  // a higher open walkway in this mesh has no such bottom
+            }
+        }
+        std::sort(faces.begin(), faces.end(), [](const Hit& a, const Hit& b) {
+            return a.height != b.height ? a.height > b.height : a.support > b.support;
+        });
+        float ceiling = kInfinity;
+        const auto add_slot = [&](float height) {
+            grid.floor_.push_back(height);
+            grid.columns_.push_back(static_cast<std::uint32_t>(column));
+        };
+        for (const auto& face : faces) {
+            if (face.support && face.height + params.agent_height <= ceiling)
+                add_slot(face.height);
+            ceiling = std::min(ceiling, face.bottom);
+        }
+        if (grid.floor_.size() == grid.offsets_.back())
+            add_slot(-kInfinity);
+    }
+    grid.offsets_.push_back(static_cast<std::uint32_t>(grid.floor_.size()));
+    hits.clear();
+    grid.walkable_.assign(grid.slot_count(), 0);
 
     // Pass two: standing room. A cell with a floor is walkable unless some
     // triangle intersects the box an agent would occupy standing on it --
@@ -257,27 +324,30 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
                    grid.depth_, z0, z1);
         for (int z = z0; z <= z1; ++z) {
             for (int x = x0; x <= x1; ++x) {
-                const std::size_t index = grid.index_of({x, z});
-                const float floor = grid.floor_[index];
-                if (floor == -kInfinity || grid.walkable_[index] == 2) {
-                    continue;  // no floor, or already known to be blocked
-                }
-                // Cheap vertical reject first: the floor's own triangles sit
-                // below every box, and they are the ones covering every cell.
-                const float bottom = floor + params.step_height;
-                const float top = floor + params.agent_height;
-                if (t.max.y <= bottom || t.min.y >= top) {
-                    continue;
-                }
-                const glm::vec3 center = grid.center_of({x, z});
-                const glm::vec3 box_center{center.x, 0.5f * (bottom + top), center.z};
-                if (triangle_intersects_box(t.a, t.b, t.c, box_center, half)) {
-                    grid.walkable_[index] = 2;  // blocked, and no need to test it again
+                const auto column = static_cast<std::size_t>(z * grid.width_ + x);
+                for (std::size_t index = grid.offsets_[column]; index < grid.offsets_[column + 1];
+                     ++index) {
+                    const float floor = grid.floor_[index];
+                    if (floor == -kInfinity || grid.walkable_[index] == 2) {
+                        continue;  // no floor, or already known to be blocked
+                    }
+                    // Cheap vertical reject first: the floor's own triangles sit
+                    // below every box, and they are the ones covering every cell.
+                    const float bottom = floor + params.step_height;
+                    const float top = floor + params.agent_height;
+                    if (t.max.y <= bottom || t.min.y >= top) {
+                        continue;
+                    }
+                    const glm::vec3 center = grid.center_of({x, z});
+                    const glm::vec3 box_center{center.x, 0.5f * (bottom + top), center.z};
+                    if (triangle_intersects_box(t.a, t.b, t.c, box_center, half)) {
+                        grid.walkable_[index] = 2;  // blocked, and no need to test it again
+                    }
                 }
             }
         }
     }
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < grid.slot_count(); ++i) {
         const bool walkable = grid.floor_[i] != -kInfinity && grid.walkable_[i] != 2;
         grid.walkable_[i] = walkable ? 1 : 0;
         if (walkable) {
@@ -288,7 +358,7 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
     // Pass three: regions, by flood fill over the step relation. A gallery
     // and the floor below it share one because there is a ramp between them;
     // a wall top, metres above anything beside it, is a region of its own.
-    grid.region_.assign(count, 0);
+    grid.region_.assign(grid.slot_count(), 0);
     std::vector<std::size_t> frontier;
     constexpr glm::ivec2 kNeighbours[8] = {{1, 0}, {-1, 0}, {0, 1},  {0, -1},
                                            {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
@@ -304,15 +374,12 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
             const std::size_t index = frontier.back();
             frontier.pop_back();
             grid.region_cells_.back().push_back(index);
-            const glm::ivec2 current = grid.cell_at_index(index);
+            const NavCell current = grid.cell_at_index(index);
             for (const glm::ivec2& offset : kNeighbours) {
-                const glm::ivec2 next = current + offset;
-                if (!grid.walkable(next) || grid.region_[grid.index_of(next)] != 0) {
-                    continue;
-                }
-                if (grid.can_step(current, next)) {
-                    grid.region_[grid.index_of(next)] = region;
-                    frontier.push_back(grid.index_of(next));
+                const auto next = grid.neighbour(current, offset);
+                if (next && grid.region_[grid.index_of(*next)] == 0) {
+                    grid.region_[grid.index_of(*next)] = region;
+                    frontier.push_back(grid.index_of(*next));
                 }
             }
         }
@@ -328,8 +395,8 @@ std::span<const std::size_t> NavGrid::region_cells(std::uint32_t region) const {
     return region_cells_[region - 1];
 }
 
-std::optional<glm::ivec2> nearest_walkable(const NavGrid& grid, const glm::vec3& position,
-                                           float max_distance) {
+std::optional<NavCell> nearest_walkable(const NavGrid& grid, const glm::vec3& position,
+                                        float max_distance) {
     if (grid.empty()) {
         return std::nullopt;
     }
@@ -354,27 +421,30 @@ std::optional<glm::ivec2> nearest_walkable(const NavGrid& grid, const glm::vec3&
         return cell;
     }
     const int radius = std::max(1, static_cast<int>(std::ceil(max_distance / grid.cell_size())));
-    std::optional<glm::ivec2> best;
+    std::optional<NavCell> best;
     float best_score = kInfinity;
     for (int dz = -radius; dz <= radius; ++dz) {
         for (int dx = -radius; dx <= radius; ++dx) {
-            const glm::ivec2 candidate{cell->x + dx, cell->y + dz};
-            if (!grid.walkable(candidate)) {
-                continue;
-            }
-            const glm::vec3 center = grid.center_of(candidate);
-            const float sideways = horizontal_distance(center, anchor);
-            const float vertical = std::abs(center.y - anchor.y);
-            if (sideways > max_distance || vertical > kMaxHeightDifference) {
-                continue;
-            }
-            // Height counts double: a player at a gallery's edge belongs to
-            // the gallery, not to the floor cell a metre and a half below
-            // that happens to be as close sideways.
-            const float score = sideways * sideways + 4.0f * vertical * vertical;
-            if (score < best_score) {
-                best_score = score;
-                best = candidate;
+            NavCell candidate{cell->x + dx, cell->y + dz};
+            const auto layers = grid.layer_count(candidate.x, candidate.y);
+            for (; candidate.layer < layers; ++candidate.layer) {
+                if (!grid.walkable(candidate)) {
+                    continue;
+                }
+                const glm::vec3 center = grid.center_of(candidate);
+                const float sideways = horizontal_distance(center, anchor);
+                const float vertical = std::abs(center.y - anchor.y);
+                if (sideways > max_distance || vertical > kMaxHeightDifference) {
+                    continue;
+                }
+                // Height counts double: a player at a gallery's edge belongs to
+                // the gallery, not to the floor cell a metre and a half below
+                // that happens to be as close sideways.
+                const float score = sideways * sideways + 4.0f * vertical * vertical;
+                if (score < best_score) {
+                    best_score = score;
+                    best = candidate;
+                }
             }
         }
     }
@@ -392,7 +462,7 @@ std::vector<std::uint8_t> teammate_cells(const NavGrid& grid, std::span<const gl
     }
     constexpr float kRadius = 1.25f;
     const int radius = static_cast<int>(std::ceil(kRadius / grid.cell_size()));
-    std::vector<std::uint8_t> busy(static_cast<std::size_t>(grid.width() * grid.depth()), 0);
+    std::vector<std::uint8_t> busy(grid.slot_count(), 0);
     for (const glm::vec3& point : samples) {
         const auto cell = grid.cell_of(point);
         if (!cell) {
@@ -400,13 +470,15 @@ std::vector<std::uint8_t> teammate_cells(const NavGrid& grid, std::span<const gl
         }
         for (int z = cell->y - radius; z <= cell->y + radius; ++z) {
             for (int x = cell->x - radius; x <= cell->x + radius; ++x) {
-                const glm::ivec2 candidate{x, z};
-                if (!grid.walkable(candidate)) {
-                    continue;
-                }
-                const glm::vec3 delta = grid.center_of(candidate) - point;
-                if (glm::dot(delta, delta) <= kRadius * kRadius) {
-                    busy[grid.index_of(candidate)] = 1;
+                // Layer indices are local to a column. Test the full 3D distance
+                // so a teammate on a bridge leaves the path beneath it clear.
+                for (std::size_t layer = 0; layer < grid.layer_count(x, z); ++layer) {
+                    const NavCell candidate{x, z, layer};
+                    if (!grid.walkable(candidate))
+                        continue;
+                    const glm::vec3 delta = grid.center_of(candidate) - point;
+                    if (glm::dot(delta, delta) <= kRadius * kRadius)
+                        busy[grid.index_of(candidate)] = 1;
                 }
             }
         }
@@ -414,8 +486,7 @@ std::vector<std::uint8_t> teammate_cells(const NavGrid& grid, std::span<const gl
     return busy;
 }
 
-bool clear_leg(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to,
-               std::span<const std::uint8_t> busy) {
+bool clear_leg(const NavGrid& grid, NavCell from, NavCell to, std::span<const std::uint8_t> busy) {
     if (!grid.walkable(from) || !grid.walkable(to)) {
         return false;
     }
@@ -443,34 +514,34 @@ bool clear_leg(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to,
     const float t_delta_x = step_x != 0 ? cell / std::abs(dx) : kInfinity;
     const float t_delta_z = step_z != 0 ? cell / std::abs(dz) : kInfinity;
 
-    glm::ivec2 current = from;
+    NavCell current = from;
     // Bounded by the Manhattan distance: the traversal takes exactly that
     // many face crossings to arrive.
     const int crossings = std::abs(to.x - from.x) + std::abs(to.y - from.y);
     for (int i = 0; i < crossings; ++i) {
-        glm::ivec2 next = current;
+        glm::ivec2 delta{0};
         if (t_max_x < t_max_z) {
-            next.x += step_x;
+            delta.x = step_x;
             t_max_x += t_delta_x;
         } else if (t_max_z < t_max_x) {
-            next.y += step_z;
+            delta.y = step_z;
             t_max_z += t_delta_z;
         } else {
             // Exactly through a corner. Take the X step now and let the Z
             // step come on the next iteration, which visits both cells.
-            next.x += step_x;
+            delta.x = step_x;
             t_max_x += t_delta_x;
         }
-        if (!grid.can_step(current, next)) {
+        const auto next = grid.neighbour(current, delta);
+        if (!next)
             return false;
-        }
         // Pull straight within a lane, but preserve the turns that leave
         // or rejoin a teammate's lane. Otherwise a shortcut across open
         // floor would undo the detour A* just found.
-        if (!busy.empty() && busy[grid.index_of(next)] != busy[grid.index_of(from)]) {
+        if (!busy.empty() && busy[grid.index_of(*next)] != busy[grid.index_of(from)]) {
             return false;
         }
-        current = next;
+        current = *next;
     }
     return current == to;
 }
@@ -496,17 +567,16 @@ struct OpenNode {
 
 // Octile distance: the exact cost of a straight-and-diagonal walk across an
 // empty grid, so it never overestimates.
-float heuristic(glm::ivec2 a, glm::ivec2 b, float cell) {
+float heuristic(NavCell a, NavCell b, float cell) {
     const float dx = static_cast<float>(std::abs(a.x - b.x));
     const float dz = static_cast<float>(std::abs(a.y - b.y));
     return (std::max(dx, dz) + (kSqrt2 - 1.0f) * std::min(dx, dz)) * cell;
 }
 
 // The cells of the route from `start` to `goal` inclusive, or empty.
-std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 goal,
-                              std::span<const std::uint8_t> busy) {
-    const std::size_t count =
-        static_cast<std::size_t>(grid.width()) * static_cast<std::size_t>(grid.depth());
+std::vector<NavCell> astar(const NavGrid& grid, NavCell start, NavCell goal,
+                           std::span<const std::uint8_t> busy) {
+    const std::size_t count = grid.slot_count();
     constexpr std::size_t kNoParent = std::numeric_limits<std::size_t>::max();
     std::vector<float> cost(count, kInfinity);
     std::vector<std::size_t> parent(count, kNoParent);
@@ -534,13 +604,12 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
             found = true;
             break;
         }
-        const glm::ivec2 current = grid.cell_at_index(node.index);
+        const NavCell current = grid.cell_at_index(node.index);
         for (const glm::ivec2& offset : kNeighbours) {
-            const glm::ivec2 next = current + offset;
-            if (!grid.can_step(current, next)) {
+            const auto next = grid.neighbour(current, offset);
+            if (!next)
                 continue;
-            }
-            const std::size_t next_index = grid.index_of(next);
+            const std::size_t next_index = grid.index_of(*next);
             if (closed[next_index]) {
                 continue;
             }
@@ -550,7 +619,7 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
             if (next_cost < cost[next_index]) {
                 cost[next_index] = next_cost;
                 parent[next_index] = node.index;
-                const float h = heuristic(next, goal, cell);
+                const float h = heuristic(*next, goal, cell);
                 open.push({next_cost + h, h, next_index});
             }
         }
@@ -558,7 +627,7 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
     if (!found) {
         return {};
     }
-    std::vector<glm::ivec2> cells;
+    std::vector<NavCell> cells;
     for (std::size_t at = goal_index; at != kNoParent; at = parent[at]) {
         cells.push_back(grid.cell_at_index(at));
     }
@@ -568,7 +637,7 @@ std::vector<glm::ivec2> astar(const NavGrid& grid, glm::ivec2 start, glm::ivec2 
 
 }  // namespace
 
-bool straight_walk_clear(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to) {
+bool straight_walk_clear(const NavGrid& grid, NavCell from, NavCell to) {
     return clear_leg(grid, from, to, {});
 }
 
@@ -589,7 +658,7 @@ std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, con
         return {};
     }
     const auto busy = teammate_cells(grid, teammates);
-    const std::vector<glm::ivec2> cells = astar(grid, *start, *goal, busy);
+    const std::vector<NavCell> cells = astar(grid, *start, *goal, busy);
     if (cells.empty()) {
         return {};
     }

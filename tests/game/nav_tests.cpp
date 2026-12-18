@@ -682,9 +682,9 @@ TEST_CASE("triangle_intersects_box", "[nav]") {
                                               {0.0f, 0.0f, 3.2f}, center, half));
 }
 
-constexpr const char* kArenas[] = {"arena01.glb", "arena02.glb",    "arena03.glb",
-                                   "arena04.glb", "breakwater.glb", "twinspan.glb",
-                                   "drydock.glb", "dust2.glb",      "nuketown.glb"};
+constexpr const char* kArenas[] = {"arena01.glb",    "arena02.glb",  "arena03.glb", "arena04.glb",
+                                   "breakwater.glb", "twinspan.glb", "drydock.glb", "dust2.glb",
+                                   "nuketown.glb",   "mirage.glb"};
 
 TEST_CASE("every shipped spawn has a floor and room for a standing player",
           "[nav][assets][arena][movement]") {
@@ -755,6 +755,7 @@ TEST_CASE("kit maps keep walkable cells behind a continuous perimeter of player 
     require_enclosed_arena("twinspan.glb", {38.0f, 30.0f});
     require_enclosed_arena("drydock.glb", {38.0f, 30.0f});
     require_enclosed_arena("dust2.glb", {42.0f, 40.32f});
+    require_enclosed_arena("mirage.glb", {46.2f, 40.04f});
 }
 
 TEST_CASE("Nuketown clips follow the angled yards and the end of the street",
@@ -963,6 +964,42 @@ TEST_CASE("Dust II keeps two approaches to each site and a clear Long A sightlin
 TEST_CASE("every Nuketown defender can beat the fastest attacker to either bomb site",
           "[nav][assets][arena][search]") {
     require_defender_lead("nuketown.glb");
+}
+
+TEST_CASE("every Mirage defender can beat the fastest attacker to either bomb site",
+          "[nav][assets][arena][search]") {
+    require_defender_lead("mirage.glb");
+}
+
+TEST_CASE("Mirage connects Underpass below Short and the raised approaches to both sites",
+          "[nav][assets][arena][search]") {
+    const auto arena = test::load_arena("mirage.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    const auto grid = game::build_nav_grid(meshes);
+    const auto start = markers.objectives.bases[0];
+    // Probe the actual floors. A nearby walkable cell could be on the far side
+    // of a wall, and a route to the surface above a tunnel doesn't test it.
+    constexpr float upper = 3.6f;
+    const glm::vec3 positions[] = {
+        {-8.25f, 0, -24.2f},      {-8.25f, upper, -24.2f},   // Underpass and Short
+        {-8.25f, 0, -14.85f},     {-8.25f, upper, -14.85f},  // Mid end of the crossing
+        {-16.5f, upper, -35.53f},                            // Apartments
+        {-12.1f, upper, -6.05f},                             // Window
+        {25.3f, upper, 25.85f},                              // Palace
+        {22, 0, 15.4f},                                      // A Ramp
+    };
+    for (const auto& p : positions) {
+        CAPTURE(p.x, p.y, p.z);
+        const auto cell = grid.cell_of(p);
+        REQUIRE(cell);
+        REQUIRE(grid.walkable(*cell));
+        CHECK(grid.floor_height(*cell) == Approx(p.y).margin(0.01f));
+        const auto path = game::find_path(grid, start, p);
+        REQUIRE_FALSE(path.empty());
+        require_legs_walkable(grid, start, path);
+        CHECK(glm::distance(path.back(), p) <= grid.cell_size());
+    }
 }
 
 TEST_CASE("every spawn can reach every objective on the shipped arenas",

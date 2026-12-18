@@ -2906,7 +2906,9 @@ offline and update tests passed. Using one texture for the painted trim
 cut the native batch count from 263 to 178 and the WebGL draw count
 from 756 to 533 per frame. At yaw zero, two eight-second headless Chrome
 runs with SwiftShader averaged 291.04 and 244.80 ms per frame. Software
-rendering remains slow. A hardware GPU benchmark is still outstanding.
+rendering remains slow. A separate local run used the same web build
+with Chrome's ANGLE Metal backend on an Apple M4. Both practice and a
+five-bot match rendered 480 frames in 8 s (16.67 ms per frame).
 
 **Not done, deliberately**
 

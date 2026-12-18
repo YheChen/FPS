@@ -2,85 +2,90 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <cstddef>
+#include <cstdint>
+#include <utility>
 
-#include "engine/assets/gltf_loader.h"
-#include "engine/assets/paths.h"
+#include "engine/assets/surface.h"
 #include "engine/physics/physics_world.h"
+#include "game/shared/map_geometry.h"
+#include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
 namespace {
 
-using game::Surface;
+using eng::Surface;
+using game::FootfallBank;
 using game::surface_underfoot;
 
 TEST_CASE("footfalls pick the tagged box at the feet, including slopes and overlapping floors",
           "[surface]") {
     eng::PhysicsWorld world;
-    const auto add = [&](const char* name, const auto& box) {
-        eng::GltfNode node;
-        node.name = name;
-        world.add_static_mesh(box.first, box.second, game::surface_tag({}, node, {}));
-    };
-    add("floor:concrete", test::box({0, -0.5f, 0}, {40, 1, 40}));
-    add("platform:wood", test::box({0, 0.75f, 0}, {6, 1.5f, 6}));
-    add("ramp:metal", test::box({4.8f, 0.65f, 0}, {4.2f, 0.3f, 3}, -16.0f));
-    const auto [mesh, transform] = test::box({-8, 0.5f, 0}, {2, 1, 2});
-    world.add_static_mesh(mesh, transform, 42);
-    world.optimize();
+    game::MapMeshes pieces{test::box({0, -0.5f, 0}, {40, 1, 40}),
+                           test::box({0, 0.75f, 0}, {6, 1.5f, 6}),
+                           test::box({4.8f, 0.65f, 0}, {4.2f, 0.3f, 3}, -16.0f)};
+    pieces[0].surface = Surface::Concrete;
+    pieces[1].surface = Surface::Wood;
+    pieces[2].surface = Surface::Metal;
+    const auto box = test::box({-8, 0.5f, 0}, {2, 1, 2});
+    world.add_static_mesh(box.mesh, box.transform, 42);
+    game::add_map_collision(world, pieces);
 
-    CHECK(surface_underfoot(world, {10, 0, 0}) == Surface::Concrete);
-    CHECK(surface_underfoot(world, {4.8f, 0.8f, 0}) == Surface::Metal);
-    CHECK(surface_underfoot(world, {0, 1.5f, 0}) == Surface::Wood);
+    CHECK(surface_underfoot(world, {10, 0, 0}) == FootfallBank::Concrete);
+    CHECK(surface_underfoot(world, {4.8f, 0.8f, 0}) == FootfallBank::Metal);
+    CHECK(surface_underfoot(world, {0, 1.5f, 0}) == FootfallBank::Wood);
     // Remote feet can interpolate a little above or below the actual step.
-    CHECK(surface_underfoot(world, {0, 1.6f, 0}) == Surface::Wood);
-    CHECK(surface_underfoot(world, {0, 1.4f, 0}) == Surface::Wood);
-    CHECK(surface_underfoot(world, {0, 3, 0}) == Surface::Concrete);
-    CHECK(surface_underfoot(world, {-8, 1, 0}) == Surface::Concrete);
+    CHECK(surface_underfoot(world, {0, 1.6f, 0}) == FootfallBank::Wood);
+    CHECK(surface_underfoot(world, {0, 1.4f, 0}) == FootfallBank::Wood);
+    CHECK(surface_underfoot(world, {0, 3, 0}) == FootfallBank::Concrete);
+    CHECK(surface_underfoot(world, {-8, 1, 0}) == FootfallBank::Concrete);
 }
 
-TEST_CASE("explicit surface tags take precedence over the legacy impact material", "[surface]") {
-    eng::GltfModel map;
-    auto& material = map.materials.emplace_back();
-    eng::GltfNode node;
-    eng::GltfPrimitive primitive;
-    const auto surface = [&] {
-        return static_cast<Surface>(game::surface_tag(map, node, primitive));
+TEST_CASE("footfall banks preserve collision tags and use the finish underfoot", "[surface]") {
+    constexpr std::pair<Surface, FootfallBank> banks[]{
+        {Surface::Default, FootfallBank::Concrete}, {Surface::Concrete, FootfallBank::Concrete},
+        {Surface::Brick, FootfallBank::Concrete},   {Surface::Glass, FootfallBank::Concrete},
+        {Surface::Dirt, FootfallBank::Concrete},    {Surface::Metal, FootfallBank::Metal},
+        {Surface::Wood, FootfallBank::Wood},
     };
-    CHECK(surface() == Surface::Concrete);
-    primitive.material = 0;
-    material.name = "mat_pillar";
-    CHECK(surface() == Surface::Metal);
-    material.name = "custom";
-    material.metallic = 0.8f;
-    CHECK(surface() == Surface::Metal);
-    node.name = "deck:wood";
-    CHECK(surface() == Surface::Wood);
-    node.name = "floor:concrete";
-    CHECK(surface() == Surface::Concrete);
+    const auto floor = test::box({0, -0.5f, 0}, {4, 1, 4});
+    for (const auto& [tag, bank] : banks) {
+        CAPTURE(tag);
+        eng::PhysicsWorld world;
+        world.add_static_mesh(floor.mesh, floor.transform, static_cast<std::uint32_t>(tag));
+        world.optimize();
+        CHECK(surface_underfoot(world, {}) == bank);
+    }
+
+    eng::PhysicsWorld world;
+    constexpr std::uint32_t tag = 0x80000001u;
+    world.add_static_mesh(floor.mesh, floor.transform, tag, false,
+                          static_cast<std::uint32_t>(Surface::Wood));
+    world.optimize();
+    CHECK(surface_underfoot(world, {}) == FootfallBank::Wood);
+    const glm::vec3 from{0.2f, 1, 0};
+    const glm::vec3 down{0, -1, 0};
+    const auto hit = world.raycast(from, down, 3);
+    REQUIRE(hit);
+    CHECK(hit->material == tag);
+    const auto faces = world.crossings(from, down, 3);
+    REQUIRE(faces.size() == 2);
+    CHECK(faces.front().material == tag);
+    CHECK(faces.back().material == tag);
 }
 
-TEST_CASE("each shipped map has concrete, metal and wood underfoot", "[surface][assets]") {
-    const auto root = eng::find_assets_root();
-    REQUIRE(root);
+TEST_CASE("each original arena has concrete, metal and wood underfoot", "[surface][assets]") {
     const auto check = [&](const char* name, glm::vec3 concrete, glm::vec3 metal, glm::vec3 wood) {
         CAPTURE(name);
-        const auto map = eng::load_gltf(*root / "maps" / name, false);
-        REQUIRE(map);
+        const auto arena = test::load_arena(name);
+        REQUIRE(arena);
         eng::PhysicsWorld world;
-        for (const auto& node : map->nodes) {
-            if (node.mesh < 0)
-                continue;
-            for (const auto& primitive :
-                 map->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                world.add_static_mesh(primitive.mesh, node.transform,
-                                      game::surface_tag(*map, node, primitive));
-            }
-        }
-        world.optimize();
-        CHECK(surface_underfoot(world, concrete) == Surface::Concrete);
-        CHECK(surface_underfoot(world, metal) == Surface::Metal);
-        CHECK(surface_underfoot(world, wood) == Surface::Wood);
+        game::add_map_collision(world, arena->first);
+        CHECK(surface_underfoot(world, concrete) == FootfallBank::Concrete);
+        CHECK(surface_underfoot(world, metal) == FootfallBank::Metal);
+        CHECK(surface_underfoot(world, wood) == FootfallBank::Wood);
+        const auto deck = world.raycast(wood + glm::vec3{0, 0.2f, 0}, {0, -1, 0}, 0.4f);
+        REQUIRE(deck);
+        CHECK(deck->material == static_cast<std::uint32_t>(Surface::Default));
     };
     // Cross the ramp onto the deck, or climb a crate and loading dock in the freight yard.
     check("arena01.glb", {15, 0, 15}, {4.8f, 0.8f, 0}, {0, 1.5f, 0});

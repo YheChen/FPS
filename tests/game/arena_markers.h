@@ -7,6 +7,7 @@
 
 #include "engine/assets/gltf_loader.h"
 #include "engine/assets/paths.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "tests/game/boxes.h"
 
@@ -24,22 +25,12 @@ inline std::optional<std::pair<BoxMeshes, game::MapMarkers>> load_arena(const st
     if (!model) {
         return std::nullopt;
     }
-    BoxMeshes meshes;
     std::string error;
     auto markers = game::parse_map_markers(model->nodes, error);
     if (!markers) {
         return std::nullopt;
     }
-    for (const eng::GltfNode& node : model->nodes) {
-        if (node.mesh < 0) {
-            continue;
-        }
-        for (const eng::GltfPrimitive& primitive :
-             model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-            meshes.emplace_back(primitive.mesh, node.transform);
-        }
-    }
-    return std::pair{std::move(meshes), std::move(*markers)};
+    return std::pair{game::map_meshes(*model), std::move(*markers)};
 }
 
 // Keep the expected coordinates independent of both the asset generator

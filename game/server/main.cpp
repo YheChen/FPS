@@ -22,6 +22,7 @@
 #include "engine/net/composite_transport.h"
 #include "engine/net/transport.h"
 #include "engine/net/websocket_host.h"
+#include "game/shared/map_geometry.h"
 #if defined(FPS_HAS_WEBRTC)
 #include "engine/net/webrtc_host.h"
 #endif
@@ -343,15 +344,7 @@ int main(int argc, char** argv) try {
             return 1;
         }
         geometry.markers = std::move(*markers);
-        for (const auto& node : model->nodes) {
-            if (node.mesh < 0) {
-                continue;
-            }
-            for (const auto& primitive :
-                 model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                geometry.meshes.emplace_back(primitive.mesh, node.transform);
-            }
-        }
+        geometry.meshes = game::map_meshes(*model);
         if (args.replay_path) {
             return run_replay(*args.replay_path, *replay, geometry);
         }

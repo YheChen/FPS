@@ -13,10 +13,16 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "engine/physics/character_controller.h"
+#include "engine/physics/physics_world.h"
 #include "game/shared/bot_tactics.h"
 #include "game/shared/grenade.h"
+#include "game/shared/health.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/map_geometry.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/nav.h"
+#include "game/shared/pickups.h"
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/streaks.h"
@@ -950,6 +956,134 @@ TEST_CASE("navigate walks the route down and says when it has arrived", "[bot][r
     CHECK(state.route.next == state.route.points.size());
 }
 
+TEST_CASE("a pursuit remembers which floor an enemy was last seen on", "[bot][route]") {
+    game::BotState state;
+    const game::BotConfig config;
+    game::BotSenses senses;
+    senses.has_target = true;
+    senses.target_id = 3;
+    const glm::vec3 upstairs{0.0f, 3.0f, 0.0f};
+    senses.target_position = upstairs;
+    senses.target_visible = true;
+    REQUIRE(game::pursuit_goal(state, senses, config) == upstairs);
+
+    senses.target_visible = false;
+    senses.target_position = {2.0f, 0.0f, 1.0f};
+    // Directly underneath the last sighting is still a stairway away.
+    CHECK(game::pursuit_goal(state, senses, config) == upstairs);
+    SECTION("after visiting that floor the chase resumes") {
+        senses.position = upstairs;
+        CHECK(game::pursuit_goal(state, senses, config) == senses.target_position);
+    }
+    SECTION("new sightings replace the old position even while defending") {
+        senses.objective = glm::vec3{8.0f, 0.0f, 0.0f};
+        senses.target_visible = true;
+        CHECK(game::pursuit_goal(state, senses, config) == senses.objective);
+        senses.objective.reset();
+        senses.target_visible = false;
+        const auto seen = senses.target_position;
+        senses.target_position = upstairs;
+        CHECK(game::pursuit_goal(state, senses, config) == seen);
+    }
+    SECTION("a sound on a different floor takes priority over a hidden target") {
+        senses.heard = glm::vec3{4.0f, 0.0f, 0.0f};
+        CHECK(game::pursuit_goal(state, senses, config) == senses.heard);
+        senses.has_target = false;
+        CHECK(game::pursuit_goal(state, senses, config) == senses.heard);
+        senses.objective = upstairs;
+        CHECK(game::pursuit_goal(state, senses, config) == upstairs);
+    }
+    SECTION("different enemies never inherit the sighting") {
+        senses.target_id = 4;
+        CHECK(game::pursuit_goal(state, senses, config) == senses.target_position);
+    }
+    SECTION("losing the enemy clears the sighting") {
+        senses.has_target = false;
+        CHECK_FALSE(game::pursuit_goal(state, senses, config));
+        senses.has_target = true;
+        CHECK(game::pursuit_goal(state, senses, config) == senses.target_position);
+    }
+}
+
+TEST_CASE("a change of floor invalidates an otherwise current chase", "[bot][route]") {
+    auto meshes = test::floor(6.0f);
+    meshes.push_back(test::box({0.0f, 2.75f, 0.0f}, {12.0f, 0.5f, 12.0f}));
+    const auto grid = game::build_nav_grid(meshes);
+    const glm::vec3 below{3.25f, 0.0f, 0.25f};
+    const glm::vec3 above{3.25f, 3.0f, 0.25f};
+    const glm::vec3 start{-3.25f, 0.0f, 0.25f};
+    const game::BotConfig config;
+    game::BotState state;
+    REQUIRE(game::navigate(state, grid, start, below, config, kDt, 1) == below);
+    SECTION("a goal upstairs cannot reuse the route to its downstairs twin") {
+        // No stairs here. This must be unreachable immediately, before the timer expires.
+        CHECK_FALSE(game::navigate(state, grid, start, above, config, kDt, 2));
+        CHECK(state.route.goal == above);
+        CHECK(game::navigate(state, grid, start, below, config, kDt, 3) == below);
+    }
+    SECTION("passing above a waypoint does not finish the route") {
+        CHECK(game::navigate(state, grid, above, below, config, kDt, 2) == below);
+        CHECK(state.route.next == 0);
+    }
+}
+
+TEST_CASE("a bot takes the stairs to a pickup directly overhead and returns to base",
+          "[bot][route][movement]") {
+    const auto meshes = test::two_storey_building();
+    const auto grid = game::build_nav_grid(meshes);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    const glm::vec3 home{3.25f, 0.0f, 1.25f};
+    const glm::vec3 upstairs{3.25f, 3.0f, 1.25f};
+    game::PlayerState player;
+    player.position = home;
+    eng::CharacterController controller{world, player.position};
+    game::BotState state;
+    const game::BotConfig config;
+    game::BotSenses senses;
+    std::uint32_t tick = 0;
+    const auto walk_to = [&](glm::vec3 goal) {
+        senses.objective = goal;
+        bool took_stairs = false;
+        for (int i = 0; i < 600; ++i) {
+            ++tick;
+            senses.position = player.position;
+            senses.on_ground = player.on_ground;
+            const auto chase = game::pursuit_goal(state, senses, config);
+            const auto point =
+                game::navigate(state, grid, senses.position, chase, config, kDt, tick);
+            senses.has_waypoint = point.has_value();
+            senses.waypoint = point.value_or(goal);
+            const auto command = game::decide(state, senses, config, kDt, tick);
+            senses.yaw = command.yaw;
+            game::advance_player(player, command, kDt, controller, world);
+            if (player.position.x < 0.0f && player.position.y > 1.0f && player.position.y < 2.0f &&
+                player.on_ground) {
+                took_stairs = true;
+            }
+            if (player.on_ground && glm::distance(player.position, goal) <= 0.5f) {
+                break;
+            }
+        }
+        CAPTURE(goal.y, player.position.x, player.position.y, player.position.z);
+        REQUIRE(took_stairs);
+        REQUIRE(player.on_ground);
+        REQUIRE(glm::distance(player.position, goal) <= 0.5f);
+    };
+
+    const std::array<game::PickupSpawn, 1> pickups{{{game::PickupKind::SmallHealth, upstairs, 60}}};
+    const std::array<std::uint16_t, 1> timers{};
+    const auto supply = game::pickup_goal(home, game::Health{50.0f}, {}, {}, pickups, timers);
+    REQUIRE(supply == upstairs);
+    walk_to(*supply);
+    game::ObjectiveState objectives;
+    objectives.mode = game::MatchMode::Ctf;
+    const auto base =
+        game::objective_goal(objectives, {home, upstairs}, player.position, game::Team::A, 0, true);
+    REQUIRE(base == home);
+    walk_to(*base);
+}
+
 TEST_CASE("navigate roams somewhere reachable and far enough when idle", "[bot][route]") {
     const game::NavGrid grid = game::build_nav_grid(test::floor(30.0f));
     game::BotState state;
@@ -1166,6 +1300,12 @@ TEST_CASE("survivors regroup while shooting and leave their leader room to move"
     const auto hold = run(state, senses, config, 10);
     CHECK_FALSE(game::has_button(hold, game::Button::Right));
     CHECK(game::has_button(hold, game::Button::Fire));
+
+    // Being within the rally radius on a different floor is not arrival.
+    senses.objective = glm::vec3{2, 4, 0};
+    const auto climb = run(state, senses, config, 10);
+    CHECK(game::has_button(climb, game::Button::Right));
+    CHECK(game::has_button(climb, game::Button::Fire));
 }
 
 TEST_CASE("bots gather nearby tags and hold the active hill through the warning",

@@ -112,8 +112,8 @@ void slide(glm::vec2& horizontal, const glm::vec3& feet, float dt, const MoveCon
     // The horizontal part of gravity projected onto the support plane.
     // Query at this tick's feet, never the controller's last contact (which
     // might be from a future tick during reconciliation).
-    if (const auto floor =
-            world.raycast(feet + glm::vec3{0.0f, 0.15f, 0.0f}, {0.0f, -1.0f, 0.0f}, 0.5f)) {
+    if (const auto floor = world.movement_raycast(feet + glm::vec3{0.0f, 0.15f, 0.0f},
+                                                  {0.0f, -1.0f, 0.0f}, 0.5f)) {
         const glm::vec3 n = floor->normal;
         horizontal += glm::vec2{n.x, n.z} * (config.gravity * n.y * dt);
     }
@@ -167,7 +167,7 @@ bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
     const float start = config.crouch_height * 0.9f;
     const float needed = config.stand_height + config.stand_clearance_epsilon - start;
     const glm::vec3 origin = feet + glm::vec3{0.0f, start, 0.0f};
-    return !world.raycast(origin, {0.0f, 1.0f, 0.0f}, needed).has_value();
+    return !world.movement_raycast(origin, {0.0f, 1.0f, 0.0f}, needed).has_value();
 }
 
 TraversalEvent advance_player(PlayerState& state, const InputCommand& command, float dt,

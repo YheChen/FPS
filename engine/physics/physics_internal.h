@@ -20,7 +20,7 @@ namespace eng::phys_internal {
 namespace layers {
 constexpr JPH::ObjectLayer kNonMoving = 0;
 constexpr JPH::ObjectLayer kMoving = 1;
-constexpr JPH::uint kCount = 2;
+constexpr JPH::ObjectLayer kPlayerClip = 2;
 }  // namespace layers
 
 // Broadphase layers.
@@ -35,7 +35,8 @@ public:
     JPH::uint GetNumBroadPhaseLayers() const override { return bp_layers::kCount; }
 
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
-        return layer == layers::kNonMoving ? bp_layers::kNonMoving : bp_layers::kMoving;
+        // Ordinary geometry and player clips share the static tree.
+        return layer == layers::kMoving ? bp_layers::kMoving : bp_layers::kNonMoving;
     }
 
 #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
@@ -52,14 +53,17 @@ public:
         if (object_layer == layers::kNonMoving) {
             return broadphase_layer == bp_layers::kMoving;  // static vs moving only
         }
-        // Both CharacterVirtual and cosmetic bodies see the map alone.
-        return broadphase_layer == bp_layers::kNonMoving;
+        return object_layer == layers::kMoving && broadphase_layer == bp_layers::kNonMoving;
     }
 };
 
 class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter {
 public:
-    bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override { return a != b; }
+    // Dynamic bodies and map rays interact only with ordinary geometry.
+    bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
+        return (a == layers::kMoving && b == layers::kNonMoving) ||
+               (a == layers::kNonMoving && b == layers::kMoving);
+    }
 };
 
 // Registers Jolt's allocator/factory/types exactly once per process.

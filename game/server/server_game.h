@@ -406,6 +406,11 @@ private:
     void prepare_search_player(Player& player, bool survived);
     void purchase(Player& player, BuyItem item, eng::IServerTransport& net);
     void step_search(eng::IServerTransport& net);
+    // Duel (M104): rounds of one life each. See game/shared/duel.h.
+    void step_duel(eng::IServerTransport& net);
+    // The two spawns furthest apart, swapped each round, so a duel always
+    // starts across the whole arena.
+    std::optional<glm::vec3> duel_spawn(Team team) const;
     std::array<Interaction, kMaxPlayers> hold_inputs() const;
     void step_survival(eng::IServerTransport& net);
     void start_wave(eng::IServerTransport& net);

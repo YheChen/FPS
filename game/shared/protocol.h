@@ -27,7 +27,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 41;
+inline constexpr std::uint16_t kProtocolVersion = 42;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -242,12 +242,20 @@ enum class MatchMode : std::uint8_t {
     Hardpoint,
     Survival,
     Infected,
-    Oitc
+    Oitc,
+    // M104. A private 1v1: one life a round, the same weapon for both sides.
+    Duel
 };
-inline constexpr MatchMode kLastMatchMode = MatchMode::Oitc;
+inline constexpr MatchMode kLastMatchMode = MatchMode::Duel;
 
 constexpr bool free_for_all(MatchMode mode) {
     return mode == MatchMode::Ffa || mode == MatchMode::GunGame || mode == MatchMode::Oitc;
+}
+
+// Modes played in rounds with no respawn inside a round. They share the
+// RoundView snapshot section, the freeze at round start and the result pause.
+constexpr bool round_mode(MatchMode mode) {
+    return mode == MatchMode::Search || mode == MatchMode::Duel;
 }
 
 constexpr bool party_mode(MatchMode mode) {
@@ -658,7 +666,8 @@ struct RocketExplodedMsg {
 };
 
 enum class RoundPhase : std::uint8_t { Buy, Live, Planted, Result };
-enum class RoundReason : std::uint8_t { None, Elimination, Timeout, Detonated, Defused };
+// Draw is Duel only: both players fell on the same tick, or time ran out level.
+enum class RoundReason : std::uint8_t { None, Elimination, Timeout, Detonated, Defused, Draw };
 
 // Team B attacks first in each overtime pair and in the ordinary round 13.
 constexpr Team round_attackers(std::uint8_t number) {

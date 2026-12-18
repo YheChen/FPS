@@ -109,6 +109,10 @@ server, the build and the deployment pipeline are the project.
   survivor shows on radar every ten seconds. Hold out for three minutes.
 - **One in the Chamber** — three lives, a knife and a one-shot pistol.
   Get a kill to refill the chamber. The last player with lives wins.
+- **1v1 Duel** — create a private match, pick *1v1 Duel* and send the
+  invite link. One life a round, a three second freeze, and the same gun
+  for both players: pistol, rifle, sniper, SMG, shotgun, LMG, then around
+  again. Sides swap every round. First to seven. Offline, duel one bot.
 - **Tutorial** — start from the first-run offer or the lobby. Practice
   movement, sliding, mantling, shooting, throwing a frag and planting
   at site B. Finish with an optional match against five Easy bots.
@@ -186,7 +190,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 41.
+  Currently protocol 42.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -483,7 +487,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            981 Catch2 test cases (978 with client off) + a shell test suite
+tests/            991 Catch2 test cases (988 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -534,7 +538,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
-Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|infected|oitc`. A rotation entry can
+Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|infected|oitc|duel`. A rotation entry can
 override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:domination`.
 The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
@@ -843,8 +847,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**981 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 978, omitting just the three Opus codec tests. Coverage includes
+**991 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 988, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,

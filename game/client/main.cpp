@@ -105,6 +105,7 @@
 #include "game/shared/bot.h"
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
+#include "game/shared/duel.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
@@ -2662,7 +2663,15 @@ int main(int argc, char** argv) {
                 // Remote slots are inferred from fire events. Search
                 // survivors can retain a weapon between rounds.
                 if (respawn.player < game::kMaxPlayers &&
-                    net->match_mode() != game::MatchMode::Search) {
+                    net->match_mode() == game::MatchMode::Duel) {
+                    // The respawn opens the next round before its snapshot.
+                    const auto& round = net->round();
+                    remote_weapon_slots[respawn.player] =
+                        game::duel_weapon(round.phase == game::RoundPhase::Result
+                                              ? game::next_duel_round(round.number)
+                                              : round.number);
+                } else if (respawn.player < game::kMaxPlayers &&
+                           net->match_mode() != game::MatchMode::Search) {
                     remote_weapon_slots[respawn.player] = 0;
                 }
             }

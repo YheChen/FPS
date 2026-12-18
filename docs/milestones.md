@@ -2849,3 +2849,39 @@ the native Twinspan screenshot and Chrome's offline update checks.
 - No private games, local practice or replay sessions in telemetry.
 - Hard-link support is required. A crash can lose a live buffer. A 16 MiB
   event cap per room marks oversized matches incomplete.
+
+## M116 — duel a friend 1v1 from an invite link ✅
+
+Create a private match, choose **1v1 Duel** and send the invite link. The
+room seats exactly two; anyone else who opens the link is turned away as
+full. Offline, the same mode pits you against one bot.
+
+Every round both players spawn at the two spawn points furthest apart, swap
+ends the next round, and hold the same gun: pistol, rifle, sniper, SMG,
+shotgun, LMG, then around again, with a knife and the pistol as a sidearm.
+A three second freeze locks movement and fire. One life each; the survivor
+takes the round. A trade or a 60 second timeout scores nothing. First to
+seven wins. No killstreaks, classes, grenades or pickups.
+
+Duel reuses Search's round section, freeze handling, team camera and
+missed-round rejoin rules through a new `round_mode()` predicate. The round
+flow itself is a pure function in `game/shared/duel.h`. Protocol 42 adds
+mode 11 and round reason 5 (draw), accepted only in duel snapshots.
+
+**What went wrong.** Snapshots from the first build would not decode: duel
+players carry no perk, which the validator allowed only in Gun Game. The
+first-to-seven test then found the rifle round took 25 ticks to fire. The
+block that zeroes inputs during a freeze only ran for Search and Survival,
+so a duel player could walk during the countdown and the previous round's
+pistol was requested again the moment the round went live.
+
+**Measured results.** All 988 headless and 991 client-enabled tests passed,
+including ten new duel cases: the round state machine, the weapon cycle,
+the HUD text, snapshot round-trips, a server freeze that holds position and
+fire, the two-seat cap and a seven-round match. Native screenshots of an
+offline duel showed the freeze banner and the live round HUD.
+
+**Not done, deliberately**
+
+- Players do not spawn facing each other; the client owns its view angles.
+- No public duel queue or matchmaking. Duels are private rooms only.

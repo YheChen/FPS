@@ -33,7 +33,8 @@ inline constexpr std::array kModes{
     ModeDisplay{"Hardpoint", "HARDPOINT", "HILL (s)", "MOST TIME ON HILL   /   SECONDS"},
     ModeDisplay{"Survival", "SURVIVAL", "REVIVES", "MOST REVIVES"},
     ModeDisplay{"Infected", "INFECTED"},
-    ModeDisplay{"One in the Chamber", "ONE IN THE CHAMBER", "LIVES", "LAST STANDING"}};
+    ModeDisplay{"One in the Chamber", "ONE IN THE CHAMBER", "LIVES", "LAST STANDING"},
+    ModeDisplay{"1v1 Duel", "1V1 DUEL", "ROUNDS", "MOST ROUNDS"}};
 static_assert(kModes.size() == static_cast<std::size_t>(kLastMatchMode) + 1);
 
 constexpr const ModeDisplay& mode_display(MatchMode mode) {

@@ -145,6 +145,7 @@ constexpr Toggle kToggles[] = {
     {"touch_configured", &Settings::touch_configured},
     {"invert_y", &Settings::invert_y},
     {"colourblind", &Settings::colourblind},
+    {"sound_cues", &Settings::sound_cues},
     {"bloom", &Settings::bloom},
     {"fxaa", &Settings::fxaa},
     {"pad_swap_sticks", &Settings::pad_swap_sticks},

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "engine/assets/gltf_loader.h"
 #include "engine/physics/physics_world.h"
@@ -25,11 +26,15 @@ MapMeshes map_meshes(const eng::GltfModel& model) {
         if (node.mesh < 0 || (!role.solid && !role.player_clip))
             continue;
         for (const auto& primitive : model.meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-            const auto surface =
-                primitive.material < 0
-                    ? eng::Surface::Default
-                    : model.materials[static_cast<std::size_t>(primitive.material)].surface;
-            result.push_back({primitive.mesh, node.transform, surface, role.player_clip});
+            MapMesh piece{primitive.mesh, node.transform};
+            piece.player_clip = role.player_clip;
+            if (primitive.material >= 0) {
+                const auto& material =
+                    model.materials[static_cast<std::size_t>(primitive.material)];
+                piece.surface = material.surface;
+                piece.tread = material.tread;
+            }
+            result.push_back(std::move(piece));
         }
     }
     return result;
@@ -38,7 +43,8 @@ MapMeshes map_meshes(const eng::GltfModel& model) {
 void add_map_collision(eng::PhysicsWorld& world, std::span<const MapMesh> meshes) {
     for (const auto& piece : meshes)
         world.add_static_mesh(piece.mesh, piece.transform,
-                              static_cast<std::uint32_t>(piece.surface), piece.player_clip);
+                              static_cast<std::uint32_t>(piece.surface), piece.player_clip,
+                              static_cast<std::uint32_t>(piece.tread));
     world.optimize();
 }
 

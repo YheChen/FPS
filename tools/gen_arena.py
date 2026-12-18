@@ -558,6 +558,13 @@ def build_glb(texture_dir: Path, map_name: str):
     ]
     if map_name == "showcase":
         showcase_materials(b, images, textures, materials)
+    else:
+        # Wooden decking over unit-cost cover keeps the original shot distances.
+        # Metal ramps share the deck textures but have their own surface tag.
+        deck = next(m for m in materials if m["name"] == "mat_platform")
+        deck["extras"]["tread"] = "wood"
+        if any(name.startswith("ramp_") for name, *_ in boxes):
+            materials.append({**deck, "name": "mat_ramp", "extras": {"surface": "metal"}})
     material_index = {material["name"]: i for i, material in enumerate(materials)}
 
     def add_box(name, material, scale):
@@ -589,6 +596,8 @@ def build_glb(texture_dir: Path, map_name: str):
     # mesh wherever the finish and UV layout match, regardless of position.
     meshes, nodes, shared = [], [], {}
     for name, material, translation, scale, rotation in boxes:
+        if name.startswith("ramp_"):
+            material = "mat_ramp"
         pbr = materials[material_index[material]]["pbrMetallicRoughness"]
         uv_scale = scale if "baseColorTexture" in pbr else (1, 1, 1)
         key = (material, uv_scale) if map_name == "showcase" else name

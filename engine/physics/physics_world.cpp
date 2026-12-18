@@ -58,7 +58,7 @@ PhysicsWorld::PhysicsWorld(PhysicsWorld&&) noexcept = default;
 PhysicsWorld& PhysicsWorld::operator=(PhysicsWorld&&) noexcept = default;
 
 void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transform,
-                                   std::uint32_t material, bool player_clip) {
+                                   std::uint32_t material, bool player_clip, std::uint32_t tread) {
     ENG_ASSERT(mesh.indices.size() % 3 == 0, "static mesh must be triangles");
 
     JPH::VertexList vertices;
@@ -85,7 +85,8 @@ void PhysicsWorld::add_static_mesh(const MeshData& mesh, const glm::mat4& transf
     JPH::BodyCreationSettings body_settings(
         result.Get(), JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static,
         player_clip ? phys_internal::layers::kPlayerClip : kNonMoving);
-    body_settings.mUserData = material;
+    // Keep all 32 collision bits intact for rays and both faces of a crossing.
+    body_settings.mUserData = material | (static_cast<std::uint64_t>(tread) << 32);
     impl_->system.GetBodyInterface().CreateAndAddBody(body_settings,
                                                       JPH::EActivation::DontActivate);
     impl_->broadphase_dirty = true;
@@ -128,7 +129,9 @@ std::optional<RayHit> cast_ray(const JPH::PhysicsSystem& system, const glm::vec3
 
     const JPH::BodyLockRead lock(system.GetBodyLockInterface(), result.mBodyID);
     if (lock.Succeeded()) {
-        hit.material = static_cast<std::uint32_t>(lock.GetBody().GetUserData());
+        const auto tags = lock.GetBody().GetUserData();
+        hit.material = static_cast<std::uint32_t>(tags);
+        hit.tread = static_cast<std::uint32_t>(tags >> 32);
         hit.normal = from_jolt(lock.GetBody().GetWorldSpaceSurfaceNormal(
             result.mSubShapeID2, ray.GetPointOnRay(result.mFraction)));
     }

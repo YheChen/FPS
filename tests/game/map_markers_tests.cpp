@@ -27,7 +27,7 @@ TEST_CASE("glTF materials read only the top-level surface tag with or without te
         {"name":"mat_pillar","pbrMetallicRoughness":{"metallicFactor":1}},
         {"extras":{"nested":{"surface":"unknown"}}},
         {"extras":[{"surface":"unknown"}]},
-        {"extras":{"surface":"default"}},
+        {"extras":{"surface":"default","tread":"wood"}},
         {"extras":{"other":123,"surface":"metal"}},
         {"extras":{"surface":"concrete"}},
         {"extras":{"surface":"brick"}},
@@ -43,6 +43,8 @@ TEST_CASE("glTF materials read only the top-level surface tag with or without te
         const auto model = eng::load_gltf(path, decode_images);
         REQUIRE(model);
         REQUIRE(model->materials.size() == expected.size());
+        CHECK(model->materials[0].tread == Surface::Default);
+        CHECK(model->materials[3].tread == Surface::Wood);
         for (std::size_t i = 0; i < expected.size(); ++i) {
             CAPTURE(i);
             CHECK(model->materials[i].surface == expected[i]);
@@ -62,6 +64,9 @@ TEST_CASE("glTF rejects unknown, malformed and duplicate material surfaces", "[a
         REQUIRE(out.good());
         CHECK_FALSE(eng::load_gltf(path, false));
     }
+    std::ofstream{path} << R"({"asset":{"version":"2.0"},"materials":[
+        {"extras":{"tread":"wood","tread":"metal"}}]})";
+    CHECK_FALSE(eng::load_gltf(path, false));
 }
 
 TEST_CASE("shipped map markers exactly match the expected arena layouts", "[markers][assets]") {

@@ -2303,3 +2303,37 @@ Images are reduced from 2560×1440.
 **Not done, deliberately**
 
 - No cascades, simulation changes or physical phone benchmarks.
+
+## M89 — hear walls and surfaces and see directional sound cues ✅
+
+Positioned effects and voice get an initial listener ray and another
+every 100 ms. A wall reduces gain to 35% and lowers the cutoff to
+1.1 kHz. A 45 ms smoother follows changes and the mixer thread updates
+each low-pass filter. Cues read active effects with their final gain,
+respecting hearing range, mute and browser playback state.
+
+The arena generator tags 94 boxes through glTF materials. A short ray
+at each footfall selects concrete, metal or wood. The shared gait rules
+still set range. The ten new WAVs add 100,272 bytes. All twenty originals,
+map geometry, textures and markers were byte-identical on regeneration.
+Material tags added 696 bytes. Metal ramps also take metal impact decals.
+
+**What went wrong.** A ray all the way to a boot could hit its own floor. Rays
+now stop 5 cm short. The web compiler also rejected a positional
+JavaScript argument, so the browser audio check uses a named parameter.
+
+**Measured results.** All 737 headless and 740 client-enabled tests passed.
+A 12-bot server held 60 Hz for 1,200 ticks. In a separate 15-bot
+match the mix was audible and traces counted 142 blocked and 352 clear
+effects. A blocked rifle 32.11 m away had gain 0.085 at 1.1 kHz. A clear
+LMG at 33.44 m had gain 0.234 at 20 kHz. The game-only capture ran at
+48 kHz stereo. A walk across arena01 selected concrete, then metal on the
+ramp, then wood on the deck. All three landing samples fired on drops.
+Chrome smoke and menu checks passed.
+[Native cue screenshot](screenshots/m89-cues.webp)
+
+**Not done, deliberately**
+
+- No reflections, diffraction, voice cues or acoustic map baking.
+- Cue size uses mixer gain. The test mix occasionally peaked above full
+  scale during overlapping shots. No master limiter was added.

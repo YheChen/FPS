@@ -32,6 +32,11 @@ subtracting it from the weapon's penetration budget.
 | brick | 8 |
 | concrete | 12 |
 
+Footsteps read the same surface. Metal and wood have their own sounds.
+Other surfaces play the concrete samples. Set `extras.tread` on a material
+to override just the footstep sound, such as wood on a structural deck.
+The structural surface still controls impacts and penetration.
+
 Metal leaves a metal impact mark. Other materials currently share the
 concrete mark. Weapon-specific damage retention and exit limits still apply.
 

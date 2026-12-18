@@ -89,6 +89,9 @@ inline constexpr FootstepConfig kFootsteps{};
 // ten metres away. The caller checks that the player is on the ground.
 float footstep_hearing_range(float speed, bool crouching, bool light_step = false);
 
+// Landings can be audible even with zero horizontal velocity.
+float landing_hearing_range(float gain, bool light_step = false);
+
 // Per-figure accumulator. One of these per player the client can hear,
 // including the local one.
 struct FootstepState {

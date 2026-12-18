@@ -13,6 +13,9 @@ add_executable(engine_tests
     assets/gltf_loader_tests.cpp
     assets/paths_tests.cpp
     audio/audio_listener_tests.cpp
+    audio/occlusion_tests.cpp
+    client/sound_cues_tests.cpp
+    game/surface_tests.cpp
     client/atmosphere_tests.cpp
     client/gamepad_tests.cpp
     client/rocket_view_tests.cpp

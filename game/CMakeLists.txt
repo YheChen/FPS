@@ -6,6 +6,8 @@ add_library(game_shared STATIC
     shared/bot_tactics.h
     shared/footsteps.cpp
     shared/footsteps.h
+    shared/surface.cpp
+    shared/surface.h
     shared/health.h
     shared/highlight.cpp
     shared/highlight.h
@@ -105,6 +107,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/gamepad.h
         client/scoreboard.h
         client/rocket_view.h
+        client/sound_cues.h
+        client/footfall_audio.h
         client/ping.cpp
         client/ping.h
         client/mode_display.h
@@ -155,6 +159,7 @@ add_executable(fps_client
     client/match_panels.h
     client/practice_range.h
     client/class_ui.cpp
+    client/sound_cues.cpp
     client/ping_hud.cpp
     client/ping_hud.h
     client/class_ui.h
@@ -246,7 +251,9 @@ if(EMSCRIPTEN)
     file(GLOB weapon_files CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/assets/weapons/*.glb"
         "${CMAKE_SOURCE_DIR}/assets/weapons/*.cfg"
-        "${CMAKE_SOURCE_DIR}/assets/sounds/fire_*.wav")
+        "${CMAKE_SOURCE_DIR}/assets/sounds/fire_*.wav"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/step*.wav"
+        "${CMAKE_SOURCE_DIR}/assets/sounds/land*.wav")
     file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")
     set_property(TARGET fps_client APPEND PROPERTY LINK_DEPENDS
         ${arena_files}

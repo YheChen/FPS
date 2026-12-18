@@ -361,7 +361,8 @@ struct Column {
                     preview.crosshair_size *= s;
                     draw_reticle(*draw, center, 7 * s, 1.0f, preview);
                 }
-                toggle(523, "Colourblind team colours", prefs.colourblind);
+                toggle(505, "Colourblind team colours", prefs.colourblind);
+                toggle(551, "Visual sound cues", prefs.sound_cues);
                 break;
             case 2: {
                 constexpr std::array quality{"OFF", "LOW", "HIGH"};

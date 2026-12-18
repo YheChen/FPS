@@ -30,6 +30,7 @@ struct MapMesh {
     glm::mat4 transform{1.0f};
     eng::Surface surface = eng::Surface::Default;
     bool player_clip = false;
+    eng::Surface tread = eng::Surface::Default;
 };
 
 using MapMeshes = std::vector<MapMesh>;

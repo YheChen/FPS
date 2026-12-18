@@ -394,6 +394,11 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
                        path.string(), i, out.name);
             return std::nullopt;
         }
+        if (!read_extra(material.extras, "tread", out.tread, read_surface)) {
+            log::error("glTF '{}': material {} ('{}') has invalid or duplicate extras.tread",
+                       path.string(), i, out.name);
+            return std::nullopt;
+        }
         if (material.alpha_mode == cgltf_alpha_mode_mask)
             out.alpha_mode = AlphaMode::Mask;
         else if (material.alpha_mode == cgltf_alpha_mode_blend)

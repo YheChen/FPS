@@ -11,6 +11,16 @@ extern "C" void ma_device__on_notification_unlocked(ma_device*);
 #define MA_NO_GENERATION
 #include <miniaudio.h>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+
+// clang-format off
+EM_JS(int, fps_audio_running, (int index), {
+    return miniaudio.get_device_by_index(index).webaudio.state === "running";
+});
+// clang-format on
+#endif
+
 #include "engine/audio/audio_engine.h"
 
 #include <algorithm>
@@ -18,12 +28,17 @@ extern "C" void ma_device__on_notification_unlocked(ma_device*);
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "engine/audio/audio_listener.h"
+#include "engine/audio/occlusion.h"
 #include "engine/core/log.h"
 
 namespace eng {
@@ -53,6 +68,106 @@ constexpr float kMinDistanceMeters = 5.0f;
 constexpr float kMaxDistanceMeters = 60.0f;
 constexpr float kRolloff = 0.5f;
 
+bool playback_running(ma_engine& engine) {
+    auto* device = ma_engine_get_device(&engine);
+    if (!ma_device_is_started(device))
+        return false;
+#if defined(__EMSCRIPTEN__)
+    // miniaudio can report "started" while the browser still requires
+    // a user gesture. Never let sounds pile up or cue during suspension.
+    return device->pContext->backend == ma_backend_webaudio &&
+           fps_audio_running(device->webaudio.deviceIndex) != 0;
+#else
+    return true;
+#endif
+}
+
+// Each positioned sound feeds a pass-through control node, then an LPF,
+// then the engine endpoint. Reconfiguring a filter from the render thread
+// would race the mixer. Publish only the frequency and change coefficients
+// on the mixer immediately before it processes the same block. Reinit with
+// unchanged channel count and order keeps the filter history and heap.
+struct SpatialFilter {
+    ma_node_base control{};  // first member for the node callback
+    ma_lpf_node lowpass{};
+    ma_lpf_config config{};
+    std::atomic<float> cutoff{0.0f};
+    bool ready = false;
+
+    glm::vec3 position{};
+    float volume = 0.0f;
+    SoundOcclusion occlusion;
+
+    static void process(ma_node* node, const float**, ma_uint32*, float**, ma_uint32*) {
+        auto& filter = *static_cast<SpatialFilter*>(node);
+        const float hz = filter.cutoff.load(std::memory_order_relaxed);
+        if (filter.config.cutoffFrequency != hz) {
+            filter.config.cutoffFrequency = hz;
+            ma_lpf_node_reinit(&filter.config, &filter.lowpass);
+        }
+    }
+
+    bool attach(ma_sound& sound) {
+        auto* engine = ma_sound_get_engine(&sound);
+        auto* graph = ma_engine_get_node_graph(engine);
+        const auto channels = ma_engine_get_channels(engine);
+        const auto rate = ma_engine_get_sample_rate(engine);
+        static constexpr ma_node_vtable callbacks{process, nullptr, 1, 1, MA_NODE_FLAG_PASSTHROUGH};
+        auto node = ma_node_config_init();
+        node.vtable = &callbacks;
+        node.pInputChannels = &channels;
+        node.pOutputChannels = &channels;
+        if (ma_node_init(graph, &node, nullptr, &control) != MA_SUCCESS)
+            return false;
+
+        const float open = occlusion_cutoff(0.0f, static_cast<float>(rate));
+        cutoff.store(open, std::memory_order_relaxed);
+        const auto lpf = ma_lpf_node_config_init(channels, rate, open, 2);
+        config = lpf.lpf;
+        if (ma_lpf_node_init(graph, &lpf, nullptr, &lowpass) != MA_SUCCESS) {
+            ma_node_uninit(&control, nullptr);
+            return false;
+        }
+        ready = true;
+        return ma_node_attach_output_bus(&sound, 0, &control, 0) == MA_SUCCESS &&
+               ma_node_attach_output_bus(&control, 0, &lowpass, 0) == MA_SUCCESS &&
+               ma_node_attach_output_bus(&lowpass, 0, ma_engine_get_endpoint(engine), 0) ==
+                   MA_SUCCESS;
+    }
+
+    ~SpatialFilter() {
+        if (ready) {
+            ma_lpf_node_uninit(&lowpass, nullptr);
+            ma_node_uninit(&control, nullptr);
+        }
+    }
+
+    void update(ma_sound& sound, const PhysicsWorld& world, glm::vec3 listener, float dt) {
+        const bool first = !occlusion.sampled;
+        update_occlusion(occlusion, world, listener, position, dt);
+        const auto rate = ma_engine_get_sample_rate(ma_sound_get_engine(&sound));
+        cutoff.store(occlusion_cutoff(occlusion.amount, static_cast<float>(rate)),
+                     std::memory_order_relaxed);
+        ma_sound_set_volume(&sound, volume * occlusion_gain(occlusion.amount));
+        if (first)
+            ma_sound_start(&sound);
+    }
+};
+
+struct OneShot {
+    ma_sound sound{};
+    bool ready = false;
+    std::optional<SpatialFilter> filter;
+    SoundKind kind = SoundKind::Other;
+    float hearing_range = kMaxDistanceMeters;
+    std::string trace_path;
+
+    ~OneShot() {
+        if (ready)
+            ma_sound_uninit(&sound);
+    }
+};
+
 // A ring buffer alone reports end-of-sound when it runs dry. This data
 // source returns silence instead so the mixer can keep the same spatializer
 // and resampler across successive packets and short network stalls.
@@ -60,6 +175,7 @@ struct VoiceStream {
     ma_data_source_base source{};  // first member for miniaudio's callbacks
     ma_pcm_rb ring{};
     ma_sound sound{};
+    SpatialFilter filter;
     bool ready = false;
 
     static ma_result read(ma_data_source* data, void* output, ma_uint64 count,
@@ -94,7 +210,8 @@ struct VoiceStream {
             ma_pcm_rb_uninit(&ring);
             return false;
         }
-        if (ma_sound_init_from_data_source(&engine, &source, 0, nullptr, &sound) != MA_SUCCESS) {
+        if (ma_sound_init_from_data_source(&engine, &source, MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT,
+                                           nullptr, &sound) != MA_SUCCESS) {
             ma_data_source_uninit(&source);
             ma_pcm_rb_uninit(&ring);
             return false;
@@ -105,7 +222,7 @@ struct VoiceStream {
         ma_sound_set_min_distance(&sound, kMinDistanceMeters);
         ma_sound_set_max_distance(&sound, 20.0f);
         ma_sound_set_rolloff(&sound, 0.25f);
-        return true;
+        return filter.attach(sound);
     }
 
     ~VoiceStream() {
@@ -167,15 +284,13 @@ struct AudioEngine::Impl {
     // Decoded templates, keyed by path string.
     std::unordered_map<std::string, std::unique_ptr<ma_sound>> templates;
     // Live one-shot instances; culled in update().
-    std::vector<std::unique_ptr<ma_sound>> playing;
+    std::vector<std::unique_ptr<OneShot>> playing;
+    std::vector<PlayingSound> audible;
     std::unordered_map<std::uint8_t, VoiceStream> voices;
 
     ~Impl() {
         voices.clear();
         // Instances must die before their templates, templates before engine.
-        for (auto& sound : playing) {
-            ma_sound_uninit(sound.get());
-        }
         playing.clear();
         for (auto& [path, sound] : templates) {
             ma_sound_uninit(sound.get());
@@ -223,12 +338,12 @@ void AudioEngine::set_listener(const glm::vec3& position, const glm::vec3& forwa
 }
 
 void AudioEngine::play(const std::filesystem::path& path, float volume, float pitch) {
-    start(path, volume, pitch, nullptr);
+    start(path, volume, pitch, nullptr, SoundKind::Other, 0.0f);
 }
 
 void AudioEngine::play_at(const std::filesystem::path& path, const glm::vec3& position,
-                          float volume, float pitch) {
-    start(path, volume, pitch, &position);
+                          float volume, float pitch, SoundKind kind, float hearing_range) {
+    start(path, volume, pitch, &position, kind, hearing_range);
 }
 
 void AudioEngine::play_voice(std::uint8_t id, std::span<const std::int16_t, 960> pcm,
@@ -241,10 +356,9 @@ void AudioEngine::play_voice(std::uint8_t id, std::span<const std::int16_t, 960>
         return;
     }
     ma_sound_set_position(&voice.sound, position.x, position.y, position.z);
-    ma_sound_set_volume(&voice.sound, std::clamp(volume, 0.0f, 1.0f));
+    voice.filter.position = position;
+    voice.filter.volume = std::clamp(volume, 0.0f, 1.0f);
     voice.enqueue(pcm);
-    if (inserted)
-        ma_sound_start(&voice.sound);
 }
 
 void AudioEngine::stop_voice(std::uint8_t id) {
@@ -252,8 +366,8 @@ void AudioEngine::stop_voice(std::uint8_t id) {
 }
 
 void AudioEngine::start(const std::filesystem::path& path, float volume, float pitch,
-                        const glm::vec3* position) {
-    if (!impl_->engine_ready) {
+                        const glm::vec3* position, SoundKind kind, float hearing_range) {
+    if (!impl_->engine_ready || volume <= 0.0f) {
         return;
     }
     const std::string key = path.string();
@@ -276,50 +390,40 @@ void AudioEngine::start(const std::filesystem::path& path, float volume, float p
         impl_->templates.emplace(key, std::move(loaded));
     }
 
-    // The cast is not decoration: miniaudio's sound flags are enumerators,
-    // and GCC's -Wextra rejects a conditional whose arms are an enum and a
-    // plain integer. Both arms have to be ma_uint32.
-    const ma_uint32 no_spatialization = static_cast<ma_uint32>(MA_SOUND_FLAG_NO_SPATIALIZATION);
-    const ma_uint32 flags = position != nullptr ? ma_uint32{0} : no_spatialization;
-    auto instance = std::make_unique<ma_sound>();
-    if (ma_sound_init_copy(&impl_->engine, source, flags, nullptr, instance.get()) != MA_SUCCESS) {
+    const ma_uint32 flags =
+        position ? MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT : MA_SOUND_FLAG_NO_SPATIALIZATION;
+    auto instance = std::make_unique<OneShot>();
+    auto& sound = instance->sound;
+    if (ma_sound_init_copy(&impl_->engine, source, flags, nullptr, &sound) != MA_SUCCESS) {
         log::warn("Audio: failed to instance '{}'", key);
         return;
     }
-    if (position != nullptr) {
-        // Position before start, so the very first mixed frame is already
-        // panned; a shot that begins centred and slides into place clicks.
-        ma_sound_set_position(instance.get(), position->x, position->y, position->z);
-        ma_sound_set_attenuation_model(instance.get(), ma_attenuation_model_inverse);
-        ma_sound_set_min_distance(instance.get(), kMinDistanceMeters);
-        ma_sound_set_max_distance(instance.get(), kMaxDistanceMeters);
-        ma_sound_set_rolloff(instance.get(), kRolloff);
-
-        // Trace, not debug: one line per gunshot is far too much for normal
-        // play, but it is the only way to check the left/right sign of a
-        // running client from the outside. The local coordinates come from
-        // the same maths miniaudio pans with (audio_listener.h), so "right"
-        // here is what the right speaker gets.
-        const glm::vec3 local = listener_space(impl_->listener_position, impl_->listener_forward,
-                                               impl_->listener_up, *position);
-        log::trace(
-            "Audio 3D '{}' emitter ({:.2f}, {:.2f}, {:.2f}) listener ({:.2f}, {:.2f}, {:.2f}) "
-            "forward ({:.2f}, {:.2f}, {:.2f}) -> local ({:.2f}, {:.2f}, {:.2f}) {} {} {:.2f} m",
-            key, position->x, position->y, position->z, impl_->listener_position.x,
-            impl_->listener_position.y, impl_->listener_position.z, impl_->listener_forward.x,
-            impl_->listener_forward.y, impl_->listener_forward.z, local.x, local.y, local.z,
-            local.x >= 0.0f ? "right" : "left", local.z <= 0.0f ? "front" : "behind",
-            glm::length(local));
-    }
-    ma_sound_set_volume(instance.get(), volume);
-    // Guarded rather than clamped: a pitch of zero stalls the resampler and
-    // the instance never reaches its end, so it would sit in `playing`
-    // forever. Anything outside a musically sane range is a caller bug, and
-    // playing it straight is the most debuggable answer.
+    instance->ready = true;
+    // A pitch of zero would stall the resampler indefinitely.
     if (pitch > 0.0f && pitch != 1.0f) {
-        ma_sound_set_pitch(instance.get(), pitch);
+        ma_sound_set_pitch(&sound, pitch);
     }
-    ma_sound_start(instance.get());
+    if (position) {
+        auto& filter = instance->filter.emplace();
+        if (!filter.attach(sound)) {
+            log::warn("Audio: failed to connect occlusion filter for '{}'", key);
+            return;
+        }
+        filter.position = *position;
+        filter.volume = volume;
+        instance->kind = kind;
+        instance->hearing_range = hearing_range;
+        if (log::should_log(log::Level::Trace))
+            instance->trace_path = key;
+        ma_sound_set_position(&sound, position->x, position->y, position->z);
+        ma_sound_set_attenuation_model(&sound, ma_attenuation_model_inverse);
+        ma_sound_set_min_distance(&sound, kMinDistanceMeters);
+        ma_sound_set_max_distance(&sound, kMaxDistanceMeters);
+        ma_sound_set_rolloff(&sound, kRolloff);
+    } else {
+        ma_sound_set_volume(&sound, volume);
+        ma_sound_start(&sound);
+    }
     impl_->playing.push_back(std::move(instance));
 }
 
@@ -333,14 +437,59 @@ void AudioEngine::set_muffle(float amount) {
     impl_->muffle.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
-void AudioEngine::update() {
-    std::erase_if(impl_->playing, [](const std::unique_ptr<ma_sound>& sound) {
-        if (ma_sound_at_end(sound.get()) != 0) {
-            ma_sound_uninit(sound.get());
+void AudioEngine::update(const PhysicsWorld& world, float dt) {
+    impl_->audible.clear();
+    if (!playback_running(impl_->engine)) {
+        impl_->playing.clear();
+        impl_->voices.clear();
+        return;
+    }
+    const auto listener = impl_->listener_position;
+    for (auto& [id, voice] : impl_->voices)
+        voice.filter.update(voice.sound, world, listener, dt);
+
+    const float master = ma_engine_get_volume(&impl_->engine) *
+                         (1.0f - 0.8f * impl_->muffle.load(std::memory_order_relaxed));
+    std::erase_if(impl_->playing, [&](const std::unique_ptr<OneShot>& instance) {
+        auto& sound = instance->sound;
+        if (ma_sound_at_end(&sound))
             return true;
+        if (!instance->filter)
+            return false;
+
+        auto& filter = *instance->filter;
+        const auto position = filter.position;
+        const float distance = glm::distance(listener, position);
+        if (distance > instance->hearing_range)
+            return true;
+        const bool first = !filter.occlusion.sampled;
+        filter.update(sound, world, listener, dt);
+        if (!ma_sound_is_playing(&sound))
+            return true;
+        const float falloff =
+            ma_attenuation_inverse(distance, kMinDistanceMeters, kMaxDistanceMeters, kRolloff);
+        const float gain = master * ma_sound_get_volume(&sound) * falloff;
+        if (gain > 0.0f)
+            impl_->audible.push_back({position, gain, instance->kind, instance->hearing_range});
+        if (first && !instance->trace_path.empty()) {
+            const auto forward = impl_->listener_forward;
+            const auto local = listener_space(listener, forward, impl_->listener_up, position);
+            log::trace(
+                "Audio 3D '{}' emitter ({:.2f}, {:.2f}, {:.2f}) listener ({:.2f}, {:.2f}, {:.2f}) "
+                "forward ({:.2f}, {:.2f}, {:.2f}) -> local ({:.2f}, {:.2f}, {:.2f}) {} {} {:.2f} m "
+                "{} gain {:.3f} cutoff {:.0f} Hz",
+                instance->trace_path, position.x, position.y, position.z, listener.x, listener.y,
+                listener.z, forward.x, forward.y, forward.z, local.x, local.y, local.z,
+                local.x >= 0.0f ? "right" : "left", local.z <= 0.0f ? "front" : "behind", distance,
+                filter.occlusion.blocked ? "blocked" : "open", gain,
+                filter.cutoff.load(std::memory_order_relaxed));
         }
         return false;
     });
+}
+
+std::span<const PlayingSound> AudioEngine::playing_sounds() const {
+    return impl_->audible;
 }
 
 }  // namespace eng

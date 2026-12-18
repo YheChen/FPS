@@ -53,6 +53,7 @@ struct GltfMaterial {
     float roughness = 1.0f;
     glm::vec3 emissive{0.0f};
     Surface surface = Surface::Default;  // extras.surface, independent of the PBR factors
+    Surface tread = Surface::Default;    // optional finish underfoot, defaults to surface
     AlphaMode alpha_mode = AlphaMode::Opaque;
     float alpha_cutoff = 0.5f;  // MASK compares this to base_color.a * texture.a
 };

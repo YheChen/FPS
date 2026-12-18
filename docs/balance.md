@@ -18,9 +18,12 @@ python3 tools/balance_report.py build/match-logs --exclude-bots --out build/huma
 Open `report.md` in the output directory. Keep the PNGs beside it. The
 report accepts one or more directories or individual JSONL files and uses
 only the Python standard library. A directory contributes its immediate
-`*.jsonl` files. The drawing uses the shipped `assets/maps/ARENA.json` box
-geometry. Supply `--maps DIR` for a different set of matching exports.
-A missing export leaves the weapon and mode statistics available.
+`*.jsonl` files. Heatmaps use the matching `assets/maps/ARENA.json` box
+layout when present. For Breakwater, Twinspan and Drydock, the tool can
+also read collision geometry directly from the generated GLB. It projects
+all floors onto one plane and skips decorations, player clips and ceilings.
+Supply `--maps DIR` to use another set of matching map files. If a layout
+is missing, the report still includes weapon and mode statistics.
 
 Only public play generates events. Warmup, private rooms, spectators,
 local practice and replay playback produce no logs. The header records
@@ -82,7 +85,7 @@ Survival has no opposing score and reports a null margin.
 
 Start with an empty log directory. The optional target runs the same
 server tick loop without wall-clock pacing, matchmaking or warmup. Six
-bots play distinct matches on the shipped maps until completed games
+bots play distinct matches on the four original arenas until completed games
 total at least 108,000 ticks. The simulator prints each map, mode, skill
 and tick count.
 

@@ -16,7 +16,7 @@ struct FootfallClip {
     float pitch;
 };
 
-inline FootfallClip footfall_clip(Surface surface, const FootstepEvent& event) {
+inline FootfallClip footfall_clip(FootfallBank surface, const FootstepEvent& event) {
     struct Bank {
         std::array<const char*, kFootstepVariants> steps;
         const char* land;

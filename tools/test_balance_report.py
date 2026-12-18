@@ -117,6 +117,25 @@ class BalanceReportTest(unittest.TestCase):
         self.assertIn("| rifle | 2 |", text)
         self.assertFalse(list(self.out.glob("*.png")))
 
+    def test_kit_maps_render_both_heatmaps_without_editor_json(self):
+        names = ("breakwater", "twinspan", "drydock")
+        for name in names:
+            self.log(name, dict(HEADER, map=f"maps/{name}.glb"),
+                     dict(KILL, killer_pos=[-28, 0, -12], victim_pos=[28, 0, 12]), END)
+        text = report.write_report(report.collect([self.root]), self.out).read_text(encoding="utf-8")
+        self.assertNotIn("outside the map bounds", text)
+        for name in names:
+            for kind in ("kills", "deaths"):
+                filename = f"{name}-{kind}.png"
+                self.assertIn(f"]({filename})", text)
+                self.assertEqual((self.out / filename).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_kit_map_prefers_supplied_boxes(self):
+        path = self.root / "drydock.json"
+        box = dict(center=[0, 0, 0], size=[20, 1, 20], rotation=[0, 0, 0])
+        path.write_text(json.dumps({"boxes": [box]}))
+        self.assertEqual(report.layout(path), [list(report.corners(box))])
+
     def test_box_rotation_applies_z_then_x_then_y(self):
         box = dict(center=[2, 1, -4], size=[2, 4, 6], rotation=[90, 90, 90])
         vertices = list(report.corners(box))

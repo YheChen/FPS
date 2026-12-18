@@ -11,16 +11,12 @@
 
 #include "engine/physics/physics_world.h"
 #include "engine/rendering/gpu_mesh.h"
-#include "engine/rendering/mesh_data.h"
 #include "engine/rendering/shader.h"
 #include "engine/rendering/texture.h"
 #include "game/shared/break_collision.h"
 #include "game/shared/breakables.h"
 
 namespace game {
-
-eng::Texture2D crate_texture();
-eng::MeshData fragment_mesh();
 
 // The same bit removes the collision, opaque geometry and translucent pane.
 // Only an observed intact -> broken edge produces debris and positional audio.
@@ -38,6 +34,8 @@ public:
         glm::vec3 tint;
     };
     std::span<const Object> opaque(float dt);
+    void draw_crate(const eng::GpuMesh& cube, const eng::Texture2D& white) const;
+    void draw_fragment() const { fragment_->draw(); }
     int draw_glass(const eng::GpuMesh& cube, const glm::mat4& vp, glm::vec3 eye);
 
 private:
@@ -48,6 +46,8 @@ private:
         float angle, spin, lifetime;
     };
     std::optional<eng::Shader> glass_;
+    std::optional<eng::Texture2D> crate_;
+    std::optional<eng::GpuMesh> fragment_;
     BreakCollision collision_;
     std::vector<Breakable> pieces_, panes_;
     std::uint64_t broken_ = 0;

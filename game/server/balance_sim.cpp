@@ -1,5 +1,4 @@
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -18,6 +17,7 @@
 #include "game/server/balance_archive.h"
 #include "game/server/server_game.h"
 #include "game/shared/bot.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
@@ -77,13 +77,7 @@ game::MapGeometry load_map(eng::AssetCache& assets, const Match& match) {
     if (!markers)
         throw std::runtime_error(map.name + ": " + error);
     map.markers = std::move(*markers);
-    for (const auto& node : model->nodes) {
-        if (node.mesh < 0)
-            continue;
-        const auto& mesh = model->meshes.at(static_cast<std::size_t>(node.mesh));
-        for (const auto& primitive : mesh.primitives)
-            map.meshes.emplace_back(primitive.mesh, node.transform);
-    }
+    map.meshes = game::map_meshes(*model);
     return map;
 }
 }  // namespace

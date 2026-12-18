@@ -208,14 +208,46 @@ def corners(box):
         yield cx + x, cy + y, cz + z
 
 
-def layout(path):
+def kit_shapes(path):
+    """Project gen_kit_map.py's flat, quarter-turned collision instances."""
     with path.open("rb") as source:
-        data = source.read(65537)
-    check(len(data) <= 65536)
-    boxes = json.loads(data)["boxes"]
-    check(isinstance(boxes, list) and 1 <= len(boxes) <= 400)
-    shapes = [list(corners(box)) for box in boxes]
+        header = source.read(20)
+        check(header[:8] == b"glTF\x02\0\0\0" and header[16:] == b"JSON")
+        size = int.from_bytes(header[12:16], "little")
+        check(0 < size <= 1024 * 1024)
+        scene = json.loads(source.read(size))
+    check(scene["asset"]["generator"] == "fps gen_kit_map.py")
+    check(len(scene["nodes"]) <= 4096)
+    for node in scene["nodes"]:
+        check(isinstance(node["name"], str))
+        if "mesh" not in node or node["name"].startswith(("vis_", "clip_", "col_ceiling_")):
+            continue
+        primitive, = scene["meshes"][node["mesh"]]["primitives"]
+        bounds = scene["accessors"][primitive["attributes"]["POSITION"]]
+        axes = zip(vector(bounds["min"]), vector(bounds["max"]))
+        tx, ty, tz = vector(node["translation"])
+        sx, sy, sz = vector(node["scale"])
+        # Each instance rotates about Y in whole quarter turns. Round the
+        # float32 floor heights at zero for the same shading as box maps.
+        qx, qy, qz, qw = map(number, node.get("rotation", (0, 0, 0, 1)))
+        c, s = round(1 - 2 * qy * qy), round(2 * qy * qw)
+        check(qx == qz == 0 and abs(c) + abs(s) == 1)
+        yield [(tx + c * x * sx + s * z * sz, round(ty + y * sy, 5), tz - s * x * sx + c * z * sz)
+               for x, y, z in product(*axes)]
+
+
+def layout(path):
+    if path.stem in ("breakwater", "twinspan", "drydock") and not path.exists():
+        shapes = list(kit_shapes(path.with_suffix(".glb")))
+    else:
+        with path.open("rb") as source:
+            data = source.read(65537)
+        check(len(data) <= 65536)
+        boxes = json.loads(data)["boxes"]
+        check(isinstance(boxes, list) and 1 <= len(boxes) <= 400)
+        shapes = [list(corners(box)) for box in boxes]
     xs, ys, zs = zip(*(point for shape in shapes for point in shape))
+    check(min(xs) < max(xs) and min(zs) < max(zs))
     check(all(abs(v) <= 128 for v in xs + ys + zs))
     return sorted(shapes, key=lambda shape: max(p[1] for p in shape))
 
@@ -413,7 +445,7 @@ def write_report(sample, out, maps=MAPS):
         lines.append(f"### {name}\n")
         try:
             shapes = layout(maps / f"{name}.json")
-        except (OSError, KeyError, TypeError, ValueError, RecursionError):
+        except (OSError, LookupError, TypeError, ValueError, RecursionError):
             lines.append(f"Heatmaps unavailable. Supply a valid {name}.json with --maps.\n")
             continue
         images = []

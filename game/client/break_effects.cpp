@@ -12,6 +12,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "engine/rendering/gl.h"
+#include "engine/rendering/mesh_data.h"
 
 namespace game {
 namespace {
@@ -56,7 +57,6 @@ void main() {
 glm::mat4 box(glm::vec3 center, glm::vec3 size) {
     return glm::scale(glm::translate(glm::mat4{1}, center), size);
 }
-}  // namespace
 
 // One mipmapped face shared by every crate. Draw the grain along each
 // board and its braces, with recessed seams and paired iron fasteners.
@@ -106,9 +106,15 @@ eng::MeshData fragment_mesh() {
     return mesh;
 }
 
+}  // namespace
+
 BreakEffects::BreakEffects() : glass_(eng::Shader::create("glass", vertex, fragment)) {}
 
 void BreakEffects::install(eng::PhysicsWorld& world, std::span<const Breakable> pieces) {
+    if (!pieces.empty() && !crate_) {
+        crate_.emplace(crate_texture());
+        fragment_.emplace(eng::GpuMesh::upload(fragment_mesh()));
+    }
     pieces_.assign(pieces.begin(), pieces.end());
     collision_.install(world, pieces_);
     broken_ = 0;
@@ -203,6 +209,12 @@ std::span<const BreakEffects::Object> BreakEffects::opaque(float dt) {
     }
     std::erase_if(fragments_, [](const auto& f) { return f.lifetime <= 0; });
     return objects_;
+}
+
+void BreakEffects::draw_crate(const eng::GpuMesh& cube, const eng::Texture2D& white) const {
+    crate_->bind(0);
+    cube.draw();
+    white.bind(0);
 }
 
 int BreakEffects::draw_glass(const eng::GpuMesh& cube, const glm::mat4& vp, glm::vec3 eye) {

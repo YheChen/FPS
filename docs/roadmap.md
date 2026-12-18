@@ -113,6 +113,7 @@ built outside this list.
 | [ ] | [M131 — Zombie models, animations and sounds](#m131--zombie-models-animations-and-sounds) | L | M109, M126, M114 helps |
 | [ ] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
 | [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
+| [x] | [M134 — Nuketown](#m134--nuketown) | L | M107, M108 |
 | [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
 
 ---
@@ -4013,6 +4014,15 @@ M128's map, with screenshots of a trap and the landing.
 
 **Not this milestone.** Story quests with many steps, cutscenes, and a
 second zombies map.
+
+---
+
+## M134 — Nuketown
+
+Build a playable arena from the supplied overhead plan. Keep the angled
+yards, facing houses, split vehicle cover and southern street. Provide a
+second floor in each house and test both floors, all starts, the objective
+routes and the perimeter. See [Nuketown](maps.md#nuketown) for the plan.
 
 ---
 

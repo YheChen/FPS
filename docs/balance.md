@@ -20,9 +20,9 @@ report accepts one or more directories or individual JSONL files and uses
 only the Python standard library. A directory contributes its immediate
 `*.jsonl` files. Heatmaps use the matching `assets/maps/ARENA.json` box
 layout when present. For Breakwater, Twinspan, Drydock, Dust II,
-Nuketown and Pool, the tool can also read collision geometry from the generated
-GLB. It projects all floors onto one plane and skips decorations, player
-clips and ceilings.
+Nuketown, Mirage and Pool, the tool can also read collision geometry from the
+generated GLB. It projects all floors onto one plane and skips decorations,
+player clips and ceilings.
 Supply `--maps DIR` to use another set of matching map files. If a layout
 is missing, the report still includes weapon and mode statistics.
 

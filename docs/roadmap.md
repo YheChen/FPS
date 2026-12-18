@@ -97,7 +97,6 @@ built outside this list.
 | [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
 | [ ] | [M114 — Music and an announcer](#m114--music-and-an-announcer) | L | — |
 | [x] | [M115 — Dust II layout for Search & Destroy](#m115--dust-ii-layout-for-search--destroy) | L | Supplied layout, M112 helps |
-| [x] | [M137 — Pool](maps.md#pool) | M | Supplied plan, M65, M104 |
 | [ ] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |
 | [ ] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
 | [ ] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
@@ -115,6 +114,8 @@ built outside this list.
 | [ ] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
 | [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
 | [x] | [M134 — Nuketown](#m134--nuketown) | L | M107, M108 |
+| [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
+| [x] | [M137 — Pool](maps.md#pool) | M | Supplied plan, M65, M104 |
 
 ---
 
@@ -4023,3 +4024,13 @@ Build a playable arena from the supplied overhead plan. Keep the angled
 yards, facing houses, split vehicle cover and southern street. Provide a
 second floor in each house and test both floors, all starts, the objective
 routes and the perimeter. See [Nuketown](maps.md#nuketown) for the plan.
+
+---
+
+## M135 — Mirage
+
+Play Search & Destroy on the supplied Mirage layout. Keep A and B on
+opposite sides of Mid and make the crossing at Short and Underpass
+playable on both levels. Generate the GLB and [tactical plan](maps.md#mirage)
+together. Check the routes from all sixteen starts, the opening race to
+each site and a bot plant.

@@ -118,7 +118,7 @@ class BalanceReportTest(unittest.TestCase):
         self.assertFalse(list(self.out.glob("*.png")))
 
     def test_generated_maps_render_both_heatmaps_without_editor_json(self):
-        names = ("breakwater", "twinspan", "drydock", "dust2", "nuketown", "pool")
+        names = ("breakwater", "twinspan", "drydock", "dust2", "nuketown", "mirage", "pool")
         for name in names:
             x = 18 if name == "pool" else 28
             self.log(name, dict(HEADER, map=f"maps/{name}.glb"),

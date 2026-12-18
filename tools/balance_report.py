@@ -30,6 +30,7 @@ GLB_GENERATORS = {
     "drydock": "fps gen_kit_map.py",
     "dust2": "fps gen_kit_map.py",
     "nuketown": "fps gen_kit_map.py",
+    "mirage": "fps gen_kit_map.py",
     "pool": "fps-engine gen_arena.py",
 }
 

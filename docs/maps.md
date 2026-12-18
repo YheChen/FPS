@@ -90,9 +90,9 @@ the optional range and passes through walls. Only the sun casts shadows.
 ## Kit layouts
 
 Run `python3 tools/gen_kit_map.py` to write the maps and plans together.
-[Dust II](#dust-ii) and [Nuketown](#nuketown) use measured footprints.
-For Breakwater, Twinspan and Drydock, edit the text blocks and marker
-coordinates in `tools/gen_kit_map.py`.
+[Dust II](#dust-ii), [Nuketown](#nuketown) and [Mirage](#mirage)
+use measured footprints. For Breakwater, Twinspan and Drydock, edit
+the text blocks and marker coordinates in `tools/gen_kit_map.py`.
 Rows run from north to south and columns from west to east. Each cell is
 4 m across. The centre of the grid is (0, 0) in XZ. Add another block of
 the same size for each storey, spaced 4.2 m vertically. Leave both cells
@@ -350,6 +350,70 @@ the angles in radians to `--fixed-yaw` and `--fixed-pitch`.
 | [Aqua upstairs](screenshots/nuketown/hill_2.webp) | `hill_2` | -1.72 | -0.08 |
 | [Northeast shed](screenshots/nuketown/site_a.webp) | `site_a` | -2.36 | 0.08 |
 | [Bus and truck](screenshots/nuketown/site_b.webp) | `site_b` | -1.22 | 0.08 |
+
+## Mirage
+
+Select **Play vs Bots**, choose **Mirage** and start Search & Destroy.
+The native client accepts `--map maps/mirage.glb --mode search --bots 5`.
+A server can use `--map maps/mirage.glb --mode search --bots 6`.
+
+![Mirage with its 16 starts, plant sites and overlapping passages](screenshots/mirage-plan.png)
+
+- **A** — turn south from T Spawn. A Ramp enters beside Tetris. Palace
+  gives a view over the site and a drop from the balcony.
+  Defenders have the shorter approach through Ticket.
+- **B** — head north past Side Alley. Follow the upper route through
+  Apartments and drop from its windows or descend by the van. Look for
+  the green canopy. Defenders can take Market directly from CT Spawn.
+- **Mid** — face the blue Window building. Connector on the left climbs
+  to Jungle and A Stairs. The catwalk on the right leads to Short and B.
+  Underpass runs beneath Short to the stairs into Apartments.
+
+The Hardpoint order is Mid, A, B. Team bases also support CTF and keep
+attackers and defenders on their own sides at the Search halftime swap.
+Use the buy phase for supplies. The map has no pickups or Domination points.
+
+### Regenerating Mirage
+
+Run `python3 tools/gen_kit_map.py mirage` to regenerate both files.
+The [layout](../tools/mirage.py) stores the routes from the supplied
+1024 × 714 overview. Each pixel corresponds to 0.11 m. Pixel (520, 360)
+maps to world XZ (0, 0), with east along +X and south along +Z.
+The outside clips enclose 92.4 × 80.08 m. Rectangular street sections
+approximate the diagonal edges. Heights and ramp lengths suit this game's
+movement. The main upper floor is 3.6 m high, with a 1.65 m turn at A Ramp.
+
+The generator combines adjoining sections into floors and walls. Where two
+paths overlap it leaves standing room below the upper slab. Stairs use
+sloped collision so bots and players can take the same route. The arches,
+plaster, paving and wood textures are procedural. Props come from the
+[Building Kit](../tools/kits/kenney-building-kit/) and
+[Pirate Kit](../tools/kits/kenney-pirate-kit/).
+
+### Opening routes
+
+`build/debug/tests/engine_tests "*Mirage*"` measures the horizontal length
+of the bot route from each start to each plant marker. At a sustained
+9.3 m/s sprint, the last defender can reach either site before the first
+attacker. These estimates exclude combat, acceleration and jumps.
+
+| Site | Attackers | Defenders | Smallest defender lead |
+| --- | ---: | ---: | ---: |
+| A | 6.55–7.57 s | 2.86–3.71 s | 2.85 s |
+| B | 10.46–11.39 s | 5.19–5.61 s | 4.84 s |
+
+### Views from the map
+
+Use `--screenshot-marker`, `--fixed-yaw` and `--fixed-pitch` to reproduce
+the following native views. Angles are in radians.
+
+| View | Marker | Yaw | Pitch |
+| --- | --- | ---: | ---: |
+| [T Spawn toward Side Alley](screenshots/mirage/spawn_6.webp) | `spawn_6` | 0 | 0 |
+| [CT Spawn toward Market](screenshots/mirage/flag_b.webp) | `flag_b` | 0.04 | 0.05 |
+| [Mid toward Window](screenshots/mirage/hill_0.webp) | `hill_0` | −1.31 | 0.10 |
+| [A toward Stairs and Ramp](screenshots/mirage/site_a.webp) | `site_a` | 0.26 | 0.08 |
+| [B toward Apartments and Short](screenshots/mirage/site_b.webp) | `site_b` | 0.64 | 0.08 |
 
 ## Pool
 

@@ -28,7 +28,7 @@ AimSample ServerGame::aim_sample(std::uint8_t id, const InputCommand& command, b
     // Use the crosshair just before this shot's recoil. Timing uses the
     // same visible intervals as replication (bot sight for synthetic inputs).
     // Never treat the half-second stale visibility hold as a fresh sighting.
-    const auto ray = shot_direction(p.loadout, command.yaw, command.pitch);
+    const auto ray = recoiled_direction(p.loadout, command.yaw, command.pitch);
     const auto eye = p.state.position + glm::vec3{0, eye_height_for(p.state), 0};
     const auto view = clamp_rewind_tick(p.view_tick, tick_);
     float alignment = 0.94f;

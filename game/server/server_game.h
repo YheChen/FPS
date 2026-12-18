@@ -394,8 +394,8 @@ private:
     ReviewSink review_sink_;
     bool reviewed_ = false;
 
-    void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command, AimSample& sample,
-                      eng::IServerTransport& net);
+    void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command, bool stab,
+                      AimSample& sample, eng::IServerTransport& net);
     void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
                        eng::IServerTransport& net, KillSource source = KillSource::Weapon,
                        std::uint8_t weapon = kMaxWeapons);

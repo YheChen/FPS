@@ -76,6 +76,7 @@ public:
     bool moving = false;
     bool sprint = false;
     bool aim = false;
+    bool knife = false;
     bool scoreboard = false;
     bool cycle = false;
     bool next_class = false;

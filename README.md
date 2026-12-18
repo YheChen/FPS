@@ -60,6 +60,9 @@ server, the build and the deployment pipeline are the project.
 - **Eight weapons** — draw a semi-automatic pistol, sustain fire with a
   100-round LMG or launch a rocket. Shoot the ground to trade health for
   height. Bots choose by distance and hold rocket fire within 5 m.
+- **Quickscopes and knife stabs** — shoot through the crosshair as soon as
+  you start zooming. Choose a quick slash or a slower, double-damage thrust.
+  Both knife attacks leave the view clear of bullet tracers.
 - **Classes** — save three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
   class in the menu, during warmup or while waiting to respawn.
@@ -200,7 +203,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 42.
+  Currently protocol 43.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -229,7 +232,9 @@ server, the build and the deployment pipeline are the project.
 - **WebAssembly client + deployment pipeline** — Emscripten/WebGL 2 build,
   published to a CDN by CI only after a headless-Chrome smoke test loads it;
   the server ships as a Docker image behind a TLS reverse proxy and redeploys
-  itself, with protocol-version guards in both directions.
+  itself. [Protocol releases](docs/deploy.md#a-protocol-bump-releases-itself-server-first)
+  stage the client, restart the server first and verify both sides before
+  recording a successful deployment.
 
 The server filters each view before encoding changes to it. Visibility
 filtering limits what a modified client can see through walls.
@@ -457,19 +462,13 @@ lock and destroyed after releasing it. The failure was rare per run, so CI
 builds the WebRTC path under ASan/UBSan and repeats the live loopback test
 `--repeat until-fail:20`; "it passed once" is not evidence for a shutdown race.
 
-**5. A deploy pipeline that can refuse itself.** Client and server ship
-together with no in-protocol compatibility, and they deploy by different
-mechanisms — a static bundle on a CDN, a container on a machine at home — so
-nothing enforces ordering. A protocol bump reaching one side turns every
-connection into `ServerReject(VersionMismatch)`: the game goes down from a
-green build. So both halves fail closed. CI will not publish a client whose
-protocol has moved unless the live server answers a real WebSocket handshake at
-that version, and the host's self-deploy script refuses to ship a server whose
-protocol has moved past the published client, which it reads from a git tag CI
-moves only after verifying the deployed bytes. The script's decision table has
-its own test suite (`docker` stubbed, "GitHub" a temp bare repo) because it is
-the one component in the project that has taken the live game down — twice, both
-times by inferring what was deployed instead of recording it.
+**5. Server-first releases.** The web client and dedicated server must speak
+the same protocol. CI stages the tested client without moving the public
+domain. The home server checks the exact main commit and the active deployment
+before switching images. CI waits for repeated WebSocket handshakes, promotes
+the client and verifies the live build before moving `client-live`. The host
+keeps the previous image and a recovery record across restarts. A protocol
+upgrade ends active matches and briefly interrupts joins.
 
 ## Project structure
 
@@ -497,7 +496,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,014 Catch2 test cases (1,011 with client off) + a shell test suite
+tests/            1,027 Catch2 test cases (1,024 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -795,12 +794,17 @@ Useful client flags: `--connect HOST --port N --name X`, `--map`,
 `--auto-walk`, `--aim`, `--weapon N`.
 
 In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
-right mouse to aim, `1`–`8` or the mouse wheel for weapons, `R` to reload, `Tab` for the
-scoreboard, and `T` or `Enter` for chat. Press `Escape` to close chat or open
-the session menu. Local matches, practice and replays pause in the menu. Online
+left mouse to fire, right mouse to aim or stab, `1`–`8` or the mouse wheel
+for weapons, `R` to reload, `Tab` for the scoreboard, and `T` or `Enter` for chat.
+Press `Escape` to close chat or open the session menu. Local matches, practice and replays pause in the menu. Online
 matches continue. In Search & Destroy, hold `E` to plant or defuse at a
 marked site. Use `F1` for the fly camera outside Search & Destroy, `F2` for
 diagnostics and `F3` for physics debug drawing.
+
+With the sniper (`4`) ready, right-click and fire together or shoot during
+the zoom. With the knife (`5`), left-click to slash for 55 base damage or
+right-click to stab for 110. Hold either button to repeat. To see the
+stab in practice, run `fps_client --run-seconds 5 --weapon 5 --aim`.
 
 During results, press `1`, `2` or `3` to choose a map and mode. Press a
 different number to change your vote. A tie keeps the scheduled rotation.
@@ -824,7 +828,7 @@ Native builds save to `fps_settings.cfg`. The browser uses `fps.settings.v1`
 in local storage when available.
 
 **Gamepad defaults** use the left stick to move and its click to sprint.
-Look with the right stick, fire with RT and aim with LT. A jumps, B crouches
+Look with the right stick, fire with RT and aim or stab with LT. A jumps, B crouches
 or slides, X reloads on tap or uses on hold, and Y cycles owned weapons.
 RB throws a frag, LB throws a tactical, D-pad up spends a streak, and Start
 opens the menu. Adjust the sticks in **Settings → Gamepad** and rebind
@@ -844,7 +848,8 @@ The browser polls every ten seconds while the lobby is visible.
 **Touch** turns on automatically with a coarse primary pointer. Append
 `?touch=1` to force it. Rotate to landscape, then drag anywhere on the left
 to move. Push beyond 90% to sprint and press crouch to slide. Drag on the
-right or from the fire button to turn. Tap the sight to toggle aim, hold
+right or from the fire button to turn. Tap the sight to toggle aim. With
+the knife it becomes **STAB**. Tap it once or hold to repeat. Hold
 **USE** to plant or defuse and hold the chart to see scores. The Controls
 page explains the icons. Adjust touch sensitivity under Settings. The first
 touch session uses 70% render scale with ambient occlusion, shadows and fog
@@ -888,8 +893,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,014 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,011, omitting just the three Opus codec tests. Coverage includes
+**1,027 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,024, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -915,7 +920,7 @@ Beyond unit tests, [CI](.github/workflows/ci.yml) runs:
   build could not work; the job is what keeps the instructions honest.
 - The container image built and *run* until its healthcheck — which speaks the
   real WebSocket upgrade and `ClientHello`/`ServerWelcome` — reports healthy,
-  plus `shellcheck` and the autodeploy decision-table tests.
+  plus `shellcheck` and offline shell and Python tests for releases and recovery.
 - clang-format and a standard-header check (libc++ pulls in `<algorithm>`
   transitively, so a missing include builds on macOS and fails on MSVC).
 
@@ -993,6 +998,13 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Sniper zoom still takes 0.35 seconds. An aimed shot hits before recoil
+moves the camera. Switching, sprinting, reloading and the bolt cycle
+keep their usual restrictions. Both knife attacks reach 2.2 m and work
+from any angle. The hit resolves immediately. Recovery takes 0.4 seconds
+after a slash and 0.8 seconds after a stab, even if you alternate buttons.
+Hit zones and armor still affect damage.
 
 Balance reporting is an operator tool. Only public matches on an enabled
 server contribute. Raw logs contain profile hashes and stay on disk.

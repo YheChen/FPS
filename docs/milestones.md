@@ -2987,6 +2987,34 @@ the bot's corner.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
 
+## M32d — Server-first protocol releases ✅
+
+A protocol change used to wait for a maintainer to switch the home server
+and rerun CI. While that step was pending, production stayed on protocol 19
+as main reached 42. A proposed shortcut moved `client-live` before Vercel
+published the client. If promotion failed after the switch, moving the tag
+back would have left a healthy but incompatible server running.
+
+The release now stages the tested production artifact first. The T14 checks
+the exact main push, all successful jobs and the waiting deployment before
+and after building. It retains the previous image and records the pending
+switch before restarting the server. CI verifies repeated public handshakes
+before promotion, then verifies the live files before updating the tag.
+The worker can finish or undo the switch across cron invocations.
+
+**Measured results.** The offline suites passed 52 ordinary updater assertions,
+120 publish gate assertions, 49 Vercel checks, the isolated cron installer
+tests and 29 Python tests. The T14 preflight held during an ordinary update
+and passed after it finished. The installed cron entry ran without changing
+the game server. The live handshake accepted protocol 42.
+
+**Not done, deliberately**
+
+- No protocol bump or production restart to test the release path.
+- No new inbound connection to the T14 or change to the existing timer.
+- A protocol change still interrupts matches. Rollback waits for evidence of
+  the previous public client when the deployment outcome is uncertain.
+
 ## M134 — Nuketown ✅
 
 Players can cross a moving truck, fight from either upstairs window or
@@ -3096,6 +3124,48 @@ No protocol change. Both binaries still use protocol 42.
 - No Domination markers or pickups. Search uses the buy phase.
 - No change to the live map rotation or deployment settings.
 
+## M136 — Quickscoping and a heavy knife stab ✅
+
+Fire the sniper as soon as you start raising the scope, including on the
+same tick you press aim. The zoom still takes 0.35 s. With the knife,
+left-click to slash for 55 base damage or right-click to stab for 110.
+The stab raises the blade beside the shoulder, drives it forward and
+pulls it back. Other players see the arm extend. On a controller use
+the left trigger. On touch the sight control becomes **STAB**.
+
+**Design.** The server and client use the same weapon tick. The knife
+reads the aim button as a second trigger. Both attacks hit immediately
+at up to 2.2 m, then lock both buttons for 0.4 s or 0.8 s respectively.
+Pressing both gives one stab. The server reports the accepted attack in
+fire and highlight events so even a missed stab animates correctly.
+Protocol 42 → 43. Deploy the server first. Existing input records and
+the per-weapon cooldown already cover replay and reconciliation.
+
+**What went wrong.** The sniper already had zero spread, but the shot
+used the recoil of the round just fired. Aimed shots now use the view
+angles before that kick. A click could also begin and end between ticks,
+so the client keeps each press for the next command. Melee damage uses
+the same ray test as bullets. Several rendering paths treated every ray
+as a bullet. Practice, prediction, network events, replays and highlights
+now skip knife tracers, bullet holes and wall sparks.
+
+**Measured results.** All 1,005 client-enabled tests and 1,002 server-only
+tests passed. Native captures showed the thrust and recovery without a
+tracer. Chrome drew the web client both on a normal start and after the
+canvas started at zero height.
+
+A six-bot CTF server stayed in warmup, so we also ran a live TDM match
+with two WebSocket clients and two bots. Both
+quickscopes were within 0.00000003 radians of the aim line at 6.2% zoom
+with Quickdraw. The server reported 0.8 s of recovery after a stab and
+0.4 s after a slash. The recording replayed with checksum `d884c949`.
+
+**Not done, deliberately**
+
+- A stab works from any direction. The attacker need not get behind the target.
+- Weapon switching, the bolt cycle and reloads still gate sniper shots.
+- Both knife attacks keep the existing sound.
+
 ## M137 — Pool ✅
 
 **What shipped.** Pool brings the supplied top-down layout to native and
@@ -3122,12 +3192,11 @@ of the pool in both directions without a jump.
 same GLB and plan. Five new tests cover the perimeter, routes, both sets
 of steps, a full CTF lobby and bot captures. Two WebSocket clients and
 six bots played on a local server. In 60-second checks the bots captured
-a flag in CTF and took three points in Domination. All 1,014 client-enabled
-tests passed alongside Nuketown and Mirage. Headless Chrome loaded the separate
-Pool package and measured 215 draw calls per frame at the first spawn.
+a flag in CTF and took three points in Domination. Headless Chrome loaded the
+separate Pool package and measured 215 draw calls per frame at the first spawn.
 
 **Not done, deliberately**
 
 - Water is visual. Players use the same movement and weapons on the submerged floor.
 - The source image's numbers and caption are annotations. They do not appear in the arena.
-- No changes to the default server rotation or protocol 42.
+- No changes to the default server rotation or protocol 43.

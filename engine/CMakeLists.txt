@@ -31,6 +31,8 @@ add_library(engine STATIC
     net/client_transport.h
     net/composite_transport.cpp
     net/composite_transport.h
+    net/loopback.cpp
+    net/loopback.h
     net/transport.cpp
     net/transport.h
     net/websocket_host.cpp

@@ -11,6 +11,7 @@
 #include <format>
 #include <memory>
 #include <string>
+#include <system_error>
 
 #include "engine/core/log.h"
 #include "engine/core/version.h"
@@ -217,6 +218,36 @@ struct Column {
                                   : kField,
                             15 * s);
         draw->AddCircleFilled(at(kWidth - (value ? 13.0f : 41.0f), dy), 9 * s, value ? ink : white);
+    }
+
+    // Give each arrow a separate navigation target, including on a controller.
+    std::size_t choice(float dy, const char* label, std::string_view display, std::size_t index,
+                       std::size_t count) const {
+        text(draw, at(0, dy), 21 * s, white, label, kMiddle);
+        draw->AddRectFilled(at(104, dy - 22), at(kWidth, dy + 22), kField, 2 * s);
+        draw->PushClipRect(at(150, dy - 22), at(kWidth - 46, dy + 22), true);
+        text(draw, at(254, dy), 21 * s, white, display, kCenter, true);
+        draw->PopClipRect();
+        ImGui::PushID(label);
+        for (const float sign : {-1.0f, 1.0f}) {
+            const float dx = 254 + 128 * sign;
+            const auto pos = at(dx - 22, dy - 22);
+            ImGui::SetCursorScreenPos(pos);
+            if (ImGui::InvisibleButton(sign < 0 ? "prev" : "next", {44 * s, 44 * s},
+                                       ImGuiButtonFlags_EnableNav)) {
+                index = (index + (sign < 0 ? count - 1 : 1)) % count;
+            }
+            if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
+                draw->AddRectFilled(pos, at(dx + 22, dy + 22), kHover, 2 * s);
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            for (const float offset : {-7.0f, 7.0f}) {
+                draw->AddLine(at(dx - 4 * sign, dy + offset), at(dx + 3 * sign, dy), accent, 2 * s);
+            }
+        }
+        ImGui::PopID();
+        return index;
     }
 
     void settings(Settings& prefs, int& section, bool touch) const {
@@ -458,6 +489,18 @@ void logo(const Column& bar) {
 }  // namespace
 
 Menu::Menu(const std::filesystem::path& assets) {
+    // The browser's preloaded assets use the same directory structure as native.
+    // Directory order is unspecified, so sort before choosing the default.
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(assets / "maps", error), end; !error && it != end;
+         it.increment(error)) {
+        if (it->path().extension() == ".glb" && it->path().filename() != "showcase.glb" &&
+            it->is_regular_file(error))
+            maps_.push_back("maps/" + it->path().filename().string());
+    }
+    std::sort(maps_.begin(), maps_.end());
+    if (!maps_.empty())
+        bots_.map = maps_.front();
     int width = 0;
     int height = 0;
     const auto filename = (assets / "ui/lobby.jpg").string();
@@ -492,6 +535,8 @@ const char* Menu::page_name(bool paused) const {
             return "controls";
         case Page::Confirm:
             return "confirm";
+        case Page::Bots:
+            return "bots";
         case Page::Play:
             return paused ? "pause" : "lobby";
     }
@@ -558,7 +603,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             if (hot) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             }
-            const bool selected = page_ == page;
+            const bool selected = page_ == page || (page_ == Page::Bots && page == Page::Play);
             if (selected) {
                 const float half = width * 0.43f;
                 draw->AddRectFilledMultiColor(bar.at(center - half, 12), bar.at(center + half, 80),
@@ -621,14 +666,48 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         body.controls(settings, controls_, capture_, pad_capture_, input.gamepad_connected());
     } else if (page_ == Page::Settings) {
         body.settings(settings, preferences_, status.touch);
+    } else if (page_ == Page::Bots && lobby) {
+        body.title("PLAY VS BOTS", 143, 67);
+        text(draw, body.at(0, 191), 18 * s, muted, "Offline match   /   No leaderboard stats",
+             kMiddle);
+        if (maps_.empty()) {
+            text(draw, body.at(0, 300), 20 * s, danger, "No maps found in assets/maps.", kMiddle);
+        } else {
+            const auto map = std::find(maps_.begin(), maps_.end(), bots_.map);
+            const auto index = static_cast<std::size_t>(map - maps_.begin());
+            bots_.map = maps_[body.choice(
+                238, "Map", std::filesystem::path(bots_.map).stem().string(), index, maps_.size())];
+            constexpr std::array modes{"Free for All", "Team Deathmatch", "Capture the Flag",
+                                       "Domination", "Search & Destroy"};
+            const auto mode = static_cast<std::size_t>(bots_.mode);
+            bots_.mode =
+                static_cast<MatchMode>(body.choice(296, "Mode", modes[mode], mode, modes.size()));
+            bots_.bots = 1 + static_cast<int>(body.choice(354, "Bots", std::to_string(bots_.bots),
+                                                          static_cast<std::size_t>(bots_.bots - 1),
+                                                          kMaxPlayers - 1));
+            body.segments(412, "Skill", bots_.skill,
+                          std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
+            if (body.button(510, "START MATCH", Icon::Play, true)) {
+                reset();
+                action = MenuAction::Bots;
+            }
+        }
+        if (body.button(589, "BACK", Icon::Back))
+            reset();
     } else if (lobby) {
-        body.title("LOBBY", 167);
-        body.field(258, "PLAYER NAME", "player", Icon::Player, name);
-        body.field(350, "SERVER ADDRESS", "Enter a server address", Icon::Server, address);
-        if (body.button(461, "JOIN MATCH", Icon::Play, true)) {
+        body.title("LOBBY", 141, 74);
+        body.field(211, "PLAYER NAME", "player", Icon::Player, name);
+        body.field(298, "SERVER ADDRESS", "Enter a server address", Icon::Server, address);
+        if (body.button(402, "JOIN MATCH", Icon::Play, true)) {
             action = MenuAction::Join;
         }
-        if (body.button(541, "OFFLINE PRACTICE", Icon::Practice)) {
+        if (body.button(476, "PLAY VS BOTS", Icon::Play)) {
+            page_ = Page::Bots;
+            // A scheduled protocol retry must not interrupt local setup.
+            if (status.attempts > 0)
+                action = MenuAction::CancelRetry;
+        }
+        if (body.button(546, "OFFLINE PRACTICE", Icon::Practice)) {
             action = MenuAction::Practice;
         }
         if (!status.message.empty() && status.attempts == 0) {
@@ -645,6 +724,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         text(draw, body.at(0, 299), 20 * s, live ? accent : muted,
              live                                    ? "The match is still live"
              : status.context == MenuContext::Replay ? "Playback suspended"
+             : status.context == MenuContext::Bots   ? "Bot match paused"
                                                      : "Offline practice",
              kMiddle);
         if (body.button(371, "RESUME", Icon::Play, true)) {

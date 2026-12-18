@@ -77,6 +77,9 @@ public:
     static std::optional<NetClient> connect(const std::string& host, std::uint16_t port,
                                             std::string player_name);
 
+    static NetClient attach(std::unique_ptr<eng::IClientTransport> transport,
+                            std::string player_name);
+
     // Pumps the network; updates players from the newest snapshot.
     void poll();
 

@@ -1956,3 +1956,43 @@ times do not predict hardware GPU performance.
 - No changes to the live rotation or the four box arenas.
 - Twinspan omits Search to preserve mirrored routes. Drydock omits
   Domination because the approaches favour the defending side.
+
+## M78 — play offline matches against bots on desktop and web ✅
+
+Play vs Bots starts a match with one to seven opponents or teammates. Pick
+an arena, ruleset and skill, or launch TDM with `--bots 5` or `?bots=5`.
+The client checks markers on its loaded map and gives the same geometry
+and arsenal to a private ServerGame. NetClient reads ordinary welcome,
+combat and snapshot messages through two in-memory queues. The queues
+also support latency, jitter and unreliable packet loss.
+
+The local server ticks at 60 Hz. Opening the session menu freezes the
+server, prediction, interpolation and highlights. Leaving drops both
+endpoints and the local world. The browser offers the same setup during
+a protocol retry, and choosing it cancels the retry.
+
+**What went wrong.** Public warmup needs humans on both teams. A local
+match could wait forever, so it starts on the human handshake and skips
+that warmup. The first native and web builds also caught a shadowed field
+in the setup controls.
+
+**Map integration.** Offline matches use the same collision meshes as
+the dedicated server, including surface tags and invisible clips. The
+rooftop showcase stays in practice. Five bots joined Twinspan on desktop
+and in Chrome. The integrated build passed 589 server-only tests and 592
+with the client.
+
+**Measured results.** All 543 headless and 546 client-enabled tests passed.
+The scripted loopback match decoded 600 snapshots over 1,800 ticks
+and saw bots move and shoot. With no dedicated server running, five-bot
+TDM reached six-player results on desktop (115–41) and in Chrome (101–42).
+Chrome exercised practice and the bot setup, pause and resume controls.
+With seven bots in an isolated headless Chrome run, 191 frames in 8.0 s
+averaged about 42 ms per frame (23.8 fps). The native screenshot run used
+40 ms delay, 15 ms jitter and 5% loss. A separate six-bot CTF server
+completed 900 ticks in 15 seconds.
+
+**Not done, deliberately**
+
+- Local play opens no network listeners and writes no career records.
+- The browser still needs the client assets available to start.

@@ -37,6 +37,8 @@ server, the build and the deployment pipeline are the project.
 - **[Twinspan](docs/maps.md#twinspan) and [Drydock](docs/maps.md#drydock)**
   — carry the flag under two bridges, fight over upstairs control rooms
   or plant on a loading platform above the defenders' route.
+- **Play vs Bots** — choose the arena, mode, bot count and skill without
+  connecting to a server. The practice range remains available separately.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -103,7 +105,7 @@ server, the build and the deployment pipeline are the project.
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
   Currently protocol 24.
-- **Three interchangeable transports** — ENet/UDP for native clients, a
+- **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
   WebRTC DataChannels configured unordered with no retransmits
@@ -400,7 +402,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            587 Catch2 test cases (584 with client off) + a shell test suite
+tests/            592 Catch2 test cases (589 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -435,7 +437,7 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 
 ```sh
 ./build/debug/game/fps_server --port 7777 --ws-port 7778 --bots 3
-./build/debug/game/fps_client                    # Lobby with Join Match and Offline Practice
+./build/debug/game/fps_client                    # Lobby, local matches and the practice range
 ./build/debug/game/fps_client --connect 127.0.0.1
 ```
 
@@ -470,6 +472,10 @@ For a local objective rotation, start the server with
 Use `--map maps/twinspan.glb` to start the client on the first map.
 Movement, flag pickup, planting and defusing use the existing controls.
 
+Choose **Play vs Bots** in the lobby, including during a failed connection.
+For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
+to the web address. Use `Escape` to pause the whole local match.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -484,7 +490,7 @@ Useful client flags: `--connect HOST --port N --name X`, `--map`,
 In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
 right mouse to aim, `1`-`5` for weapons, `R` to reload, `Tab` for the
 scoreboard, and `T` or `Enter` for chat. Press `Escape` to close chat or open
-the session menu. Practice and replays pause while the menu is open. Online
+the session menu. Local matches, practice and replays pause in the menu. Online
 matches continue. In Search & Destroy, hold `E` to plant or defuse at a
 marked site. Use `F1` for the fly camera outside Search & Destroy, `F2` for
 diagnostics and `F3` for physics debug drawing.
@@ -567,8 +573,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**587 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 584, omitting just the three Opus codec tests. Coverage includes
+**592 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 589, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -680,6 +686,9 @@ outside the match rotation. Local lamps do not cast shadows.
 
 Static map collision, penetration and fall deaths come from the arena GLB.
 All four original arenas retain their dimensions and penetration distances.
+
+Local games run the authoritative match code in the client and keep their
+scores off the public leaderboard.
 
 This personal project supports eight players and five match modes across
 seven arenas. The first three arenas and Twinspan have eight pickups each,

@@ -3,16 +3,27 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "engine/platform/input.h"
 #include "engine/rendering/texture.h"
 #include "game/client/settings.h"
+#include "game/shared/bot.h"
+#include "game/shared/protocol.h"
 
 namespace game {
 
-enum class MenuContext { Lobby, Connecting, Practice, Match, Replay };
-enum class MenuAction { None, Join, Practice, Resume, Leave, Quit, Reload, CancelRetry };
+enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots };
+enum class MenuAction { None, Join, Practice, Resume, Leave, Quit, Reload, CancelRetry, Bots };
+
+struct LocalMatchConfig {
+    std::string map;
+    MatchMode mode = MatchMode::Tdm;
+    int bots = 5;
+    BotSkill skill = BotSkill::Normal;
+};
 
 struct MenuStatus {
     MenuContext context;
@@ -36,10 +47,13 @@ public:
     bool capturing() const { return capture_.has_value() || pad_capture_.has_value(); }
     bool back();  // true if a subpage consumed Escape
     const char* page_name(bool paused) const;
+    const LocalMatchConfig& bots() const { return bots_; }
 
 private:
-    enum class Page { Play, Settings, Controls, Confirm };
+    enum class Page { Play, Settings, Controls, Confirm, Bots };
     Page page_ = Page::Play;
+    LocalMatchConfig bots_;
+    std::vector<std::string> maps_;
     int preferences_ = 0;
     int controls_ = 0;
     std::optional<Action> capture_;

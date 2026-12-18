@@ -60,6 +60,7 @@
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
 #include "game/client/impact_decals.h"
+#include "game/client/local_match.h"
 #include "game/client/map_preview.h"
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
@@ -74,6 +75,7 @@
 #include "game/client/touch.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
+#include "game/shared/bot.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
@@ -375,6 +377,7 @@ void main() {
 
 struct ClientArgs {
     std::optional<double> run_seconds;
+    int bots = 0;
     std::optional<std::string> connect_host;  // online mode when set
     std::uint16_t port = 7777;
     std::string name = "player";
@@ -473,6 +476,15 @@ std::string server_host(std::string_view address, std::uint16_t& port) {
 
 ClientArgs parse_args(int argc, char** argv) {
     ClientArgs args;
+    const auto bot_count = [&](std::string_view value) {
+        int count = 0;
+        const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
+        if (result.ec == std::errc{} && result.ptr == value.data() + value.size() && count > 0 &&
+            count < game::kMaxPlayers)
+            args.bots = count;
+        else
+            eng::log::warn("Choose a bot count between 1 and {}", game::kMaxPlayers - 1);
+    };
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const auto next_value = [&]() -> std::optional<std::string_view> {
@@ -489,6 +501,9 @@ ClientArgs parse_args(int argc, char** argv) {
                     args.run_seconds = seconds;
                 }
             }
+        } else if (arg == "--bots") {
+            if (const auto value = next_value())
+                bot_count(*value);
         } else if (arg == "--connect") {
             if (const auto value = next_value()) {
                 args.connect_host = server_host(*value, args.port);
@@ -600,6 +615,8 @@ ClientArgs parse_args(int argc, char** argv) {
 #if defined(__EMSCRIPTEN__)
     // After the argv loop so a hand-built command line still wins where one
     // exists; in a browser there is none, so these are the only source.
+    if (const auto count = query_param("bots"))
+        bot_count(*count);
     if (const auto connect = query_param("connect")) {
         args.connect_host = *connect;
     }
@@ -1547,8 +1564,8 @@ struct DamageNumber {
 
 int main(int argc, char** argv) {
     const ClientArgs args = parse_args(argc, argv);
-    if (args.screenshot_marker &&
-        (!args.screenshot || !args.run_seconds || args.connect_host || args.replay_path)) {
+    if (args.screenshot_marker && (!args.screenshot || !args.run_seconds || args.bots ||
+                                   args.connect_host || args.replay_path)) {
         eng::log::error("--screenshot-marker requires an offline --screenshot with --run-seconds");
         return 1;
     }
@@ -2055,6 +2072,7 @@ int main(int argc, char** argv) {
     // Declared up here because the replay branch below aims it at the first
     // recorded spawn.
     game::FlyCamera fly;
+    game::LocalMatch local;
     std::optional<game::NetClient> net;
     std::optional<game::Prediction> prediction;
     std::optional<ReplayPlayback> playback;
@@ -2116,22 +2134,39 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    if (args.connect_host) {
+    const auto start_bots = [&](const std::string& path, game::MatchMode match, int bots,
+                                game::BotSkill skill) {
+        if (map_path != path && !load_arena(path)) {
+            menu_error = "Could not load " + path;
+            return false;
+        }
+        auto transport =
+            local.start(map_path, *arena, arena_markers, arsenal, match, bots, skill, menu_error);
+        if (!transport)
+            return false;
+        net = game::NetClient::attach(std::move(transport), settings.name);
+        prediction.emplace(world, spawn);
+        return true;
+    };
+    if (args.bots) {
+        if (start_bots(map_path, game::MatchMode::Tdm, args.bots, game::BotSkill::Normal))
+            mode = Mode::Online;
+    } else if (args.connect_host) {
         net = game::NetClient::connect(*args.connect_host, args.port, settings.name);
         if (!net) {
-            eng::log::error("Failed to start network client");
-            return 1;
-        }
-        reconnect.host = *args.connect_host;
-        std::snprintf(menu_ip, sizeof(menu_ip), "%s", reconnect.host.c_str());
-        // The client predicts on its OWN physics world with the shared
-        // movement code; the server remains authoritative.
-        prediction.emplace(world, spawn);
-        mode = Mode::Online;
-        if (args.net_sim.enabled()) {
-            eng::log::warn("Network simulation active: {} ms +{} ms jitter, {:.1f}% loss",
-                           args.net_sim.latency_ms, args.net_sim.jitter_ms,
-                           args.net_sim.loss_percent);
+            menu_error = "Could not connect. Check the server address or play locally.";
+        } else {
+            reconnect.host = *args.connect_host;
+            std::snprintf(menu_ip, sizeof(menu_ip), "%s", reconnect.host.c_str());
+            // The client predicts on its OWN physics world with the shared
+            // movement code; the server remains authoritative.
+            prediction.emplace(world, spawn);
+            mode = Mode::Online;
+            if (args.net_sim.enabled()) {
+                eng::log::warn("Network simulation active: {} ms +{} ms jitter, {:.1f}% loss",
+                               args.net_sim.latency_ms, args.net_sim.jitter_ms,
+                               args.net_sim.loss_percent);
+            }
         }
     } else if (args.replay_path) {
         auto loaded = game::read_replay_file(*args.replay_path);
@@ -2279,6 +2314,7 @@ int main(int argc, char** argv) {
         chat_log.clear();
         menu.reset();
         net.reset();
+        local.stop();
         prediction.reset();
         playback.reset();
         highlight = {};
@@ -2446,7 +2482,7 @@ int main(int argc, char** argv) {
         // Chat opens on T or Enter, and only online -- there is nobody to talk
         // to in offline practice, and a stray T there would silently eat the
         // player's next few keystrokes.
-        if (online && !chat_open && !blocked && !highlight.active() &&
+        if (online && !local.active() && !chat_open && !blocked && !highlight.active() &&
             (settings.pressed(input, game::Action::Chat) || input.was_pressed(eng::Key::Enter))) {
             chat_open = true;
             chat_focus_pending = true;
@@ -2514,8 +2550,11 @@ int main(int argc, char** argv) {
         const bool reload_requested = !blocked && settings.pressed(input, game::Action::Reload);
         bool reload_consumed = false;
 
-        if (online) {
+        const bool paused = session_menu && (!online || local.active());
+        if (online && !paused) {
             net->set_simulation(sim_config);
+            if (local.active())
+                local.advance(dt);
             const bool was_connecting = connecting();
             net->advance_flash(static_cast<float>(dt));
             net->poll();
@@ -2692,9 +2731,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Consume no practice or replay time during pause. Online sessions
-        // keep polling and sending numbered neutral commands while in menus.
-        const bool paused = session_menu && !online;
+        // Only remote matches send neutral commands through the pause menu.
         if (!paused) {
             step.advance(dt);
         }
@@ -3111,7 +3148,7 @@ int main(int argc, char** argv) {
             audio->update();
         }
 
-        if (online) {
+        if (online && !paused) {
             // Combat events -> visuals and audio.
             for (const auto& fire : net->take_fire_events()) {
                 // One trigger pull = one event with N pellet rays: N tracers,
@@ -3339,7 +3376,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (online) {
+        if (online && !paused) {
             const bool was_playing = highlight.active();
             highlight.advance(*net, static_cast<float>(dt),
                               !blocked && !chat_open &&
@@ -3492,7 +3529,8 @@ int main(int argc, char** argv) {
 
         if (online && net->state() == game::NetClient::State::InGame) {
             // A pre-voice profile may already bind V to a different action.
-            const bool allow_mic = !blocked && !chat_open && !showing_highlight &&
+            const bool allow_mic = !local.active() && !blocked && !chat_open &&
+                                   !showing_highlight &&
                                    net->match_phase() != game::MatchPhase::Ended &&
                                    !settings.conflict(game::Action::PushToTalk);
             net->voice().update(*net, audio ? &*audio : nullptr, camera.position,
@@ -4136,6 +4174,7 @@ int main(int argc, char** argv) {
         if (in_menu) {
             const auto context = mode == Mode::Menu     ? MenuContext::Lobby
                                  : connecting()         ? MenuContext::Connecting
+                                 : local.active()       ? MenuContext::Bots
                                  : online               ? MenuContext::Match
                                  : mode == Mode::Replay ? MenuContext::Replay
                                                         : MenuContext::Practice;
@@ -4206,6 +4245,11 @@ int main(int argc, char** argv) {
                 leave_session();
             } else if (action == MenuAction::Quit) {
                 running = false;
+            } else if (action == MenuAction::Bots) {
+                reconnect.stop_waiting();
+                const auto& setup = menu.bots();
+                if (start_bots(setup.map, setup.mode, setup.bots, setup.skill))
+                    start_session(Mode::Online);
             } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
                 start_session(Mode::Offline);

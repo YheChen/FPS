@@ -51,7 +51,7 @@ and goals that keep players coming back.
 | [x] | [M106 — The first real map, built from a CC0 kit](#m106--the-first-real-map-built-from-a-cc0-kit) | XL | M104, M105 |
 | [x] | [M107 — Bots on every floor](#m107--bots-on-every-floor) | L | — |
 | [x] | [M108 — Real maps for every mode](#m108--real-maps-for-every-mode) | L | M106, M107 |
-| [ ] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |
+| [x] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |
 | [ ] | [M79 — Rooms: quick play and private matches](#m79--rooms-quick-play-and-private-matches) | L | M75 helps |
 | [ ] | [M80 — Moderation](#m80--moderation-admin-console-vote-kick-mute-and-a-name-filter) | L | — |
 | [ ] | [M81 — Player profiles, levels and reconnecting](#m81--player-profiles-a-saved-identity-levels-and-reconnecting) | L | M67, M73 |

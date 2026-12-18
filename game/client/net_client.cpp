@@ -41,6 +41,11 @@ std::optional<NetClient> NetClient::connect(const std::string& host, std::uint16
     if (!transport) {
         return std::nullopt;
     }
+    return attach(std::move(transport), std::move(player_name));
+}
+
+NetClient NetClient::attach(std::unique_ptr<eng::IClientTransport> transport,
+                            std::string player_name) {
     NetClient client{std::move(transport)};
     client.player_name_ = std::move(player_name);
     if (client.player_name_.empty() || client.player_name_.size() > kMaxNameLength) {
@@ -445,6 +450,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::MatchSummary: {
             if (auto summary = read_match_summary(reader)) {
+                eng::log::info("Match summary received: {} players, {} to {}", summary->rows.size(),
+                               team_score_a_, team_score_b_);
                 summary_ = std::move(summary);
             }
             break;

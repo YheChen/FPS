@@ -2029,6 +2029,20 @@ int main(int argc, char** argv) {
 
     float view_yaw = 0.0f;
     float view_pitch = 0.0f;
+    // The duel round, and the spot, from which the player was last turned
+    // toward the far end (M117). The freeze locks movement, so a different
+    // spot within one round means a teleport and the player turns again.
+    // Mouse look during the freeze is never overridden.
+    std::uint8_t duel_faced_round = 0;
+    glm::vec3 duel_faced_from{};
+    const auto face_duel_opponent = [&](const glm::vec3& position) {
+        const auto target = game::duel_facing(arena_markers.spawns, position);
+        if (!target || args.fixed_yaw)
+            return false;
+        view_yaw = game::yaw_towards(position, *target);
+        view_pitch = 0.0f;
+        return true;
+    };
     const auto crossed = [&](const game::TraversalEvent& event, const game::PlayerState& state) {
         if (!event.launched && !event.exit_yaw)
             return;
@@ -2659,6 +2673,9 @@ int main(int argc, char** argv) {
                     prediction->reset(respawn.position, net->infected());
                     player = prediction->state();
                     previous_player = player;
+                    // A duel starts looking down the arena at the opponent.
+                    if (net->match_mode() == game::MatchMode::Duel)
+                        face_duel_opponent(respawn.position);
                 }
                 // Remote slots are inferred from fire events. Search
                 // survivors can retain a weapon between rounds.
@@ -2707,6 +2724,29 @@ int main(int argc, char** argv) {
             // the change under test needs to show. Pitch is clamped the same
             // way the mouse path clamps it -- past +-89 degrees the view
             // basis flips over and the frame is useless as evidence.
+            // Round one arrives with the join rather than a respawn. Turn
+            // once per round, at the freeze, when standing at a duel start.
+            if (online && net->match_mode() == game::MatchMode::Duel &&
+                net->match_phase() == game::MatchPhase::Playing) {
+                const auto& round = net->round();
+                const bool moved = glm::distance(duel_faced_from, player.position) > 1.0f;
+                if (round.phase == game::RoundPhase::Buy && net->self_alive() &&
+                    (round.number != duel_faced_round || moved)) {
+                    const auto starts = game::duel_starts(arena_markers.spawns);
+                    const auto near = [&](const glm::vec3& start) {
+                        return glm::distance(glm::vec2{start.x, start.z},
+                                             glm::vec2{player.position.x, player.position.z}) <
+                               1.5f;
+                    };
+                    if (starts && (near(starts->first) || near(starts->second)) &&
+                        face_duel_opponent(player.position)) {
+                        duel_faced_round = round.number;
+                        duel_faced_from = player.position;
+                    }
+                }
+            } else if (!online || net->match_phase() != game::MatchPhase::Playing) {
+                duel_faced_round = 0;
+            }
             if (args.fixed_yaw) {
                 view_yaw = *args.fixed_yaw;
             }

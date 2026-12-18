@@ -2883,5 +2883,38 @@ offline duel showed the freeze banner and the live round HUD.
 
 **Not done, deliberately**
 
-- Players do not spawn facing each other; the client owns its view angles.
 - No public duel queue or matchmaking. Duels are private rooms only.
+
+## M117 — duelists spawn facing each other ✅
+
+Every duel round now starts with both players looking down the arena at
+the other's spawn, not at whatever wall yaw 0 happened to point at.
+
+The server owns positions but each client owns its view angles, so the
+turn happens on the client with no protocol change. `duel_starts()` in
+`game/shared/duel.h` picks the two spawns furthest apart. The server seats
+the duelists there (replacing its own copy of that search) and the client
+uses the same function to find the far end from wherever it spawned. The
+client turns on a duel respawn, and once per round at the freeze when it
+stands at a duel start. That second trigger covers round one, which
+arrives with the match start rather than a respawn.
+
+**What went wrong.** The first screenshot showed round one still facing
+the wall, because there is no respawn event then. The second faced a
+corner: the match went live while the player still stood at its warmup
+spawn, which on arena01 is the *other* duel start, so it turned toward
+its own end and was then teleported. The client now also remembers where
+it turned from and turns again if a teleport moves it during the freeze.
+Movement is locked then, so this never fights the mouse. GCC `-Wshadow`
+caught a lambda parameter named `spawn` inside `main()`.
+
+**Measured results.** All 992 client-enabled tests pass (989 headless),
+including a new case for the furthest pair and the facing target. A native
+offline duel screenshot at the freeze looks diagonally across arena01 at
+the bot's corner.
+
+**Not done, deliberately**
+
+- Pitch resets to level; there is no aim at the opponent's head.
+- Maps whose two furthest spawns have no line of sight still face the
+  far spawn, through the wall.

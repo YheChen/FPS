@@ -3,6 +3,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
+#include <utility>
+
+#include <glm/glm.hpp>
 
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
@@ -55,6 +60,38 @@ constexpr bool duel_scored(const RoundView& round) {
 // match going forever, and the snapshot validator rejects round zero.
 constexpr std::uint8_t next_duel_round(std::uint8_t number) {
     return number >= 254 ? std::uint8_t{254} : static_cast<std::uint8_t>(number + 1);
+}
+
+// The two spawns furthest apart: the ends of every duel. The server seats one
+// player at each, and each client turns its player to face the other end.
+inline std::optional<std::pair<glm::vec3, glm::vec3>> duel_starts(
+    std::span<const glm::vec3> spawns) {
+    if (spawns.size() < 2)
+        return std::nullopt;
+    std::pair<glm::vec3, glm::vec3> best{spawns[0], spawns[1]};
+    float distance = -1.0f;
+    for (std::size_t i = 0; i < spawns.size(); ++i) {
+        for (std::size_t j = i + 1; j < spawns.size(); ++j) {
+            const float d = glm::distance(spawns[i], spawns[j]);
+            if (d > distance) {
+                distance = d;
+                best = {spawns[i], spawns[j]};
+            }
+        }
+    }
+    return best;
+}
+
+// Where a player spawned at `position` should look: the far end. Picks the
+// nearer end as "here", so it needs neither the round number nor the team.
+inline std::optional<glm::vec3> duel_facing(std::span<const glm::vec3> spawns,
+                                            const glm::vec3& position) {
+    const auto starts = duel_starts(spawns);
+    if (!starts)
+        return std::nullopt;
+    const bool at_first =
+        glm::distance(position, starts->first) <= glm::distance(position, starts->second);
+    return at_first ? starts->second : starts->first;
 }
 
 inline void start_duel_round(RoundView& round, std::uint8_t number) {

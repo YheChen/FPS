@@ -2360,25 +2360,12 @@ void ServerGame::step_search(eng::IServerTransport& net) {
 }
 
 std::optional<glm::vec3> ServerGame::duel_spawn(Team team) const {
-    const auto& spawns = markers_.spawns;
-    if (spawns.size() < 2)
+    const auto starts = duel_starts(markers_.spawns);
+    if (!starts)
         return std::nullopt;
-    std::size_t first = 0;
-    std::size_t second = 1;
-    float best = -1.0f;
-    for (std::size_t i = 0; i < spawns.size(); ++i) {
-        for (std::size_t j = i + 1; j < spawns.size(); ++j) {
-            const float distance = glm::distance(spawns[i], spawns[j]);
-            if (distance > best) {
-                best = distance;
-                first = i;
-                second = j;
-            }
-        }
-    }
     // Sides swap every round, so neither player keeps the better end.
     const bool swap = (round_.number % 2 == 0) != (team == Team::B);
-    return spawns[swap ? second : first];
+    return swap ? starts->second : starts->first;
 }
 
 void ServerGame::step_duel(eng::IServerTransport& net) {

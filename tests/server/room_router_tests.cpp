@@ -104,22 +104,23 @@ struct Rooms {
 TEST_CASE("Quick Play opens a public room on overflow and prefers the fullest with space",
           "[server][rooms]") {
     Rooms h{2, 2};
-    for (std::uint32_t peer = 1; peer <= 6; ++peer)
+    constexpr std::uint32_t first = game::kMaxPlayers - 2;
+    for (std::uint32_t peer = 1; peer <= first; ++peer)
         h.join(peer, "first");
     CHECK(h.router.first().player_count() == game::kMaxPlayers);
     CHECK(h.router.player_count() == game::kMaxPlayers);
-    for (std::uint32_t peer = 7; peer <= 9; ++peer)
+    for (std::uint32_t peer = first + 1; peer <= first + 3; ++peer)
         h.join(peer, "other");
-    CHECK(h.router.player_count() == 13);
-    CHECK(h.net.count_to(7, Type::ServerWelcome) == 1);
+    CHECK(h.router.player_count() == game::kMaxPlayers + 5);
+    CHECK(h.net.count_to(first + 1, Type::ServerWelcome) == 1);
 
     // Leave two humans in the older room and three in the newer one.
-    for (std::uint32_t peer = 1; peer <= 4; ++peer)
+    for (std::uint32_t peer = 1; peer <= first - 2; ++peer)
         h.leave(peer);
     h.net.clear();
-    h.join(10, "last");
-    CHECK(h.net.count_to(7, Type::PlayerJoined) == 1);
-    CHECK_FALSE(h.net.anything_sent_to(5));
+    h.join(first + 4, "last");
+    CHECK(h.net.count_to(first + 1, Type::PlayerJoined) == 1);
+    CHECK_FALSE(h.net.anything_sent_to(first - 1));
     CHECK(h.net.count(Type::RoomInfo) == 0);
     const auto status = h.router.status_json();
     CHECK(status.contains(R"("rooms":[{)"));
@@ -128,7 +129,7 @@ TEST_CASE("Quick Play opens a public room on overflow and prefers the fullest wi
 }
 
 TEST_CASE("Public and private matches share one room cap", "[server][rooms]") {
-    Rooms h{2, 7};
+    Rooms h{2, game::kMaxPlayers - 1};
     const auto code = h.create_private(1);
     h.join(2, "public");
     CHECK(h.net.count_to(2, Type::ServerWelcome) == 1);
@@ -140,7 +141,7 @@ TEST_CASE("Public and private matches share one room cap", "[server][rooms]") {
     CHECK(h.net.disconnected == std::vector<std::uint32_t>{3, 4});
     h.join(5, "friend", code);
     CHECK(h.net.count_to(5, Type::ServerWelcome) == 1);
-    CHECK(h.router.player_count() == 10);
+    CHECK(h.router.player_count() == game::kMaxPlayers + 2);
 }
 
 TEST_CASE("Quick Play routes a returning profile to its full room ahead of an open room",
@@ -230,7 +231,7 @@ TEST_CASE("Invalid, unknown and full private rooms never fall back to Quick Play
 
     const auto code = h.create_private(3);
     CHECK(h.create_private(4) != code);
-    h.send(3, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm, 7, 1});
+    h.send(3, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm, game::kMaxPlayers - 1, 1});
     h.join(5, "late", code);
     CHECK(h.last(5, Type::ServerReject, game::read_server_reject).reason == Reason::ServerFull);
     CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2, 5});
@@ -271,9 +272,10 @@ TEST_CASE("Only a private room's connected creator can change valid settings", "
     h.send(2, valid);
     h.send(3, valid);
     h.send(1, game::RoomSettingsMsg{"maps/missing.glb", Mode::Tdm});
-    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Ctf});        // missing flags
-    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Search});     // missing knife
-    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm, 7, 1});  // no guest slot
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Ctf});     // missing flags
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Search});  // missing knife
+    h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm, game::kMaxPlayers - 1,
+                                    1});  // no guest slot
     CHECK(h.net.count(Type::ServerWelcome) == 0);
     CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.bots == 0);
     CHECK(h.router.player_count() == 3);
@@ -381,7 +383,7 @@ TEST_CASE("Recording belongs to the permanent public room, including its initial
           "[server][rooms]") {
     test::TempDir dir;
     const auto path = dir.file("public.replay");
-    Rooms h{3, 7, path};
+    Rooms h{3, game::kMaxPlayers - 1, path};
     h.join(1, "first");
     h.join(2, "overflow");
     h.create_private(3);

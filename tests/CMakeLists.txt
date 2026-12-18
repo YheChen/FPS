@@ -58,6 +58,7 @@ add_executable(engine_tests
     net/composite_transport_tests.cpp
     net/loopback_tests.cpp
     net/protocol_tests.cpp
+    net/snapshot_history_tests.cpp
     net/transport_tests.cpp
     net/websocket_host_tests.cpp
     physics/ragdoll_tests.cpp

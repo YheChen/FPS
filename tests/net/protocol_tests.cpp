@@ -1,9 +1,11 @@
 #include "game/shared/protocol.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,6 +21,9 @@
 #include "game/shared/weapon.h"
 
 namespace {
+
+constexpr std::size_t kSnapshotHeader = 16;                   // full frame, including the type byte
+constexpr std::size_t kEmptySnapshot = kSnapshotHeader + 11;  // TDM without players or pickups
 
 template <typename Message>
 std::vector<std::uint8_t> encode(const Message& message) {
@@ -316,7 +321,8 @@ TEST_CASE("shared SHA-1 produces lowercase digest strings across block boundarie
 TEST_CASE("private room settings and per-recipient room info round-trip", "[protocol][rooms]") {
     constexpr auto settings_type = game::MessageType::RoomSettings;
     constexpr auto info_type = game::MessageType::RoomInfo;
-    const game::RoomSettingsMsg settings{"maps/arena04.glb", game::MatchMode::Search, 7, 3};
+    const game::RoomSettingsMsg settings{"maps/arena04.glb", game::MatchMode::Search,
+                                         game::kMaxPlayers - 1, 3};
     const auto check_settings = [&](const game::RoomSettingsMsg& received) {
         CHECK(received.map == settings.map);
         CHECK(received.mode == settings.mode);
@@ -370,6 +376,8 @@ TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]")
     game::InputPacket packet;
     packet.newest_sequence = 100;
     packet.client_tick = 555;
+    packet.view_tick = 272;
+    packet.snapshot_ack = 288;
     for (int i = 0; i < 3; ++i) {
         game::InputCommand c;
         c.yaw = 0.5f + 0.1f * static_cast<float>(i);
@@ -384,6 +392,10 @@ TEST_CASE("input packet round-trips with reconstructed sequences", "[protocol]")
     REQUIRE(m.has_value());
     CHECK(m->newest_sequence == 100);
     CHECK(m->client_tick == 555);
+    CHECK(m->view_tick == 272);
+    CHECK(m->snapshot_ack == 288);
+    CHECK(bytes.size() == 54);
+    check_framing(packet, game::MessageType::Input, game::read_input_packet);
     REQUIRE(m->commands.size() == 3);
     CHECK(m->commands[0].sequence == 98);  // oldest first
     CHECK(m->commands[1].sequence == 99);
@@ -614,8 +626,8 @@ TEST_CASE("streak snapshots replicate warnings and sentries for a full lobby",
     REQUIRE(packet->strikes.size() == game::kMaxPlayers);
     REQUIRE(packet->sentries.size() == game::kMaxPlayers);
     CHECK(packet->strikes[1].ticks == 1);
-    CHECK(packet->strikes[7].owner == 7);
-    CHECK(packet->strikes[7].position.z == 7.0f);
+    CHECK(packet->strikes.back().owner == game::kMaxPlayers - 1);
+    CHECK(packet->strikes.back().position.z == 7.0f);
     CHECK(packet->strikes[7].yaw == -3.14f);
     CHECK(packet->strikes[7].ticks == 120);
     CHECK(packet->sentries[3].owner == 3);
@@ -682,10 +694,10 @@ TEST_CASE("streak snapshots reject invalid deployments and timers", "[protocol][
     // An empty TDM snapshot ends with strike, sentry and rocket counts.
     const auto strike_count_offset = encode(game::Snapshot{}).size() - 3;
     SECTION("excess strike count") {
-        bytes.at(strike_count_offset) = 9;
+        bytes.at(strike_count_offset) = game::kMaxPlayers + 1;
     }
     SECTION("excess sentry count") {
-        bytes.at(strike_count_offset + 1 + 19) = 9;
+        bytes.at(strike_count_offset + 1 + 19) = game::kMaxPlayers + 1;
     }
     CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
 }
@@ -741,13 +753,13 @@ TEST_CASE("snapshots carry two distinct rockets from each shooter", "[protocol][
         snapshot.rockets.push_back({id, 234, {4, 5, 6}, {18, 24, 0}});
     }
     const auto bytes = encode(snapshot);
-    constexpr auto header = 21;
+    constexpr auto header = kEmptySnapshot;
     CHECK(bytes.size() == header + game::kMaxRockets * 29);
     const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
     REQUIRE(packet);
     REQUIRE(packet->rockets.size() == game::kMaxRockets);
     const auto& last = packet->rockets.back();
-    CHECK(last.shooter == 7);
+    CHECK(last.shooter == game::kMaxPlayers - 1);
     CHECK(last.input_sequence == 234);
     CHECK(last.position == snapshot.rockets.back().position);
     CHECK(last.velocity == snapshot.rockets.back().velocity);
@@ -822,6 +834,300 @@ TEST_CASE("snapshot round-trips", "[protocol]") {
     REQUIRE(m->players.size() == 1);
     CHECK(m->players[0].position.y == 2.0f);
     CHECK(m->players[0].flags == 1);
+}
+
+std::vector<std::uint8_t> snapshot_bytes(const game::Snapshot& frame, std::uint8_t recipient,
+                                         const game::Snapshot* base = nullptr) {
+    eng::ByteWriter w;
+    game::write_snapshot(w, frame, recipient, base);
+    return {w.data().begin(), w.data().end()};
+}
+
+auto receive_snapshot(std::span<const std::uint8_t> bytes, std::uint8_t recipient,
+                      std::span<const game::Snapshot> history = {}) {
+    return decode(bytes, game::MessageType::Snapshot, [&](eng::ByteReader& r) {
+        return game::read_snapshot_delta(r, history, recipient);
+    });
+}
+
+TEST_CASE("snapshots keep the owner exact and round remote poses to the nearest step",
+          "[protocol][snapshot]") {
+    constexpr float pi = std::numbers::pi_v<float>;
+    game::Snapshot frame;
+    frame.server_tick = 3;
+    game::SnapshotPlayer p;
+    p.position = {-127.9989f, 2.1337f, 127.9959f};
+    p.velocity = {-3.9437f, 0.016f, 9.5678f};
+    p.yaw = 1.234567f;
+    p.pitch = -1.412345f;
+    frame.players.push_back(p);
+    p.player_id = 15;
+    frame.players.push_back(p);
+    const auto bytes = snapshot_bytes(frame, 15);
+    CHECK(bytes.size() == kEmptySnapshot + 23 + 39);
+    const auto got = receive_snapshot(bytes, 15);
+    REQUIRE(got);
+    REQUIRE(got->players.size() == 2);
+    const auto& owner = got->players.back();
+    CHECK(owner.player_id == 15);
+    CHECK(owner.position == p.position);
+    CHECK(owner.velocity == p.velocity);
+    CHECK(owner.yaw == p.yaw);
+    CHECK(owner.pitch == p.pitch);
+    const auto& other = got->players.front();
+    CHECK(other.player_id == 0);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(std::abs(other.position[i] - p.position[i]) <= 1.0f / 512.0f);
+        CHECK(std::abs(other.velocity[i] - p.velocity[i]) <= 1.0f / 512.0f);
+    }
+    CHECK(std::abs(other.yaw - p.yaw) <= 0.000049f);
+    CHECK(std::abs(other.pitch - p.pitch) <= 0.000025f);
+    CHECK_FALSE(receive_snapshot(bytes, 0));  // cannot reconcile another player's frame
+
+    auto& remote = frame.players.front();
+    remote.position = {-129.0f, 0.0f, 128.0f};
+    remote.velocity = {128.0f, -128.0f, -0.5f};
+    remote.yaw = 8.0f * pi + 0.5f;
+    remote.pitch = -pi / 2.0f;
+    const auto edge = receive_snapshot(snapshot_bytes(frame, 15), 15);
+    REQUIRE(edge);
+    const auto& saturated = edge->players.front();
+    CHECK(saturated.position == glm::vec3{-128.0f, 0.0f, 32767.0f / 256.0f});
+    CHECK(saturated.velocity == glm::vec3{32767.0f / 256.0f, -128.0f, -0.5f});
+    CHECK(saturated.yaw == Catch::Approx(0.5f).margin(0.00005f));
+    CHECK(saturated.pitch == -pi / 2.0f);
+}
+
+TEST_CASE("delta snapshots add, hide and update slots against the named history entry",
+          "[protocol][snapshot]") {
+    game::Snapshot base;
+    base.server_tick = 60;
+    base.players.resize(3);
+    base.players[1].player_id = 2;
+    base.players[1].position.z = -1.2345f;
+    base.players[2].player_id = 15;
+    base.players[2].tech = {0, 0, 1, true, {2.5f, 1.0f, 7.2f}};
+    base.pickup_ticks = {0, 12, 0};
+    base.objectives.mode = game::MatchMode::Search;
+    base.money = 1400;
+    base.strikes.push_back({15, {}, 0.5f, 60});
+    base.rockets.push_back({15, 789, {}, {0.0f, 0.0f, -30.0f}});
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    std::array<game::Snapshot, game::kSnapshotHistory> history{};
+    history[3].server_tick = 63;  // newer, but not the chosen baseline
+    history[17] = *full;
+
+    auto next = base;
+    next.server_tick = 66;
+    next.last_processed_input = 4321;
+    next.players[0].position.x = 0.0001f;
+    next.players[0].velocity.y = 0.0002f;
+    next.players[0].pitch = -0.000003f;
+    next.players[1].player_id = 9;
+    next.players[1].health = 20;
+    next.players[2].position.y = 3.333f;
+    next.players[2].flags = game::kFlagSprinting;
+    next.players[2].light_step = true;
+    next.players[2].tech = {};
+    next.players[2].armor = 67;
+    next.money = 1000;
+    next.round.ticks -= 6;
+    next.streak = 2;
+    next.strikes.clear();
+    next.sentries.push_back({9, {}, -1.0f, 400, 80});
+    next.rockets[0].position.z = -3.0f;
+    const auto bytes = snapshot_bytes(next, 0, &base);
+    CHECK(bytes.size() < snapshot_bytes(next, 0).size());
+    CHECK_FALSE(receive_snapshot(bytes, 0));
+    CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
+    const auto got = receive_snapshot(bytes, 0, history);
+    REQUIRE(got);
+    CHECK(got->last_processed_input == next.last_processed_input);
+    CHECK(got->server_tick == 66);
+    REQUIRE(got->players.size() == 3);
+    CHECK(got->players[0].position == next.players[0].position);
+    CHECK(got->players[0].velocity == next.players[0].velocity);
+    CHECK(got->players[0].pitch == next.players[0].pitch);
+    CHECK(got->players[1].player_id == 9);
+    CHECK(got->players[1].health == 20);
+    CHECK(got->players[2].player_id == 15);
+    CHECK(got->players[2].tech.mantle_ticks == 0);
+    CHECK(got->players[2].tech.mantle_target == glm::vec3{0.0f});
+    CHECK(got->players[2].light_step);
+    CHECK(got->players[2].armor == 67);
+    CHECK(got->players[2].flags == game::kFlagSprinting);
+    CHECK(got->pickup_ticks == next.pickup_ticks);
+    CHECK(got->streak == next.streak);
+    CHECK(got->money == next.money);
+    CHECK(got->round == next.round);
+    CHECK(got->strikes.empty());
+    CHECK(got->sentries == next.sentries);
+    CHECK(got->rockets == next.rockets);
+    CHECK(snapshot_bytes(*got, 0) == snapshot_bytes(next, 0));
+    CHECK(history[17].players[1].player_id == 2);
+    CHECK(history[17].strikes.size() == 1);
+}
+
+TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never drift",
+          "[protocol][snapshot]") {
+    game::Snapshot raw;
+    raw.server_tick = 3;
+    raw.players.resize(game::kMaxPlayers);
+    for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
+        raw.players[id].player_id = id;
+    }
+    raw.pickup_ticks.resize(game::kMaxPickups);
+    SECTION("all 16 players change all eight pose components") {
+        raw.objectives.mode = game::MatchMode::KillConfirmed;
+        auto next = raw;
+        next.server_tick += 3;
+        for (auto& p : next.players) {
+            p.position = {-1.111f, 2.222f, 3.333f};
+            p.velocity = {-4.444f, 5.555f, -6.666f};
+            p.yaw = 1.234f;
+            p.pitch = -0.876f;
+        }
+        auto bytes = snapshot_bytes(next, 0, &raw);
+        CHECK(bytes.size() == 323);  // header + 16 masks + one exact and 15 quantized poses
+        const auto moved = receive_snapshot(bytes, 0, {&raw, 1});
+        REQUIRE(moved);
+        CHECK(snapshot_bytes(*moved, 0) == snapshot_bytes(next, 0));
+
+        // Fill every remaining field and list, including the largest objective section.
+        for (auto& p : next.players) {
+            p.flags = game::kFlagAlive;
+            p.health = 95;
+            p.armor = 10;
+            p.tech = {0, 0, 1, false, {2.345f, 1.234f, 0.999f}};
+            next.strikes.push_back({p.player_id, {}, 0.0f, 30});
+            next.sentries.push_back({p.player_id, {}, 0.0f, 900, 50});
+            next.rockets.push_back({p.player_id, 1, {}, {0, 0, 30}});
+            next.rockets.push_back({p.player_id, 2, {}, {0, 0, -30}});
+        }
+        next.streak = 2;
+        next.pickup_ticks.back() = 5;
+        next.objectives.tags.resize(game::kMaxTags);
+        bytes = snapshot_bytes(next, 0, &raw);
+        CHECK(bytes.size() == 2615);
+        const auto maximum = receive_snapshot(bytes, 0, {&raw, 1});
+        REQUIRE(maximum);
+        CHECK(snapshot_bytes(*maximum, 0) == snapshot_bytes(next, 0));
+    }
+    SECTION("sub-step changes accumulate only on the server") {
+        auto client = receive_snapshot(snapshot_bytes(raw, 0), 0);
+        REQUIRE(client);
+        for (int step = 1; step <= 100; ++step) {
+            auto next = raw;
+            next.server_tick += 3;
+            next.players[15].position.x += 0.0004f;
+            const auto bytes = snapshot_bytes(next, 0, &raw);
+            if (step == 1) {
+                CHECK(bytes.size() == 19);  // only the delta header, including masks
+            }
+            CHECK(bytes.size() <= 23);  // one field mask and one coordinate at most
+            client = receive_snapshot(bytes, 0, {&*client, 1});
+            REQUIRE(client);
+            CHECK(std::abs(client->players[15].position.x - next.players[15].position.x) <=
+                  1.0f / 512.0f);
+            raw = next;
+        }
+    }
+}
+
+TEST_CASE("deltas replace variable sections and changing mode forces a full frame",
+          "[protocol][snapshot]") {
+    game::Snapshot base;
+    base.server_tick = 30;
+    base.players.emplace_back();
+    base.objectives.mode = game::MatchMode::KillConfirmed;
+    base.objectives.tags.push_back({game::Team::B, {}, 45});
+    base.pickup_ticks = {100, 200};
+    auto next = base;
+    next.server_tick += 3;
+    next.objectives.tags.clear();
+    next.objectives.objective_counts[15] = 123;
+    next.pickup_ticks.clear();
+    const auto got = receive_snapshot(snapshot_bytes(next, 0, &base), 0, {&base, 1});
+    REQUIRE(got);
+    CHECK(got->pickup_ticks.empty());
+    CHECK(got->objectives == next.objectives);
+
+    next.objectives.mode = game::MatchMode::Tdm;
+    CHECK(snapshot_bytes(next, 0, &base) == snapshot_bytes(next, 0));
+    next.objectives.mode = base.objectives.mode;
+    base.server_tick = 0;
+    CHECK(snapshot_bytes(next, 0, &base) == snapshot_bytes(next, 0));
+    base.server_tick = next.server_tick;
+    CHECK(snapshot_bytes(next, 0, &base) == snapshot_bytes(next, 0));
+}
+
+TEST_CASE("malformed deltas cannot invent players, omit a new row or use invalid fields",
+          "[protocol][snapshot]") {
+    game::Snapshot base;
+    base.server_tick = 30;
+    base.players.resize(2);
+    base.players[1].player_id = 1;
+    auto next = base;
+    next.server_tick += 3;
+    next.players[1].yaw = -0.2f;
+    auto bytes = snapshot_bytes(next, 0, &base);
+    const auto read = [&](std::span<const std::uint8_t> data) {
+        return receive_snapshot(data, 0, {&base, 1});
+    };
+    REQUIRE(bytes.size() == 23);
+    REQUIRE(read(bytes));
+    for (std::size_t cut = 1; cut < bytes.size(); ++cut) {
+        CHECK_FALSE(read(std::span{bytes}.first(cut)));
+    }
+    SECTION("unknown baseline") {
+        bytes[9] = 27;
+    }
+    SECTION("future baseline") {
+        bytes[1] = 29;
+    }
+    SECTION("recipient missing") {
+        bytes[14] = 2;
+    }
+    SECTION("invalid recipient") {
+        bytes[13] = game::kMaxPlayers;
+    }
+    SECTION("inherit a missing slot") {
+        bytes[14] |= 4;
+    }
+    SECTION("changed but absent slot") {
+        bytes[14] = 1;
+    }
+    SECTION("zero field mask") {
+        bytes[19] = 0;
+    }
+    SECTION("unknown field mask") {
+        bytes[20] = 0x80;
+    }
+    SECTION("unknown section") {
+        bytes[18] = 0x80;
+    }
+    SECTION("Search-only section in TDM") {
+        bytes[18] = 0x40;
+    }
+    SECTION("invalid angle") {
+        bytes[21] = 0;
+        bytes[22] = 0x80;
+    }
+    SECTION("non-finite owner coordinate") {
+        next.players[0].position.x = 1.0f;
+        bytes = snapshot_bytes(next, 0, &base);
+        bytes[23] = 0xc0;
+        bytes[24] = 0x7f;
+    }
+    SECTION("invalid changed health") {
+        next.players[0].health = 101;
+        bytes = snapshot_bytes(next, 0, &base);
+    }
+    SECTION("trailing data") {
+        bytes.push_back(0);
+    }
+    CHECK_FALSE(read(bytes));
 }
 
 TEST_CASE("snapshots carry private class state and each visible player's Light Step",
@@ -904,11 +1210,11 @@ TEST_CASE("snapshot pickup lists cover every supported map size", "[protocol][pi
         CAPTURE(count);
         snapshot.pickup_ticks.assign(count, 0x0123);
         const auto bytes = encode(snapshot);
-        REQUIRE(bytes.size() == 21 + 2 * count);
-        CHECK(bytes[11] == count);
+        REQUIRE(bytes.size() == kEmptySnapshot + 2 * count);
+        CHECK(bytes[kSnapshotHeader + 1] == count);
         if (count > 0) {
-            CHECK(bytes[12] == 0x23);
-            CHECK(bytes[13] == 0x01);
+            CHECK(bytes[kSnapshotHeader + 2] == 0x23);
+            CHECK(bytes[kSnapshotHeader + 3] == 0x01);
         }
         const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
         REQUIRE(packet);
@@ -919,17 +1225,17 @@ TEST_CASE("snapshot pickup lists cover every supported map size", "[protocol][pi
 }
 
 TEST_CASE("snapshots reject invalid pickup counts", "[protocol][pickup]") {
-    // An empty TDM snapshot has a ten-byte header, then the mode and pickup count.
+    constexpr auto count_offset = kSnapshotHeader + 1;  // after the mode
     auto bytes = encode(game::Snapshot{});
     SECTION("seventeen timers even when the entire payload is present") {
-        bytes.at(11) = 17;
-        bytes.insert(bytes.begin() + 12, 34, 0);
+        bytes.at(count_offset) = 17;
+        bytes.insert(bytes.begin() + count_offset + 1, 34, 0);
     }
     SECTION("more timers than the packet contains") {
-        bytes.at(11) = 16;
+        bytes.at(count_offset) = 16;
     }
     SECTION("unreported timer before the streak") {
-        bytes.insert(bytes.begin() + 12, 2, 0);
+        bytes.insert(bytes.begin() + count_offset + 1, 2, 0);
     }
     CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
 }
@@ -1002,9 +1308,8 @@ TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[proto
     }
     auto bytes = encode(snapshot);
     SECTION("jump edge state") {
-        // First player starts after the 10-byte header. Jump follows 34 bytes
-        // of pose and flags and three movement timers.
-        bytes.at(10 + 34 + 3) = 2;
+        // Jump follows the remote pose, flags and three timers.
+        bytes.at(kSnapshotHeader + 16 + 1 + 3) = 2;
     }
     CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
 }
@@ -1220,9 +1525,9 @@ TEST_CASE("Kill Confirmed snapshots bound the tag list and preserve live objecti
     check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
     SECTION("excess count with a complete extra record") {
         const auto bytes = encode(snapshot);
-        constexpr std::size_t count_offset = 11;  // header and mode
+        constexpr auto count_offset = kSnapshotHeader + 1;  // after the mode
         constexpr std::size_t first_tag = count_offset + 1;
-        CHECK(bytes.size() == 21 + 17 + 15 * game::kMaxTags);
+        CHECK(bytes.size() == kEmptySnapshot + 1 + 2 * game::kMaxPlayers + 15 * game::kMaxTags);
         auto excess = bytes;
         ++excess[count_offset];
         excess.insert(excess.begin() + first_tag, bytes.begin() + first_tag,
@@ -1268,7 +1573,7 @@ TEST_CASE("Hardpoint snapshots reveal the next hill only during the rotation war
     CHECK(early->objectives.hill.position == state.hill.position);
     CHECK(early->objectives.next_hill == glm::vec3{0.0f});
     CHECK(early->objectives.objective_counts == state.objective_counts);
-    CHECK(encode(snapshot).size() == 21 + 33);
+    CHECK(encode(snapshot).size() == kEmptySnapshot + 17 + 2 * game::kMaxPlayers);
     check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
     state.hill_ticks = game::kHillWarningTicks;
     state.hill.owner = game::kNoPlayer;
@@ -1280,7 +1585,7 @@ TEST_CASE("Hardpoint snapshots reveal the next hill only during the rotation war
     CHECK(warning->objectives.hill.owner == game::kNoPlayer);
     CHECK(warning->objectives.next_hill == state.next_hill);
     CHECK(warning->objectives.objective_counts == state.objective_counts);
-    CHECK(encode(snapshot).size() == 21 + 45);
+    CHECK(encode(snapshot).size() == kEmptySnapshot + 29 + 2 * game::kMaxPlayers);
     check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
     SECTION("unknown hill") {
         state.hill_index = game::kMaxHills;
@@ -1294,7 +1599,7 @@ TEST_CASE("Hardpoint snapshots reveal the next hill only during the rotation war
     }
     SECTION("invalid contested flag") {
         auto bytes = encode(snapshot);
-        bytes.at(11 + 1 + 12 + 1) = 2;  // header, mode, index, position and owner
+        bytes.at(kSnapshotHeader + 1 + 1 + 12 + 1) = 2;  // header, mode, index, position and owner
         CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
         return;
     }
@@ -1818,8 +2123,8 @@ TEST_CASE("the highlight preserves tracks, tracers and kills on the same tick",
     const auto& samples = result->tracks[0].samples;
     REQUIRE(samples.size() == 2);
     CHECK(samples[0].position == clip.tracks[0].samples[0].position);
-    CHECK(samples[0].yaw == 0.5f);
-    CHECK(samples[0].pitch == -0.25f);
+    CHECK(samples[0].yaw == Catch::Approx(0.5f).margin(0.00005f));
+    CHECK(samples[0].pitch == Catch::Approx(-0.25f).margin(0.000025f));
     CHECK(samples[0].slot == 2);
     CHECK(samples[1].tick == 120);
     CHECK(samples[1].flags == game::kFlagCrouching);
@@ -1848,17 +2153,17 @@ TEST_CASE("a maximum highlight stays under 60 KB", "[protocol][highlight]") {
     }
     clip.events.resize(game::kHighlightMaxEvents);
     const auto bytes = encode(clip);
-    REQUIRE(bytes.size() == 32746);
+    REQUIRE(bytes.size() == 53386);
     CHECK(bytes.size() < 60000);
     const auto result = decode(bytes, game::MessageType::Highlight, game::read_highlight);
     REQUIRE(result);
-    REQUIRE(result->tracks.size() == 8);
+    REQUIRE(result->tracks.size() == game::kMaxPlayers);
     CHECK(result->tracks.back().samples.size() == 160);
     CHECK(result->events.size() == 64);
 
     // An oversized count is rejected even if the bytes after it look valid.
     auto bad = bytes;
-    bad[8] = 9;
+    bad[8] = game::kMaxPlayers + 1;
     CHECK_FALSE(decode(bad, game::MessageType::Highlight, game::read_highlight));
     bad = bytes;
     bad[9 + 1 + 1 + game::kMaxNameLength + 1] = 161;
@@ -1949,7 +2254,7 @@ TEST_CASE("a summary carries final rows and eligible accolades", "[protocol][mat
     SECTION("winner must identify a player or a side") {
         summary.winner = 5;
         CHECK_FALSE(read());
-        summary.winner = 8;
+        summary.winner = game::kMaxPlayers;
         CHECK_FALSE(read());
         summary.winner = game::kNoPlayer;
         CHECK(read());
@@ -2022,7 +2327,9 @@ TEST_CASE("vote tallies bound the ballot and total votes", "[protocol][vote]") {
     auto bytes = encode(tally);
     bytes[1] = 4;
     CHECK_FALSE(decode(bytes, type, game::read_vote_tally));
-    tally.choices.back().votes = 6;
+    tally.choices.back().votes = game::kMaxPlayers - 3;
+    CHECK(read());
+    ++tally.choices.back().votes;
     CHECK_FALSE(read());
     tally.choices.back() = tally.choices.front();
     CHECK_FALSE(read());
@@ -2062,7 +2369,8 @@ TEST_CASE("hostile packets are rejected", "[protocol]") {
         w.u8(static_cast<std::uint8_t>(game::MessageType::Input));
         w.u32(10);
         w.u32(1);
-        w.u8(9);  // count 9 > redundancy 3
+        w.u32(0);  // view tick
+        w.u8(9);   // count 9 > redundancy 3
         eng::ByteReader r{w.data()};
         game::read_message_type(r);
         CHECK(game::read_input_packet(r) == std::nullopt);

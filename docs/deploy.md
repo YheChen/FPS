@@ -44,12 +44,11 @@ Why the proxy: a page served over HTTPS may only open secure (`wss://`)
 WebSockets, and a certificate authority needs a domain, not a bare IP. Caddy
 owns the certificate and keeps the C++ server as plain `ws://` on localhost.
 
-**Bandwidth is not the constraint.** A snapshot is `10 + 34×players` bytes
-([protocol.cpp](../game/shared/protocol.cpp)); with 8 players, WebSocket
-framing, TLS and TCP/IP that is ~348 B, sent to each player 20 times a second
-— about **0.45 Mbit/s upstream** at a full server. Any residential upload has
-an order of magnitude of headroom. What *can* stop this is reachability, which
-is why that comes first.
+**Bandwidth.** In a 16-player team deathmatch on arena02, the server
+averaged 4,598 bytes of [snapshot payload](packet-format.md) per second
+per player with prompt acknowledgements. That amounts to about 0.59 Mbit/s
+of upstream snapshot data across one full room. Allow extra capacity for
+other events, voice, transport overhead and full snapshots after loss.
 
 ---
 

@@ -17,10 +17,10 @@ Transport: **ENet** (UDP with optional per-channel reliability/ordering).
 
 | Rate                  | Value            | Rationale |
 |-----------------------|------------------|-----------|
-| Server simulation     | **60 Hz fixed**  | Hitscan FPS feel; 8 players on one small map is cheap to simulate; matches client tick so prediction replays 1:1. Config constant — drop to 30 Hz only if profiling forces it. |
+| Server simulation     | **60 Hz fixed**  | Hitscan FPS feel; up to 16 players per room; matches client tick so prediction replays 1:1. Config constant — drop to 30 Hz only if profiling forces it. |
 | Client simulation     | **60 Hz fixed**  | Same tick length and same shared movement code as the server; required for cheap, exact reconciliation replay. |
 | Client input send     | 60 packets/s     | One packet per tick; each packet redundantly carries the last 3 input commands so a single lost packet costs nothing. |
-| Server snapshots      | **20 Hz**        | Every 3rd tick. 8 players × ~30 B ≈ 240 B + header, ×20/s ≈ ~6 kB/s per client — comfortable. Interpolation hides the gaps. |
+| Server snapshots      | **20 Hz**        | Every 3rd tick. The recipient acknowledges the newest reconstructed snapshot. Each update uses changes against that baseline or a full frame. Interpolation hides the gaps. |
 | Render frame rate     | Uncapped / vsync | Fully decoupled. Remote entities interpolate ~100 ms in the past (2 snapshot intervals + jitter margin); the local player renders from predicted state. |
 
 ### How the rates interact
@@ -50,9 +50,11 @@ Transport: **ENet** (UDP with optional per-channel reliability/ordering).
 4. **Lag compensation (M9, done):** each input packet carries the client's
    interpolation `view_tick`; the server records per-player position
    history and validates hitscan against victims where the shooter saw
-   them, clamped to a 15-tick (~250 ms) rewind window. Quantization/delta
-   compression remain unimplemented by choice: measured bandwidth at 8
-   players (~5 kB/s per client) does not justify them.
+   them, clamped to a 15-tick (~250 ms) rewind window. A separate `snapshot_ack`
+   identifies the newest decoded snapshot. The server keeps 32 filtered
+   frames per recipient and falls back to a full snapshot on a missing
+   baseline. The recipient's own pose stays exact. Remote positions and
+   velocities use 16-bit fixed point, and remote angles use 16 bits each.
 
 ## Hostile-input assumptions
 

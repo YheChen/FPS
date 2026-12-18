@@ -186,7 +186,7 @@ mid to A and then B. Its flags define the Search spawn sides. It has no pickups.
 
 To check the opening race, run
 `build/debug/tests/engine_tests "every Drydock defender*"`. It measures
-the horizontal distance along a route from every spawn to each site and
+the horizontal distance along a route from all 16 starts to each site and
 divides by sustained sprint speed (9.3 m/s). The test compares the
 slowest defender with the fastest attacker. These estimates exclude
 acceleration, player interference and gunfights.

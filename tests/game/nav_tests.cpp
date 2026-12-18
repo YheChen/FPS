@@ -16,6 +16,7 @@
 #include "engine/physics/physics_world.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/protocol.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
@@ -606,8 +607,8 @@ TEST_CASE("every Drydock defender can beat the fastest attacker to either bomb s
             REQUIRE_FALSE(path.empty());
             (a < b ? attack : defence).push_back(route_length(spawn, path));
         }
-        REQUIRE(attack.size() == 4);
-        REQUIRE(defence.size() == 4);
+        REQUIRE(attack.size() == game::kMaxPlayers / 2);
+        REQUIRE(defence.size() == game::kMaxPlayers / 2);
         // Sustained sprint on the horizontal legs of the bot's nav route.
         const auto report = [&](const char* side, const std::vector<float>& distances) {
             constexpr float speed = game::kMove.max_speed * game::kMove.sprint_multiplier;
@@ -663,18 +664,26 @@ TEST_CASE("every spawn of every shipped arena can reach every other", "[nav][ass
         REQUIRE(arena);
         const auto& [meshes, markers] = *arena;
         const auto& spawns = markers.spawns;
-        REQUIRE(spawns.size() == 8);
+        REQUIRE(spawns.size() == game::kMaxPlayers);
         const game::NavGrid grid = game::build_nav_grid(meshes);
         REQUIRE_FALSE(grid.empty());
         // Most of the arena is floor: a grid that eroded it all away would
-        // still "connect" eight spawns that all snapped to nothing.
+        // still "connect" spawns that all snapped to nothing.
         CHECK(grid.walkable_count() > 2000);
         for (std::size_t i = 0; i < spawns.size(); ++i) {
+            CAPTURE(i);
+            // Pathfinding can snap a bad start to nearby floor. Check the
+            // actual cell and the clearance between players before routing.
+            const auto cell = grid.cell_of(spawns[i]);
+            REQUIRE(cell);
+            REQUIRE(grid.walkable(*cell));
+            CHECK(spawns[i].y == Approx(grid.floor_height(*cell) + 0.1f).margin(0.01f));
             for (std::size_t j = 0; j < spawns.size(); ++j) {
                 if (i == j) {
                     continue;
                 }
                 INFO("spawn " << i << " -> spawn " << j);
+                CHECK(horizontal(spawns[i], spawns[j]) >= 2.0f);
                 const auto path = game::find_path(grid, spawns[i], spawns[j]);
                 REQUIRE_FALSE(path.empty());
                 require_legs_walkable(grid, spawns[i], path);

@@ -64,7 +64,7 @@ TEST_CASE("glTF rejects unknown, malformed and duplicate material surfaces", "[a
     }
 }
 
-TEST_CASE("shipped map markers exactly reproduce the original arena layouts", "[markers][assets]") {
+TEST_CASE("shipped map markers exactly match the expected arena layouts", "[markers][assets]") {
     const auto root = eng::find_assets_root();
     REQUIRE(root);
     const auto check = [&](const char* name, const game::MapMarkers& expected) {

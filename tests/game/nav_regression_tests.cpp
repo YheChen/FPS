@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
+#include "game/shared/protocol.h"
 #include "tests/game/arena_markers.h"
 
 namespace {
@@ -20,7 +21,7 @@ void check_arena(const std::string& name, const auto& check_routes) {
     const auto arena = test::load_arena(name);
     REQUIRE(arena);
     const auto& [meshes, markers] = *arena;
-    REQUIRE(markers.spawns.size() == 8);
+    REQUIRE(markers.spawns.size() == game::kMaxPlayers);
 
     // Time the builder alone. Log elapsed time for release measurements;
     // only retained memory has a hard limit across slow and instrumented CI.

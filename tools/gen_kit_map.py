@@ -553,7 +553,10 @@ def generate(name):
             raise ValueError(f"{name}: inconsistent storey sizes")
         above = storeys[level + 1] if level + 1 < len(storeys) else None
         arena.storey(rows, level, above)
-    markers = {f"spawn_{i}": pos for i, pos in enumerate(layout["spawns"])}
+    # A second row behind each team leaves the first eight starts in order.
+    front = layout["spawns"]
+    back = [(x + (3 if x > 0 else -3), y, z) for x, y, z in front]
+    markers = {f"spawn_{i}": pos for i, pos in enumerate(front + back)}
     markers.update(layout["markers"], kill_height=(0, -6, 0))
     # Begin in mid, then alternate ends. Drydock uses its two plant sites.
     hills = ((markers["point_1"], markers["point_0"], markers["point_2"])

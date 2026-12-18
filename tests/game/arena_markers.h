@@ -33,13 +33,15 @@ inline std::optional<std::pair<BoxMeshes, game::MapMarkers>> load_arena(const st
     return std::pair{game::map_meshes(*model), std::move(*markers)};
 }
 
-// The pre-M65 layouts. Keep the expected coordinates independent of both
-// the asset generator and parser. Box tests can reuse them without file I/O.
+// Keep the expected coordinates independent of both the asset generator
+// and parser. Box tests can reuse them without file I/O.
 inline game::MapMarkers arena01_markers() {
     using enum game::PickupKind;
     game::MapMarkers m;
     m.spawns = {{15, 0.1f, 15}, {-15, 0.1f, 15}, {15, 0.1f, -15}, {-15, 0.1f, -15},
-                {0, 0.1f, 16},  {0, 0.1f, -16},  {16, 0.1f, 0},   {-16, 0.1f, 0}};
+                {0, 0.1f, 16},  {0, 0.1f, -16},  {16, 0.1f, 0},   {-16, 0.1f, 0},
+                {17, 0.1f, 7},  {-17, 0.1f, 7},  {17, 0.1f, -7},  {-17, 0.1f, -7},
+                {7, 0.1f, 17},  {-7, 0.1f, 17},  {7, 0.1f, -17},  {-7, 0.1f, -17}};
     m.objectives.bases = {{{-18, 0, 0}, {18, 0, 0}}};
     m.objectives.points = {{{-12, 0, -10}, {0, 1.5f, 0}, {12, 0, 10}}};
     m.objectives.hills = {{0, 1.5f, 0}, {-12, 0, -10}, {12, 0, 10}};
@@ -57,8 +59,10 @@ inline game::MapMarkers arena01_markers() {
 inline game::MapMarkers arena02_markers() {
     using enum game::PickupKind;
     game::MapMarkers m;
-    m.spawns = {{20, 1.6f, -7}, {20, 1.6f, 7}, {-20, 1.6f, -7}, {-20, 1.6f, 7},
-                {0, 0.1f, -14}, {0, 0.1f, 14}, {10, 0.1f, 0},   {-10, 0.1f, 0}};
+    m.spawns = {{20, 1.6f, -7},  {20, 1.6f, 7},  {-20, 1.6f, -7},  {-20, 1.6f, 7},
+                {0, 0.1f, -14},  {0, 0.1f, 14},  {10, 0.1f, 0},    {-10, 0.1f, 0},
+                {21, 0.1f, -13}, {21, 0.1f, 13}, {-21, 0.1f, -13}, {-21, 0.1f, 13},
+                {11, 0.1f, -13}, {11, 0.1f, 13}, {-11, 0.1f, -13}, {-11, 0.1f, 13}};
     m.objectives.bases = {{{-20, 1.5f, 0}, {20, 1.5f, 0}}};
     m.objectives.points = {{{-16, 1.5f, -6}, {0, 0, 5}, {16, 1.5f, 6}}};
     m.objectives.hills = {{0, 0, 5}, {-18, 1.5f, 0}, {18, 1.5f, 0}};

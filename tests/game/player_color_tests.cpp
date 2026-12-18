@@ -3,17 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 
 #include <catch2/catch_test_macros.hpp>
 
-// The palette's whole job is that eight figures look like eight people. A
-// reviewer nudging a colour because they prefer it cannot see that they have
-// just merged two players, or dropped one onto the arena's own green -- so
-// these tests measure it instead of trusting the eye.
-//
-// Thresholds sit well under what the shipped palette achieves (56 / 25 / 26
-// against a bar of 35 / 15 / 20). Like the web smoke test, they are here to
-// separate "still works" from "badly broken", not to freeze exact numbers.
+#include "engine/rendering/postfx_math.h"
+
+// Check the HUD chips and the rendered figures separately. The same albedos
+// appear directly on the scoreboard and through the tone curve in the arena.
 namespace {
 
 // The arena's own surfaces, roughly: mottled grey concrete floor, tan wall
@@ -83,8 +81,7 @@ TEST_CASE("a player's colour follows their id, not their arrival", "[player_colo
     // client and across a rejoin, because nothing else feeds the lookup.
     CHECK(game::player_color(3) == game::player_color(3));
 
-    // kNoPlayer is the world, and 255 % 8 == 7 -- wrapping would dress the
-    // world as player 7.
+    // The world must never inherit the last slot's colour.
     CHECK(game::player_color(game::kNoPlayer) == game::kNoPlayerColor);
     CHECK(game::player_color(game::kMaxPlayers) == game::kNoPlayerColor);
 }
@@ -122,6 +119,25 @@ TEST_CASE("player colours survive deuteranopia", "[player_color]") {
         }
     }
     CHECK(worst > 15.0f);
+}
+
+TEST_CASE("all player tints stay distinct after lighting and tone mapping", "[player_color]") {
+    // A white area of the character, facing the sun or in full shadow.
+    constexpr glm::vec3 ambient{0.20f, 0.22f, 0.26f};
+    constexpr glm::vec3 sunlight{1.0f, 0.97f, 0.90f};
+    const auto check_pairs = [](glm::vec3 light, float normal, float deutan) {
+        for (std::size_t i = 0; i < game::kPlayerColors.size(); ++i) {
+            const auto a = eng::aces_tonemap(game::kPlayerColors[i] * light);
+            for (std::size_t j = i + 1; j < game::kPlayerColors.size(); ++j) {
+                CAPTURE(i, j);
+                const auto b = eng::aces_tonemap(game::kPlayerColors[j] * light);
+                CHECK(delta_e(a, b) > normal);
+                CHECK(delta_e(simulate_deuteranopia(a), simulate_deuteranopia(b)) > deutan);
+            }
+        }
+    };
+    check_pairs(ambient + sunlight, 20.0f, 10.0f);
+    check_pairs(ambient, 10.0f, 4.0f);
 }
 
 // A player who matches the wall behind them is worse than a grey one: they are

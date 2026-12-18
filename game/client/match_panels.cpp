@@ -15,6 +15,7 @@
 
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
+#include "game/client/scoreboard.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
 #include "game/shared/objectives.h"
@@ -120,7 +121,7 @@ std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
 }
 
 void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net,
-                 const std::vector<Row>& rows) {
+                 const std::vector<Row>& rows, float row_height) {
     const bool ffa = free_for_all(net.match_mode());
     const float x = origin.x;
     const float right = x + width;
@@ -159,13 +160,13 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
                 continue;
             }
             const bool mine = id == net.my_id();
-            const float cy = y + 17 * s;
+            const float cy = y + row_height * 0.5f;
             ++rank;
             if (mine) {
-                draw->AddRectFilled({x, y}, {right, y + 34 * s}, fade(ui::accent, 0.15f));
-                draw->AddRectFilled({x, y}, {x + 3 * s, y + 34 * s}, ui::accent);
+                draw->AddRectFilled({x, y}, {right, y + row_height}, fade(ui::accent, 0.15f));
+                draw->AddRectFilled({x, y}, {x + 3 * s, y + row_height}, ui::accent);
             } else if (rank % 2 == 1) {
-                draw->AddRectFilled({x, y}, {right, y + 34 * s}, fade(ui::white, 0.045f));
+                draw->AddRectFilled({x, y}, {right, y + row_height}, fade(ui::white, 0.045f));
             }
             ui::text(draw, {x + 20 * s, cy}, 14 * s, ui::muted, std::to_string(rank), {0.5f, 0.5f},
                      true);
@@ -175,18 +176,18 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             const bool muted = net.muted(id);
             const bool talking = !muted && net.talking(id);
             const bool bot = it != net.players().end() && it->second.bot;
-            const auto badge = mine  ? std::string("YOU")
-                               : bot ? std::string("BOT")
-                               : net.match_phase() == MatchPhase::Ended
-                                   ? std::string{}
-                                   : std::format("[{}]", id + 1);
+            const auto badge = mine                                     ? std::string("YOU")
+                               : bot                                    ? std::string("BOT")
+                               : net.match_phase() == MatchPhase::Ended ? std::string{}
+                                                                        : MuteShortcut{id}.label();
             ui::text(draw, {voice, cy}, 15 * s, mine ? ui::accent : ui::white, badge, {1, 0.5f},
                      true);
+            const float status = voice - ui::measure(15 * s, badge, true).x - 8 * s;
             if (muted || talking) {
-                cell(draw, {voice - 32 * s, cy}, 55 * s, 15 * s, muted ? ui::danger : ui::accent,
+                cell(draw, {status, cy}, 55 * s, 15 * s, muted ? ui::danger : ui::accent,
                      muted ? "MUTED" : "TALKING", true, true);
             }
-            const float space = voice - x - (muted || talking ? 156 : 98) * s;
+            const float space = status - x - (muted || talking ? 122 : 58) * s;
             draw_name_card(draw, {x + 58 * s, cy}, space, s,
                            it == net.players().end() ? std::uint8_t{} : it->second.level(),
                            match_player_name(net, id), mine);
@@ -199,7 +200,7 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
                      true);
             ui::text(draw, {deaths, cy}, 20 * s, ui::white, std::to_string(score.deaths), {1, 0.5f},
                      true);
-            y += 34 * s;
+            y += row_height;
         }
         if (ffa) {
             break;
@@ -244,9 +245,14 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
 // disconnected or a different player may already be using the same slot.
 void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg& summary) {
     const auto display = ImGui::GetIO().DisplaySize;
-    const float s = std::min({ui::scale(), display.x / 992, display.y / 652});
+    // The first 272 units of rows fit between the awards and the vote. Move
+    // the whole vote block down once the rows reach their minimum height.
+    const float row_height = score_row_height(summary.rows.size(), 272);
+    const float extra = std::max(0.0f, static_cast<float>(summary.rows.size()) * row_height - 272);
+    const float height = 620 + extra;
+    const float s = std::min({ui::scale(), display.x / 992, display.y / (height + 32)});
     const float x = (display.x - 960 * s) * 0.5f;
-    const float y = (display.y - 620 * s) * 0.5f;
+    const float y = (display.y - height * s) * 0.5f;
     const auto at = [&](float u, float v) { return ImVec2{x + u * s, y + v * s}; };
     const auto rect = [&](float u, float v, float w, float h, ImU32 color) {
         draw->AddRectFilled(at(u, v), at(u + w, v + h), color);
@@ -277,7 +283,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         }
     }
     draw->AddRectFilled({}, display, fade(ui::ink, 0.83f));
-    rect(0, 0, 960, 620, ui::panel);
+    rect(0, 0, 960, height, ui::panel);
     rect(0, 0, 960, 3, ui::accent);
     label(22, 26, 380, 16, ui::accent, mode_display(net.match_mode()).heading);
     draw_progress(draw, at(560, 26), s, net);
@@ -322,8 +328,9 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     float top = 212;
     for (const auto& row : summary.rows) {
         const bool mine = row.id == net.my_id() && row.name == match_player_name(net, row.id);
-        rect(22, top, 916, 32, fade(mine ? ui::accent : ui::white, mine ? 0.14f : 0.045f));
-        const float cy = top + 16;
+        rect(22, top, 916, row_height - 2,
+             fade(mine ? ui::accent : ui::white, mine ? 0.14f : 0.045f));
+        const float cy = top + (row_height - 2) * 0.5f;
         chip(draw, at(34, cy), s, ffa ? player_color(row.id) : ui::team_tint(row.team));
         if (!ffa) {
             label(46, cy, 15, 16, ui::muted, team_name(row.team));
@@ -341,18 +348,20 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         for (std::size_t i = 0; i < columns.size(); ++i) {
             label(columns[i], cy, i == 4 ? 116.0f : 56.0f, 19, ui::white, values[i], true);
         }
-        top += 34;
+        top += row_height;
     }
 
     const auto& choices = net.vote_choices();
-    label(22, 508, 380, 19, ui::accent, "VOTE FOR THE NEXT MATCH");
-    label(938, 508, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
+    const float vote = 508 + extra;
+    label(22, vote, 380, 19, ui::accent, "VOTE FOR THE NEXT MATCH");
+    label(938, vote, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
     for (std::size_t i = 0; i < choices.size(); ++i) {
         const auto& choice = choices[i];
         const float u = 22 + static_cast<float>(i) * 308;
-        rect(u, 528, 300, 70, fade(ui::white, 0.09f));
-        rect(u + 12, 546, 34, 34, ui::accent);
-        ui::text(draw, at(u + 29, 563), 24 * s, ui::ink, std::to_string(i + 1), {0.5f, 0.5f}, true);
+        rect(u, vote + 20, 300, 70, fade(ui::white, 0.09f));
+        rect(u + 12, vote + 38, 34, 34, ui::accent);
+        ui::text(draw, at(u + 29, vote + 55), 24 * s, ui::ink, std::to_string(i + 1), {0.5f, 0.5f},
+                 true);
         std::string_view map = choice.map;
         if (map.starts_with("maps/")) {
             map.remove_prefix(5);
@@ -360,10 +369,10 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         if (map.ends_with(".glb")) {
             map.remove_suffix(4);
         }
-        label(u + 60, 551, 165, 23, ui::white, map);
-        label(u + 60, 576, 165, 16, ui::muted, mode_display(choice.mode).heading);
-        label(u + 286, 551, 52, 24, ui::accent, std::to_string(choice.votes), true);
-        label(u + 286, 576, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);
+        label(u + 60, vote + 43, 165, 23, ui::white, map);
+        label(u + 60, vote + 68, 165, 16, ui::muted, mode_display(choice.mode).heading);
+        label(u + 286, vote + 43, 52, 24, ui::accent, std::to_string(choice.votes), true);
+        label(u + 286, vote + 68, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);
     }
 }
 
@@ -371,9 +380,10 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     const auto display = ImGui::GetIO().DisplaySize;
     const bool ended = net.match_phase() == MatchPhase::Ended;
     const bool careers = !net.leaderboard().empty();
-    const float extra = mode_display(net.match_mode()).stat.empty() ? 0.0f : 64.0f;
-    const bool stacked =
-        careers && display.x < (920 + extra) * ui::scale() && display.x < display.y;
+    const float roster_width = mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f;
+    constexpr float kCareerWidth = 420;
+    const float both_width = roster_width + 60 + kCareerWidth;
+    const bool stacked = careers && display.x < both_width * ui::scale() && display.x < display.y;
     std::vector<Row> rows(net.scores().begin(), net.scores().end());
     const auto score = [&](const Row& row) {
         return live_objective_score(net.match_mode(), net.objectives(), row.first);
@@ -384,14 +394,15 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
         return a.second.kills > b.second.kills;
     });
 
-    // All eight active players and ten optional career records have to fit
-    // without scrolling. In portrait windows put careers below the roster.
+    // Keep both teams and the footer inside a 720-unit viewport at full
+    // scale. In portrait windows put the career records below the roster.
+    const float row_height = score_row_height(rows.size(), 448);
     const float roster =
-        (free_for_all(net.match_mode()) ? 38 : 88) + static_cast<float>(rows.size()) * 34;
+        (free_for_all(net.match_mode()) ? 38 : 88) + static_cast<float>(rows.size()) * row_height;
     const float records = careers ? 76 + static_cast<float>(net.leaderboard().size()) * 29 : 0;
     const float h =
         (ended ? 120.0f : 146.0f) + (stacked ? roster + 14 + records : std::max(roster, records));
-    const float w = !careers ? 612.0f : (stacked ? 478.0f : 920.0f) + extra;
+    const float w = !careers ? 612.0f : stacked ? roster_width + 40 : both_width;
     const float s = std::min({ui::scale(), display.x / (w + 32), display.y / (h + 32)});
     if (s <= 0.0f) {
         return;
@@ -428,15 +439,22 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
                : std::format("{:02}:{:02}", seconds / 60, seconds % 60),
         {1, 0.5f}, true);
     const ImVec2 origin{x + 20 * s, y + 98 * s};
-    draw_roster(draw, origin, ((careers && !stacked) ? 440 + extra : w - 40) * s, s, net, rows);
+    draw_roster(draw, origin, (careers ? roster_width : w - 40) * s, s, net, rows, row_height * s);
     if (careers) {
         const ImVec2 pos = stacked ? ImVec2{origin.x, origin.y + (roster + 14) * s}
-                                   : ImVec2{origin.x + (460 + extra) * s, origin.y};
-        draw_careers(draw, pos, (stacked ? w - 40 : 420) * s, s, net);
+                                   : ImVec2{origin.x + (roster_width + 20) * s, origin.y};
+        draw_careers(draw, pos, (stacked ? w - 40 : kCareerWidth) * s, s, net);
     }
     if (!ended) {
-        cell(draw, {origin.x, y + (h - 22) * s}, (w - 40) * s, 16 * s, ui::muted,
-             "Press 1-8 under MUTE to toggle chat, voice and pings.");
+        const float footer = y + (h - 22) * s;
+        if (std::any_of(net.players().begin(), net.players().end(), [&](const auto& entry) {
+                return entry.first != net.my_id() && !entry.second.bot;
+            })) {
+            cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
+                 "Mute chat, voice and pings with 1-8 or Shift+1-8.");
+        }
+        ui::text(draw, {right - 20 * s, footer}, 16 * s, ui::muted,
+                 std::format("{} / {} PLAYERS", rows.size(), kMaxPlayers), {1, 0.5f}, true);
     }
 }
 

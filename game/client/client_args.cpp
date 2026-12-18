@@ -230,6 +230,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
             args.auto_fire = true;
         } else if (arg == "--auto-ping") {
             args.auto_ping = true;
+        } else if (arg == "--scoreboard") {
+            args.scoreboard = true;
         } else if (arg == "--aim") {
             args.aim = true;
         } else if (arg == "--auto-walk") {

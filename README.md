@@ -70,6 +70,9 @@ server, the build and the deployment pipeline are the project.
   Teammates get a marker with distance, an arrow for off-screen pings,
   a short sound and a feed entry. Bots investigate the latest location
   for up to 15 seconds.
+- **Sixteen-player rooms** — every arena has sixteen separate starts.
+  The scoreboard shows all sixteen rows and the free-for-all palette
+  gives every slot a distinct colour.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -135,7 +138,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 40 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 31.
+  Currently protocol 32.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -166,8 +169,8 @@ server, the build and the deployment pipeline are the project.
   the server ships as a Docker image behind a TLS reverse proxy and redeploys
   itself, with protocol-version guards in both directions.
 
-Snapshot compression and quantization remain on hold while bandwidth stays
-within budget. Filtering limits what a modified client can see through walls.
+The server filters each view before encoding changes to it. Visibility
+filtering limits what a modified client can see through walls.
 It still receives nearby footsteps, UAV contacts, recent sightings, gunfire
 and killcams. The server cannot determine whether a human aimed a shot.
 
@@ -289,7 +292,7 @@ Authoritative client-server. Detail and rationale live in
 | Snapshot rate | 20 Hz (every 3rd tick), per-viewer player list and shared match state |
 | Interpolation delay | 6.5 ticks (~108 ms): 2 snapshot intervals plus jitter margin |
 | Rewind window | 15 ticks (~250 ms), hard-clamped server-side |
-| Max players | 8 |
+| Max players | 16 |
 
 **Server authority.** A client sends buttons and view angles. Movement is
 simulated from those inputs server-side, so speed and teleport cheats are
@@ -433,7 +436,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            758 Catch2 test cases (755 with client off) + a shell test suite
+tests/            769 Catch2 test cases (766 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -564,6 +567,10 @@ left for **On my way**, then release. Release at the centre to cancel.
 Both bindings can be changed in Controls. Muting a player also hides
 their pings.
 
+Use `--bots 15` for a full local match. Hold Tab and press 1–8 for mute
+slots 1–8 or Shift+1–8 for slots 9–16. Native `--scoreboard` keeps
+standings visible when capturing screenshots.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -666,8 +673,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**758 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 755, omitting just the three Opus codec tests. Coverage includes
+**769 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 766, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -699,10 +706,11 @@ Beyond unit tests, [CI](.github/workflows/ci.yml) runs:
 
 Measured numbers that exist today, all reproducible from the repo:
 
-- Snapshot size varies by visibility, mode and active abilities. On arena02
-  with eight TDM bots representing eight recipients, the server encoded
-  2,817 bytes per snapshot tick on average, about 7 kB/s per viewer at
-  20 Hz before framing. See [the wire layout](docs/packet-format.md).
+- Snapshot payloads on arena02 at 20 Hz averaged 2,735 B/s per client
+  for eight TDM bots and 4,598 B/s for sixteen. With the previous format
+  eight bots used 7,121 B/s per client. These are 30-second averages
+  after five seconds of play with prompt acknowledgements. Transport
+  overhead and other events are separate. See [the wire layout](docs/packet-format.md).
 - Bot lethality per difficulty over a deterministic 60 s four-bot match
   (kills and average life per skill level) is tabulated in
   [docs/build.md](docs/build.md#bot-difficulty).
@@ -731,13 +739,12 @@ the code most:
   prediction and reconciliation are for.
 - **Fixed 60 Hz simulation on both sides, rendering decoupled.** Matching tick
   lengths make reconciliation a 1:1 replay rather than a resampling problem.
-  60 Hz because hitscan combat feels wrong below it and 8 players on a small
-  map is cheap to simulate.
-- **Full snapshots, no delta compression or quantization.** ~5.6 kB/s per
-  client at 8 players does not justify the complexity, and full snapshots mean
-  a lost packet costs nothing but a slightly wider interpolation window. The
-  arithmetic is written down so the decision can be revisited when the numbers
-  change.
+  The server has 16.67 ms per tick at this rate.
+- **Snapshot deltas.** Each receiver acknowledges the newest snapshot it
+  decoded. The server keeps 32 filtered frames for that player. If the
+  baseline has expired, the next snapshot contains all visible players.
+  Remote positions and velocities use steps of 1/256. The local pose
+  retains full precision for prediction and reconciliation.
 - **Interpolate remote players, predict only yourself.** Predicting other
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
@@ -763,6 +770,11 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Rooms now hold sixteen players, including bots. Each recipient gets
+a private snapshot history with exact local movement and compressed
+remote poses. Aim and interpolation use separate clocks from snapshot
+acknowledgements.
 
 Pings work in team games, including offline matches with bots. The server
 resolves targets within 80 m from the sender's current view. Enemy
@@ -818,7 +830,7 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports eight players per room and eight match modes across
+This personal project supports sixteen players per room and eight match modes across
 seven arenas. The first three arenas and Twinspan have eight pickups each,
 and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
 for supplies. New maps can define objectives and up to 16 pickups without a

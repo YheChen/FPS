@@ -46,6 +46,7 @@ add_library(game_shared STATIC
     shared/replay.cpp
     shared/replay.h
     shared/rocket.h
+    shared/snapshot_history.h
     shared/shot_prediction.cpp
     shared/shot_prediction.h
     shared/visibility.cpp
@@ -102,6 +103,7 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
     add_library(game_client_core STATIC
         client/gamepad.cpp
         client/gamepad.h
+        client/scoreboard.h
         client/rocket_view.h
         client/ping.cpp
         client/ping.h

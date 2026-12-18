@@ -3,17 +3,18 @@
 North is up. All route boundaries, props, markers and the published plan use
 the same transform. Vertical measurements are local to the FPS movement model.
 """
-from collections import defaultdict
-from itertools import groupby
+from functools import partial
+
+from kit_layout import KitGrid, cells, patches, paving_tile, stucco_tile
 
 METRES = .42
 RISE = 4.2
 BOUNDS = (12, 28, 212, 220)
-
-
-def world(u, v, y=0):
-    return round((u - 112) * METRES, 4), y, round((v - 124) * METRES, 4)
-
+grid = KitGrid(112, 124, METRES)
+world = grid.world
+block = grid.block
+stucco = partial(stucco_tile, 115)
+paving = partial(paving_tile, 215)
 
 # Each rectangle is a patch of accessible space. Adjacent patches share open
 # edges. Keeping the building footprints implicit prevents gaps at T junctions.
@@ -102,50 +103,6 @@ LABELS = [
 ]
 
 
-def cells(rects):
-    return {(u, v) for x, z, right, bottom in rects
-            for v in range(z, bottom) for u in range(x, right)}
-
-
-def runs(values):
-    for _, group in groupby(enumerate(sorted(values)), lambda pair: pair[1] - pair[0]):
-        span = [n for _, n in group]
-        yield span[0], span[-1] + 1
-
-
-def patches(area):
-    """Coalesce equal scanline runs so each continuous floor is built only once."""
-    rows, spans = defaultdict(list), defaultdict(list)
-    for u, v in area:
-        rows[v].append(u)
-    for v, row in rows.items():
-        for run in runs(row):
-            spans[run].append(v)
-    for x, right in sorted(spans):
-        for z, bottom in runs(spans[x, right]):
-            yield x, z, right, bottom
-
-
-def perimeter(area):
-    sides = defaultdict(list)
-    for x, z in area:
-        for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0)):
-            if (x + dx, z + dz) not in area:
-                edge = x + (dx > 0) if dx else z + (dz > 0)
-                sides[dx, dz, edge].append(z if dx else x)
-    for dx, dz, edge in sorted(sides):
-        for start, end in runs(sides[dx, dz, edge]):
-            center = (start + end) / 2
-            yield (*world(edge if dx else center, center if dx else edge)[::2],
-                   dx, dz, (end - start) * METRES)
-
-
-def block(arena, rect, base, height, finish, role=""):
-    x, z, right, bottom = rect
-    arena.place("box_" + finish, world((x + right) / 2, (z + bottom) / 2, base + height / 2),
-                ((right - x) * METRES, height, (bottom - z) * METRES), role=role)
-
-
 def geometry(arena):
     ground, deck, cat = cells(GROUND), cells(DECK), cells(CATWALK)
     slopes = cells([r[:4] for r in RAMPS])
@@ -170,10 +127,10 @@ def geometry(arena):
             block(arena, (x, z, right, bottom), -.32, low + .32, "plaster")
             arena.decor("stairs-closed", origin, (width / 1.3, rise / 2.5, length / 4), turn)
         arena.place("ramp_sand", origin, (width, rise, length), turn, "col_" if low else "")
-    for x, z, dx, dz, length in perimeter(ground | deck | cat | slopes):
+    for x, z, dx, dz, length in grid.perimeter(ground | deck | cat | slopes):
         facade(arena, x, z, dx, dz, length)
     # The high clips close the four map edges even above the buildings.
-    for x, z, dx, dz, length in perimeter(cells([BOUNDS])):
+    for x, z, dx, dz, length in grid.perimeter(cells([BOUNDS])):
         arena.place("box_concrete", (x, 7, z),
                     (.32, 16, length + .4) if dx else (length + .4, 16, .32), role="clip_")
     for x, z, w, d, y, h in CRATES:
@@ -318,31 +275,6 @@ def dress(arena):
                     arena.decor("box_dark", (x + s * 1.5, h + 1.65, z + k * .75), (.08, 1.8, .38))
                     arena.decor("box_dark", (x + k * .75, h + 1.65, z + s * 1.5), (.38, 1.8, .08))
             arena.decor("roof-flat-center", (x, h + 2.88, z), (1.8, 2, 1.8))
-
-
-def stucco():
-    """A small grayscale tile shared by each colour of plaster."""
-    from gen_textures import png_bytes, value_noise
-    from random import Random
-    rng = Random(115)
-    size = 128
-    layers = [value_noise(rng, cells, size) for cells in (4, 13, 32)]
-    return png_bytes([(int(191 + 24 * a + 14 * b + 10 * c + rng.random() * 16),) * 3
-                      for a, b, c in zip(*layers)], size)
-
-
-def paving():
-    from gen_textures import png_bytes
-    from random import Random
-    rng = Random(215)
-    pixels = []
-    for z in range(128):
-        for u in range(128):
-            x = (u + (z // 32) % 2 * 32) % 128
-            joint = x % 64 == 0 or z % 32 == 0
-            shade = (x // 64 * 3 + z // 32 * 5) % 9
-            pixels.append((int(211 + shade + rng.random() * 19 - 31 * joint),) * 3)
-    return png_bytes(pixels, 128)
 
 
 def build(arena, plan):

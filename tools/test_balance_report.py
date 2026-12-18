@@ -118,7 +118,7 @@ class BalanceReportTest(unittest.TestCase):
         self.assertFalse(list(self.out.glob("*.png")))
 
     def test_kit_maps_render_both_heatmaps_without_editor_json(self):
-        names = ("breakwater", "twinspan", "drydock", "dust2")
+        names = ("breakwater", "twinspan", "drydock", "dust2", "mirage")
         for name in names:
             self.log(name, dict(HEADER, map=f"maps/{name}.glb"),
                      dict(KILL, killer_pos=[-28, 0, -12], victim_pos=[28, 0, 12]), END)

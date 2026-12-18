@@ -2986,3 +2986,57 @@ the bot's corner.
 - Pitch resets to level; there is no aim at the opponent's head.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
+
+## M135 — Mirage ✅
+
+Play Search & Destroy on [Mirage](maps.md#mirage). Attack A from Palace
+or A Ramp, climb through Apartments for B or split from Mid. Look for the
+blue Window building and the green canopy over B. The map has sixteen
+starts, two team bases and a Mid → A → B Hardpoint rotation.
+
+**Design.** The north-up plan supplied for this map sets the route shapes
+and site locations. Mirage and Dust II share the code that converts
+measured floor sections into geometry and generates the plaster and
+paving textures. Shared edges become openings.
+The exposed edges become façades with player clips above the parapets.
+Short crosses Underpass on a slab 3.6 m above street level. The generator
+also draws the [plan](screenshots/mirage-plan.png) from the same coordinates.
+
+**What went wrong.** Four floor sections extended into ramps. The generator
+now checks for overlap before emitting either surface. The first screenshots
+showed flicker where the turquoise trim shared a face with the underside
+of an arch. Moving the trim down 28 mm separated the two surfaces. A review
+of rocket jumps also exposed a way over low street walls, so the player
+boundary continues above each façade.
+
+**Measured results.** The map adds a 1,059,672-byte download when selected.
+Its 3,181 nodes reuse 349 meshes. Repeating the build with a different
+Python hash seed reproduced both files exactly. Regenerating every kit map
+left the other GLBs and plans byte-identical, including Dust II.
+Six bots planted within three simulated minutes, and sixteen players
+spawned separately in Search, TDM and FFA. At 9.3 m/s, the slowest
+defender's route beats the fastest attacker's by 2.85 s at A and 4.84 s at B.
+
+**Verification.** All 1,002 client-enabled tests passed with Mirage and
+Dust II together. The 11 balance report tests passed. In a local Search
+match with six bots, two WebSocket guests joined opposite teams and
+received 393 match snapshots each. The 1,178-tick replay verified with
+checksum `2a9ce7ce`. The debug server reached 60 ticks/s in warmup but
+dropped as low as 5.9 ticks/s in the guest run during concurrent builds.
+
+The native five-bot client used 186 batches and 11 lamps. Chrome on
+Apple M4 with ANGLE Metal measured 60.1 FPS and 500 draws per frame
+over eight seconds in Search. SwiftShader passed at 2.5 FPS before the
+Dust II integration. Under heavy system load one subsequent run failed
+to detect draws for Mirage. Repeats registered 518 draws per frame
+but missed the 1 FPS threshold at 0.53–0.58 FPS on default settings
+and 0.50 FPS on low. The Mirage GLB was identical in every build.
+
+No protocol change. Both binaries still use protocol 42.
+
+**Not done, deliberately**
+
+- The plan supplies horizontal positions. Heights, cover and architecture
+  are adaptations for this game's physics and asset kit.
+- No Domination markers or pickups. Search uses the buy phase.
+- No change to the live map rotation or deployment settings.

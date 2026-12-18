@@ -11,7 +11,8 @@ import struct
 from pathlib import Path
 
 import dust2
-from gen_arena import GlbBuilder, box_geometry
+import mirage
+from gen_arena import GlbBuilder, TEXTURE_SCALE, box_geometry
 from kit_plan import write_plan
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,6 +138,7 @@ ___________________
 
 MAPS = {
     "dust2": dust2.LAYOUT,
+    "mirage": mirage.LAYOUT,
     "drydock": {
         "storeys": [DRYDOCK_GROUND, DRYDOCK_DECK],
         "signs": {"site_a": "A", "site_b": "B"},
@@ -240,6 +242,27 @@ def ramp():
     return hull([(a, e, f, b), (a, b, c, d), (d, c, f, e), (a, d, e), (b, f, c)])
 
 
+def arch(rim=False):
+    """Closed spandrel above a rounded opening. Spring line at y=0."""
+    faces = []
+    for i in range(16):
+        a, b = (math.pi * n / 16 for n in (i, i + 1))
+        left, right = -.5 * math.cos(a), -.5 * math.cos(b)
+        low, high = .86 * math.sin(a), .86 * math.sin(b)
+        y1, y2 = (low + .12, high + .12) if rim else (1, 1)
+        for z in (-.5, .5):
+            face = [(left, low, z), (right, high, z), (right, y2, z), (left, y1, z)]
+            faces.append(face if z > 0 else face[::-1])
+        faces.append([(left, low, -.5), (right, high, -.5),
+                      (right, high, .5), (left, low, .5)])
+        faces.append([(left, y1, .5), (right, y2, .5), (right, y2, -.5), (left, y1, -.5)])
+    end = .12 if rim else 1
+    for x in (-.5, .5):
+        face = [(x, 0, -.5), (x, end, -.5), (x, end, .5), (x, 0, .5)]
+        faces.append(face if x > 0 else face[::-1])
+    return hull(faces)
+
+
 def encode(gltf, binary):
     doc = json.dumps(gltf, separators=(",", ":"), allow_nan=False).encode()
     doc += b" " * (-len(doc) % 4)
@@ -297,11 +320,18 @@ class Arena:
         else:
             # A closed ramp smooths the stairs. A downward-facing ceiling
             # under a sealed roof blocks shots without creating a nav floor.
-            shapes = {"ramp": ramp, "box": lambda: box_geometry(repeat),
+            shapes = {"arch": arch, "rim": lambda: arch(True),
+                      "ramp": ramp, "box": lambda: box_geometry(repeat),
                       "ceiling": lambda: hull([[(-1, 0, -1), (1, 0, -1),
                                                 (1, 0, 1), (-1, 0, 1)]])}
             shape, surface = name.split("_")
             vertices, normals, uv, indices = shapes[shape]()
+            if shape == "ramp" and tile:
+                # Project the sloping surface from above and the sides head-on.
+                uv = []
+                for point, normal in zip(vertices, normals):
+                    axes = (1, 2) if normal[0] else (0, 2) if normal[1] else (0, 1)
+                    uv.append(tuple(point[i] * scale[i] * TEXTURE_SCALE for i in axes))
             if surface in self.trim:
                 # Batch all painted wood in a cell together, regardless of colour.
                 u = (list(self.trim).index(surface) + .5) / len(self.trim)

@@ -200,6 +200,36 @@ TEST_CASE("Dust II keeps attackers south and site A above site B",
     CHECK(b.y == Catch::Approx(0.0f).margin(0.01f));
 }
 
+TEST_CASE("Mirage puts the attackers east of Mid, site A southeast and site B northwest",
+          "[markers][assets][arena][search]") {
+    const auto arena = test::load_arena("mirage.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    using enum game::MatchMode;
+    for (const auto mode : {Search, Tdm, Ffa, Ctf, Hardpoint}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+    CHECK(game::marker_error(markers, Domination));
+    REQUIRE(markers.flags_present.all());
+    const auto& [attack, defence] = markers.objectives.bases;
+    CHECK(attack.x > 0.0f);
+    CHECK(defence.x < 0.0f);
+    CHECK(attack.z < defence.z);
+    REQUIRE(markers.sites_present.all());
+    const auto& [a, b] = markers.sites;
+    CHECK(a.x > 0.0f);
+    CHECK(a.z > 0.0f);
+    CHECK(b.x < 0.0f);
+    CHECK(b.z < 0.0f);
+    CHECK(a.y == Catch::Approx(0.0f).margin(0.01f));
+    CHECK(b.y == Catch::Approx(0.0f).margin(0.01f));
+    const auto& hills = markers.objectives.hills;
+    REQUIRE(hills.size() == 3);
+    CHECK(hills[1] == a);
+    CHECK(hills[2] == b);
+}
+
 eng::GltfNode marker(std::string name, glm::vec3 position = {}) {
     eng::GltfNode node;
     node.name = std::move(name);

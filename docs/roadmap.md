@@ -1,4 +1,4 @@
-# Roadmap (M65–M133)
+# Roadmap (M65–M135)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -113,6 +113,7 @@ built outside this list.
 | [ ] | [M131 — Zombie models, animations and sounds](#m131--zombie-models-animations-and-sounds) | L | M109, M126, M114 helps |
 | [ ] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
 | [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
+| [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
 
 ---
 
@@ -4012,3 +4013,13 @@ M128's map, with screenshots of a trap and the landing.
 
 **Not this milestone.** Story quests with many steps, cutscenes, and a
 second zombies map.
+
+---
+
+## M135 — Mirage
+
+Play Search & Destroy on the supplied Mirage layout. Keep A and B on
+opposite sides of Mid and make the crossing at Short and Underpass
+playable on both levels. Generate the GLB and [tactical plan](maps.md#mirage)
+together. Check the routes from all sixteen starts, the opening race to
+each site and a bot plant.

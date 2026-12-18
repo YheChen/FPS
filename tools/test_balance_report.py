@@ -118,7 +118,7 @@ class BalanceReportTest(unittest.TestCase):
         self.assertFalse(list(self.out.glob("*.png")))
 
     def test_kit_maps_render_both_heatmaps_without_editor_json(self):
-        names = ("breakwater", "twinspan", "drydock", "dust2")
+        names = ("breakwater", "twinspan", "drydock", "dust2", "nuketown")
         for name in names:
             self.log(name, dict(HEADER, map=f"maps/{name}.glb"),
                      dict(KILL, killer_pos=[-28, 0, -12], victim_pos=[28, 0, 12]), END)
@@ -129,6 +129,15 @@ class BalanceReportTest(unittest.TestCase):
                 filename = f"{name}-{kind}.png"
                 self.assertIn(f"]({filename})", text)
                 self.assertEqual((self.out / filename).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_nuketown_heatmap_keeps_the_truck_angle(self):
+        # The truck bed sits at 15 degrees. Rounding the yaw to a quarter
+        # turn would leave the cross-street opening in the wrong place.
+        shapes = report.kit_shapes(report.MAPS / "nuketown.glb")
+        bed, = [shape for shape in shapes if max(p[1] for p in shape) == .2]
+        a, b = bed[0], bed[1]
+        self.assertAlmostEqual(b[0] - a[0], .82822, places=4)
+        self.assertAlmostEqual(b[2] - a[2], 3.09096, places=4)
 
     def test_kit_map_prefers_supplied_boxes(self):
         path = self.root / "drydock.json"

@@ -3518,6 +3518,18 @@ TEST_CASE("Dust II separates full deathmatch lobbies and swaps Search starts at 
     }
 }
 
+TEST_CASE("six bots capture a flag on Nuketown in three minutes", "[server][arena][bot][ctf]") {
+    play_objective_arena("nuketown.glb", game::MatchMode::Ctf);
+}
+
+TEST_CASE("six bots take a point on Nuketown in three minutes", "[server][arena][bot][dom]") {
+    play_objective_arena("nuketown.glb", game::MatchMode::Domination);
+}
+
+TEST_CASE("six bots plant the bomb on Nuketown in three minutes", "[server][arena][bot][search]") {
+    play_objective_arena("nuketown.glb", game::MatchMode::Search);
+}
+
 TEST_CASE("free for all permits hits across the same team bit", "[server][ffa]") {
     Harness h(25, {{0, 0.1f, 0}, {15, 0.1f, 0}, {7, 0.1f, 0}});
     auto map = rotation_entry(kMapName, 25);

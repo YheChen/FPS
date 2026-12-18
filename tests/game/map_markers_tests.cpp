@@ -200,6 +200,35 @@ TEST_CASE("Dust II keeps attackers south and site A above site B",
     CHECK(b.y == Catch::Approx(0.0f).margin(0.01f));
 }
 
+TEST_CASE("Nuketown supports every mode and rotates Hardpoint through both upstairs rooms",
+          "[markers][assets][arena][hardpoint]") {
+    const auto arena = test::load_arena("nuketown.glb");
+    REQUIRE(arena);
+    const auto& markers = arena->second;
+    using enum game::MatchMode;
+    for (const auto mode : {Ffa, Tdm, Ctf, Domination, Search, GunGame, KillConfirmed, Hardpoint,
+                            Survival, Infected, Oitc, Duel}) {
+        CAPTURE(mode);
+        CHECK_FALSE(game::marker_error(markers, mode));
+    }
+    CHECK(markers.pickups.size() == 6);
+    const auto& [west, east] = markers.objectives.bases;
+    const auto& [a, b, c] = markers.objectives.points;
+    CHECK(west.x < a.x);
+    CHECK(a.x < b.x);
+    CHECK(b.x < c.x);
+    CHECK(c.x < east.x);
+    CHECK(markers.sites[0].z < 0.0f);
+    CHECK(markers.sites[1].z > 0.0f);
+
+    // The spawn-to-objective nav test must visit the street and both upper floors.
+    const auto& hills = markers.objectives.hills;
+    REQUIRE(hills.size() == 3);
+    CHECK(hills[0] == b);
+    CHECK(hills[1] == glm::vec3(-17.22f, 3.6f, -4.2f));
+    CHECK(hills[2] == glm::vec3(19.5f, 3.6f, 1.62f));
+}
+
 eng::GltfNode marker(std::string name, glm::vec3 position = {}) {
     eng::GltfNode node;
     node.name = std::move(name);

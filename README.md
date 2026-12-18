@@ -43,6 +43,8 @@ server, the build and the deployment pipeline are the project.
 - **[Nuketown](docs/maps.md#nuketown)** — cut through the moving truck,
   fight between a pair of upstairs windows or flank through the garages.
   The school bus shields the crossing at the south end of the street.
+- **[Mirage](docs/maps.md#mirage)** — drop from Palace onto A, push B
+  through Apartments or take Mid and split at Connector and Short.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -495,7 +497,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,012 Catch2 test cases (1,009 with client off) + a shell test suite
+tests/            1,017 Catch2 test cases (1,014 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -513,10 +515,11 @@ The generator writes named empty nodes into the GLB. Number `spawn_N` and
 share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
 two timer slots. The client and server must ship the same built-in maps.
 
-The five kit maps use [a separate generator](tools/gen_kit_map.py).
+The six kit maps use [a separate generator](tools/gen_kit_map.py).
 Run `python3 tools/gen_kit_map.py dust2` to rebuild Dust II and its plan
 from [its layout](tools/dust2.py). Use `python3 tools/gen_kit_map.py nuketown`
-for [Nuketown](tools/nuketown.py).
+for [Nuketown](tools/nuketown.py). Use `python3 tools/gen_kit_map.py mirage`
+for [Mirage](tools/mirage.py).
 
 For an editable copy, run `python3 tools/gen_arena.py --json`. The four
 examples under `assets/maps` use the same coordinates as the GLBs. Each
@@ -556,6 +559,13 @@ override it, for example `--maps maps/arena01.glb:ctf,maps/arena02.glb:dominatio
 The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
 `--maps maps/arena03.glb:ctf,maps/arena04.glb:search,maps/arena03.glb:domination`.
+
+To play Mirage locally, select **Play vs Bots → Mirage → Search & Destroy**
+or run the client directly. Hold `E` at a site to plant or at the bomb to defuse.
+
+```sh
+./build/debug/game/fps_client --map maps/mirage.glb --mode search --bots 5
+```
 
 Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
@@ -763,7 +773,7 @@ progress across server restarts.
 
 Collect public games with `--balance-dir PATH` on the dedicated server.
 Run `python3 tools/balance_report.py PATH --out build/balance` and open
-`build/balance/report.md`. Heatmaps cover all nine arenas, using the
+`build/balance/report.md`. Heatmaps cover all ten arenas, using the
 generated GLBs for kit maps. Add `--exclude-bots` for human play. The
 [operator guide](docs/balance.md) explains retention, metrics and the
 optional `fps_balance_sim` target.
@@ -873,8 +883,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,012 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,009, omitting just the three Opus codec tests. Coverage includes
+**1,017 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,014, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -966,12 +976,12 @@ the code most:
 
 ## Credits
 
-Breakwater, Twinspan, Drydock, Dust II and Nuketown use
+Breakwater, Twinspan, Drydock, Dust II, Nuketown and Mirage use
 [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
 by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
-Dust II adapts a supplied top-down callout plan. Its crates, barrels and
-palms come from [Kenney's Pirate Kit 2.1](tools/kits/kenney-pirate-kit/)
+Dust II and Mirage adapt supplied top-down plans. Their crates, barrels
+and palms come from [Kenney's Pirate Kit 2.1](tools/kits/kenney-pirate-kit/)
 under [CC0](tools/kits/kenney-pirate-kit/License.txt).
 
 ## Scope
@@ -1098,6 +1108,10 @@ Nuketown supports every mode. Its angled lots and road follow a supplied
 overhead drawing. The rooms, vehicles and landmarks were built for this
 engine.
 
+Mirage adapts a supplied overhead plan for Search & Destroy. Short crosses
+above Underpass and Window overlooks Mid. Its three Hardpoints are Mid, A
+and B. It also supports FFA, TDM and CTF. There are no Domination points.
+
 Bot navigation supports stacked floors with standing clearance. Stair
 links obey the controller's step limit. Bots still need a walking route.
 
@@ -1114,10 +1128,10 @@ Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
 This project supports sixteen players per room and twelve match modes
-across nine arenas. The first three arenas and Twinspan have eight
-pickups each. Breakwater and Nuketown each have six. Arena04, Drydock
-and Dust II rely on the Search buy phase for supplies. New maps can
-define objectives and up to 16 pickups without a C++ change.
+across ten arenas. The first three arenas and Twinspan have eight
+pickups each. Breakwater and Nuketown each have six. Arena04, Drydock,
+Dust II and Mirage rely on the Search buy phase for supplies. New maps
+can define objectives and up to 16 pickups without a C++ change.
 The server owns warmup, voting, tactical equipment and visibility.
 Public lobby data excludes positions and network addresses.
 The server relays voice without recording or decoding it.

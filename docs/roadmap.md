@@ -1,4 +1,4 @@
-# Roadmap (M65–M134)
+# Roadmap (M65–M135)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -114,6 +114,7 @@ built outside this list.
 | [ ] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
 | [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
 | [x] | [M134 — Nuketown](#m134--nuketown) | L | M107, M108 |
+| [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
 
 ---
 
@@ -4022,3 +4023,13 @@ Build a playable arena from the supplied overhead plan. Keep the angled
 yards, facing houses, split vehicle cover and southern street. Provide a
 second floor in each house and test both floors, all starts, the objective
 routes and the perimeter. See [Nuketown](maps.md#nuketown) for the plan.
+
+---
+
+## M135 — Mirage
+
+Play Search & Destroy on the supplied Mirage layout. Keep A and B on
+opposite sides of Mid and make the crossing at Short and Underpass
+playable on both levels. Generate the GLB and [tactical plan](maps.md#mirage)
+together. Check the routes from all sixteen starts, the opening race to
+each site and a bot plant.

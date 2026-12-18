@@ -30,6 +30,7 @@
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
 #include "game/shared/pickups.h"
+#include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
@@ -186,6 +187,9 @@ private:
         bool observing = false;  // joined after the buy phase
         std::uint32_t last_input_tick = 0;
         Loadout loadout;
+        PlayerClass selected{};
+        Perk perk = Perk::Quickdraw;
+        std::optional<std::uint32_t> last_class_choice;
         // The newest input sequence whose weapon tick `loadout` includes
         // (M57). WeaponStatus carries it so the owner's client can resume
         // its predicted tick from exactly this state and replay only the
@@ -250,7 +254,10 @@ private:
     void send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const;
     void credit_profiles(eng::IServerTransport& net);
     void join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
-                     eng::IServerTransport& net, const std::string& profile);
+                     eng::IServerTransport& net, const std::string& profile,
+                     const PlayerClass& choice);
+    void set_spawn_loadout(Player& player);
+    void handle_class_choice(Player& player, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_hello(std::uint32_t peer, eng::ByteReader& reader, eng::IServerTransport& net);
     // Swaps in the next map: rebuilds the collision world, re-seats every
     // player's controller in it, and tells the clients. Returns false when

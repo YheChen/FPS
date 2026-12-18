@@ -17,11 +17,11 @@
 // offline) and the authoritative server.
 namespace game {
 
-// Wire slots, input keys and Search ownership bits all follow this order.
+// Wire slots, input keys and ownership bits all follow this order.
 inline constexpr std::array kWeaponNames{"rifle", "smg",    "shotgun", "sniper",
                                          "knife", "pistol", "lmg",     "rocket"};
 inline constexpr std::size_t kMaxWeapons = kWeaponNames.size();
-static_assert(kMaxWeapons <= 8, "Search ownership is one byte");
+static_assert(kMaxWeapons <= 8, "Weapon ownership is one byte");
 inline constexpr std::uint8_t kRifleSlot = 0;
 inline constexpr std::uint8_t kSmgSlot = 1;
 inline constexpr std::uint8_t kShotgunSlot = 2;
@@ -30,6 +30,10 @@ inline constexpr std::uint8_t kKnifeSlot = 4;
 inline constexpr std::uint8_t kPistolSlot = 5;
 inline constexpr std::uint8_t kLmgSlot = 6;
 inline constexpr std::uint8_t kRocketSlot = 7;
+
+constexpr bool owns_weapon(std::uint8_t owned, std::uint8_t slot) {
+    return slot < kMaxWeapons && (owned & (1u << slot)) != 0;
+}
 
 struct WeaponConfig {
     std::string name = "rifle";
@@ -188,6 +192,10 @@ struct Loadout {
     // would leave the world zoomed.
     float ads_fraction = 0.0f;
     RecoilState recoil{};
+    // The practice range allows the entire arsenal. Online these come from
+    // the server, including when a new life changes the class.
+    std::uint8_t owned = 0xff;
+    bool quickdraw = false;
 };
 
 // The weapons available in a match, in slot order.
@@ -202,11 +210,11 @@ struct Arsenal {
     std::size_t size() const { return weapons.size(); }
 };
 
-// Fills every weapon in a loadout to a full magazine and raises slot 0.
+// Refills magazines and resets the weapon state, retaining ownership and perk.
 void reset_loadout(Loadout& loadout, const Arsenal& arsenal);
 
 // Advances the held weapon, handling switches. `desired_slot` is the client's
-// requested slot (validated/clamped here); switching starts a raise timer and
+// requested slot (ignored if unavailable); switching starts a raise timer and
 // cancels any in-progress reload.
 // The movement tick supplies the actual stance, including forced crouch.
 WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::uint8_t desired_slot,
@@ -247,11 +255,19 @@ constexpr float effective_spread_degrees(const WeaponConfig& config, float ads_f
     return config.spread_degrees * ads_lerp(config.ads_spread_scale, ads_fraction);
 }
 
+// Quickdraw raises weapons and sights at 130% of the regular rate. Cooldowns
+// and reloads keep advancing in real seconds.
+constexpr float draw_seconds(float seconds, bool quickdraw) {
+    return quickdraw ? seconds / 1.3f : seconds;
+}
+
 // update_loadout advances the sights before applying a kick. The client
 // can also settle the visual zoom while the weapon tick is frozen.
-constexpr float advance_ads(float fraction, const WeaponConfig& config, bool aim_held, float dt) {
+constexpr float advance_ads(float fraction, const WeaponConfig& config, bool aim_held, float dt,
+                            bool quickdraw = false) {
     const bool aiming = aim_held && supports_ads(config);
-    const float step = config.ads_seconds > 0.0f ? dt / config.ads_seconds : 1.0f;
+    const float duration = draw_seconds(config.ads_seconds, quickdraw);
+    const float step = duration > 0.0f ? dt / duration : 1.0f;
     return std::clamp(fraction + (aiming ? step : -step), 0.0f, 1.0f);
 }
 

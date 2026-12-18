@@ -28,16 +28,30 @@ struct StreakState {
 
 enum class Reward : std::uint8_t { None, Uav, Airstrike, Sentry };
 
-inline void earn_kill(StreakState& streak) {
+constexpr std::uint8_t reward_threshold(Reward reward, bool hardline = false) {
+    switch (reward) {
+        case Reward::Uav:
+            return hardline ? 2 : 3;
+        case Reward::Airstrike:
+            return hardline ? 4 : 5;
+        case Reward::Sentry:
+            return hardline ? 6 : 7;
+        case Reward::None:
+            return 0;
+    }
+    return 0;
+}
+
+inline void earn_kill(StreakState& streak, bool hardline = false) {
     if (streak.kills == std::numeric_limits<std::uint8_t>::max()) {
         return;
     }
     ++streak.kills;
-    if (streak.kills == 3) {
+    if (streak.kills == reward_threshold(Reward::Uav, hardline)) {
         streak.rewards |= 1u;
-    } else if (streak.kills == 5) {
+    } else if (streak.kills == reward_threshold(Reward::Airstrike, hardline)) {
         streak.rewards |= 2u;
-    } else if (streak.kills == 7) {
+    } else if (streak.kills == reward_threshold(Reward::Sentry, hardline)) {
         streak.rewards |= 4u;
     }
 }

@@ -1,6 +1,7 @@
 #include "game/client/settings.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
@@ -54,6 +55,51 @@ TEST_CASE("weapon cycling wraps in both directions and skips unowned slots", "[s
     CHECK(game::cycle_weapon(game::kLmgSlot, -2, owned) == game::kLmgSlot);
     CHECK(game::cycle_weapon(0, -1, owned) == game::kLmgSlot);
     CHECK(game::cycle_weapon(0, 1, 0) == 0);
+}
+
+TEST_CASE("three edited classes and the next spawn selection survive a save and reset",
+          "[settings][class]") {
+    Settings s;
+    s.classes[0] = {game::kSniperSlot, game::kRocketSlot, game::GrenadeKind::Flash,
+                    game::Perk::Hardline};
+    s.classes[1].perk = game::Perk::FlakJacket;
+    s.classes[2].primary = game::kShotgunSlot;
+    s.selected_class = 2;
+    auto loaded = game::parse_settings(game::serialize_settings(s));
+    CHECK(loaded == s);
+    game::reset_preferences(loaded, true);
+    CHECK(loaded.classes == s.classes);
+    CHECK(loaded.spawn_class() == s.classes[2]);
+    CHECK(game::parse_settings("name=Old save").classes == game::kDefaultClasses);
+}
+
+TEST_CASE("bad class fields cannot replace any part of a preset", "[settings][class]") {
+    for (const auto* value : {"1,7,2", "1,7,2,1,", "1,7,,1", "1,7,0,1", "1,7,2,-1", "1,7,2,4",
+                              "1,7,2,1x", "257,7,2,1", "4,7,2,1", "1,0,2,1"}) {
+        const auto text = std::string("selected_class=3\nclass.3=1,7,2,1\nclass.0=") + value;
+        CHECK(game::parse_settings(text) == Settings{});
+    }
+    // The last valid entry wins, while a launcher in the primary slot
+    // cannot overwrite a previously accepted class. Slot 6 is a valid LMG.
+    CHECK(game::parse_settings("class.0=1,7,2,1\nclass.0=6,7,2,1").spawn_class().primary ==
+          game::kLmgSlot);
+    const auto valid = game::parse_settings("class.0=1,7,2,1\nclass.0=7,7,2,1");
+    CHECK(valid.spawn_class() == game::PlayerClass{game::kSmgSlot, game::kRocketSlot,
+                                                   game::GrenadeKind::Flash,
+                                                   game::Perk::LightStep});
+}
+
+TEST_CASE("a CLI weapon override uses a legal class without changing the save",
+          "[settings][class]") {
+    Settings s;
+    for (std::size_t i = 0; i < game::kMaxWeapons; ++i) {
+        const auto slot = static_cast<std::uint8_t>(i);
+        const auto choice = s.spawn_class(slot);
+        CHECK(game::valid_class(choice));
+        CHECK(game::owns_weapon(game::class_weapons(choice), slot));
+    }
+    CHECK(s.spawn_class(255) == s.spawn_class());
+    CHECK(s == Settings{});
 }
 
 TEST_CASE("settings preserve every preference and binding across a save", "[settings]") {

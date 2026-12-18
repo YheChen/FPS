@@ -194,6 +194,7 @@ struct BotSenses {
     bool interact = false;
     std::optional<std::uint8_t> equipped;  // Search locks bots to their actual purchases.
     std::size_t weapon_count = kMaxWeapons;
+    std::uint8_t owned = 0xff;
     std::uint8_t held_slot = kRifleSlot;
     bool release_trigger = false;  // semi-automatic, held last tick
     bool use_reward = false;

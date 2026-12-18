@@ -210,4 +210,16 @@ TEST_CASE("touch cancellation and rotation cannot strand a held action", "[touch
     CHECK(screen.tick().buttons == 0);
 }
 
+TEST_CASE("choosing a class by touch cannot activate a streak at spawn", "[touch][class]") {
+    Screen screen;
+    const auto button = screen.center(TouchButton::Streak);
+    screen.finger(1, FingerPhase::Down, button);
+    screen.touch.update(screen.input, screen.display, 1.0f, true);
+    CHECK(screen.touch.next_class);
+    screen.input.begin_frame();
+    screen.frame();
+    CHECK_FALSE(screen.touch.next_class);
+    CHECK_FALSE(has_button(screen.tick(), Button::Streak));
+}
+
 }  // namespace

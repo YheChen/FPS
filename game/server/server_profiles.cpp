@@ -65,6 +65,9 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
     player.streak = saved.streak;
     player.life_ticks = saved.life_ticks;
     player.wallet = saved.wallet;
+    player.selected = saved.selected;
+    player.perk = saved.perk;
+    player.last_class_choice = saved.last_class_choice;
     player.loadout = saved.loadout;
     player.health = saved.health;
     player.alive = saved.alive;

@@ -152,6 +152,8 @@ void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 handle_hello(event.peer, reader, net);
             } else if (*type == MessageType::Input && player_id) {
                 handle_input(*players_[*player_id], reader, net);
+            } else if (*type == MessageType::ClassChoice && player_id) {
+                handle_class_choice(*players_[*player_id], reader, net);
             } else if (*type == MessageType::ChatSend && player_id) {
                 handle_chat(*player_id, reader, net);
             } else if (*type == MessageType::VoteCast && player_id) {
@@ -188,7 +190,7 @@ void ServerGame::handle_hello(std::uint32_t peer, eng::ByteReader& reader,
         net.disconnect(peer);
         return;
     }
-    join_player(peer, hello->name, 0, net, profile);
+    join_player(peer, hello->name, 0, net, profile, hello->player_class);
 }
 
 void ServerGame::resume_players(const ServerGame& previous, eng::IServerTransport& net) {
@@ -198,7 +200,7 @@ void ServerGame::resume_players(const ServerGame& previous, eng::IServerTranspor
     for (const auto& player : previous.players_) {
         if (player && !player->is_bot)
             join_player(player->peer, player->name, player->last_processed_input, net,
-                        player->profile);
+                        player->profile, player->selected);
     }
 }
 
@@ -213,7 +215,8 @@ void ServerGame::send_identity(std::uint32_t peer, eng::IServerTransport& net) c
 }
 
 void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
-                             eng::IServerTransport& net, const std::string& profile) {
+                             eng::IServerTransport& net, const std::string& profile,
+                             const PlayerClass& choice) {
     const auto slot = next_slot(profile);
     if (slot == kNoPlayer) {
         const auto reject = encode(ServerReject{RejectReason::ServerFull});
@@ -228,6 +231,9 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     player.weapon_sequence = sequence;
     player.name = name;
     player.profile = profile;
+    player.selected = choice;
+    if (player.selected.primary >= arsenal_.size())
+        player.selected.primary = kRifleSlot;
     const bool returning = held_[slot].saved != nullptr;
     if (returning) {
         restore_player(player, held_[slot]);
@@ -235,7 +241,7 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         player.team = assign_team();
         const glm::vec3 spawn = pick_spawn(player.team);
         player.state.position = spawn;
-        reset_loadout(player.loadout, arsenal_);
+        set_spawn_loadout(player);
         if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup) {
             prepare_search_player(player, false);
             if (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing) {
@@ -492,12 +498,23 @@ bool ServerGame::add_bot(std::string name) {
     Player player;
     player.peer = 0;  // never used: send() is skipped for bots
     player.is_bot = true;
+    player.selected = bot_class(*slot);
+    if (bot_config_.weapon_slot) {
+        // A test pin replaces the matching class slot, never the knife.
+        const auto pinned = *bot_config_.weapon_slot;
+        if (pinned == kPistolSlot || pinned == kRocketSlot)
+            player.selected.secondary = pinned;
+        else if (pinned < kMaxWeapons && pinned != kKnifeSlot)
+            player.selected.primary = pinned;
+    }
+    if (player.selected.primary >= arsenal_.size())
+        player.selected.primary = kRifleSlot;
     player.name = std::move(name);
     player.team = assign_team();
     const glm::vec3 spawn = pick_spawn(player.team);
     player.state.position = spawn;
     player.controller = std::make_unique<eng::CharacterController>(world_, spawn);
-    reset_loadout(player.loadout, arsenal_);
+    set_spawn_loadout(player);
     if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup) {
         prepare_search_player(player, false);
         if (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing) {
@@ -522,6 +539,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id) const {
     senses.position = bot.state.position;
     senses.weapon_count = arsenal_.size();
     senses.held_slot = bot.loadout.slot;
+    senses.owned = bot.wallet.owned;
     senses.release_trigger = !arsenal_.at(senses.held_slot).automatic &&
                              bot.loadout.weapons[senses.held_slot].trigger_was_held;
     senses.blind_ticks = bot.blind_ticks;
@@ -785,8 +803,6 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 buy_item(command) != buy_item(player.last_command)) {
                 purchase(player, buy_item(command), net);
             }
-            if ((player.wallet.owned & (1u << command.weapon_slot)) == 0)
-                command.weapon_slot = player.loadout.slot;
             if (frozen) {
                 // Preserve the request edge but zero all simulation inputs.
                 const auto item = buy_item(command);
@@ -795,6 +811,10 @@ void ServerGame::tick(eng::IServerTransport& net) {
                 command.weapon_slot = player.loadout.slot;
             }
         }
+        // Sanitize before recording, movement and shooting. A forged LMG
+        // switch must not change speed or select an unowned weapon.
+        if (!owns_weapon(player.wallet.owned, command.weapon_slot))
+            command.weapon_slot = player.loadout.slot;
         const bool activate =
             has_button(command, Button::Streak) && !has_button(player.last_command, Button::Streak);
         const bool tactical = has_button(command, Button::Tactical) &&
@@ -839,7 +859,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
         // from the deterministic shared state machine; a cheating client
         // holding Fire every tick still fires at exactly the configured RPM.
         if (phase_ != MatchPhase::Ended && !frozen) {
-            const bool armed = !search || (player.wallet.owned & (1u << command.weapon_slot)) != 0;
+            const bool armed = owns_weapon(player.wallet.owned, command.weapon_slot);
             const bool fire_held = armed && has_button(command, Button::Fire);
             const bool reload = has_button(command, Button::Reload);
             // The server runs the SAME sights transition the client predicts,
@@ -1116,6 +1136,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         sp.yaw = p.view_yaw;
         sp.pitch = p.view_pitch;
         sp.flags = p.pose_flags();
+        sp.light_step = p.perk == Perk::LightStep;
     }
 
     last_snapshot_rays_ = 0;
@@ -1186,7 +1207,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         if (snapshot.round.carrier < kMaxPlayers && !slot->replicated.test(snapshot.round.carrier))
             snapshot.round.bomb = {};
         snapshot.money = slot->wallet.money;
-        snapshot.owned = phase_ == MatchPhase::Warmup ? 255 : slot->wallet.owned;
+        snapshot.owned = slot->wallet.owned;
+        snapshot.perk = slot->perk;
         for (const auto& rocket : rockets_)
             snapshot.rockets.push_back(rocket.view);
         snapshot.streak = slot->streak.kills;
@@ -1687,6 +1709,9 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
 void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount,
                                HitZone zone, eng::IServerTransport& net, KillSource source) {
     auto& victim = *players_[victim_id];
+    if (source == KillSource::Grenade || source == KillSource::Rocket ||
+        source == KillSource::Airstrike)
+        amount = blast_damage(amount, victim.perk);
     victim.damaged = true;
     const float absorbed = absorbed_damage(victim.health, amount, zone);
     const float before = victim.health.current;
@@ -1752,7 +1777,7 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
                 ++players_[id]->stats.assists;
         }
         if (players_[killer_id]->alive)
-            earn_kill(players_[killer_id]->streak);
+            earn_kill(players_[killer_id]->streak, players_[killer_id]->perk == Perk::Hardline);
         if (mode() == MatchMode::Search)
             pay(players_[killer_id]->wallet, 300);
         ++players_[killer_id]->stats.kills;
@@ -1806,10 +1831,6 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     const auto old_slot = player.loadout.slot;
     const auto armor = player.health.armor;
     player.blind_ticks = 0;
-    if (!search) {
-        player.grenades = kGrenadesPerLife;
-        player.wallet.tactical = GrenadeKind::Smoke;
-    }
     player.cooking = false;
     player.cook_remaining = 0.0f;
     // A route planned from where the body fell describes a walk from
@@ -1822,7 +1843,7 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     player.controller->set_position(spawn);
     player.controller->set_velocity({0.0f, 0.0f, 0.0f});
     reset_health(player.health);
-    reset_loadout(player.loadout, arsenal_);
+    set_spawn_loadout(player);
     if (search) {
         if (survivor) {
             player.health.armor = armor;
@@ -1849,6 +1870,35 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     send_weapon_status(player, net);
 }
 
+void ServerGame::set_spawn_loadout(Player& player) {
+    reset_loadout(player.loadout, arsenal_);
+    player.perk = player.selected.perk;
+    player.loadout.quickdraw = player.perk == Perk::Quickdraw;
+    // During live Search rounds the shop supplies every item.
+    if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup)
+        return;
+    player.wallet.owned = class_weapons(player.selected);
+    player.loadout.owned = player.wallet.owned;
+    player.loadout.slot = arsenal_.clamp_slot(player.selected.primary);
+    player.wallet.tactical = player.selected.tactical;
+    player.grenades = kGrenadesPerLife;
+}
+
+void ServerGame::handle_class_choice(Player& player, eng::ByteReader& reader,
+                                     eng::IServerTransport& net) {
+    const auto request = read_class_choice(reader);
+    if (!request) {
+        if (++player.bad_messages > kMaxBadMessages)
+            net.disconnect(player.peer);
+        return;
+    }
+    if (player.last_class_choice && tick_ - *player.last_class_choice < kClassChoiceCooldownTicks)
+        return;
+    player.last_class_choice = tick_;
+    if (request->choice.primary < arsenal_.size())
+        player.selected = request->choice;
+}
+
 void ServerGame::prepare_search_player(Player& player, bool survived) {
     if (!survived) {
         player.grenades = 0;
@@ -1856,6 +1906,7 @@ void ServerGame::prepare_search_player(Player& player, bool survived) {
         player.wallet.owned = Wallet{}.owned;
         player.loadout.slot = arsenal_.clamp_slot(4);
     }
+    player.loadout.owned = player.wallet.owned;
     player.observing = false;
     player.last_command = {};
     player.bot_state = {};
@@ -1864,6 +1915,7 @@ void ServerGame::prepare_search_player(Player& player, bool survived) {
 void ServerGame::purchase(Player& player, BuyItem item, eng::IServerTransport& net) {
     if (!buy(player.wallet, item, player.health, player.grenades, arsenal_))
         return;
+    player.loadout.owned = player.wallet.owned;
     if (const auto slot = purchase_slot(item))
         player.loadout.slot = *slot;
     player.weapon_sequence = player.last_processed_input;

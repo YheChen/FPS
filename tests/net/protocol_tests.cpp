@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "engine/core/sha1.h"
+#include "game/shared/player_class.h"
 #include "game/shared/replay.h"
 #include "game/shared/weapon.h"
 
@@ -53,7 +54,8 @@ TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
     for (const game::RejectReason reason :
          {game::RejectReason::VersionMismatch, game::RejectReason::ServerFull,
           game::RejectReason::BadName, game::RejectReason::RoomNotFound, game::RejectReason::Banned,
-          game::RejectReason::BadProfile, game::RejectReason::ProfileInUse}) {
+          game::RejectReason::BadProfile, game::RejectReason::ProfileInUse,
+          game::RejectReason::BadClass}) {
         const auto bytes = encode(game::ServerReject{reason});
         eng::ByteReader r{{bytes.data(), bytes.size()}};
         REQUIRE(game::read_message_type(r) == game::MessageType::ServerReject);
@@ -61,7 +63,7 @@ TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
         REQUIRE(m.has_value());
         CHECK(m->reason == reason);
     }
-    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(8)}),
+    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(9)}),
                        game::MessageType::ServerReject, game::read_server_reject));
 }
 
@@ -77,6 +79,8 @@ TEST_CASE("every reject reason has a name a player could read", "[protocol]") {
           "invalid profile code");
     CHECK(std::string_view{game::reject_reason_name(game::RejectReason::ProfileInUse)} ==
           "profile already connected");
+    CHECK(std::string_view{game::reject_reason_name(game::RejectReason::BadClass)} ==
+          "invalid class");
     // A value off the end of the enum must still produce a string: this is
     // reached from a decoded packet, and the alternative is falling off the
     // end of a function that returns a pointer someone then prints.
@@ -164,6 +168,8 @@ TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]
     rejects(old, game::RejectReason::VersionMismatch);
     const std::uint8_t before_profiles[] = {1, 26, 0, 1, 'x', 0};
     rejects(before_profiles, game::RejectReason::VersionMismatch);
+    const std::uint8_t before_classes[] = {1, 28, 0, 1, 'x', 0, 0};
+    rejects(before_classes, game::RejectReason::VersionMismatch);
     rejects(encode(game::ClientHello{""}), game::RejectReason::BadName);
     rejects(encode(game::ClientHello{std::string(17, 'x')}), game::RejectReason::BadName);
 
@@ -175,10 +181,9 @@ TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]
     // A create request has no room code. Its next byte is the secret length.
     rejects(encode(game::ClientHello{"alice", "ABCD", true}), game::RejectReason::BadProfile);
     auto bytes = encode(game::ClientHello{"alice"});
-    bytes[bytes.size() - 2] = 3;  // unknown action, followed by guest length
+    bytes.at(9) = 3;  // unknown action after the five-byte name
     rejects(bytes, bad_room);
-    bytes[bytes.size() - 2] = 1;  // join with an empty code
-    bytes.push_back(0);
+    bytes.at(9) = 1;  // join with an empty code
     rejects(bytes, bad_room);
 }
 
@@ -191,10 +196,11 @@ TEST_CASE("profile hello carries the 16 raw bytes after any room code", "[protoc
                               game::ClientHello{std::string(16, 'x'), "ABCD", false, secret}}) {
         check_framing(hello, type, read);
         const auto bytes = encode(hello);
-        REQUIRE(bytes.size() == (hello.room.empty() ? 27u : 43u));
-        CHECK(bytes[bytes.size() - 17] == 16);
+        REQUIRE(bytes.size() == (hello.room.empty() ? 31u : 47u));
+        const auto secret_start = bytes.size() - 4 - game::kProfileSecretBytes;
+        CHECK(bytes[secret_start - 1] == 16);
         for (std::size_t i = 0; i < 16; ++i)
-            CHECK(bytes[bytes.size() - 16 + i] == i * 0x10u);
+            CHECK(bytes[secret_start + i] == i * 0x10u);
         const auto decoded = decode(bytes, type, read);
         REQUIRE(decoded);
         CHECK(decoded->room == hello.room);
@@ -213,8 +219,8 @@ TEST_CASE("a malformed profile never falls back to a guest", "[protocol][profile
     };
     for (const auto length : {1u, 15u, 17u, 32u, 255u}) {
         auto bytes = encode(game::ClientHello{"alice"});
-        bytes.back() = static_cast<std::uint8_t>(length);
-        bytes.insert(bytes.end(), length, 0);
+        bytes.at(10) = static_cast<std::uint8_t>(length);  // secret length after room action
+        bytes.insert(bytes.begin() + 11, length, 0);
         rejects(bytes);
     }
     for (const auto& invalid :
@@ -222,6 +228,55 @@ TEST_CASE("a malformed profile never falls back to a guest", "[protocol][profile
         CHECK_FALSE(game::valid_profile_secret(invalid));
         rejects(encode(game::ClientHello{"alice", {}, false, invalid}));
     }
+}
+
+TEST_CASE("initial and next-spawn classes use the same four choices", "[protocol][class]") {
+    constexpr game::PlayerClass choice{game::kLmgSlot, game::kRocketSlot, game::GrenadeKind::Flash,
+                                       game::Perk::Hardline};
+    const game::ClassChoiceMsg request{choice};
+    const auto bytes = encode(request);
+    REQUIRE(bytes == std::vector<std::uint8_t>{38, 6, 7, 2, 3});
+    constexpr auto type = game::MessageType::ClassChoice;
+    check_framing(request, type, game::read_class_choice);
+    const auto decoded = decode(bytes, type, game::read_class_choice);
+    REQUIRE(decoded);
+    CHECK(decoded->choice == choice);
+
+    const game::ClientHello hello{"alice", "ABCD", false, std::string(32, 'a'), choice};
+    const auto initial = decode(encode(hello), game::MessageType::ClientHello,
+                                [](eng::ByteReader& r) { return game::read_client_hello(r); });
+    REQUIRE(initial);
+    CHECK(initial->player_class == choice);
+}
+
+TEST_CASE("a forged class is rejected both at join and between spawns", "[protocol][class]") {
+    game::PlayerClass choice;
+    SECTION("secondary in the primary slot") {
+        choice.primary = game::kPistolSlot;
+    }
+    SECTION("knife in the secondary slot") {
+        choice.secondary = game::kKnifeSlot;
+    }
+    SECTION("unknown weapon") {
+        choice.secondary = 255;
+    }
+    SECTION("double frag") {
+        choice.tactical = game::GrenadeKind::Frag;
+    }
+    SECTION("unknown tactical") {
+        choice.tactical = static_cast<game::GrenadeKind>(3);
+    }
+    SECTION("unknown perk") {
+        choice.perk = static_cast<game::Perk>(4);
+    }
+    CHECK_FALSE(decode(encode(game::ClassChoiceMsg{choice}), game::MessageType::ClassChoice,
+                       game::read_class_choice));
+    const auto hello = encode(game::ClientHello{"alice", {}, false, {}, choice});
+    eng::ByteReader reader{hello};
+    REQUIRE(game::read_message_type(reader) == game::MessageType::ClientHello);
+    auto reason = game::RejectReason::VersionMismatch;
+    CHECK_FALSE(game::read_client_hello(reader, &reason));
+    CHECK(reason == game::RejectReason::BadClass);
 }
 
 TEST_CASE("profile progress carries the server's XP and level-up flag", "[protocol][profile]") {
@@ -344,12 +399,16 @@ TEST_CASE("inputs and owner corrections support all eight weapon slots", "[proto
         REQUIRE(input);
         CHECK(input->commands.front().weapon_slot == slot);
         status.slot = slot;
+        status.owned = slot == game::kRocketSlot
+                           ? game::class_weapons({game::kRifleSlot, game::kRocketSlot})
+                           : std::uint8_t{0x7f};  // Search wallet with every purchasable slot
         const auto bytes = encode(status);
-        CHECK(bytes.size() == 114);
+        CHECK(bytes.size() == 116);
         const auto correction =
             decode(bytes, game::MessageType::WeaponStatus, game::read_weapon_status);
         REQUIRE(correction);
         CHECK(correction->slot == slot);
+        CHECK(correction->owned == status.owned);
     }
     command.weapon_slot = game::kMaxWeapons;
     status.slot = game::kMaxWeapons;
@@ -429,15 +488,15 @@ TEST_CASE("search snapshots append public round state and private funds only in 
                       6,
                       419};
     snapshot.money = 16000;
-    snapshot.owned = 255;
     const auto normal = encode(snapshot);
     const auto plain = decode(normal, game::MessageType::Snapshot, game::read_snapshot);
     REQUIRE(plain);
     CHECK(plain->money == 0);
-    CHECK(plain->owned == 0);
+    CHECK(plain->owned == snapshot.owned);
     snapshot.objectives.mode = game::MatchMode::Search;
+    snapshot.owned = 127;
     const auto bytes = encode(snapshot);
-    CHECK(bytes.size() == normal.size() + 27);
+    CHECK(bytes.size() == normal.size() + 26);
     const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
     REQUIRE(packet);
     CHECK(packet->round.phase == game::RoundPhase::Planted);
@@ -450,7 +509,7 @@ TEST_CASE("search snapshots append public round state and private funds only in 
     CHECK(packet->round.actor == 6);
     CHECK(packet->round.progress == 419);
     CHECK(packet->money == 16000);
-    CHECK(packet->owned == 255);
+    CHECK(packet->owned == 127);
     check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
     snapshot.round.phase = game::RoundPhase::Result;
     snapshot.round.reason = game::RoundReason::Detonated;
@@ -677,7 +736,8 @@ TEST_CASE("snapshots carry two distinct rockets from each shooter", "[protocol][
         snapshot.rockets.push_back({id, 234, {4, 5, 6}, {18, 24, 0}});
     }
     const auto bytes = encode(snapshot);
-    CHECK(bytes.size() == 19 + game::kMaxRockets * 29);
+    constexpr auto header = 21;
+    CHECK(bytes.size() == header + game::kMaxRockets * 29);
     const auto packet = decode(bytes, game::MessageType::Snapshot, game::read_snapshot);
     REQUIRE(packet);
     REQUIRE(packet->rockets.size() == game::kMaxRockets);
@@ -688,8 +748,8 @@ TEST_CASE("snapshots carry two distinct rockets from each shooter", "[protocol][
     CHECK(last.velocity == snapshot.rockets.back().velocity);
     check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
     auto excess = bytes;
-    ++excess.at(18);
-    excess.insert(excess.end(), bytes.begin() + 19, bytes.begin() + 48);
+    ++excess.at(header - 1);
+    excess.insert(excess.end(), bytes.begin() + header, bytes.begin() + header + 29);
     ++excess.at(bytes.size() + 1);  // keep the extra identity distinct
     CHECK_FALSE(decode(excess, game::MessageType::Snapshot, game::read_snapshot));
 }
@@ -759,6 +819,52 @@ TEST_CASE("snapshot round-trips", "[protocol]") {
     CHECK(m->players[0].flags == 1);
 }
 
+TEST_CASE("snapshots carry private class state and each visible player's Light Step",
+          "[protocol][class]") {
+    game::Snapshot snapshot;
+    snapshot.players.resize(2);
+    snapshot.players[0].flags = game::kFlagSprinting | game::kFlagAlive;
+    snapshot.players[0].light_step = true;
+    snapshot.players[1].player_id = 1;
+    snapshot.owned = game::class_weapons({game::kSniperSlot, game::kRocketSlot});
+    for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
+                            game::MatchMode::Domination, game::MatchMode::Search}) {
+        snapshot.objectives.mode = mode;
+        for (const auto perk : {game::Perk::Quickdraw, game::Perk::LightStep,
+                                game::Perk::FlakJacket, game::Perk::Hardline}) {
+            snapshot.perk = perk;
+            const auto packet =
+                decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+            REQUIRE(packet);
+            CHECK(packet->owned == snapshot.owned);
+            CHECK(packet->perk == perk);
+            REQUIRE(packet->players.size() == 2);
+            CHECK(packet->players[0].flags == snapshot.players[0].flags);
+            CHECK(packet->players[0].light_step);
+            CHECK_FALSE(packet->players[1].light_step);
+        }
+    }
+}
+
+TEST_CASE("snapshots reject invalid perks and masks outside the mode's rules",
+          "[protocol][class]") {
+    game::Snapshot snapshot;
+    const auto read = [&] {
+        return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    };
+    snapshot.perk = static_cast<game::Perk>(4);
+    CHECK_FALSE(read());
+    snapshot.perk = game::Perk::LightStep;
+    snapshot.owned = 1u << game::kKnifeSlot;
+    CHECK_FALSE(read());
+    snapshot.objectives.mode = game::MatchMode::Search;
+    REQUIRE(read());
+    snapshot.owned = 1u << game::kRifleSlot;  // no knife
+    CHECK_FALSE(read());
+    snapshot.owned = 255;  // launcher plus purchased guns
+    CHECK_FALSE(read());
+}
+
 TEST_CASE("snapshots carry health, armor and every pickup's remaining ticks",
           "[protocol][pickup]") {
     game::Snapshot snapshot;
@@ -790,7 +896,7 @@ TEST_CASE("snapshot pickup lists cover every supported map size", "[protocol][pi
         CAPTURE(count);
         snapshot.pickup_ticks.assign(count, 0x0123);
         const auto bytes = encode(snapshot);
-        REQUIRE(bytes.size() == 19 + 2 * count);
+        REQUIRE(bytes.size() == 21 + 2 * count);
         CHECK(bytes[11] == count);
         if (count > 0) {
             CHECK(bytes[12] == 0x23);
@@ -1149,7 +1255,9 @@ TEST_CASE("combat messages round-trip", "[protocol]") {
         CHECK_FALSE(m->cooking);
     }
     {
-        const auto bytes = encode(game::WeaponStatusMsg{5, false, 2, 8, false, 1, true});
+        game::WeaponStatusMsg status{5, false, 2, 8, false, 1, true};
+        status.owned = game::class_weapons({game::kShotgunSlot});
+        const auto bytes = encode(status);
         eng::ByteReader r{{bytes.data(), bytes.size()}};
         game::read_message_type(r);
         const auto m = game::read_weapon_status(r);
@@ -1168,6 +1276,8 @@ game::WeaponStatusMsg full_status() {
     status.ammo = 4;
     status.reloading = false;
     status.slot = 1;
+    status.owned = game::class_weapons({game::kSmgSlot, game::kRocketSlot});
+    status.quickdraw = true;
     status.magazine = 6;
     status.switching = true;
     status.grenades = 1;
@@ -1189,6 +1299,8 @@ TEST_CASE("WeaponStatus carries the whole loadout and the input it is current to
     REQUIRE(m.has_value());
     CHECK(m->ammo == 4);
     CHECK(m->slot == 1);
+    CHECK(m->owned == full_status().owned);
+    CHECK(m->quickdraw);
     CHECK(m->magazine == 6);
     CHECK(m->switching);
     CHECK(m->grenades == 1);
@@ -1202,6 +1314,21 @@ TEST_CASE("WeaponStatus carries the whole loadout and the input it is current to
         CHECK(m->weapons[i].reload_remaining_seconds == 1.5f + f);
         CHECK(m->weapons[i].trigger_was_held == (i % 2 == 1));
     }
+}
+
+TEST_CASE("owner corrections reject forged Quickdraw and impossible weapon masks",
+          "[protocol][class]") {
+    const auto read = [](const std::vector<std::uint8_t>& bytes) {
+        return decode(bytes, game::MessageType::WeaponStatus, game::read_weapon_status);
+    };
+    auto status = full_status();
+    auto bytes = encode(status);
+    bytes.at(bytes.size() - 2) = 2;
+    CHECK_FALSE(read(bytes));
+    status.owned = 255;  // launcher and every other slot
+    CHECK_FALSE(read(encode(status)));
+    status.owned = game::class_weapons(game::PlayerClass{});  // no SMG
+    CHECK_FALSE(read(encode(status)));
 }
 
 TEST_CASE("grenade kinds survive inventory, flight and the reliable burst", "[protocol][grenade]") {

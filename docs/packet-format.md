@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 28, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 29, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -24,20 +24,20 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 
 | Type | Name | Dir | Ch | Frequency | Max size | Notes |
 |------|------|-----|----|-----------|----------|-------|
-| 1  | ClientHello     | C→S | R | once | 43 B | version, name, room action, optional room code and profile secret |
+| 1  | ClientHello     | C→S | R | once | 47 B | version, name, room action, optional room code and profile secret, initial class |
 | 2  | ServerWelcome   | S→C | R | join or private room reset | 74 B | id, rates, tick, map, team |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join | 21 B | id, name, team, bot (u8, 0 or 1) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 50 B | redundant window of 3 |
-| 7  | Snapshot        | S→C | U | 20/s | 19 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + 29·rockets + round B | full state for each included player and live rocket |
+| 7  | Snapshot        | S→C | U | 20/s | 21 + 40·players + 12·mantles + objectives + 2·pickups + 19·strikes + 20·sentries + 29·rockets + round B | included players, live rockets, recipient's weapon mask and perk |
 | 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim) per pellet: a shotgun draws 8 tracers but plays one bang |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after, damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
-| 14 | WeaponStatus    | S→**owner** | R | on shot, reload, switch, grenade edge | 114 B | tactical inventory, eight weapon states, recoil, aim progress and latest processed weapon input |
+| 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase | 116 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw and weapon mask |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 2 + 29·rows B, ≤ 10 rows | career kills/deaths/matches |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
@@ -61,6 +61,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 75 B | code, recipient's ownership and settings |
 | 36 | ProfileProgress | S→C | R | join and match end | 7 B | player id, career XP and level-up flag |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
+| 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -72,13 +73,15 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | room_code        | string | only for action 1, exactly four uppercase ASCII letters excluding I and O |
 | secret_length    | u8     | 0 for a guest or 16 for a profile |
 | secret           | bytes  | exactly `secret_length` raw bytes in recovery code order |
+| player_class     | 4 × u8 | same fields and validation as ClassChoice |
 
-The server checks the version before reading the name, room request (M79)
-or secret (M81). Older clients receive a version mismatch. For Quick Play
-and creation, the secret length follows the action directly. A private join
-includes the room code between them. Unknown actions, invalid codes, missing
-or invalid lengths, truncated tokens and extra bytes all reject the hello.
-A failed private join never redirects to a public match.
+The server checks the version before reading the name, room request (M79),
+secret (M81) or class (M83). Older clients receive a version mismatch.
+For Quick Play and creation, the secret length follows the action directly.
+A private join includes the room code between them. Unknown actions,
+invalid codes, missing or invalid lengths, truncated tokens, invalid classes
+and extra bytes all reject the hello. A failed private join never redirects
+to a public match.
 
 Online clients send a random 128-bit bearer token. Each consecutive byte
 becomes two lowercase hexadecimal digits in the recovery code, high digit
@@ -87,13 +90,33 @@ characters. It never logs or echoes the token. ENet sends it unencrypted.
 Guest hellos, including the WebSocket smoke probe, have no persistent
 profile or reconnect reservation.
 
+### ClassChoice (M83, protocol 29, C→S, reliable)
+
+The same four bytes end every `ClientHello`, including guest hellos.
+The initial class is available for the first spawn even when joining a
+match in progress. Later choices use message 38.
+
+| Field | Type | Accepted values |
+|---|---|---|
+| primary | u8 | 0 rifle, 1 SMG, 2 shotgun, 3 sniper, 6 LMG |
+| secondary | u8 | 5 pistol, 7 rocket launcher |
+| tactical | u8 | 1 smoke, 2 flash |
+| perk | u8 | 0 Quickdraw, 1 Light Step, 2 Flak Jacket, 3 Hardline |
+
+The server identifies the player by connection and validates all four
+fields before accepting a choice. It ignores changes within 15 ticks of
+the last accepted change. A choice applies at the next spawn. The server
+supplies the knife and frag and derives the weapon mask from the selected
+slots. In Search & Destroy rounds the player keeps only the perk from the
+class. The shop controls weapons and grenades.
+
 ### ServerReject (S→C, reliable, once)
 
 The single `u8` reason is 1 for a version mismatch, 2 for a full room or
 server, 3 for an invalid name, 4 for a malformed room request or an
-unknown code, 5 for a ban, 6 for malformed profile data or 7 for a profile
-already connected. Protocol 26 added the ban reason and a
-bot flag to PlayerJoined so the scoreboard can track human mutes
+unknown code, 5 for a ban, 6 for malformed profile data, 7 for a profile
+already connected or 8 for an invalid initial class. Protocol 26 added the
+ban reason and a bot flag to PlayerJoined so the scoreboard can track human mutes
 when a room host changes the bot count. If the server changes the
 requested name, it also sends the player their own PlayerJoined entry
 after the welcome so that the local scoreboard shows the assigned name.
@@ -181,8 +204,6 @@ Hidden flag and bomb carriers retain their ids but their marker positions
 are zeroed. Enemy respawn notifications omit the precise spawn by writing
 zero coordinates. Damage events report zero remaining health to recipients
 who lack the victim's state. Use the death event to identify a kill.
-The packet layouts and version are unchanged.
-
 
 | Field                     | Type | Notes |
 |---------------------------|------|-------|
@@ -194,7 +215,7 @@ The packet layouts and version are unchanged.
 | · position                | 3×f32| feet |
 | · velocity                | 3×f32| lets the client extrapolate and keeps reconciliation exact |
 | · yaw, pitch              | 2×f32| |
-| · state flags             | u8   | bit0 on_ground, bit1 alive, bit2 crouching, bit3 team B, bit4 sprinting, other bits zero |
+| · state flags             | u8   | bit0 on_ground, bit1 alive, bit2 crouching, bit3 team B, bit4 sprinting, bit5 Light Step, other bits zero |
 | · slide_ticks             | u8   | 0–36 ticks remaining |
 | · slide_cooldown          | u8   | 0–90 ticks before another slide |
 | · mantle_ticks            | u8   | 0–12 ticks remaining |
@@ -209,13 +230,23 @@ The packet layouts and version are unchanged.
 | streak                    | u8   | recipient's kills this life |
 | rewards                   | u8   | recipient's earned rewards, bits 0 UAV, 1 airstrike, 2 sentry, other bits zero |
 | uav_ticks                 | u16  | recipient's radar time left, 0–600 ticks |
+| owned                     | u8   | recipient's current weapon mask in slot order, bits 0–7 |
+| perk                      | u8   | recipient's current perk, 0–3 as in ClassChoice |
 | strike_count              | u8   | 0–8 |
 | strikes                   | records | one 19-byte record per strike |
 | sentry_count              | u8   | 0–8 |
 | sentries                  | records | one 20-byte record per sentry |
 | rocket_count              | u8   | 0–16 |
 | rockets                   | records | one 29-byte record per live rocket |
-| round                     | varies | 27 B in Search & Destroy, 0 B otherwise |
+| round                     | varies | 26 B in Search & Destroy, 0 B otherwise |
+
+Protocol 29 carries the owner's active gear in every mode. The mask has
+exactly one primary, one secondary and the knife. Search snapshots also
+accept a shop mask with a knife and any subset of the purchasable guns.
+Both forms are legal there because Search warmup uses classes and the
+match phase travels in a separate message. Each visible player's Light
+Step bit lets listeners suppress footsteps beyond four metres. The
+remaining perk information stays private.
 
 Protocol 15 (M60) adds the movement timers and sprint state to the server's
 snapshot so prediction can resume partway through a slide or mantle.
@@ -311,7 +342,6 @@ Only Search snapshots carry these fields after the rockets.
 | actor | u8 | 0–7 or 255 for none |
 | progress | u16 | 0–420 interaction ticks |
 | money | u16 | recipient's funds, 0–16000 |
-| owned | u8 | recipient's weapon mask, bits 0–7 in slot order, all eight available in warmup |
 
 ## Versioning
 
@@ -418,6 +448,13 @@ transition on the next input.
 | consecutive shots | u8 | 0–32 |
 | idle time | f32 | 0–60 seconds |
 | aim-down-sights fraction | f32 | 0–1 |
+| tactical | u8 | 0 empty, 1 smoke, 2 flash |
+| quickdraw | u8 | 0 or 1 |
+| owned | u8 | class or shop mask as in Snapshot, must include the raised slot |
+
+Protocol 29 includes Quickdraw and weapon ownership in the reliable
+correction so the client can replay pending inputs with the right switch
+and aim timing even if the first snapshot of a new life is lost.
 
 The server sends `HitConfirm` reliably to the shooter. The first u8 selects
 the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
@@ -456,8 +493,8 @@ the player. A later vote replaces that player's earlier choice.
 
 ## Tactical grenades (M68, protocol 22)
 
-Grenade kinds use a u8. Values are 0 frag, 1 smoke and 2 flash. The last
-byte of `WeaponStatus` gives the tactical kind, with 0 for an empty slot.
+Grenade kinds use a u8. Values are 0 frag, 1 smoke and 2 flash. The tactical
+byte in `WeaponStatus` follows aim progress, with 0 for an empty slot.
 The frag count remains separate.
 
 `GrenadeState` starts with a u8 count of up to 16 live grenades. Each
@@ -481,7 +518,7 @@ client can skip playback without changing the server's end timer.
 | hero, score, duration | u8, u32, u16 | hero must have a track, positive score, 1–480 ticks |
 | track count | u8 | 1–8 |
 | each track's id, name, team, sample count | u8, str, u8, u8 | unique id 0–7, 1–16 bytes, team 0 or 1, 1–160 samples |
-| each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, f32, f32, u8, u8 | strictly increasing ticks per track, yaw within ±π, pitch within ±π/2, snapshot flags, slot 0–7 |
+| each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, f32, f32, u8, u8 | strictly increasing ticks per track, yaw within ±π, pitch within ±π/2, snapshot pose flags (bits 0–4 only), slot 0–7 |
 | event count | u8 | 0–64 |
 | each event's tick, actor, victim, weapon, from, to | u16, u8, u8, u8, 3×f32, 3×f32 | nondecreasing ticks, actor has a track, victim is a different tracked player or 255 for a tracer, slot 0–7 |
 

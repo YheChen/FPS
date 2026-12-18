@@ -50,6 +50,7 @@ struct NetPlayer {
     float pitch = 0.0f;
     bool on_ground = false;
     bool crouching = false;
+    bool light_step = false;
     bool seen_in_snapshot = false;
     bool new_track = false;  // interpolation restarted during the latest poll
     bool alive = false;
@@ -105,6 +106,7 @@ public:
     }
     bool take_room_reset() { return std::exchange(room_reset_, false); }
     void apply_room_settings(const RoomSettingsMsg& settings);
+    void choose_class(PlayerClass choice);
 
     std::uint8_t my_id() const { return my_id_; }
     std::uint32_t server_tick() const { return latest_server_tick_; }
@@ -181,10 +183,9 @@ public:
     const RoundView& round() const { return round_; }
     std::uint16_t money() const { return money_; }
     std::uint8_t owned() const { return owned_; }
-    bool owns_slot(std::uint8_t slot) const {
-        return slot < kMaxWeapons &&
-               (match_mode_ != MatchMode::Search || (owned_ & (1u << slot)) != 0);
-    }
+    bool owns_slot(std::uint8_t slot) const { return owns_weapon(owned_, slot); }
+    Perk perk() const { return perk_; }
+    bool quickdraw() const { return quickdraw_; }
     bool search_frozen() const {
         return match_phase_ == MatchPhase::Playing && match_mode_ == MatchMode::Search &&
                (round_.phase == RoundPhase::Buy || round_.phase == RoundPhase::Result);
@@ -269,6 +270,8 @@ private:
     std::unique_ptr<VoiceChat> voice_ = std::make_unique<VoiceChat>();
     std::deque<bool> resumed_mutes_;
     ClientHello hello_;
+    std::optional<PlayerClass> pending_class_;
+    std::optional<std::uint32_t> last_class_tick_;
     bool room_owner_ = false;
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;
@@ -306,6 +309,9 @@ private:
     RoundView round_;
     std::uint16_t money_ = 0;
     std::uint8_t owned_ = 0;
+    Perk perk_ = Perk::Quickdraw;
+    bool quickdraw_ = false;
+    std::uint32_t weapon_sequence_ = 0;
     ObjectiveState objectives_;
     std::vector<ObjectiveEventMsg> objective_events_;
     MatchPhase match_phase_ = MatchPhase::Playing;

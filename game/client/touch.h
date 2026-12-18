@@ -48,7 +48,8 @@ class TouchInput {
 public:
     // Sample once per render frame. A tap between fixed ticks survives until
     // apply() merges it with the keyboard and controller on the next tick.
-    void update(const eng::InputState& input, glm::vec2 display, float sensitivity);
+    void update(const eng::InputState& input, glm::vec2 display, float sensitivity,
+                bool class_picker = false);
     void apply(InputCommand& command);
     bool held(TouchButton button) const;
 
@@ -61,6 +62,7 @@ public:
     bool aim = false;
     bool scoreboard = false;
     bool cycle = false;
+    bool next_class = false;
     bool menu = false;
 
 private:

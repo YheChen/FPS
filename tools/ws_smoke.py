@@ -50,6 +50,7 @@ REJECT_REASONS = {
     5: "banned",
     6: "invalid profile code",
     7: "profile already connected",
+    8: "invalid class",
 }
 REJECT_VERSION_MISMATCH = 1
 
@@ -168,6 +169,8 @@ def build_client_hello(name, version):
         out.append(0)  # Quick Play
     if version >= 27:
         out.append(0)  # Guest, so the probe never reserves a reconnect slot.
+    if version >= 29:
+        out.extend((0, 5, 1, 0))  # Rifle, pistol, smoke, Quickdraw
     return bytes(out)
 
 

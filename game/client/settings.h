@@ -9,6 +9,7 @@
 #include <variant>
 
 #include "engine/platform/input.h"
+#include "game/shared/player_class.h"
 
 namespace game {
 
@@ -46,6 +47,7 @@ enum class Action : std::uint8_t {
     Smoke,
     Flash,
     PushToTalk,
+    NextClass,
     Count,
 };
 
@@ -66,6 +68,7 @@ enum class PadAction : std::uint8_t {
     Tactical,
     Streak,
     Menu,
+    NextClass,
     Count
 };
 inline constexpr std::size_t kPadActionCount = static_cast<std::size_t>(PadAction::Count);
@@ -90,6 +93,10 @@ struct Settings {
     std::string name = "player";
     std::string last_ip = "127.0.0.1";
     std::string profile_secret;  // Bearer token. Only expose on explicit request.
+    std::array<PlayerClass, kDefaultClasses.size()> classes = kDefaultClasses;
+    std::size_t selected_class = 0;
+    // --weapon can override one weapon for a test run without editing the save.
+    PlayerClass spawn_class(std::optional<std::uint8_t> weapon = {}) const;
     CrosshairStyle crosshair_style = CrosshairStyle::Cross;
     CrosshairColour crosshair_colour = CrosshairColour::White;
     float crosshair_size = 1.0f;
@@ -119,7 +126,7 @@ struct Settings {
 
 // Applied once on the first touch launch and when restoring defaults on a phone.
 void apply_touch_defaults(Settings& settings);
-// Keep identity, last server and both binding sets across a preferences reset.
+// Keep identity, last server, classes and both binding sets across a preferences reset.
 void reset_preferences(Settings& settings, bool touch);
 // Returns true only when a new code was created and needs saving.
 bool ensure_profile(Settings& settings);

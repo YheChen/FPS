@@ -93,6 +93,23 @@ void NetClient::apply_room_settings(const RoomSettingsMsg& settings) {
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 
+void NetClient::choose_class(PlayerClass choice) {
+    // Coalesce rapid cycling and menu edits. Only the final choice should
+    // leave the client once the server's rate limit clears.
+    if (state_ != State::InGame)
+        return;
+    pending_class_ = choice;
+    if (last_class_tick_ &&
+        latest_server_tick_ - *last_class_tick_ < kClassChoiceCooldownTicks + kSnapshotDivisor)
+        return;
+    eng::ByteWriter writer;
+    write(writer, ClassChoiceMsg{choice});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    hello_.player_class = choice;
+    last_class_tick_ = latest_server_tick_;
+    pending_class_.reset();
+}
+
 void NetClient::poll() {
     for (auto& [id, player] : players_) {
         player.new_track = false;
@@ -118,6 +135,8 @@ void NetClient::poll() {
                 break;
         }
     }
+    if (pending_class_)
+        choose_class(*pending_class_);
 }
 
 void NetClient::advance_effects(float dt) {
@@ -153,6 +172,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     // humans' reliable PlayerJoined messages arrive in old
                     // slot order, even if two people have the same name.
                     auto next = attach(std::move(transport_), std::move(hello_));
+                    next.pending_class_ = pending_class_;
                     for (const auto& [id, player] : players_) {
                         if (id != my_id_ && !player.bot && !player.name.empty())
                             next.resumed_mutes_.push_back(muted(id));
@@ -162,6 +182,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 }
                 my_id_ = welcome->player_id;
                 loadout_reset_pending_ = true;
+                owned_ = class_weapons(hello_.player_class);
+                perk_ = hello_.player_class.perk;
+                quickdraw_ = perk_ == Perk::Quickdraw;
+                self_slot_ = hello_.player_class.primary;
                 latest_server_tick_ = welcome->server_tick;
                 server_map_ = welcome->map;
                 my_team_ = welcome->team;
@@ -357,7 +381,6 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 flash_left_ = 0;
             }
             money_ = snapshot->money;
-            owned_ = snapshot->owned;
             pickup_ticks_ = std::move(snapshot->pickup_ticks);
             streak_ = snapshot->streak;
             rewards_ = snapshot->rewards;
@@ -376,6 +399,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 player.pitch = sp.pitch;
                 player.on_ground = (sp.flags & kFlagOnGround) != 0;
                 player.crouching = (sp.flags & kFlagCrouching) != 0;
+                player.light_step = sp.light_step;
                 player.alive = (sp.flags & kFlagAlive) != 0;
                 player.health = sp.health;
                 player.armor = sp.armor;
@@ -391,6 +415,13 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         self_armor_ = 0;
                     }
                     life_known_ = true;
+                    // A late snapshot must not undo a reliable respawn or purchase.
+                    if (self_alive_ == player.alive &&
+                        snapshot->last_processed_input >= weapon_sequence_) {
+                        owned_ = snapshot->owned;
+                        perk_ = snapshot->perk;
+                        quickdraw_ = perk_ == Perk::Quickdraw;
+                    }
                     // Pickups can restore health without a damage event.
                     // Death and respawn use the reliable channel, so a late
                     // snapshot from the previous life must not undo either.
@@ -553,6 +584,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::WeaponStatus: {
             if (const auto m = read_weapon_status(reader)) {
+                owned_ = m->owned;
+                quickdraw_ = m->quickdraw;
+                weapon_sequence_ = m->input_sequence;
                 self_ammo_ = m->ammo;
                 self_reloading_ = m->reloading;
                 self_slot_ = m->slot;
@@ -565,6 +599,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::ClassChoice:
         case MessageType::RoomSettings:
         case MessageType::VoteCast:
         case MessageType::ClientHello:

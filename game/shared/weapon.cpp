@@ -292,7 +292,7 @@ WeaponTickResult update_weapon(WeaponState& state, const WeaponConfig& config, b
 }
 
 void reset_loadout(Loadout& loadout, const Arsenal& arsenal) {
-    loadout = {};
+    loadout = {.owned = loadout.owned, .quickdraw = loadout.quickdraw};
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
         loadout.weapons[i].ammo = i < arsenal.size() ? arsenal.weapons[i].magazine_size : 0;
     }
@@ -307,11 +307,13 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
     }
 
     // A switch request is just "the newest slot the client asked for", so a
-    // dropped input packet cannot lose a weapon change.
-    const std::uint8_t wanted = arsenal.clamp_slot(desired_slot);
-    if (wanted != loadout.slot) {
-        loadout.slot = wanted;
-        loadout.switch_remaining_seconds = arsenal.at(wanted).switch_seconds;
+    // dropped input packet cannot lose a weapon change. A command still in
+    // flight at respawn may request a weapon the new class no longer owns.
+    if (desired_slot != loadout.slot && desired_slot < arsenal.size() &&
+        owns_weapon(loadout.owned, desired_slot)) {
+        loadout.slot = desired_slot;
+        loadout.switch_remaining_seconds =
+            draw_seconds(arsenal.at(desired_slot).switch_seconds, loadout.quickdraw);
         // Switching interrupts a reload on the weapon being stowed; the new
         // weapon comes up in whatever state it was left in.
         loadout.weapons[loadout.slot].trigger_was_held = true;  // require a fresh pull
@@ -323,6 +325,8 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
         result.switched = true;
     }
 
+    if (!owns_weapon(loadout.owned, loadout.slot) || loadout.slot >= arsenal.size())
+        return result;
     WeaponState& state = loadout.weapons[loadout.slot];
     const WeaponConfig& config = arsenal.at(loadout.slot);
 
@@ -330,7 +334,8 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
     // weapon is still being raised and while reloading -- both of which are
     // states you can be aiming through, and neither of which should strand
     // the fraction part-way.
-    loadout.ads_fraction = advance_ads(loadout.ads_fraction, config, aim_held, dt);
+    loadout.ads_fraction =
+        advance_ads(loadout.ads_fraction, config, aim_held, dt, loadout.quickdraw);
 
     if (loadout.switch_remaining_seconds > 0.0f) {
         loadout.switch_remaining_seconds = std::max(0.0f, loadout.switch_remaining_seconds - dt);

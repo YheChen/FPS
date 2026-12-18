@@ -21,6 +21,7 @@
 #include "game/shared/map_markers.h"
 #include "game/shared/nav.h"
 #include "game/shared/pickups.h"
+#include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
@@ -532,6 +533,25 @@ TEST_CASE("bots choose by range and finish raising the chosen weapon", "[bot][we
     senses.weapon_count = 2;
     CHECK(run(state, senses, config, 1).weapon_slot == game::kRifleSlot);
     senses.equipped = game::kSmgSlot;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
+}
+
+TEST_CASE("bots select only owned weapons and put the launcher away at close range",
+          "[bot][class]") {
+    auto config = game::bot_config_for(game::BotSkill::Deadly);
+    game::BotState state;
+    auto senses = looking_at_enemy(8.0f);
+    senses.held_slot = game::kSmgSlot;
+    senses.owned = game::class_weapons({game::kSmgSlot, game::kPistolSlot});
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
+    senses.owned = game::class_weapons({game::kSmgSlot, game::kRocketSlot});
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kRocketSlot);
+    senses.held_slot = game::kRocketSlot;
+    senses.target_position.z = -2.0f;
+    CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
+
+    config.weapon_slot = game::kSniperSlot;
+    senses.blind_ticks = 1;
     CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
 }
 

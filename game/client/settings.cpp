@@ -60,6 +60,7 @@ constexpr ActionInfo<Binding> kActions[] = {
     {"smoke", "Buy smoke", Key::Num9},
     {"flash", "Buy flash", Key::Num0},
     {"push_to_talk", "Push to talk", Key::V},
+    {"next_class", "Next class", Key::C},
 };
 static_assert(std::size(kActions) == kActionCount);
 
@@ -75,6 +76,7 @@ constexpr ActionInfo<PadButton> kPadActions[] = {
     {"tactical", "Tactical", PadButton::LB},
     {"streak", "Streak", PadButton::Up},
     {"menu", "Menu", PadButton::Start},
+    {"next_class", "Next class", PadButton::Right},
 };
 static_assert(std::size(kPadActions) == kPadActionCount);
 
@@ -170,6 +172,25 @@ bool valid_text(std::string_view text, std::size_t limit) {
            });
 }
 
+// Read the whole preset before replacing it. A damaged field must not leave a
+// mix of a player's choices and fallback weapons or perks.
+void read_class(PlayerClass& target, std::string_view value) {
+    std::array<std::uint8_t, 4> fields{};
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const auto comma = value.find(',');
+        const auto field = number<std::uint8_t>(value.substr(0, comma));
+        if (!field || (comma == std::string_view::npos) != (i + 1 == fields.size()))
+            return;
+        fields[i] = *field;
+        if (comma != std::string_view::npos)
+            value.remove_prefix(comma + 1);
+    }
+    const PlayerClass choice{fields[0], fields[1], static_cast<GrenadeKind>(fields[2]),
+                             static_cast<Perk>(fields[3])};
+    if (valid_class(choice))
+        target = choice;
+}
+
 void read_field(Settings& s, std::string_view key, std::string_view value) {
     for (const auto& slider : kSliders) {
         if (key == slider.key) {
@@ -191,7 +212,13 @@ void read_field(Settings& s, std::string_view key, std::string_view value) {
         s.last_ip = value;
     else if (key == "profile_secret" && valid_profile_secret(value))
         s.profile_secret = value;
-    else if (key == "crosshair_style")
+    else if (key == "selected_class")
+        read_choice(s.selected_class, value, s.classes.size() - 1);
+    else if (key.starts_with("class.")) {
+        if (const auto index = number<std::size_t>(key.substr(6));
+            index && *index < s.classes.size())
+            read_class(s.classes[*index], value);
+    } else if (key == "crosshair_style")
         read_choice(s.crosshair_style, value, CrosshairStyle::Circle);
     else if (key == "crosshair_colour")
         read_choice(s.crosshair_colour, value, CrosshairColour::Red);
@@ -251,9 +278,22 @@ void reset_preferences(Settings& settings, bool touch) {
     defaults.name = settings.name;
     defaults.last_ip = settings.last_ip;
     defaults.profile_secret = settings.profile_secret;
+    defaults.classes = settings.classes;
+    defaults.selected_class = settings.selected_class;
     defaults.bindings = settings.bindings;
     defaults.pad_bindings = settings.pad_bindings;
     settings = defaults;
+}
+
+PlayerClass Settings::spawn_class(std::optional<std::uint8_t> weapon) const {
+    auto choice = classes[selected_class];
+    if (weapon) {
+        if (std::ranges::find(kPrimarySlots, *weapon) != kPrimarySlots.end())
+            choice.primary = *weapon;
+        else if (std::ranges::find(kSecondarySlots, *weapon) != kSecondarySlots.end())
+            choice.secondary = *weapon;
+    }
+    return choice;
 }
 
 bool ensure_profile(Settings& settings) {
@@ -391,6 +431,12 @@ std::string serialize_settings(const Settings& settings) {
         text += std::format("last_ip={}\n", settings.last_ip);
     if (valid_profile_secret(settings.profile_secret))
         text += std::format("profile_secret={}\n", settings.profile_secret);
+    text += std::format("selected_class={}\n", settings.selected_class);
+    for (std::size_t i = 0; i < settings.classes.size(); ++i) {
+        const auto& choice = settings.classes[i];
+        text += std::format("class.{}={},{},{},{}\n", i, choice.primary, choice.secondary,
+                            static_cast<int>(choice.tactical), static_cast<int>(choice.perk));
+    }
     for (std::size_t i = 0; i < kActionCount; ++i)
         text += std::format("bind.{}={}\n", kActions[i].key, binding_name(settings.bindings[i]));
     for (std::size_t i = 0; i < kPadActionCount; ++i)

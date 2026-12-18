@@ -10,14 +10,17 @@
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <span>
 #include <string>
 #include <system_error>
 #include <utility>
 
 #include "engine/core/log.h"
 #include "engine/core/version.h"
+#include "game/client/class_ui.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
+#include "game/client/weapon_controls.h"
 
 namespace game {
 namespace {
@@ -276,6 +279,35 @@ struct Column {
         segments(412, "Skill", setup.skill, std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
     }
 
+    void classes(Settings& prefs) const {
+        title("CLASSES", 143, 67);
+        segments(205, nullptr, prefs.selected_class, std::array{"CLASS 1", "CLASS 2", "CLASS 3"});
+        auto& preset = prefs.classes[prefs.selected_class];
+        const auto weapon = [&](float dy, const char* label, std::uint8_t& slot,
+                                std::span<const std::uint8_t> slots) {
+            const auto index = static_cast<std::size_t>(
+                std::find(slots.begin(), slots.end(), slot) - slots.begin());
+            slot = slots[choice(dy, label, action_name(kWeaponActions[slot]), index, slots.size())];
+        };
+        weapon(267, "Primary", preset.primary, kPrimarySlots);
+        weapon(327, "Secondary", preset.secondary, kSecondarySlots);
+        constexpr std::array tacticals{GrenadeKind::Smoke, GrenadeKind::Flash};
+        const bool smoke = preset.tactical == GrenadeKind::Smoke;
+        preset.tactical = tacticals[choice(387, "Tactical", smoke ? "Smoke" : "Flash",
+                                           smoke ? 0u : 1u, tacticals.size())];
+        text(draw, at(0, 431), 17 * s, muted, "Every class includes a knife and a frag.", kMiddle);
+        draw->AddLine(at(0, 454), at(kWidth, 454), line);
+        preset.perk = static_cast<Perk>(choice(495, "Perk", perk_name(preset.perk),
+                                               static_cast<std::size_t>(preset.perk),
+                                               static_cast<std::size_t>(Perk::Hardline) + 1));
+        text(draw, at(0, 539), 17 * s, white, perk_description(preset.perk), kMiddle);
+        draw->AddLine(at(0, 564), at(kWidth, 564), line);
+        text(draw, at(0, 592), 20 * s, accent,
+             std::format("CLASS {} SELECTED FOR NEXT SPAWN", prefs.selected_class + 1), kMiddle,
+             true);
+        text(draw, at(0, 621), 17 * s, muted, "Search & Destroy uses only your perk.", kMiddle);
+    }
+
     void settings(Settings& prefs, int& section, bool touch, ProfileEditor& profile,
                   bool lobby) const {
         title("SETTINGS", 143, 67);
@@ -419,9 +451,9 @@ struct Column {
             float dy = 272;
             for (std::size_t i = 0; i < kPadActionCount; ++i) {
                 const auto action = static_cast<PadAction>(i);
-                binding_row(dy, 27, action, pad_capture, prefs.conflict(action),
+                binding_row(dy, 25, action, pad_capture, prefs.conflict(action),
                             binding_name(prefs.pad_bindings[i]), "PRESS BUTTON");
-                dy += 28;
+                dy += 26;
             }
             ImGui::EndDisabled();
             if (button(608, "RESET GAMEPAD BINDINGS", Icon::Back))
@@ -429,9 +461,9 @@ struct Column {
             ImGui::PopID();
             return;
         }
-        constexpr Action player[]{Action::Forward, Action::Back,       Action::Left,
-                                  Action::Right,   Action::Jump,       Action::Sprint,
-                                  Action::Crouch,  Action::Scoreboard, Action::Chat};
+        constexpr Action player[]{
+            Action::Forward, Action::Back,   Action::Left,       Action::Right, Action::Jump,
+            Action::Sprint,  Action::Crouch, Action::Scoreboard, Action::Chat,  Action::NextClass};
         constexpr Action combat[]{Action::Fire,    Action::Aim,       Action::Reload,
                                   Action::Grenade, Action::Tactical,  Action::Use,
                                   Action::Streak,  Action::PushToTalk};
@@ -578,6 +610,8 @@ const char* Menu::page_name(bool paused) const {
             return "settings";
         case Page::Controls:
             return "controls";
+        case Page::Classes:
+            return "classes";
         case Page::Confirm:
             return "confirm";
         case Page::Bots:
@@ -642,7 +676,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     logo(bar);
     draw->AddLine(bar.at(0, 80), {display.x - margin, 80 * s}, line);
     if (page_ != Page::Confirm && !joining) {
-        const bool narrow = display.x < 726 * s;
+        const bool narrow = display.x < 840 * s;
         const auto tab = [&](float center, float width, const char* label, Page page) {
             ImGui::SetCursorScreenPos(bar.at(center - width * 0.5f, 6));
             if (ImGui::InvisibleButton(label, {width * s, 74 * s}, ImGuiButtonFlags_EnableNav)) {
@@ -662,16 +696,17 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                                               IM_COL32(255, 207, 69, 38));
                 draw->AddRectFilled(bar.at(center - half, 77), bar.at(center + half, 81), accent);
             }
-            text(draw, bar.at(center, 40), (narrow ? 19 : 23) * s,
+            text(draw, bar.at(center, 40), (narrow ? 17 : 23) * s,
                  selected ? accent
                  : hot    ? white
                           : muted,
                  label, kCenter, true);
         };
-        const float f = narrow ? 0.74f : 1.0f;
-        tab(176 * f, 102 * f, lobby ? "PLAY" : "SESSION", Page::Play);
-        tab(299 * f, 128 * f, "SETTINGS", Page::Settings);
-        tab(435 * f, 132 * f, "CONTROLS", Page::Controls);
+        tab(narrow ? 130.0f : 176.0f, narrow ? 68.0f : 102.0f, lobby ? "PLAY" : "SESSION",
+            Page::Play);
+        tab(narrow ? 205.0f : 299.0f, narrow ? 78.0f : 128.0f, "SETTINGS", Page::Settings);
+        tab(narrow ? 286.0f : 435.0f, narrow ? 82.0f : 132.0f, "CONTROLS", Page::Controls);
+        tab(narrow ? 367.0f : 563.0f, narrow ? 76.0f : 116.0f, "CLASSES", Page::Classes);
 #if !defined(__EMSCRIPTEN__)
         if (lobby) {
             const float right = (display.x - 2 * margin) / s;
@@ -719,6 +754,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         body.controls(settings, controls_, capture_, pad_capture_, input.gamepad_connected());
     } else if (page_ == Page::Settings) {
         body.settings(settings, preferences_, status.touch, profile_, lobby);
+    } else if (page_ == Page::Classes) {
+        body.classes(settings);
     } else if (page_ == Page::Bots && lobby) {
         body.title("PLAY VS BOTS", 143, 67);
         text(draw, body.at(0, 191), 18 * s, muted, "Offline match   /   No leaderboard stats",

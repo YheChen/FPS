@@ -53,6 +53,7 @@
 #include "engine/rendering/texture.h"
 #include "game/client/map_renderer.h"
 
+#include "game/client/class_ui.h"
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
 #include "game/client/fly_camera.h"
@@ -969,11 +970,12 @@ void fire_viewmodel(ViewmodelState& state, const game::WeaponConfig& config) {
 // config's own reload_seconds gives offline and online the same animation
 // from the same number.
 void update_viewmodel(ViewmodelState& state, const game::WeaponConfig& config, std::uint8_t slot,
-                      bool reloading, const glm::vec3& position, const glm::vec3& velocity,
-                      bool on_ground, float run_speed, float yaw, float pitch, float dt) {
+                      bool reloading, bool quickdraw, const glm::vec3& position,
+                      const glm::vec3& velocity, bool on_ground, float run_speed, float yaw,
+                      float pitch, float dt) {
     if (slot != state.slot) {
         state.slot = slot;
-        state.raise_seconds = std::max(config.switch_seconds, 1e-3f);
+        state.raise_seconds = std::max(game::draw_seconds(config.switch_seconds, quickdraw), 1e-3f);
         state.raise_remaining = state.raise_seconds;
         // Switching interrupts a reload, exactly as update_loadout does; the
         // level is latched so the new weapon does not inherit the old one's
@@ -1868,6 +1870,7 @@ int main(int argc, char** argv) {
             return false;
         }
         reconnect.hello.secret = settings.profile_secret;
+        reconnect.hello.player_class = settings.spawn_class(args.weapon);
         net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
         if (!net) {
             menu_error = "Could not connect. Check the server address or play locally.";
@@ -1887,7 +1890,9 @@ int main(int argc, char** argv) {
             local.start(map_path, *arena, arena_markers, arsenal, match, bots, skill, menu_error);
         if (!transport)
             return false;
-        net = game::NetClient::attach(std::move(transport), {settings.name});
+        game::ClientHello hello{settings.name};
+        hello.player_class = settings.spawn_class(args.weapon);
+        net = game::NetClient::attach(std::move(transport), std::move(hello));
         prediction.emplace(world, spawn);
         return true;
     };
@@ -2154,7 +2159,8 @@ int main(int argc, char** argv) {
         if (touch_enabled && mode != Mode::Menu && mode != Mode::Replay && !session_menu &&
             !show_debug && !connecting() && !chat_open && !fly_mode && !highlight.active()) {
             const auto display = ImGui::GetIO().DisplaySize;
-            touch.update(input, {display.x, display.y}, settings.touch_sensitivity);
+            touch.update(input, {display.x, display.y}, settings.touch_sensitivity,
+                         online && game::can_choose_class(*net));
         }
         const bool pad_menu = !menu.capturing() && settings.pressed(input, game::PadAction::Menu);
         const bool pad_back = !menu.capturing() && (mode == Mode::Menu || session_menu) &&
@@ -2212,6 +2218,8 @@ int main(int argc, char** argv) {
                     net->toggle_mute(id);
             }
         } else if (!blocked && !chat_open && !highlight.active()) {
+            if (online)
+                game::update_class_picker(*net, settings, input, touch.next_class);
             const bool buying = online && net->search_frozen() &&
                                 net->round().phase == game::RoundPhase::Buy && net->self_alive();
             if (buying) {
@@ -2271,9 +2279,7 @@ int main(int argc, char** argv) {
             if (cycle && (!online ||
                           (!net->search_frozen() && net->match_phase() != game::MatchPhase::Ended &&
                            !settings.held(input, game::Action::Scoreboard)))) {
-                const auto owned = online && net->match_mode() == game::MatchMode::Search
-                                       ? net->owned()
-                                       : std::uint8_t{0xff};
+                const auto owned = online ? net->owned() : loadout.owned;
                 desired_slot = game::cycle_weapon(desired_slot, cycle, owned);
             }
 
@@ -2365,6 +2371,8 @@ int main(int argc, char** argv) {
             // --- shot prediction bookkeeping (M57) ----------------------
             // Before the tick loop, so the first tick of a new life predicts
             // on a fresh magazine rather than the dead life's.
+            loadout.owned = net->owned();
+            loadout.quickdraw = net->quickdraw();
             if (net->take_loadout_reset()) {
                 // Welcome or respawn: a fresh loadout on the server, and the
                 // shots predicted in the previous life answer to nothing.
@@ -2374,6 +2382,9 @@ int main(int argc, char** argv) {
                 // respawn's own WeaponStatus (sent with it) says exactly
                 // which commands its fresh loadout already includes.
                 game::reset_loadout(loadout, arsenal);
+                loadout.slot = arsenal.clamp_slot(net->self_weapon_slot());
+                desired_slot =
+                    args.weapon && net->owns_slot(*args.weapon) ? *args.weapon : loadout.slot;
                 shot_ledger.clear();
             }
             if (const auto status = net->take_weapon_status()) {
@@ -2689,7 +2700,7 @@ int main(int argc, char** argv) {
                     // a picture rather than a rule and must still settle.
                     loadout.ads_fraction =
                         game::advance_ads(loadout.ads_fraction, arsenal.at(loadout.slot), aim_held,
-                                          game::kTickSeconds);
+                                          game::kTickSeconds, loadout.quickdraw);
                     continue;
                 }
                 const game::WeaponTickResult shot =
@@ -3375,9 +3386,9 @@ int main(int argc, char** argv) {
             const auto& view_actor = showing_highlight ? highlight.hero().state : player;
             const bool reloading = !showing_highlight && loadout.weapons[loadout.slot].reloading();
             update_viewmodel(viewmodel, viewmodel_config, viewmodel_slot, reloading,
-                             view_actor.position, view_actor.velocity, view_actor.on_ground,
-                             game::kMove.max_speed, camera.yaw, camera.pitch,
-                             static_cast<float>(dt));
+                             !showing_highlight && loadout.quickdraw, view_actor.position,
+                             view_actor.velocity, view_actor.on_ground, game::kMove.max_speed,
+                             camera.yaw, camera.pitch, static_cast<float>(dt));
             viewmodel_model = viewmodel_transform(
                 viewmodel, camera, held != nullptr ? held->reach : 0.0f, viewmodel_config.melee,
                 view_ads, held != nullptr ? held->sight : std::optional<glm::vec3>{});
@@ -3597,11 +3608,18 @@ int main(int argc, char** argv) {
                     game::update_footsteps(remote_footsteps[id], pose->position, velocity,
                                            (pose->flags & game::kFlagOnGround) != 0,
                                            (pose->flags & game::kFlagCrouching) != 0);
-                if (footfall.stepped) {
+                // Light Step also silences visible figures and UAV contacts.
+                // Use the same feet-to-feet distance as the server while playing.
+                const auto& listener =
+                    net->self_alive() && !fly_mode ? player.position : camera.position;
+                const bool audible =
+                    !remote.light_step ||
+                    glm::distance(listener, pose->position) <= game::kLightStepRange;
+                if (audible && footfall.stepped) {
                     sound_at(kStepSounds[footfall.variant], pose->position, footfall.gain,
                              footfall.pitch);
                 }
-                if (footfall.landed) {
+                if (audible && footfall.landed) {
                     sound_at("land.wav", pose->position, footfall.land_gain);
                 }
 
@@ -4016,6 +4034,8 @@ int main(int argc, char** argv) {
                 settings.last_ip = menu_ip;
             if (settings != previous)
                 game::save_settings(settings);
+            if (online && settings.spawn_class() != previous.spawn_class())
+                net->choose_class(settings.spawn_class());
             if (audio && previous.volume != settings.volume) {
                 audio->set_master_volume(settings.volume);
             }
@@ -4035,6 +4055,7 @@ int main(int argc, char** argv) {
                 // this a practice session would start on whatever the last
                 // match left in it. The history and the ledger are numbered
                 // by the previous connection's sequences, which restart.
+                loadout = {};
                 game::reset_loadout(loadout, arsenal);
                 weapon_history.clear();
                 shot_ledger.clear();
@@ -4258,6 +4279,9 @@ int main(int argc, char** argv) {
                     game::draw_pickup_hud(*net, camera, arena_markers.pickups);
                 }
                 game::draw_streak_hud(*net, camera);
+                if (!chat_open && !show_debug)
+                    game::draw_class_picker(*net, settings, touch_enabled,
+                                            input.gamepad_connected());
                 if (!kill_cam_active)
                     game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
                 net->voice().draw_mic();

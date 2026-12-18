@@ -1,4 +1,4 @@
-# Roadmap (M65–M103)
+# Roadmap (M65–M108)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -15,15 +15,18 @@ checks CI runs, protocol and determinism rules, and the docs to update.
 2. When the pull request's CI is green on every job, review and merge it.
 3. If it bumped the protocol, deploy the server first, then re-run the web
    deploy ([docs/deploy.md](deploy.md#a-protocol-bump-is-a-deliberate-two-step)).
-4. Move to the next one. The table says what each milestone needs, so you can
-   skip or reorder. M77 is a stretch: leave it until last.
+4. Move to the next one, in table order. That isn't number order: M104–M108
+   come right after M77. The table says what each milestone needs, so you can
+   skip or reorder.
 
 Sizes are relative. A task marked L or XL names a split point: if the agent
 runs out of room, it stops there and opens the first half as its own pull
 request.
 
-M65–M77 come first: they finish what today's modes are missing. M78–M90
-build on them: playing without a server, playing with friends, progression,
+M65–M77 come first: they finish what today's modes are missing. M104–M108
+come next, although they were added last: they make maps that look like
+places instead of boxes, built from a free modular art kit. After them,
+M78–M90 add playing without a server, playing with friends, progression,
 more weapons and modes, and polish. M91–M103 go further: co-op against bots,
 maps that players make, replays and spectating, fair play, competitive rules,
 and goals that keep players coming back.
@@ -43,6 +46,11 @@ and goals that keep players coming back.
 | [x] | [M75 — Live server status and a leaderboard](#m75--live-server-status-and-a-leaderboard-on-the-landing-page) | M | — |
 | [x] | [M76 — Touch controls for phones](#m76--touch-controls-for-phones) | L | M73 |
 | [x] | [M77 — Proximity voice chat](#m77--proximity-voice-chat-stretch) | XL | do last |
+| [x] | [M104 — Maps say what is solid](#m104--maps-say-what-is-solid) | L | — |
+| [x] | [M105 — Detailed maps draw fast and set their own light](#m105--detailed-maps-draw-fast-and-set-their-own-light) | L | — |
+| [x] | [M106 — The first real map, built from a CC0 kit](#m106--the-first-real-map-built-from-a-cc0-kit) | XL | M104, M105 |
+| [x] | [M107 — Bots on every floor](#m107--bots-on-every-floor) | L | — |
+| [x] | [M108 — Real maps for every mode](#m108--real-maps-for-every-mode) | L | M106, M107 |
 | [x] | [M78 — Play against bots, with no server](#m78--play-against-bots-with-no-server) | L | M65 |
 | [x] | [M79 — Rooms: quick play and private matches](#m79--rooms-quick-play-and-private-matches) | L | M75 helps |
 | [ ] | [M80 — Moderation](#m80--moderation-admin-console-vote-kick-mute-and-a-name-filter) | L | — |
@@ -612,6 +620,328 @@ here.
 
 ---
 
+## M104 — Maps say what is solid
+
+**Goal.** A map can have detail that players don't snag on, invisible walls
+that keep players in bounds, and surfaces that look, sound and resist
+bullets like what they are.
+
+**Today.**
+
+- **Everything drawn is solid.** Every mesh in a map file is drawn and is
+  also collision. Each place that loads a map walks its nodes and collects
+  every mesh as collision, with its own loop:
+  - the server (`game/server/main.cpp`), which hands the list to `ServerGame`
+    and the replay re-simulator
+  - the client (`game/client/main.cpp`)
+  - the tests (`tests/game/replay_tests.cpp` and `tests/game/arena_markers.h`)
+- **One kind of collision.** `PhysicsWorld` (`engine/physics/physics_world.h`)
+  has no layers. Anything that stops a player also stops bullets, sight
+  lines and every other ray.
+- **A fixed kill height.** A player who falls below y = −20 m dies
+  (`ServerGame`, in `game/server/server_game.cpp`), wherever the map's floor
+  is. Dropped flags (`game/shared/objectives.cpp`) and the practice range in
+  the client use the same −20.
+- **Guessed surfaces.**
+  - The client guesses a surface from the material's name or metallic factor
+    (`impact_material` in `game/client/impact_decals.cpp`).
+  - The server tags its collision with no surface at all.
+  - Wall penetration (`game/shared/penetration.cpp`) counts only thickness.
+
+**Build.**
+
+- **Node prefixes in the map file.** One shared function in `game/shared`
+  reads them, and every caller above uses it instead of its own loop.
+  - `col_` nodes are collision only, and never drawn.
+  - `vis_` nodes are drawn only, with no collision: trim, cables, debris,
+    grass.
+  - `clip_` nodes stop players and bots only: invisible walls at the map's
+    edge, and over geometry players would snag on. Bullets, sight lines,
+    grenades and decals pass through them.
+  - Any other node is both, as today, so arena01–04 load unchanged.
+- **A player-clip layer in `PhysicsWorld`.** The character controller
+  collides with it, and `raycast` and `crossings` ignore it. The nav grid
+  treats clips as walls.
+- **A kill height per map.** An empty `kill_height` node's Y replaces the
+  fixed −20 m everywhere it is used today. Without the node, −20 m still
+  applies. M65's marker parser reads it.
+- **Surface types per material,** from the material's glTF `extras` (for
+  example `{"surface": "metal"}`), read by the loader.
+  - Use a fixed list: default, concrete, brick, metal, wood, glass and dirt.
+    An unknown name is an error.
+  - The server and the client tag their collision with the surface, through
+    the material tag `add_static_mesh` already takes. Both sides then agree.
+  - Impacts use the tag instead of the name guess. M89 will read the same
+    tags for footsteps.
+  - Each surface has a penetration cost, which multiplies thickness in
+    `game/shared/penetration.cpp`. Default costs 1, so today's maps play
+    exactly as before.
+  - `tools/gen_arena.py` tags its materials to match today's guess:
+    `mat_pillar` is metal, and the rest are default.
+
+**Tests.**
+
+- **Each prefix**, on a box map with one node of each kind: whether it is
+  drawn, whether a character controller collides with it, and whether rays
+  stop on it.
+- **Bots** route around a clip.
+- **The kill height**: a player below it dies, and a map without one still
+  uses −20 m.
+- **Surfaces**: the shared loader tags collision with the right surface,
+  and penetration cost multiplies thickness.
+- **No change on today's maps**: a fixed set of shots on arena01–04 gives the
+  same penetration results as before.
+
+**Split point.** Prefixes, the clip layer and the kill height first;
+surfaces second.
+
+**Not this milestone.** Doors that open, and moving platforms.
+
+---
+
+## M105 — Detailed maps draw fast and set their own light
+
+**Goal.** A map built from thousands of pieces runs smoothly in the browser.
+It can use see-through materials, and it has its own sun, sky and lamps.
+
+**Today.**
+
+- **No culling.** The client draws every node of the map every frame, one
+  draw call per primitive, in both the main pass and the shadow pass
+  (`game/client/main.cpp`). That is fine for 32 boxes, but not for a map
+  built from a kit.
+- **No transparency.** The loader reads positions, normals, one set of UVs
+  and skinning data, and ignores alpha (`engine/assets/gltf_loader.h`), so
+  fences, foliage and glass draw solid.
+- **The same light on every map.** The sun direction is a constant
+  (`kSunDirection` in `game/client/main.cpp`), the ambient colour is set in
+  the draw code, and the sky uses the defaults in `engine/rendering/sky.h`.
+  There are no lamps.
+
+**Build.**
+
+- **Static batching.** At load, merge the map's drawn geometry into chunks,
+  by material and by grid cell of about 16–32 m. The file keeps one mesh per
+  piece, placed by many nodes, so the download stays small; merging happens
+  only in memory.
+- **Culling.** Skip chunks outside the camera's view, and in the shadow pass,
+  chunks outside the light's.
+- **Alpha.**
+  - Read `alphaMode` and `alphaCutoff`.
+  - MASK draws with a cutout, in the main pass and the shadow pass.
+  - BLEND draws after opaque geometry, sorted back to front, and casts no
+    shadow.
+- **Per-map light,** from the glTF scene's `extras`, with today's values as
+  defaults: the sun's direction, colour and intensity, the ambient colour,
+  and the sky's colours (`Sky::Params`). M88's fog will add its settings to
+  the same block.
+- **Lamps.**
+  - Read point and spot lights from `KHR_lights_punctual`.
+  - Each frame, up to 8 lamps nearest the camera light the scene, without
+    shadows.
+  - Draw the emissive colour, which the loader reads but nothing uses yet,
+    so bulbs and screens glow through the bloom.
+- **A small showcase map**, generated by `tools/gen_arena.py` and kept out of
+  the rotation, with a cutout fence, a pane of glass, two lamps and its own
+  light settings.
+- Keep WebGL 2 and the headless `--screenshot` path working.
+
+**Tests.** These cover the parts that need no GPU:
+
+- chunking puts every triangle in exactly one chunk, with its own material
+- the view test against boxes on either side of each plane
+- alpha settings parsed from a small glTF
+- the light settings block: defaults when absent, and bad values rejected
+- lamp picking
+
+**Verify.**
+
+- draw calls and frame time on the web build, on arena04 and on the
+  showcase map, before and after
+- screenshots of the showcase map
+- the browser smoke test
+
+**Split point.** Batching, culling and alpha first; per-map light and lamps
+second.
+
+**Not this milestone.** Baked lighting and lightmaps, shadows from lamps,
+and levels of detail.
+
+---
+
+## M106 — The first real map, built from a CC0 kit
+
+**Goal.** A map that looks like a place instead of a box: buildings,
+doorways, stairs and props from a free modular art kit. It plays every mode,
+with bots.
+
+**Today.**
+
+- **All 3-D art is generated.** Every map, model and surface texture comes
+  from a Python script in `tools/`. The fonts are third-party, with their
+  licence beside them (`assets/ui/OFL.txt`): the kit follows that pattern.
+- **The engine is ready.** The loader takes any glTF file, and M104 and M105
+  add what a detailed map needs.
+- **Everything under `assets/` ships.** The web build preloads all of it
+  (`--preload-file` in `game/CMakeLists.txt`), so every visitor downloads
+  anything placed there.
+
+**Build.**
+
+- **Pick one kit**, and use only that one, so the map has a single style.
+  - It must be CC0 and ship glTF or GLB. It must be modular on a grid, with
+    walls, floors, doorways, windows, stairs or ramps, roofs and props.
+  - Its colours should come from material colours or one small texture
+    atlas. If they come from vertex colours instead, add `COLOR_0` to the
+    loader and the lit shader.
+  - Two candidates:
+    - Kenney's [Building Kit](https://kenney-assets.itch.io/building-kit):
+      walls, floors, doors, windows and roofs, in glTF.
+    - Quaternius's
+      [Modular Sci-Fi MegaKit](https://quaternius.com/packs/modularscifimegakit.html):
+      over 270 pieces, in glTF.
+  - Check the licence file in the download, and that the free version has
+    every piece the map needs. Say in the PR why you chose it.
+  - If you can't download it, stop. Say which file to fetch and where to put
+    it.
+- **Keep the kit out of `assets/`.**
+  - Put the pieces you use, and the kit's licence, under `tools/kits/<kit>/`,
+    with a README giving the source URL and version.
+  - Credit the kit in a credits section of the README.
+- **`tools/gen_kit_map.py`**, standard library only, like the other
+  generators.
+  - It reads kit pieces and writes one map GLB. Each piece's mesh is stored
+    once, and placed by as many nodes as use it.
+  - Write the layout as text: one character per grid cell, one block per
+    storey, and a legend mapping each character to a piece and rotation.
+  - **Collision** follows M104:
+    - walls and floors collide as they are
+    - props get a `col_` box from their bounds, and are drawn as `vis_`
+    - stairs get a `col_` ramp, so players and bots walk up them smoothly
+    - `clip_` walls close the map's edge, and the map sets its kill height
+  - **Surfaces.** Tag every material (M104), then check penetration. Kit walls
+    are thin, and a rifle goes through 1.3 m of default material
+    (`game/shared/penetration.cpp`). Give walls that look solid a surface
+    that stops what it should.
+  - **Light.** Set the sun, sky and ambient (M105), and place lamps where
+    interiors need them.
+  - Regenerating must leave the file byte-identical.
+- **The layout.**
+  - An original map, with an original name, about 60–90 m across.
+  - Three routes between the halves, with long sightlines and close
+    quarters both.
+  - Players can go into buildings, and up onto at least one roof. Until M107
+    lands, keep one walkable floor at each spot: no walkable floor above
+    another.
+  - Include the markers for every mode M65 defines. If a mode doesn't fit the
+    layout, leave it out and say why.
+  - Keep the map file under 4 MB, and say what it adds to the web download.
+- **The rotation.** Suggest a live rotation in the PR, and the maintainer
+  sets it. A new map has to ship in the client before the server rotates to
+  it (the comment in `deploy/compose.yaml` explains why).
+- **The rules for agents.** Update the generated-assets rule in AGENTS.md:
+  - kit maps come from `tools/gen_kit_map.py` and `tools/kits/`
+  - never hand-edit the output
+  - only CC0 assets, each with its licence
+- Update the maps section of `docs/build.md`.
+
+**Tests.** Run the checks M66 ran on its maps:
+
+- Add the map to `kArenas` in `tests/game/nav_tests.cpp`, so every spawn has
+  to reach every other spawn and every objective.
+- Add a `play_objective_arena` case (`tests/server/server_game_tests.cpp`) for
+  each objective mode the map supports.
+- Its markers pass `marker_error` for each supported mode.
+- No spawn sits inside geometry or under a low ceiling.
+- No walkable cell reaches the map's edge past its walls and clips.
+
+**Verify.**
+
+- screenshots from each spawn and objective, with `--screenshot` and
+  `--fixed-yaw`
+- a top-down picture of the layout, which the generator can write as a PNG,
+  as `tools/gen_textures.py` does
+- a live server with bots in every supported mode
+- frame time on the web build, and the browser smoke test
+
+**Split point.** The kit, the generator and a small test layout first; the
+full map second.
+
+**Not this milestone.** Bots on upper floors (M107), more maps (M108), kit
+pieces in M92's editor, and doors that open.
+
+---
+
+## M107 — Bots on every floor
+
+**Goal.** Bots fight on every storey of a building, and take the stairs
+between them.
+
+**Today.** M58's nav grid keeps one floor per cell: the highest
+upward-facing surface under the cell's centre (`game/shared/nav.h`). Bots
+can't see a floor under another floor, so no map can have a walkable floor
+above another.
+
+**Build.**
+
+- **Layers.** Each cell keeps every walkable surface under it that has room
+  above for a standing player (`agent_height`), not only the highest one.
+- **Links.** Join surfaces in neighbouring cells when the rise between them
+  is within `step_height`, as today, so stairs and ramps join floors.
+- **Routes.**
+  - Plan over cells and layers.
+  - A bot's layer is the surface just under its feet.
+  - Objective goals, pickups and last-seen positions all name a layer.
+- **Budget.** Building the grid for the largest map stays within a time and
+  memory budget. Measure both, and give the numbers in the PR.
+
+**Tests.**
+
+- **Stairs**: on a two-storey box building with stairs (`tests/game/boxes.h`),
+  a bot on the ground floor reaches a goal upstairs and comes back. No route
+  passes through a floor.
+- **Bridges**: a walkway over a corridor. Both are walkable, and they join
+  only at their ends.
+- **No change on today's maps**: they give the same routes as before.
+
+**Split point.** Layers and links first; routes and bots second.
+
+**Not this milestone.** Ladders, jumping across gaps, and dropping down
+ledges higher than `step_height`.
+
+---
+
+## M108 — Real maps for every mode
+
+**Goal.** Every mode has a map that looks like a place, with interiors and
+fights on more than one floor.
+
+**Today.** After M106 there is one kit map. CTF and Domination are tuned on
+arena03, and Search & Destroy on arena04 (M66).
+
+**Build.** Two more maps, from the same kit and `tools/gen_kit_map.py`, each
+with an original name:
+
+- **One for CTF and Domination.** Mirror it, so neither side has an
+  advantage, and give it fights on more than one floor (M107).
+- **One for Search & Destroy.** It needs two bomb sites, and defenders must
+  reach each site before attackers can. Measure both with the nav grid, and
+  give the times in the PR.
+- **Keep the box maps.** Suggest a live rotation in the PR, and the
+  maintainer sets it.
+
+**Tests.** The same as M106, for each map. Also show that bots in a Harness
+match spend time on the upper floors.
+
+**Verify.** The same as M106.
+
+**Split point.** The CTF and Domination map first; the Search & Destroy map
+second.
+
+**Not this milestone.** Removing the box maps.
+
+---
+
 ## M78 — Play against bots, with no server
 
 **Goal.** Anyone can play a real match against bots straight away, on the
@@ -1171,7 +1501,8 @@ There is one shadow map, with no cascades, fitted to a ~40 m arena
 - **Softer shadows:** filtered edges, and a shadow map fitted to each map's
   bounds, so M66's larger maps stay sharp.
 - **Fog** by distance and height, set per map and tinted to its sky
-  (`engine/rendering/sky.h`).
+  (`engine/rendering/sky.h`). If M105 has landed, put the fog settings in
+  its per-map light block.
 - **Quality presets** in M73's settings: each effect can be off, low or high,
   and phones (M76) start on low.
 - Keep the headless `--screenshot` path working.
@@ -1203,7 +1534,8 @@ wall, and every floor sounds the same underfoot.
 - **Surfaces.** Tag map boxes with a material (concrete, metal, wood) in
   `tools/gen_arena.py`, carried in the GLB's node names or extras. Footsteps
   and landings play the sound for the surface underfoot; generate the new
-  sounds with `tools/gen_sounds.py`.
+  sounds with `tools/gen_sounds.py`. If M104 has landed, use its surface
+  tags instead.
 - **On-screen cues**, an accessibility setting (M73). Arcs at the screen edge
   point toward footsteps and gunfire, sized by loudness. They show only
   sounds the audio engine is actually playing, so they reveal nothing the

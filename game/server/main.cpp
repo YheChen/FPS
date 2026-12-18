@@ -22,6 +22,7 @@
 #include "engine/net/composite_transport.h"
 #include "engine/net/transport.h"
 #include "engine/net/websocket_host.h"
+#include "game/shared/map_geometry.h"
 #if defined(FPS_HAS_WEBRTC)
 #include "engine/net/webrtc_host.h"
 #endif
@@ -213,8 +214,7 @@ ServerArgs parse_args(int argc, char** argv) {
 // no positions were recorded. So a replay that lands somewhere different is
 // not a replay bug, it is a determinism bug in the simulation, which is
 // exactly what makes this worth having as a tool.
-int run_replay(const std::filesystem::path& path,
-               const std::vector<std::pair<eng::MeshData, glm::mat4>>& collision) {
+int run_replay(const std::filesystem::path& path, const game::MapMeshes& collision) {
     const auto replay = game::read_replay_file(path);
     if (!replay) {
         return 1;
@@ -224,10 +224,7 @@ int run_replay(const std::filesystem::path& path,
                    replay->tick_rate_hz);
 
     eng::PhysicsWorld world;
-    for (const auto& [mesh, transform] : collision) {
-        world.add_static_mesh(mesh, transform);
-    }
-    world.optimize();
+    game::add_map_collision(world, collision);
 
     struct Simulated {
         game::PlayerState state;
@@ -346,15 +343,7 @@ int main(int argc, char** argv) try {
             return 1;
         }
         geometry.markers = std::move(*markers);
-        for (const auto& node : model->nodes) {
-            if (node.mesh < 0) {
-                continue;
-            }
-            for (const auto& primitive :
-                 model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                geometry.meshes.emplace_back(primitive.mesh, node.transform);
-            }
-        }
+        geometry.meshes = game::map_meshes(*model);
         if (args.replay_path) {
             return run_replay(*args.replay_path, geometry.meshes);
         }

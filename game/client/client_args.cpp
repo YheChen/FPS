@@ -189,6 +189,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
                     eng::log::warn("--screenshot-at '{}' is not a non-negative number", *value);
                 }
             }
+        } else if (arg == "--screenshot-marker") {
+            args.screenshot_marker = std::string(next_value().value_or(""));
         } else if (arg == "--screenshot") {
             if (const auto value = next_value()) {
                 args.screenshot = std::string(*value);

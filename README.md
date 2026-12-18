@@ -487,7 +487,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            991 Catch2 test cases (988 with client off) + a shell test suite
+tests/            992 Catch2 test cases (989 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -847,8 +847,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**991 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 988, omitting just the three Opus codec tests. Coverage includes
+**992 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 989, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,

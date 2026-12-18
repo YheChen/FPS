@@ -1,4 +1,7 @@
+#include <vector>
+
 #include <catch2/catch_test_macros.hpp>
+#include <glm/glm.hpp>
 
 #include "game/shared/duel.h"
 
@@ -103,4 +106,25 @@ TEST_CASE("First to seven takes the duel and round numbers never wrap to zero", 
     game::RoundView round;
     game::start_duel_round(round, 0);
     CHECK(round.number == 1);
+}
+
+TEST_CASE("Duelists start at the two spawns furthest apart, each facing the other", "[duel]") {
+    const std::vector<glm::vec3> spawns{
+        {0.0f, 0.0f, 0.0f}, {-20.0f, 0.0f, 3.0f}, {2.0f, 0.0f, 1.0f}, {25.0f, 0.0f, -4.0f}};
+    const auto starts = game::duel_starts(spawns);
+    REQUIRE(starts);
+    CHECK(starts->first == spawns[1]);
+    CHECK(starts->second == spawns[3]);
+
+    // A player standing near either end looks at the other end.
+    const auto west = game::duel_facing(spawns, spawns[1] + glm::vec3{0.0f, 0.1f, 0.0f});
+    const auto east = game::duel_facing(spawns, spawns[3]);
+    REQUIRE(west);
+    REQUIRE(east);
+    CHECK(*west == spawns[3]);
+    CHECK(*east == spawns[1]);
+
+    const std::vector<glm::vec3> one{{0.0f, 0.0f, 0.0f}};
+    CHECK_FALSE(game::duel_starts(one));
+    CHECK_FALSE(game::duel_facing(one, one[0]));
 }

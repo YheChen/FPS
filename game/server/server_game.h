@@ -380,6 +380,14 @@ private:
     };
     std::array<std::optional<RallyPoint>, 2> rally_{};
     StatsStore* stats_ = nullptr;
+    friend class SpectatorStream;
+    // Enabled only for routed rooms. The stream drains these after each
+    // tick. It owns the delay queue so no live peer can select it as a baseline.
+    bool watchable_ = false;
+    std::vector<std::vector<std::uint8_t>> observer_events_;
+    std::vector<std::uint8_t> observer_snapshot_;
+    std::vector<std::uint8_t> observer_grenades_;
+    void observe(const std::vector<std::uint8_t>& data);
     friend class MatchReplay;
     void begin_replay(bool restarted);
     void record_input(const eng::NetEvent& event);

@@ -176,6 +176,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
                 bot_count(*value);
         } else if (arg == "--mode") {
             bot_mode(next_value().value_or(""));
+        } else if (arg == "--watch") {
+            args.watch = next_value().value_or("");
         } else if (arg == "--room") {
             args.room = next_value().value_or("");
         } else if (arg == "--create-private") {
@@ -303,6 +305,10 @@ ClientArgs parse_client_args(int argc, char** argv) {
         bot_count(*count);
     if (const auto mode = query_param("mode"); args.bots && mode)
         bot_mode(*mode);
+    if (const auto code = query_param("watch")) {
+        args.watch = *code;
+        args.connect_host = kWebServer;
+    }
     if (const auto code = query_param("room")) {
         args.room = *code;
         args.connect_host = kWebServer;
@@ -314,6 +320,17 @@ ClientArgs parse_client_args(int argc, char** argv) {
         args.name = *name;
     }
 #endif
+    if (args.watch) {
+        const auto& id = *args.watch;
+        const auto end = id.data() + id.size();
+        const auto result = std::from_chars(id.data(), end, args.watch_room);
+        if (args.room || args.create_private || args.bots || args.editor || args.replay_path) {
+            args.error = "Choose either play or watch.";
+        } else if (result.ec != std::errc{} || result.ptr != end || args.watch_room == 0) {
+            args.watch_room = 0;
+            args.room = id;
+        }
+    }
     if (args.room) {
         for (auto& ch : *args.room)
             if (ch >= 'a' && ch <= 'z')
@@ -326,8 +343,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
     if ((args.room || args.create_private) && (args.bots || args.replay_path))
         args.error = "Private rooms cannot start an offline match or replay.";
 #if defined(__EMSCRIPTEN__)
-    if (args.error.empty() && !args.bots && args.connect_host && *args.connect_host != kWebServer &&
-        valid_server_address(*args.connect_host, args.port) &&
+    if (args.error.empty() && !args.watch && !args.bots && args.connect_host &&
+        *args.connect_host != kWebServer && valid_server_address(*args.connect_host, args.port) &&
         !fps_confirm_profile_server(args.connect_host->c_str(), args.port))
         args.error = "Connection cancelled. Your profile code was not shared.";
 #endif

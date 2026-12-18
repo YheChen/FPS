@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,14 +30,14 @@ void RoomRouter::enable_moderation(const std::filesystem::path& bans,
     filter_ = WordFilter(words);
 }
 
-void RoomRouter::announce(const Room& room, eng::IServerTransport& net, std::string_view text,
-                          std::optional<std::uint32_t> recipient) {
+void RoomRouter::announce(const std::set<std::uint32_t>& audience, eng::IServerTransport& net,
+                          std::string_view text, std::optional<std::uint32_t> recipient) {
     const auto clean = sanitize_chat(text);
     if (clean.empty())
         return;
     eng::ByteWriter w;
     write(w, ChatMessageMsg{kNoPlayer, clean});
-    for (auto peer : room.peers) {
+    for (auto peer : audience) {
         if (!recipient || *recipient == peer)
             net.send(peer, w.data(), eng::NetChannel::Reliable, true);
     }
@@ -60,8 +61,14 @@ bool RoomRouter::handle_chat(Room& room, const eng::NetEvent& event, eng::IServe
     if (text.empty())
         return true;
     room.last_command[peer] = now;
+    if (const auto watcher = room.spectator_names.find(peer);
+        watcher != room.spectator_names.end()) {
+        // Stamp the name before truncating the line. Commands here are just text.
+        announce(room.spectators, net, watcher->second + ": " + filter_.mask(text));
+        return true;
+    }
     if (const auto result = room.vote.command(peer, text, room.names, room.owner, now)) {
-        announce(room, net, result->message,
+        announce(room.peers, net, result->message,
                  result->broadcast ? std::nullopt : std::optional{peer});
         if (result->kick) {
             const auto address = net.remote_address(*result->kick);
@@ -117,6 +124,7 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
         replacement->add_bot("bot" + std::to_string(i + 1));
     replacement->resume_players(*room.game, net);
     room.game = std::move(replacement);
+    room.stream.reset();
     return true;
 }
 
@@ -133,13 +141,17 @@ bool RoomRouter::admin(std::string_view line, eng::IServerTransport& net) {
                                room.game->map_name());
                 for (const auto& [peer, name] : room.names)
                     eng::log::info("  id {} '{}' {}", peer, name, net.remote_address(peer));
+                for (const auto& [peer, name] : room.spectator_names)
+                    eng::log::info("  spectator {} '{}' {}", peer, name, net.remote_address(peer));
             }
             return true;
         case AdminAction::Unban:
             return bans_.unban(command->text);
         case AdminAction::Say:
-            for (const auto& room : rooms_)
-                announce(room, net, command->text);
+            for (const auto& room : rooms_) {
+                announce(room.peers, net, command->text);
+                announce(room.spectators, net, command->text);
+            }
             return true;
         case AdminAction::Map:
             return change_map(*command, net);
@@ -155,12 +167,13 @@ bool RoomRouter::admin(std::string_view line, eng::IServerTransport& net) {
     }
     const auto id = command->id;
     for (auto& room : rooms_) {
-        if (!room.peers.contains(id))
+        const bool spectator = room.spectators.contains(id);
+        if (!spectator && !room.peers.contains(id))
             continue;
         if (command->action == AdminAction::Mute) {
             if (!room.muted.erase(id))
                 room.muted.insert(id);
-            announce(room, net,
+            announce(spectator ? room.spectators : room.peers, net,
                      room.muted.contains(id) ? "An admin muted your chat and voice."
                                              : "An admin restored your chat and voice.",
                      id);
@@ -170,7 +183,10 @@ bool RoomRouter::admin(std::string_view line, eng::IServerTransport& net) {
             !bans_.ban(net.remote_address(id), command->seconds, wall_seconds(),
                        room.profiles.at(id)))
             return false;
-        room.game->prevent_rejoin(id);
+        if (spectator)
+            room.leave_spectator(id);
+        else
+            room.game->prevent_rejoin(id);
         net.disconnect(id);
         return true;
     }

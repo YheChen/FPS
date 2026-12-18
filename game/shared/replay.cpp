@@ -285,7 +285,7 @@ bool valid_replay_message(std::span<const std::uint8_t> data) {
     switch (*type) {
         case MessageType::ClientHello: {
             const auto hello = read_client_hello(r);
-            return hello && plain_text(hello->name, kMaxNameLength);
+            return hello && !hello->spectator && plain_text(hello->name, kMaxNameLength);
         }
         case MessageType::Input:
             return read_input_packet(r).has_value();

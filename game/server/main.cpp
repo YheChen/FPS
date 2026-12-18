@@ -371,7 +371,7 @@ int main(int argc, char** argv) try {
     server.enable_moderation(data_dir / "fps_bans.txt", *assets_root / "moderation.txt");
     game::AdminConsole console;
     // One spare handshake gets a reasoned rejection even when games are full.
-    const auto capacity = args.max_rooms * game::kMaxPlayers + 1;
+    const auto capacity = args.max_rooms * (game::kMaxPlayers + game::kMaxSpectators) + 1;
 
     // --- transports: ENet (native) and/or WebSocket (browser) -------------
     std::vector<std::unique_ptr<eng::IServerTransport>> transports;

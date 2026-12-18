@@ -86,6 +86,7 @@
 #include "game/client/settings_store.h"
 #include "game/client/shadow_filter.h"
 #include "game/client/sound_cues.h"
+#include "game/client/spectator_hud.h"
 #include "game/client/streak_hud.h"
 #include "game/client/survival_hud.h"
 #include "game/client/tactical_effects.h"
@@ -1761,6 +1762,7 @@ int main(int argc, char** argv) {
     std::optional<game::Prediction> prediction;
     std::optional<game::ReplaySession> playback;
     auto& theater = menu.theater;
+    game::SpectatorView spectator;
     game::HighlightPlayback highlight;
     std::unordered_map<std::uint8_t, CharacterAnimation> replay_animations;
     Mode mode = Mode::Menu;
@@ -1809,7 +1811,7 @@ int main(int argc, char** argv) {
     std::snprintf(menu_name, sizeof(menu_name), "%s", settings.name.c_str());
     std::snprintf(menu_ip, sizeof(menu_ip), "%s", game::lobby_address(settings.last_ip).c_str());
     const auto connect = [&] {
-        if (settings.profile_secret.empty()) {
+        if (!reconnect.hello.spectator && settings.profile_secret.empty()) {
             menu_error = "No secure profile code. Restart or restore one in Settings.";
             return false;
         }
@@ -1817,7 +1819,8 @@ int main(int argc, char** argv) {
             menu_error = "Check the server address and try again.";
             return false;
         }
-        reconnect.hello.secret = settings.profile_secret;
+        reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
+        spectator = {};
         reconnect.hello.player_class = settings.spawn_class(args.weapon);
         net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
         if (!net) {
@@ -1871,10 +1874,12 @@ int main(int argc, char** argv) {
     } else if (args.bots) {
         if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal))
             mode = Mode::Online;
-    } else if (args.connect_host || args.room || args.create_private) {
+    } else if (args.connect_host || args.room || args.create_private || args.watch) {
         reconnect.host =
             args.connect_host ? *args.connect_host : game::server_host(menu_ip, reconnect.port);
         reconnect.hello = {settings.name, args.room.value_or(""), args.create_private};
+        reconnect.hello.spectator = args.watch.has_value();
+        reconnect.hello.watch_room = args.watch_room;
         if (connect()) {
             std::snprintf(menu_ip, sizeof(menu_ip), "%s", reconnect.host.c_str());
             mode = Mode::Online;
@@ -1940,6 +1945,7 @@ int main(int argc, char** argv) {
     // they must not drift, for the same reason load_arena is one function
     // called twice rather than two copies.
     const auto rebuild_after_map_load = [&] {
+        spectator = {};
         // Prediction held a reference into the world that just went away, so
         // it is rebuilt rather than reset.
         prediction.emplace(world, spawn, arena_markers.traversal);
@@ -2010,12 +2016,13 @@ int main(int argc, char** argv) {
     game::GamepadInput pad;
     game::TouchInput touch;
     bool pad_view = false;
+    const auto observing = [&] { return online && net->spectator(); };
     const auto sync_cursor = [&] {
-        const bool captured =
-            !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
-            mode != Mode::MapPreview && !connecting() && !session_menu && !show_debug &&
-            (mode != Mode::Replay ||
-             (theater.view == game::ReplayView::Free && input.is_down(eng::MouseButton::Right)));
+        const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
+                              mode != Mode::MapPreview && !connecting() && !session_menu &&
+                              !show_debug && (!observing() || spectator.free()) &&
+                              (mode != Mode::Replay || (theater.view == game::ReplayView::Free &&
+                                                        input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
             window->set_relative_mouse(captured);
         }
@@ -2161,7 +2168,7 @@ int main(int argc, char** argv) {
         }
         const bool blocked = mode == Mode::Editor || session_menu || show_debug || connecting() ||
                              mode == Mode::Menu;
-        if (online && net->uses_team_camera()) {
+        if (observing() || (online && net->uses_team_camera())) {
             fly_mode = false;
         } else if (input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
             fly_mode = !fly_mode;
@@ -2172,13 +2179,13 @@ int main(int argc, char** argv) {
         }
         const bool scoreboard_held =
             args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
-        if (!blocked && !chat_open && !highlight.active() && online &&
+        if (!observing() && !blocked && !chat_open && !highlight.active() && online &&
             net->match_phase() != game::MatchPhase::Ended && scoreboard_held) {
             for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
-                if (game::MuteShortcut{id}.pressed(input))
+                if (game::PlayerShortcut{id}.pressed(input))
                     net->toggle_mute(id);
             }
-        } else if (!blocked && !chat_open && !highlight.active()) {
+        } else if (!observing() && !blocked && !chat_open && !highlight.active()) {
             if (online)
                 game::update_class_picker(*net, settings, input, touch.next_class);
             const bool buying = online && net->buy_phase() && net->self_alive();
@@ -2225,7 +2232,7 @@ int main(int argc, char** argv) {
             ping_input = {held, held, {64, 0}};
         }
 #endif
-        const bool ping_enabled = online && !blocked && !chat_open && !fly_mode &&
+        const bool ping_enabled = online && !observing() && !blocked && !chat_open && !fly_mode &&
                                   !highlight.active() && !scoreboard_held && game::can_ping(*net);
         if (const auto request = ping_wheel.update(ping_input, clock.elapsed(), ping_enabled))
             net->send_ping(*request);
@@ -2492,7 +2499,7 @@ int main(int argc, char** argv) {
                     menu_error.clear();
                     ++reconnect.attempts;
                     reconnect.seconds_until = retry_delay(reconnect.attempts);
-                } else if (!net->server_map().empty() &&
+                } else if (!observing() && !net->server_map().empty() &&
                            net->match_phase() == game::MatchPhase::Playing) {
                     menu_error =
                         reconnect.hello.room.empty()
@@ -2545,7 +2552,7 @@ int main(int argc, char** argv) {
 
             if (mode == Mode::Replay)
                 continue;
-            if (fly_mode || mode == Mode::Menu || mode == Mode::Editor) {
+            if (observing() || fly_mode || mode == Mode::Menu || mode == Mode::Editor) {
                 continue;
             }
 
@@ -3090,9 +3097,9 @@ int main(int argc, char** argv) {
                 hit_feedback.confirm(hit.kind);
             }
             for (auto& line : net->take_chat_lines()) {
-                const bool mine = line.sender == net->my_id();
+                const bool mine = !observing() && line.sender == net->my_id();
                 chat_log.push_back({std::move(line.name), std::move(line.text), sim_time, mine,
-                                    line.sender == game::kNoPlayer});
+                                    !observing() && line.sender == game::kNoPlayer});
                 // Bounded: a long match should not accumulate an unbounded
                 // history of strings nobody can scroll back to anyway.
                 while (chat_log.size() > kChatLogLines) {
@@ -3107,7 +3114,8 @@ int main(int argc, char** argv) {
                 if (damage.victim < game::kMaxPlayers) {
                     last_damage_zone[damage.victim] = damage.zone;
                 }
-                if (damage.attacker == net->my_id() && damage.victim != net->my_id()) {
+                if (!observing() && damage.attacker == net->my_id() &&
+                    damage.victim != net->my_id()) {
                     const auto victim = net->players().find(damage.victim);
                     if (victim != net->players().end() && victim->second.seen_in_snapshot) {
                         damage_numbers.push_back(
@@ -3200,7 +3208,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (online && !paused) {
+        if (online && !paused && !observing()) {
             const bool was_playing = highlight.active();
             highlight.advance(*net, static_cast<float>(dt),
                               !blocked && !chat_open &&
@@ -3312,9 +3320,17 @@ int main(int argc, char** argv) {
                 std::clamp(view_pitch + loadout.recoil.pitch, -eng::Camera::kMaxPitchRadians,
                            eng::Camera::kMaxPitchRadians);
         }
-        const std::uint8_t watching =
-            online && !showing_highlight ? game::spectate_teammate(*net, remote_render_tick, camera)
-                                         : game::kNoPlayer;
+        std::uint8_t watching = game::kNoPlayer;
+        if (observing()) {
+            camera.position = spawn + glm::vec3{0.0f, game::kMove.eye_height, 0.0f};
+            const bool free_before = spectator.free();
+            watching = spectator.update(net->players(), remote_render_tick, world, input, dt,
+                                        !blocked && !chat_open, mouse_ready, camera);
+            if (free_before != spectator.free() || (!spectator.free() && mouse_ready))
+                sync_cursor();
+        } else if (online && !showing_highlight) {
+            watching = game::spectate_teammate(*net, remote_render_tick, camera);
+        }
         camera.aspect = window->aspect();
         // Sights narrow the FOV. Driven by the SAME ads_fraction the server
         // uses for the cone, so the zoom and the accuracy it implies arrive
@@ -3343,7 +3359,7 @@ int main(int argc, char** argv) {
             audio->set_listener(camera.position, camera.forward(), glm::vec3{0.0f, 1.0f, 0.0f});
         }
 
-        if (online && net->state() == game::NetClient::State::InGame) {
+        if (online && !observing() && net->state() == game::NetClient::State::InGame) {
             // A pre-voice profile may already bind V to a different action.
             const bool allow_mic = !local.active() && !blocked && !chat_open &&
                                    !showing_highlight &&
@@ -3593,7 +3609,7 @@ int main(int argc, char** argv) {
                                 player.tech.mantle_ticks > 0},
                 game::kMove.max_speed, static_cast<float>(dt));
             const auto self = net->players().find(net->my_id());
-            if (self_animation.dead && ragdolls.visible(net->my_id()) &&
+            if (!observing() && self_animation.dead && ragdolls.visible(net->my_id()) &&
                 self != net->players().end() && (kill_cam_active || watching != game::kNoPlayer)) {
                 glm::mat4 model = glm::translate(glm::mat4{1.0f}, self_animation.death_position);
                 model = glm::rotate(model, -self_animation.death_yaw, glm::vec3{0.0f, 1.0f, 0.0f});
@@ -4147,7 +4163,7 @@ int main(int argc, char** argv) {
                 settings.last_ip = menu_ip;
             if (settings != previous)
                 game::save_settings(settings);
-            if (online && settings.spawn_class() != previous.spawn_class())
+            if (online && !observing() && settings.spawn_class() != previous.spawn_class())
                 net->choose_class(settings.spawn_class());
             if (audio && previous.volume != settings.volume) {
                 audio->set_master_volume(settings.volume);
@@ -4339,7 +4355,10 @@ int main(int argc, char** argv) {
         if (showing_highlight && !in_menu) {
             highlight.draw_card();
         } else if (online && !in_menu) {
-            if (!scores_open) {
+            if (!scores_open && observing()) {
+                game::draw_spectator_hud(*net, spectator, settings);
+                game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
+            } else if (!scores_open) {
                 if (net->match_phase() == game::MatchPhase::Warmup) {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);
@@ -4465,7 +4484,7 @@ int main(int argc, char** argv) {
         }
 #if defined(__EMSCRIPTEN__)
         if (!in_menu && window->relative_mouse() && !locked && !chat_open && !scores_open &&
-            (!online || (net->self_alive() && !net->combat_frozen()))) {
+            (!online || observing() || (net->self_alive() && !net->combat_frozen()))) {
             const auto size = ImGui::GetIO().DisplaySize;
             const float s = game::ui::scale();
             const float x = size.x * 0.5f;
@@ -4481,12 +4500,12 @@ int main(int argc, char** argv) {
         glDisable(GL_FRAMEBUFFER_SRGB);
 #endif
         if (online && !in_menu && !showing_highlight) {
-            if (!scores_open && game::can_ping(*net))
+            if (!observing() && !scores_open && game::can_ping(*net))
                 game::draw_ping_wheel(ping_wheel);
             game::draw_flash(net->flash_strength());
         }
-        if (touch_enabled && !in_menu && !scores_open && !showing_highlight && !fly_mode &&
-            !chat_open && mode != Mode::Replay) {
+        if (!observing() && touch_enabled && !in_menu && !scores_open && !showing_highlight &&
+            !fly_mode && !chat_open && mode != Mode::Replay) {
             game::draw_touch_hud(touch);
         }
         imgui->end_frame();

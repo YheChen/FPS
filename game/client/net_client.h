@@ -126,6 +126,8 @@ public:
     }
     void choose_class(PlayerClass choice);
 
+    bool spectator() const { return hello_.spectator; }
+    bool has_snapshot() const { return !snapshots_.frames().empty(); }
     std::uint8_t my_id() const { return my_id_; }
     std::uint32_t server_tick() const { return latest_server_tick_; }
     // The map the server says it is running, from ServerWelcome. Empty until
@@ -193,7 +195,7 @@ public:
     std::uint8_t self_weapon_slot() const { return self_slot_; }
     std::uint8_t self_magazine() const { return self_magazine_; }
     bool self_switching() const { return self_switching_; }
-    bool self_alive() const { return self_alive_; }
+    bool self_alive() const { return !spectator() && self_alive_; }
 
     // The killer's view over the couple of seconds before the local player
     // died, oldest first. Empty when there is nothing to show -- an

@@ -21,6 +21,8 @@ struct ClientArgs {
     std::string name = "player";
     std::optional<std::string> room;
     bool create_private = false;
+    std::optional<std::string> watch;
+    std::uint32_t watch_room = 0;
     std::string error;
     bool vsync = true;          // --no-vsync: automated multi-window runs must not
                                 // block on swap (macOS throttles occluded windows)

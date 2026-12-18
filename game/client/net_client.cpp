@@ -195,6 +195,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::ServerWelcome: {
             if (const auto welcome = read_server_welcome(reader)) {
+                if ((welcome->player_id == kNoPlayer) != spectator()) {
+                    state_ = State::Disconnected;
+                    return;
+                }
                 const auto json = download_.take(welcome->map);
                 if (state_ == State::InGame) {
                     // resume_players assigns new IDs after any bots. Other
@@ -230,8 +234,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 server_map_ = welcome->map;
                 my_team_ = welcome->team;
                 state_ = State::InGame;
-                players_[my_id_].name = hello_.name;
-                players_[my_id_].team = my_team_;
+                if (!spectator()) {
+                    players_[my_id_].name = hello_.name;
+                    players_[my_id_].team = my_team_;
+                }
                 eng::log::info("Welcome: player {} on '{}' (tick {}, {} Hz / {} Hz snapshots)",
                                welcome->player_id, welcome->map, welcome->server_tick,
                                welcome->tick_rate, welcome->snapshot_rate);
@@ -256,7 +262,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::ChatMessage: {
             if (const auto chat = read_chat_message(reader)) {
                 if (chat->sender == kNoPlayer) {
-                    chat_lines_.push_back({kNoPlayer, "Server", chat->text});
+                    chat_lines_.push_back({kNoPlayer, spectator() ? "" : "Server", chat->text});
                 } else if (!muted(chat->sender)) {
                     const auto it = players_.find(chat->sender);
                     chat_lines_.push_back(

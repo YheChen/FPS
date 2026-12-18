@@ -2471,3 +2471,35 @@ match from a local server, switched cameras and exercised timeline seeks.
 - No migration of movement-only files or recording of private rooms.
 - No periodic state snapshots. Backward seek time depends on the hardware,
   simulation cost and target tick. The timing above excludes rendering.
+
+## M94 — watch a live room from either team with a 30-second delay ✅
+
+Protocol 36 routes spectators to a public room ID or a private code.
+They get no player ID or team. The router handles chat separately,
+applies moderation and drops gameplay input. The browser lists WATCH
+beside public matches. The private host can close viewing mid-match.
+
+A shared per-room queue holds neutral snapshots and combat events for
+1,800 ticks. Viewers bootstrap from the delayed roster, scores and map.
+A new room loads just the geometry until the buffer fills. Reopening
+viewing clears the history for everyone. The client uses interpolated
+poses in first and third person and a separate free camera.
+
+**What went wrong.** The scoreboard shares number shortcuts with mute
+and V normally transmits voice. Watching needed its own input path,
+including disabling player prediction, class changes and microphone
+capture. Two test comparisons also needed floating-point literals to
+build with warnings as errors.
+
+**Measured results.** All 814 headless and 817 client-enabled tests passed.
+A delay test checked every delivered snapshot, including a late join
+after all viewers had left. Chrome followed two players, changed view,
+flew and opened the six-player scoreboard on Arena01. The CTF server
+logged 60 Hz. The status page fixture exercised three room IDs on
+desktop and phone layouts, including removing an expired match.
+
+**Not done, deliberately**
+
+- No caster overlays or recording of a spectator's camera.
+- Spectators have text chat only. Replays contain player simulation
+  events and exclude viewer traffic.

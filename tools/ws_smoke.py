@@ -51,6 +51,7 @@ REJECT_REASONS = {
     6: "invalid profile code",
     7: "profile already connected",
     8: "invalid class",
+    9: "spectators disabled",
 }
 REJECT_VERSION_MISMATCH = 1
 
@@ -171,6 +172,8 @@ def build_client_hello(name, version):
         out.append(0)  # Guest, so the probe never reserves a reconnect slot.
     if version >= 29:
         out.extend((0, 5, 1, 0))  # Rifle, pistol, smoke, Quickdraw
+    if version >= 36:
+        out += struct.pack("<BI", 0, 0)  # Player, no public watch target
     return bytes(out)
 
 

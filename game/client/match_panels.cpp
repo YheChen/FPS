@@ -149,7 +149,8 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             ui::text(draw, {x + 105 * s, mid}, 26 * s, ui::white,
                      std::to_string(net.team_score(team)), {0, 0.5f}, true);
         }
-        ui::text(draw, {voice, mid}, 14 * s, ui::muted, "MUTE", {1, 0.5f}, true);
+        ui::text(draw, {voice, mid}, 14 * s, ui::muted, net.spectator() ? "WATCH" : "MUTE",
+                 {1, 0.5f}, true);
         if (!stat.empty())
             ui::text(draw, {objective, mid}, 14 * s, ui::accent, stat, {1, 0.5f}, true);
         ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
@@ -174,16 +175,18 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             ui::text(draw, {x + 20 * s, cy}, 14 * s, ui::muted, std::to_string(rank), {0.5f, 0.5f},
                      true);
             chip(draw, {x + 42 * s, cy}, s, match_player_color(net, id));
-            // Tie shortcuts to player slots so getting a kill never changes
-            // which key mutes someone. The left column remains the rank.
-            const bool muted = net.muted(id);
-            const bool talking = !muted && net.talking(id);
+            // The rank changes on a kill. The shortcut follows the slot,
+            // including bots and bosses that a spectator can watch.
+            const bool muted = !net.spectator() && net.muted(id);
+            const bool talking = !net.spectator() && !muted && net.talking(id);
             const bool bot = it != net.players().end() && it->second.bot;
-            const auto badge = net.boss(id)                             ? std::string("BOSS")
-                               : mine                                   ? std::string("YOU")
-                               : bot                                    ? std::string("BOT")
-                               : net.match_phase() == MatchPhase::Ended ? std::string{}
-                                                                        : MuteShortcut{id}.label();
+            const auto badge = net.spectator() ? PlayerShortcut{id}.label()
+                               : net.boss(id)  ? std::string("BOSS")
+                               : mine          ? std::string("YOU")
+                               : bot           ? std::string("BOT")
+                               : net.match_phase() == MatchPhase::Ended
+                                   ? std::string{}
+                                   : PlayerShortcut{id}.label();
             ui::text(draw, {voice, cy}, 15 * s, mine ? ui::accent : ui::white, badge, {1, 0.5f},
                      true);
             const float status = voice - ui::measure(15 * s, badge, true).x - 8 * s;
@@ -262,7 +265,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     // the whole vote block down once the rows reach their minimum height.
     const float row_height = score_row_height(summary.rows.size(), 272);
     const float extra = std::max(0.0f, static_cast<float>(summary.rows.size()) * row_height - 272);
-    const float height = 620 + extra;
+    const float height = (net.spectator() ? 506.0f : 620.0f) + extra;
     const float s = std::min({ui::scale(), display.x / 992, display.y / (height + 32)});
     const float x = (display.x - 960 * s) * 0.5f;
     const float y = (display.y - height * s) * 0.5f;
@@ -370,6 +373,8 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         top += row_height;
     }
 
+    if (net.spectator())
+        return;
     const auto& choices = net.vote_choices();
     const float vote = 508 + extra;
     label(22, vote, 380, 19, ui::accent, "VOTE FOR THE NEXT MATCH");
@@ -448,17 +453,19 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     ui::text(draw, {right - 22 * s, y + 26 * s}, 15 * s, ui::muted,
              net.match_phase() == MatchPhase::Warmup ? "WARMUP"
              : ended                                 ? "NEXT MATCH"
-             : ladder                                ? "YOUR RUNG"
+             : ladder                                ? (net.spectator() ? "TOP RUNG" : "YOUR RUNG")
              : wave                                  ? "WAVE"
              : round_clock                           ? "ROUND TIME"
                                                      : "TIME LEFT",
              {1, 0.5f}, true);
     ui::text(draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
              wave     ? std::to_string(net.team_score(Team::A))
-             : ladder ? std::format(
-                            "{} / {}",
-                            live_objective_score(net.match_mode(), net.objectives(), net.my_id()),
-                            kGunLadder.size())
+             : ladder ? std::format("{} / {}",
+                                    net.spectator() && !rows.empty()
+                                        ? score(rows.front())
+                                        : live_objective_score(net.match_mode(), net.objectives(),
+                                                               net.my_id()),
+                                    kGunLadder.size())
                       : std::format("{:02}:{:02}", seconds / 60, seconds % 60),
              {1, 0.5f}, true);
     const ImVec2 origin{x + 20 * s, y + 98 * s};
@@ -470,9 +477,12 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     }
     if (!ended) {
         const float footer = y + (h - 22) * s;
-        if (std::any_of(net.players().begin(), net.players().end(), [&](const auto& entry) {
-                return entry.first != net.my_id() && !entry.second.bot;
-            })) {
+        if (net.spectator()) {
+            cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
+                 "Follow a player with 1-8 or Shift+1-8.");
+        } else if (std::any_of(net.players().begin(), net.players().end(), [&](const auto& entry) {
+                       return entry.first != net.my_id() && !entry.second.bot;
+                   })) {
             cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
                  "Mute chat, voice and pings with 1-8 or Shift+1-8.");
         }
@@ -565,7 +575,7 @@ void draw_match_panels(const NetClient& net, const std::deque<KillFeedEntry>& fe
         draw_scores(draw, net);
     } else {
         draw_feed(draw, net, feed);
-        if (!net.self_alive() && !net.uses_team_camera()) {
+        if (!net.spectator() && !net.self_alive() && !net.uses_team_camera()) {
             draw_death(draw, net);
         }
     }
@@ -602,7 +612,8 @@ void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double ti
             focus_pending = false;
         }
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::InputTextWithHint("##message", "Message everyone", input.data(),
+        const char* hint = net.spectator() ? "Message spectators" : "Message everyone";
+        if (ImGui::InputTextWithHint("##message", hint, input.data(),
                                      std::min(input.size(), kMaxChatLength + 1),
                                      ImGuiInputTextFlags_EnterReturnsTrue)) {
             net.send_chat(input.data());
@@ -610,9 +621,12 @@ void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double ti
             open = false;
         }
         auto* panel = ImGui::GetWindowDrawList();
-        ui::text(panel, {x + 12 * s, y + 54 * s}, 15 * s, ui::accent, "ALL", {0, 0.5f}, true);
-        cell(panel, {x + w - 12 * s, y + 54 * s}, w - 70 * s, 14 * s, ui::muted,
-             "Enter to send    Esc to cancel", true);
+        ui::text(panel, {x + 12 * s, y + 54 * s}, 15 * s, ui::accent,
+                 net.spectator() ? "SPECTATORS" : "ALL", {0, 0.5f}, true);
+        const float room = w - (net.spectator() ? 110.0f : 70.0f) * s;
+        if (room > 0)
+            cell(panel, {x + w - 12 * s, y + 54 * s}, room, 14 * s, ui::muted,
+                 "Enter to send    Esc to cancel", true);
         ImGui::End();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar(2);
@@ -633,7 +647,8 @@ void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double ti
         if (alpha <= 0) {
             break;
         }
-        const std::string line = it->name + ": " + it->text;
+        // Spectator messages arrive with the sender already in the text.
+        const std::string line = it->name.empty() ? it->text : it->name + ": " + it->text;
         const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, wrap, line.c_str());
         const float h = extent.y + 10 * s;
         y -= h;

@@ -15,6 +15,7 @@
 #include "engine/net/transport.h"
 #include "game/server/moderation.h"
 #include "game/server/server_game.h"
+#include "game/server/spectator_stream.h"
 #include "game/server/stats_store.h"
 #include "game/server/vote_kick.h"
 #include "game/shared/bot.h"
@@ -46,8 +47,12 @@ public:
 private:
     struct Room {
         std::unique_ptr<ServerGame> game;
-        std::set<std::uint32_t> peers;  // humans only
+        // Only human players enter RoomTransport or the kick vote roster.
+        std::set<std::uint32_t> peers;
         std::map<std::uint32_t, std::string> names;
+        std::set<std::uint32_t> spectators;
+        std::map<std::uint32_t, std::string> spectator_names;
+        SpectatorStream stream;
         std::map<std::uint32_t, std::string> profiles;
         std::string owner_profile;
         std::map<std::uint32_t, std::uint32_t> last_command;
@@ -65,16 +70,20 @@ private:
 
         void send_map(std::uint32_t peer, eng::IServerTransport& net) const;
         void send_info(std::uint32_t peer, eng::IServerTransport& net) const;
+        void leave_spectator(std::uint32_t peer);
+        void close_spectators(RejectReason reason, eng::IServerTransport& net);
     };
 
     static std::int64_t wall_seconds();
-    static void announce(const Room& room, eng::IServerTransport& net, std::string_view text,
+    static void announce(const std::set<std::uint32_t>& audience, eng::IServerTransport& net,
+                         std::string_view text,
                          std::optional<std::uint32_t> recipient = std::nullopt);
     bool handle_chat(Room& room, const eng::NetEvent& event, eng::IServerTransport& net);
     bool change_map(const AdminCommand& command, eng::IServerTransport& net);
     Room& open_public(const std::optional<std::filesystem::path>& record);
     Room* select_room(const ClientHello& hello, std::uint32_t peer);
     bool configure(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net);
+    bool replace_game(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net);
 
     std::vector<MapGeometry> rotation_;
     Arsenal arsenal_;

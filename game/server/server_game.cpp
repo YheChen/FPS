@@ -1028,6 +1028,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
             live.grenades.push_back({g.id, g.thrower, g.position, g.kind});
         }
         const auto bytes = encode(live);
+        if (watchable_)
+            observer_grenades_ = bytes;
         for (const auto& slot : players_) {
             if (slot && !slot->is_bot) {
                 net.send(slot->peer, bytes, eng::NetChannel::Sequenced, false);
@@ -1057,6 +1059,31 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         sp.pitch = p.view_pitch;
         sp.flags = p.pose_flags();
         sp.light_step = p.perk == Perk::LightStep;
+    }
+
+    if (watchable_) {
+        Snapshot all;
+        all.server_tick = tick_;
+        all.objectives = objectives_.state;
+        all.pickup_ticks = pickup_ticks_;
+        all.round = round_;
+        if (mode() == MatchMode::Survival)
+            all.survival = survival_view(std::bitset<kMaxPlayers>{}.set());
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (!players_[id])
+                continue;
+            all.players.push_back(poses[id]);
+            all.objectives.objective_counts[id] = players_[id]->stats.objectives;
+        }
+        for (const auto& rocket : rockets_)
+            all.rockets.push_back(rocket.view);
+        for (const auto& strike : strikes_)
+            if (strike)
+                all.strikes.push_back(*strike);
+        for (const auto& sentry : sentries_)
+            if (sentry)
+                all.sentries.push_back(sentry->view);
+        observer_snapshot_ = encode(all);
     }
 
     last_snapshot_rays_ = 0;
@@ -1164,6 +1191,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
 
 void ServerGame::broadcast_reliable(const std::vector<std::uint8_t>& data,
                                     eng::IServerTransport& net) {
+    observe(data);
     if (recording_ || replaying_)
         record_broadcast(data);
     if (replaying_) {
@@ -1692,6 +1720,8 @@ void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, fl
         victim.assists.hit(attacker, dealt, tick_);
     }
     amount -= absorbed;
+    if (watchable_)
+        observe(encode(PlayerDamagedMsg{victim_id, attacker, victim.health.current, amount, zone}));
     // Keep hit feedback and headshot attribution for everyone, but only
     // give out the remaining health of players present in their snapshot.
     for (const auto& recipient : players_) {
@@ -1842,6 +1872,8 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     player.weapon_sequence = player.last_processed_input;
     player.alive = true;
     forget_visibility(player_id);
+    if (watchable_)
+        observe(encode(PlayerRespawnedMsg{player_id, spawn}));
     // The owner needs its exact spawn for prediction. Enemies still get
     // the life reset, then the new position in their first visible snapshot.
     for (const auto& recipient : players_) {

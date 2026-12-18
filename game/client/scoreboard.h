@@ -11,13 +11,13 @@
 
 namespace game {
 
-// Slots keep their shortcut as the roster is reordered by score. The second
-// eight reuse the number keys so no movement, chat or menu key can mute anyone.
-struct MuteShortcut {
+// Slots keep their shortcut as the roster is reordered by score. A player
+// uses it to mute a slot, a spectator to follow the same slot.
+struct PlayerShortcut {
     static constexpr std::uint8_t kDigits = 8;
     static_assert(kMaxPlayers <= 2 * kDigits);
 
-    explicit constexpr MuteShortcut(std::uint8_t id)
+    explicit constexpr PlayerShortcut(std::uint8_t id)
         : digit(1 + id % kDigits), shifted(id >= kDigits) {}
 
     bool pressed(const eng::InputState& input) const {

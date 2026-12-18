@@ -63,7 +63,7 @@ TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
          {game::RejectReason::VersionMismatch, game::RejectReason::ServerFull,
           game::RejectReason::BadName, game::RejectReason::RoomNotFound, game::RejectReason::Banned,
           game::RejectReason::BadProfile, game::RejectReason::ProfileInUse,
-          game::RejectReason::BadClass}) {
+          game::RejectReason::BadClass, game::RejectReason::SpectatorsOff}) {
         const auto bytes = encode(game::ServerReject{reason});
         eng::ByteReader r{{bytes.data(), bytes.size()}};
         REQUIRE(game::read_message_type(r) == game::MessageType::ServerReject);
@@ -71,7 +71,7 @@ TEST_CASE("ServerReject carries which refusal it was", "[protocol]") {
         REQUIRE(m.has_value());
         CHECK(m->reason == reason);
     }
-    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(9)}),
+    CHECK_FALSE(decode(encode(game::ServerReject{static_cast<game::RejectReason>(10)}),
                        game::MessageType::ServerReject, game::read_server_reject));
 }
 
@@ -89,6 +89,8 @@ TEST_CASE("every reject reason has a name a player could read", "[protocol]") {
           "profile already connected");
     CHECK(std::string_view{game::reject_reason_name(game::RejectReason::BadClass)} ==
           "invalid class");
+    CHECK(std::string_view{game::reject_reason_name(game::RejectReason::SpectatorsOff)} ==
+          "spectators disabled");
     // A value off the end of the enum must still produce a string: this is
     // reached from a decoded packet, and the alternative is falling off the
     // end of a function that returns a pointer someone then prints.
@@ -160,7 +162,44 @@ TEST_CASE("hello distinguishes Quick Play, creation and joining by code", "[prot
         CHECK(packet->name == hello.name);
         CHECK(packet->room == hello.room);
         CHECK(packet->create_private == hello.create_private);
+        CHECK_FALSE(packet->spectator);
+        CHECK(packet->watch_room == 0);
     }
+}
+
+TEST_CASE("spectators can watch a public match or a private code without joining the replay",
+          "[protocol][rooms][spectators]") {
+    constexpr auto type = game::MessageType::ClientHello;
+    const auto read = [](eng::ByteReader& r) { return game::read_client_hello(r); };
+    for (const auto& hello : {game::ClientHello{"alice", {}, false, {}, {}, true},
+                              game::ClientHello{"alice", {}, false, {}, {}, true, 0x12345678u},
+                              game::ClientHello{"alice", "ABCD", false, {}, {}, true}}) {
+        check_framing(hello, type, read);
+        const auto bytes = encode(hello);
+        CHECK_FALSE(game::valid_replay_message(bytes));
+        const auto packet = decode(bytes, type, read);
+        REQUIRE(packet);
+        CHECK(packet->spectator);
+        CHECK(packet->watch_room == hello.watch_room);
+        CHECK(packet->room == hello.room);
+        CHECK_FALSE(packet->create_private);
+    }
+}
+
+TEST_CASE("a spectator welcome is slotless and reserved player ids stay invalid",
+          "[protocol][rooms][spectators]") {
+    constexpr auto type = game::MessageType::ServerWelcome;
+    game::ServerWelcome welcome;
+    welcome.map = "maps/arena01.glb";
+    welcome.player_id = game::kNoPlayer;
+    check_framing(welcome, type, game::read_server_welcome);
+    const auto packet = decode(encode(welcome), type, game::read_server_welcome);
+    REQUIRE(packet);
+    CHECK(packet->player_id == game::kNoPlayer);
+    welcome.player_id = game::kMaxPlayers;
+    CHECK_FALSE(decode(encode(welcome), type, game::read_server_welcome));
+    CHECK_FALSE(decode(encode(game::PlayerJoined{game::kNoPlayer, "alice"}),
+                       game::MessageType::PlayerJoined, game::read_player_joined));
 }
 
 TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]") {
@@ -178,6 +217,8 @@ TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]
     rejects(before_profiles, game::RejectReason::VersionMismatch);
     const std::uint8_t before_classes[] = {1, 28, 0, 1, 'x', 0, 0};
     rejects(before_classes, game::RejectReason::VersionMismatch);
+    const std::uint8_t before_spectators[] = {1, 35, 0, 1, 'x', 0, 0, 0, 5, 1, 0};
+    rejects(before_spectators, game::RejectReason::VersionMismatch);
     rejects(encode(game::ClientHello{""}), game::RejectReason::BadName);
     rejects(encode(game::ClientHello{std::string(17, 'x')}), game::RejectReason::BadName);
 
@@ -193,6 +234,12 @@ TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]
     rejects(bytes, bad_room);
     bytes.at(9) = 1;  // join with an empty code
     rejects(bytes, bad_room);
+    bytes = encode(game::ClientHello{"alice"});
+    bytes.at(bytes.size() - 5) = 2;  // spectator must be 0 or 1
+    rejects(bytes, bad_room);
+    rejects(encode(game::ClientHello{"alice", {}, true, {}, {}, true}), bad_room);
+    rejects(encode(game::ClientHello{"alice", "ABCD", false, {}, {}, true, 1}), bad_room);
+    rejects(encode(game::ClientHello{"alice", {}, false, {}, {}, false, 1}), bad_room);
 }
 
 TEST_CASE("profile hello carries the 16 raw bytes after any room code", "[protocol][profile]") {
@@ -204,8 +251,9 @@ TEST_CASE("profile hello carries the 16 raw bytes after any room code", "[protoc
                               game::ClientHello{std::string(16, 'x'), "ABCD", false, secret}}) {
         check_framing(hello, type, read);
         const auto bytes = encode(hello);
-        REQUIRE(bytes.size() == (hello.room.empty() ? 31u : 47u));
-        const auto secret_start = bytes.size() - 4 - game::kProfileSecretBytes;
+        REQUIRE(bytes.size() == (hello.room.empty() ? 36u : 52u));
+        CHECK(game::valid_replay_message(bytes));
+        const auto secret_start = bytes.size() - 4 - 5 - game::kProfileSecretBytes;
         CHECK(bytes[secret_start - 1] == 16);
         for (std::size_t i = 0; i < 16; ++i)
             CHECK(bytes[secret_start + i] == i * 0x10u);
@@ -328,12 +376,13 @@ TEST_CASE("private room settings and per-recipient room info round-trip", "[prot
     constexpr auto settings_type = game::MessageType::RoomSettings;
     constexpr auto info_type = game::MessageType::RoomInfo;
     const game::RoomSettingsMsg settings{"maps/arena04.glb", game::MatchMode::Search,
-                                         game::kMaxPlayers - 1, 3};
+                                         game::kMaxPlayers - 1, 3, false};
     const auto check_settings = [&](const game::RoomSettingsMsg& received) {
         CHECK(received.map == settings.map);
         CHECK(received.mode == settings.mode);
         CHECK(received.bots == settings.bots);
         CHECK(received.skill == settings.skill);
+        CHECK_FALSE(received.spectators);
     };
     check_framing(settings, settings_type, game::read_room_settings);
     const auto request = decode(encode(settings), settings_type, game::read_room_settings);
@@ -354,7 +403,10 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     constexpr auto settings_type = game::MessageType::RoomSettings;
     constexpr auto info_type = game::MessageType::RoomInfo;
     const game::RoomSettingsMsg valid{std::string(64, 'x'), game::MatchMode::Ffa, 0, 0};
-    CHECK(decode(encode(valid), settings_type, game::read_room_settings));
+    const auto settings_bytes = encode(valid);
+    const auto decoded = decode(settings_bytes, settings_type, game::read_room_settings);
+    REQUIRE(decoded);
+    CHECK(decoded->spectators);
     const auto rejects = [&](const game::RoomSettingsMsg& settings) {
         CHECK_FALSE(decode(encode(settings), settings_type, game::read_room_settings));
         CHECK_FALSE(decode(encode(game::RoomInfoMsg{"ABCD", false, settings}), info_type,
@@ -373,7 +425,13 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
         CHECK_FALSE(
             decode(encode(game::RoomInfoMsg{code, false, valid}), info_type, game::read_room_info));
     }
-    auto bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
+    auto bytes = settings_bytes;
+    bytes.back() = 2;
+    CHECK_FALSE(decode(bytes, settings_type, game::read_room_settings));
+    bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
+    bytes.back() = 2;
+    CHECK_FALSE(decode(bytes, info_type, game::read_room_info));
+    bytes.back() = 1;
     bytes[6] = 2;  // owner follows the type, code length and four letters
     CHECK_FALSE(decode(bytes, info_type, game::read_room_info));
 }

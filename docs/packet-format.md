@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 35, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 36, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -24,7 +24,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 
 | Type | Name | Dir | Ch | Frequency | Max size | Notes |
 |------|------|-----|----|-----------|----------|-------|
-| 1  | ClientHello     | C→S | R | once | 47 B | version, name, room action, optional room code and profile secret, initial class |
+| 1  | ClientHello     | C→S | R | once | 52 B | version, name, room action, optional room code and profile secret, initial class, spectator flag and public room ID |
 | 2  | ServerWelcome   | S→C | R | join or private room reset | 74 B | id, rates, tick, map, team |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join | 21 B | id, name, team, bot (u8, 0 or 1) |
@@ -57,8 +57,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 31 | Highlight       | S→C | R | at most once at match end, before the summary | 53,386 B | one Play of the Game clip |
 | 32 | VoiceFrame      | C↔S | U | 50/s while talking | 105 B | one Opus packet, speaker ID set by the server |
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
-| 34 | RoomSettings    | C→S | R | between matches | 69 B | private room creator requests map, mode and bots |
-| 35 | RoomInfo        | S→C | R | private join or settings reply | 75 B | code, recipient's ownership and settings |
+| 34 | RoomSettings    | C→S | R | up to once per second | 70 B | private room creator requests map, mode, bots and spectator access |
+| 35 | RoomInfo        | S→C | R | private join or settings reply | 76 B | code, recipient's ownership and settings |
 | 36 | ProfileProgress | S→C | R | join and match end | 9 B | player id, career XP, level-up flag and best Survival wave |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
@@ -77,25 +77,34 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | secret_length    | u8     | 0 for a guest or 16 for a profile |
 | secret           | bytes  | exactly `secret_length` raw bytes in recovery code order |
 | player_class     | 4 × u8 | same fields and validation as ClassChoice |
+| spectator        | u8     | 0 = play, 1 = watch an existing room |
+| watch_room       | u32    | public room ID, zero for players and private rooms |
 
 The server checks the version before reading the name, room request (M79),
-secret (M81) or class (M83). Older clients receive a version mismatch.
+secret (M81), class (M83) or spectator fields (M94). Older clients
+receive a version mismatch.
 For Quick Play and creation, the secret length follows the action directly.
 A private join includes the room code between them. Unknown actions,
 invalid codes, missing or invalid lengths, truncated tokens, invalid classes
 and extra bytes all reject the hello. A failed private join never redirects
 to a public match.
 
-Online clients send a random 128-bit bearer token. Each consecutive byte
+With `spectator = 1`, action 0 selects a public room by the numeric `id` in
+`/status.json` (`?watch=ID`). A wire ID of zero selects the first public room. Action 1
+requires a private code (`?watch=CODE`) and `watch_room = 0`. The server rejects
+action 2 for spectators, a public ID combined with a private code, or a nonzero
+`watch_room` for players. Both spectator fields are required even for players.
+
+Online players send a random 128-bit bearer token. Each consecutive byte
 becomes two lowercase hexadecimal digits in the recovery code, high digit
 first. The server keys profiles by the SHA-1 digest of those 32 ASCII
 characters. It never logs or echoes the token. ENet sends it unencrypted.
-Guest hellos, including the WebSocket smoke probe, have no persistent
-profile or reconnect reservation.
+Guest hellos, including the spectator client and WebSocket smoke probe,
+have no persistent profile or reconnect reservation.
 
 ### ClassChoice (M83, protocol 29, C→S, reliable)
 
-The same four bytes end every `ClientHello`, including guest hellos.
+The same four bytes precede the spectator fields in every `ClientHello`.
 The initial class is available for the first spawn even when joining a
 match in progress. Later choices use message 38.
 
@@ -119,9 +128,11 @@ The hello still requires a valid class, including a perk in the range 0–3.
 The single `u8` reason is 1 for a version mismatch, 2 for a full room or
 server, 3 for an invalid name, 4 for a malformed room request or an
 unknown code, 5 for a ban, 6 for malformed profile data, 7 for a profile
-already connected or 8 for an invalid initial class. Protocol 26 added the
-ban reason and a bot flag to PlayerJoined so the scoreboard can track human mutes
-when a room host changes the bot count. If the server changes the
+already connected, 8 for an invalid initial class or 9 for a room that
+disallows spectators. An unknown public room ID also returns 4 and a full
+spectator pool returns 2. Protocol 26 added the ban reason and a bot flag
+to PlayerJoined so the scoreboard can track human mutes when a room host
+changes the bot count. If the server changes the
 requested name, it also sends the player their own PlayerJoined entry
 after the welcome so that the local scoreboard shows the assigned name.
 
@@ -129,12 +140,25 @@ after the welcome so that the local scoreboard shows the assigned name.
 
 | Field            | Type | Notes |
 |------------------|------|-------|
-| player_id        | u8   | 0–15 |
+| player_id        | u8   | 0–15 for players, 255 for a spectator |
 | tick_rate        | u8   | 60 |
 | snapshot_rate    | u8   | 20 |
 | server_tick      | u32  | client seeds its tick estimate from this |
 | map_name         | string ≤ 64 | map to load for the assigned room |
-| team             | u8   | 0 = A, 1 = B; anything else rejects the message |
+| team             | u8   | 0 = A, 1 = B, ignored for spectators |
+
+### Spectator stream (M94, protocol 36)
+
+Each room has 16 spectator places independent of its 16 player slots.
+Spectators have no team, vote or player ID. The client checks that the
+welcome matches the role it requested. The room accepts only `ChatSend`
+from a spectator after the handshake. Spectator traffic stays out of replays.
+
+The server holds full, unfiltered snapshots and gameplay events for at
+least 1,800 ticks (30 seconds at 60 Hz). Roster and score updates follow the
+same timeline. A new spectator starts from the latest eligible frame. While
+the buffer fills, the welcome identifies the map with tick zero and the
+server withholds match state. Spectator chat is immediate and separate.
 
 ### ProfileProgress (M81, extended in M91, protocol 34, S→C, reliable)
 
@@ -160,11 +184,12 @@ the display name (string, 1–16 bytes), career kills, deaths and matches
 sends each qualifying profile once, highest wave first, omitting profiles
 without a completed run. Other modes retain the career ranking by kills.
 
-### Private rooms (M79, protocol 25)
+### Private rooms (M79, extended in M94, protocol 36)
 
-The server accepts **RoomSettings** only from the creator's connection
-during warmup or after the match ends, at most once per second. It checks
-that the map and mode are available and the bots fit alongside the human players.
+The server accepts **RoomSettings** only from the creator's connection,
+at most once per second. Changes to the map, mode or bots require warmup
+or the results screen. The server checks map and mode availability and
+whether the bots fit alongside the human players.
 
 | Field | Type | Validation |
 |-------|------|------------|
@@ -172,14 +197,19 @@ that the map and mode are available and the bots fit alongside the human players
 | mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival |
 | bots  | u8 | 0–15. The server requires 0 in Survival and reserves at least one slot for wave enemies. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
+| spectators | u8 | 0 = disabled, 1 = allowed (default) |
 
 **RoomInfo** starts with a `string` code using the same alphabet and length
 as `ClientHello`, followed by a `u8` owner flag (1 for the creator, 0 for
-everyone else) and the four fields above in order, without another type
-byte. The server sends it only to members of that private room.
+everyone else) and the five fields above in order, without another type
+byte. The server sends it only to players in that private room.
 
-An accepted settings change restarts the match. Each member receives a new
-`ServerWelcome`, roster and `RoomInfo` on the same connection. Player IDs
+A change to spectator access alone is allowed during play and leaves the
+match running. Disabling access disconnects current spectators with reason
+9. Reopening starts a fresh 30-second buffer.
+
+An accepted change to map, mode or bots restarts the match. Each player
+receives a new `ServerWelcome`, roster and `RoomInfo` on the same connection. Player IDs
 can change. The tick and input sequence numbers continue across the reset.
 If the server declines a creator's request, it sends that player the current
 `RoomInfo` without a reset.
@@ -242,7 +272,7 @@ Ten malformed messages (`kMaxBadMessages`) also kick.
 M69 filters the player list separately for each recipient. A missing entry
 means the client must stop drawing and sounding that player until a fresh
 sample arrives. A gap longer than two snapshot intervals starts a new track.
-The observer follows the same mask as the teammate they watch. The roster
+An eliminated player follows the same mask as the teammate they watch. The roster
 still comes from reliable joins and departures.
 
 Hidden flag and bomb carriers retain their ids but their marker positions
@@ -266,16 +296,16 @@ acknowledges a partially decoded frame.
 | server_tick | u32 | newer than the last accepted tick |
 | last_processed_input_seq | u32 | recipient's reconciliation point |
 | baseline_tick | u32 | 0 for a full frame, otherwise a retained tick strictly before server_tick |
-| recipient | u8 | receiving player's ID, 0–15, required in the presence mask |
+| recipient | u8 | player ID 0–15 required in the presence mask, or 255 for spectators |
 | present | u16 | bit i set when slot i is visible now |
 | changed | u16 | deltas only, a subset of present including every newly visible slot |
 | sections | u8 | deltas only, bits 0–6 select replacement sections below, bit 7 reserved |
 
 The complete header including message type is 16 bytes for a full frame
 and 19 for a delta. A full frame sets no explicit change masks. It carries
-every present row and every applicable section. The standalone test codec
-can use recipient 255 to encode every row as remote. A connected client
-requires its own ID.
+every present row and every applicable section. Recipient 255 encodes
+every row as remote. Spectators send no inputs or acknowledgements and
+receive only full frames. Players require their own ID.
 
 #### Player rows
 
@@ -540,13 +570,17 @@ past the caller's own limit rather than allocating on the claim.
 |---|---|---|
 | **ChatSend** (client -> server) | | |
 | text | str | u8 length prefix, <= 120 bytes |
-| **ChatMessage** (server -> everyone) | | |
-| sender | u8 | 0–15 for a player or 255 for a server announcement (M80) |
+| **ChatMessage** (server -> recipients in the room) | | |
+| sender | u8 | 0–15 for a player or 255 for a server announcement (M80) or spectator line (M94) |
 | text | str | u8 length prefix, <= 120 bytes, already sanitized |
 
 `ChatSend` carries **no sender field**. There is nothing to forge: the server
 stamps the id of the connection the message arrived on. A client that could
 name its own sender could put words in another player's mouth.
+
+For spectator chat, the server prefixes filtered text with the spectator's
+sanitized name, caps the entire line at 120 bytes and relays it only to
+spectators in that room. Slash commands from spectators remain ordinary text.
 
 Over-length is **rejected, not truncated** — `str(kMaxChatLength)` refuses a
 length past the cap, so a hostile 200-byte message is dropped at the reader

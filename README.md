@@ -86,6 +86,9 @@ server, the build and the deployment pipeline are the project.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
   Share a compressed code or send the map to a private room.
+- **Live spectating** — choose WATCH on a room. See every player,
+  switch cameras or fly around, and chat with other viewers. The
+  broadcast runs 30 seconds behind the match.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -152,7 +155,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 41 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 35.
+  Currently protocol 36.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -449,7 +452,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            849 Catch2 test cases (846 with client off) + a shell test suite
+tests/            863 Catch2 test cases (860 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -635,6 +638,16 @@ The server keeps replays beside the stats file or in `./replays`.
 Override with `--replay-dir PATH`. Run `fps_server --replay PATH` to
 check a recording against its original checksum.
 
+Choose WATCH by a public room, open `?watch=CODE` with a private
+invitation, or pass `--watch ID` or `--watch CODE` to the native client.
+Private hosts can use WATCHING ON/OFF and COPY WATCH LINK in the match
+menu. Reopening starts a fresh 30-second buffer.
+
+While watching, pick slots 1–8 with the number keys and 9–16 with
+Shift+1–8. Q/E cycle players, V switches perspective and F toggles
+flight. Fly with mouse, WASD, Space and Left Shift. Hold Tab for the
+scoreboard or use Enter for spectator chat.
+
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--bot-weapon 1..8`, `--stats PATH` (career records),
 `--record PATH` / `--replay PATH`, `--no-enet` (WebSocket only), `--webrtc`,
@@ -738,8 +751,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**849 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 846, omitting just the three Opus codec tests. Coverage includes
+**863 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 860, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -836,6 +849,11 @@ by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 
 ## Scope
+
+Up to 16 spectators can watch each room without taking any of its 16
+player slots. They can see both teams, including players behind cover.
+They cannot vote, join a team or send messages to players. Spectators
+alone cannot keep a temporary room open.
 
 The archive keeps the 20 most recent completed public matches across
 rooms. Recordings stop at 32 MiB, two hours or one million events.

@@ -191,6 +191,7 @@ void ServerGame::finish_replay_tick() {
     r.checksum = checksum_;
     if (phase_ == MatchPhase::Ended) {
         replay_complete_ = true;
+        flush_review();
         if (replay_sink_)
             replay_sink_(r);
         if (replay_path_.empty())

@@ -27,6 +27,7 @@ namespace game {
 
 // The dedicated server polls the real transport once. A peer belongs to
 // exactly one game from its first valid hello until it disconnects.
+class ReplayArchive;
 class RoomRouter {
 public:
     RoomRouter(std::vector<MapGeometry> rotation, Arsenal arsenal, std::size_t max_rooms = 4,
@@ -34,6 +35,8 @@ public:
                std::optional<std::filesystem::path> record = std::nullopt,
                std::function<void(const Replay&)> replay_sink = {});
 
+    void enable_reviews(ReplayArchive& archive);
+    void flush_reviews();
     void enable_moderation(const std::filesystem::path& bans, const std::filesystem::path& words);
     bool admin(std::string_view line, eng::IServerTransport& net);
     void handle_event(const eng::NetEvent& event, eng::IServerTransport& net);
@@ -92,6 +95,8 @@ private:
     BotConfig config_;
     StatsStore* stats_;
     std::function<void(const Replay&)> replay_sink_;
+    ServerGame::ReviewSink review_sink_;
+    ReplayArchive* review_archive_ = nullptr;
     std::size_t next_number_ = 1;
     std::vector<Room> rooms_;
     std::set<std::uint32_t> awaiting_hello_;

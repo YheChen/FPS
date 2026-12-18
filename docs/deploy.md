@@ -161,6 +161,7 @@ For read-only monitoring, use `docker logs -f fps-server`.
 
 | Command | Effect |
 |---|---|
+| `suspects` | Print aim review evidence from this and the previous match in each room. No player action is taken. |
 | `kick <id>` | Disconnect the player. They can reconnect immediately. |
 | `ban <id> [minutes]` | Disconnect the player and block their IP and profile server-wide. Omit the duration for a permanent ban. |
 | `unban <address>` | Remove the ban for an IPv4 or IPv6 address and its linked profiles. |
@@ -168,6 +169,18 @@ For read-only monitoring, use `docker logs -f fps-server`.
 | `say <text>` | Send an announcement to every room. |
 | `map <map> [mode]` | Switch the first public room to a configured map and optional mode. |
 | `bots <n>` | Set the bot count in the first public room. |
+
+The server saves up to 100 flagged matches under
+`<replay-dir>/reviews/<id>/`. Keep this directory private. It may include
+private matches, player names and editor layouts. It is outside the HTTP
+replay index. The log prints the directory name when writing succeeds.
+Look up the flagged tick ranges in `evidence.txt`. Use
+`fps_server --replay <path>/match.replay` to verify the recording, leaving
+`map.json` beside it for a custom layout. For a built-in arena, open the
+same recording in `fps_client --replay` with a matching build. Subtract the
+recording's start tick from a reported tick and divide by 60 for seconds.
+Review the whole exchange before deciding whether to act. Latency, short
+sightlines and a player's control setup can affect the measurements.
 
 The server adds profile hashes to the address entry for each ban. A
 profile remains blocked if its owner changes networks. The ban file

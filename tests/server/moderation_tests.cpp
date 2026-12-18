@@ -18,6 +18,9 @@ TEST_CASE("console commands target peers and validate optional arguments", "[mod
     const auto status = parse_admin("  status\t\r");
     REQUIRE(status);
     CHECK(status->action == AdminAction::Status);
+    const auto suspects = parse_admin("  suspects\t\r");
+    REQUIRE(suspects);
+    CHECK(suspects->action == AdminAction::Suspects);
     const auto kick = parse_admin("kick\t4294967295");
     REQUIRE(kick);
     CHECK(kick->action == AdminAction::Kick);
@@ -65,6 +68,7 @@ TEST_CASE("console rejects missing, extra, malformed and out-of-range arguments"
                              "  ",
                              "unknown",
                              "status 1",
+                             "suspects 1",
                              "kick",
                              "kick -1",
                              "kick 1x",

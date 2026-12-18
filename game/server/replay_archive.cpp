@@ -18,7 +18,9 @@
 
 #include "engine/core/log.h"
 #include "game/server/status.h"
+#include "game/shared/box_map.h"
 #include "game/shared/objectives.h"
+#include "game/shared/protocol.h"
 #include "game/shared/replay.h"
 
 namespace game {
@@ -26,12 +28,26 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr std::size_t kRetained = 20;
+constexpr std::size_t kReviewsRetained = 100;
 
 // A fixed-width millisecond timestamp sorts chronologically on disk. Only
 // files in this namespace belong to the archive, never a named --record.
+bool archive_id(std::string_view id) {
+    return id.size() == 13 && id.find_first_not_of("0123456789") == std::string_view::npos;
+}
+
 bool archive_file(std::string_view name) {
-    return name.size() == 20 && name.ends_with(".replay") &&
-           name.find_first_not_of("0123456789") == 13;
+    return name.size() == 20 && name.ends_with(".replay") && archive_id(name.substr(0, 13));
+}
+
+std::string next_id(const std::string& newest) {
+    using namespace std::chrono;
+    auto id =
+        std::to_string(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
+    // Several rooms can finish on the same tick, even across a restart.
+    if (!newest.empty() && id <= newest)
+        id = std::to_string(std::stoll(newest) + 1);
+    return id;
 }
 
 bool regular_file(const fs::path& path) {
@@ -45,6 +61,24 @@ bool remove_old(const fs::path& path) {
     if (ec)
         eng::log::warn("Cannot retire replay '{}': {}", path.string(), ec.message());
     return !ec;
+}
+
+bool write_text(const fs::path& path, std::string_view text) {
+    std::ofstream file(path, std::ios::binary);
+    file << text;
+    file.close();
+    return file.good();
+}
+
+// Never recursively remove an operator's other files.
+bool remove_review(const fs::path& path) {
+    std::error_code ec;
+    if (!fs::is_directory(fs::symlink_status(path, ec)) || !remove_old(path / "match.replay") ||
+        !remove_old(path / "evidence.txt") || !remove_old(path / "map.json"))
+        return false;
+    if (fs::is_empty(path, ec))
+        remove_old(path);
+    return true;
 }
 
 }  // namespace
@@ -92,12 +126,7 @@ ReplayArchive::ReplayArchive(fs::path directory, Access access)
 bool ReplayArchive::save(const Replay& replay) {
     if (access_ != Access::ReadWrite)
         return false;
-    using namespace std::chrono;
-    auto id =
-        std::to_string(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count());
-    // Several rooms can finish on the same tick, even across a restart.
-    if (!entries_.empty() && id <= entries_.front().id)
-        id = std::to_string(std::stoll(entries_.front().id) + 1);
+    const auto id = next_id(entries_.empty() ? std::string{} : entries_.front().id);
     const auto name = id + ".replay";
     const auto path = directory_ / name;
     const auto pending = directory_ / (name + ".tmp");
@@ -129,6 +158,64 @@ bool ReplayArchive::save(const Replay& replay) {
     entries_.insert(entries_.begin(),
                     Entry{id, replay.map_path, std::string(match_mode_name(replay.mode)),
                           replay.end_tick - replay.start_tick, bytes});
+    return true;
+}
+
+bool ReplayArchive::save_review(const Replay& replay, std::string_view evidence,
+                                std::string_view map_json) {
+    if (access_ != Access::ReadWrite || evidence.empty())
+        return false;
+    if (map_json.empty() && replay.map_path.starts_with(kCustomMapPrefix))
+        return false;
+    if (!map_json.empty() &&
+        (map_json.size() > kBoxMapBytes || custom_map_path(map_json) != replay.map_path))
+        return false;
+    const auto reviews = directory_ / "reviews";
+    std::error_code ec;
+    fs::create_directory(reviews, ec);
+    if (ec || !fs::is_directory(fs::symlink_status(reviews, ec)))
+        return false;
+
+    // Only scan this directory on a flag. Nothing here enters entries_, even
+    // after a restart, and no playback data has to be loaded to rotate it.
+    std::vector<std::string> ids;
+    for (fs::directory_iterator it(reviews, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (archive_id(name) && fs::is_directory(it->symlink_status(ec)) &&
+            regular_file(it->path() / "match.replay") && regular_file(it->path() / "evidence.txt"))
+            ids.push_back(name);
+    }
+    if (ec)
+        return false;
+    std::sort(ids.begin(), ids.end(), std::greater<>{});
+    const auto id = next_id(ids.empty() ? std::string{} : ids.front());
+    const auto path = reviews / id;
+    const auto pending = reviews / (id + ".tmp");
+    if (!archive_id(id) || fs::symlink_status(path, ec).type() != fs::file_type::not_found ||
+        !fs::create_directory(pending, ec))
+        return false;
+
+    // Publish the replay, tick ranges and optional custom map as one unit.
+    fs::permissions(pending, fs::perms::owner_all, ec);
+    if (ec || !write_replay_file(pending / "match.replay", replay) ||
+        !write_text(pending / "evidence.txt", evidence) ||
+        (!map_json.empty() && !write_text(pending / "map.json", map_json))) {
+        remove_review(pending);
+        return false;
+    }
+    fs::rename(pending, path, ec);
+    if (ec) {
+        remove_review(pending);
+        return false;
+    }
+    while (ids.size() >= kReviewsRetained) {
+        if (!remove_review(reviews / ids.back())) {
+            remove_review(path);
+            return false;
+        }
+        ids.pop_back();
+    }
+    eng::log::info("Saved aim review '{}'", path.string());
     return true;
 }
 

@@ -18,6 +18,7 @@
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
 #include "game/server/stats_store.h"
+#include "game/shared/aim_review.h"
 #include "game/shared/bot.h"
 #include "game/shared/bot_tactics.h"
 #include "game/shared/grenade.h"
@@ -129,6 +130,13 @@ public:
     // a save is a file rewrite, and a 60 Hz server has better things to do.
     void save_stats() const;
 
+    // Detection is evidence for an operator, never an input to the simulation.
+    using ReviewSink = std::function<void(const Replay&, std::string_view)>;
+    void set_review_sink(ReviewSink sink);
+    void flush_review();
+    std::string suspects() const;
+    AimReport aim_report(std::uint8_t id) const;
+
     void start_recording(std::filesystem::path path);
     // The sink receives only complete matches. An explicit path also
     // captures a partial match for local debugging.
@@ -166,6 +174,9 @@ private:
         // come from decide() instead of the network.
         bool is_bot = false;
         BotState bot_state;
+        std::array<std::uint32_t, kMaxPlayers> visible_since{};
+        float kick_yaw = 0;
+        float kick_pitch = 0;
         BotMemory memory;
         std::optional<SurvivalEnemy> invader;
         Downed down{};
@@ -307,7 +318,16 @@ private:
     // Combat.
     void launch(std::uint8_t shooter, const InputCommand& command, eng::IServerTransport& net);
     void step_rockets(eng::IServerTransport& net);
-    void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command,
+    AimSample aim_sample(std::uint8_t id, const InputCommand& command, bool held) const;
+    void check_aim(std::uint8_t id);
+    void reset_aim(std::uint8_t id, bool new_player);
+    std::array<AimReview, kMaxPlayers> aim_{};
+    std::bitset<kMaxPlayers> reported_;
+    std::string reports_, previous_reports_;
+    ReviewSink review_sink_;
+    bool reviewed_ = false;
+
+    void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command, AimSample& sample,
                       eng::IServerTransport& net);
     void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
                        eng::IServerTransport& net, KillSource source = KillSource::Weapon,

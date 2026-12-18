@@ -2503,3 +2503,46 @@ desktop and phone layouts, including removing an expired match.
 - No caster overlays or recording of a spectator's camera.
 - Spectators have text chat only. Replays contain player simulation
   events and exclude viewer traffic.
+
+## M95 — review suspicious aim with match replays and tick evidence ✅
+
+The server samples input angles, visibility intervals, hitboxes, recoil
+and authoritative pellet outcomes. The last few tick ranges accompany
+each signal. Snap speed is compared with the player's own baseline.
+Hits and headshots are compared with peers below 10 m, at 10–25 m and
+at greater distances. A shotgun blast counts as one shot.
+
+Six snap hits on at least half of all hits, twelve first-tick pulls on
+at least 90% of pulls or twelve near-exact inverse kicks on at least
+90% of kicks prompt review. Instant acquisition and exceptional accuracy
+can raise a score but cannot flag someone by themselves. The console
+logs flags once per player. The last 100 flagged recordings and their
+evidence are saved separately from the public archive. A custom map is
+saved with its replay and checked by content ID before CLI playback.
+
+**What went wrong.** Deadly already has zero reaction time and aim
+error. Its turn rate is bounded at 8 radians per second. The scripted
+positive case turns 90 degrees in a tick. Both use the same scoring.
+The first response to a human snapshot is possible on the next input
+tick, which matters when measuring instant acquisition.
+
+**Measured results.** All 828 headless and 831 client-enabled tests passed.
+No bot was flagged in 32 seeded 30-second fights, eight per skill.
+Shots and hits were Easy 324/58, Normal 590/213, Hard 485/364 and
+Deadly 520/422. Ten instant snaps were flagged by tick 1,711 (28.5 s).
+The review replay matched all ten kills and its checksum. Sixteen
+first-tick trigger pulls flagged. Sixteen equally accurate shots one
+tick later stayed clear.
+
+A live CTF room with 14 Deadly bots and two WebSocket clients reported
+no suspects. During concurrent builds, one warmup interval fell to
+52 Hz. The last two five-second samples in play were 60 Hz. The web
+client passed Chrome smoke.
+
+**Not done, deliberately**
+
+- No automatic enforcement or client anti-tamper.
+- Short seeded matches exercise each skill. They cannot establish a
+  false-positive rate for real players.
+- Custom review maps support the server checker. Theater playback
+  still requires a built-in arena.

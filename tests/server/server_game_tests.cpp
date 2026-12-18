@@ -132,6 +132,20 @@ game::Arsenal test_arsenal() {
     return arsenal;
 }
 
+game::Arsenal shipped_arsenal() {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    game::Arsenal arsenal;
+    for (const auto& weapon : game::kWeaponNames) {
+        const auto text = eng::read_text_file(*root / "weapons" / (std::string(weapon) + ".cfg"));
+        REQUIRE(text);
+        const auto config = game::parse_weapon_config(*text);
+        REQUIRE(config);
+        arsenal.weapons.push_back(*config);
+    }
+    return arsenal;
+}
+
 // The map, built in memory. game/server/main.cpp walks a loaded .glb and
 // collects collision meshes and markers. Give the boxes explicit fixtures
 // so the tests exercise the same rules without loading a file.
@@ -1241,6 +1255,137 @@ TEST_CASE("the match ends on the clock, then restarts and wipes the scoreboard",
     CHECK(decode_to(h.net.sent, duel.shooter_peer, MsgType::PlayerRespawned,
                     game::read_player_respawned)
               .size() >= 2u);
+}
+
+// --- aim review --------------------------------------------------------------
+
+TEST_CASE("stock bots at every skill stay clear across seeded gunfights", "[server][bot][aim]") {
+    const auto arsenal = shipped_arsenal();
+    for (const auto skill : {game::BotSkill::Easy, game::BotSkill::Normal, game::BotSkill::Hard,
+                             game::BotSkill::Deadly}) {
+        CAPTURE(game::bot_skill_name(skill));
+        std::uint32_t shots = 0;
+        std::uint32_t hits = 0;
+        for (std::uint32_t seed = 0; seed < 8; ++seed) {
+            CAPTURE(seed);
+            // Vary both the opening angle and the tick of the first decision.
+            // The server seeds each bot's aim drift and behaviour by tick and slot.
+            const float x = 4.0f + 7.0f * game::hash_float01(seed);
+            const float z = 12.0f * game::hash_float01(seed + 8) - 6.0f;
+            Harness h{flat_floor(25), {{-x, 0.1f, -z}, {x, 0.1f, z}}, arsenal};
+            h.tick(static_cast<int>(game::hash_u32(seed) % 120));
+            h.game.set_bot_config(game::bot_config_for(skill));
+            REQUIRE(h.game.add_bot("left"));
+            REQUIRE(h.game.add_bot("right"));
+            h.tick(30 * 60);
+            CHECK(h.game.suspects().empty());
+            for (std::uint8_t id = 0; id < 2; ++id) {
+                const auto report = h.game.aim_report(id);
+                CAPTURE(id, report.evidence);
+                CHECK_FALSE(report.flagged);
+                shots += report.shots;
+                hits += report.hits;
+            }
+        }
+        // A bot exemption, or a fixture in which the two never meet, must fail.
+        CAPTURE(shots, hits);
+        CHECK(shots >= 100);
+        CHECK(hits >= 25);
+    }
+}
+
+TEST_CASE("a zero-delay perfect snap on each new enemy life is reported within two minutes",
+          "[server][aim][replay]") {
+    auto arsenal = test_arsenal();
+    arsenal.weapons[game::kRifleSlot].damage = 100.0f;
+    const auto map = box_map(flat_floor(25), default_spawns());
+    std::optional<game::Replay> saved;
+    std::string evidence;
+    Harness h{map, std::move(arsenal)};
+    h.game.set_review_sink([&](const game::Replay& recording, std::string_view reason) {
+        saved = recording;
+        evidence = reason;
+    });
+
+    REQUIRE(h.join(1, "snapper") == 0);
+    h.drive(1, {}, 60);
+    const auto shooter = h.observed(1, 0);
+    REQUIRE(shooter);
+    REQUIRE(h.join(2, "dummy") == 1);
+    // Always face away until the first snapshot showing a live enemy, then
+    // turn 90 degrees and fire at its chest on the very next input. Deadly has
+    // zero aim error too, but must spend several ticks turning to face an opponent.
+    for (int life = 0; life < 10; ++life) {
+        std::optional<game::SnapshotPlayer> target;
+        for (int wait = 0; wait < 200; ++wait) {
+            h.net.clear();
+            h.drive_tick(1, {});
+            target = h.observed(1, 1);
+            if (target && target->health > 0)
+                break;
+        }
+        REQUIRE(target);
+        REQUIRE(target->health > 0);
+        h.drive_tick(1, aim_at(shooter->position, target->position, true));
+        REQUIRE(h.net.count_to(1, MsgType::PlayerDied) == 1);
+    }
+    const auto report = h.game.aim_report(0);
+    CAPTURE(report.evidence);
+    CHECK(report.flagged);
+    CHECK(report.evidence.contains("snap=10/10"));
+    CHECK(report.evidence.contains("instant=10/10"));
+    CHECK(h.game.current_tick() <= 2 * 60 * 60);
+    CHECK(h.game.suspects().contains("snapper"));
+    CHECK_FALSE(h.game.suspects().contains("dummy"));
+    CHECK(h.net.disconnected.empty());
+    CHECK(h.game.player_count() == 2);
+
+    h.game.flush_review();
+    REQUIRE(saved);
+    CHECK(evidence.contains("snapper"));
+    CHECK(evidence.contains("snap="));
+    CHECK(saved->end_tick == h.game.current_tick());
+    game::MatchReplay playback(map, *saved);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.actor(0).stats.kills == 10);
+    CHECK(playback.checksum() == saved->checksum);
+}
+
+TEST_CASE("trigger timing distinguishes first-tick taps from equally accurate later taps",
+          "[server][aim]") {
+    auto arsenal = test_arsenal();
+    arsenal.weapons[game::kRifleSlot].damage = 1.0f;  // Keep the same target alive.
+    for (const int delay : {0, 1}) {
+        CAPTURE(delay);
+        bool saved = false;
+        Harness h{flat_floor(25), default_spawns(), arsenal};
+        h.game.set_review_sink([&](const game::Replay&, std::string_view) { saved = true; });
+        const auto duel = set_up_duel(h);
+        auto outside = duel.hold_still;
+        outside.yaw += 0.09f;  // Clear of a 0.4 m radius at 8 m, well below a snap.
+        for (int tap = 0; tap < 16; ++tap) {
+            h.drive(duel.shooter_peer, outside, 12 - delay);
+            h.drive(duel.shooter_peer, duel.hold_still, delay);
+            h.drive_tick(duel.shooter_peer, duel.fire);
+        }
+        const auto report = h.game.aim_report(duel.shooter_id);
+        CAPTURE(report.evidence);
+        REQUIRE(report.hits == 16);
+        CHECK(report.flagged == (delay == 0));
+        if (delay == 0)
+            CHECK(report.evidence.contains("trigger=16/16"));
+
+        // Leaving cannot erase evidence or give it to the next occupant.
+        h.net.queue_disconnect(duel.shooter_peer);
+        h.pump();
+        REQUIRE(h.join(3, "replacement") == duel.shooter_id);
+        CHECK(h.game.aim_report(duel.shooter_id).shots == 0);
+        CHECK(h.game.suspects().contains("shooter") == (delay == 0));
+        CHECK_FALSE(h.game.suspects().contains("replacement"));
+        h.game.flush_review();
+        CHECK(saved == (delay == 0));
+    }
 }
 
 // --- bots --------------------------------------------------------------------
@@ -2809,18 +2954,8 @@ void play_objective_arena(const std::string& name, game::MatchMode mode,
         CHECK(glm::distance(markers.sites[0], markers.sites[1]) >= 30.0f);
     }
 
-    const auto root = eng::find_assets_root();
-    REQUIRE(root);
-    game::Arsenal arsenal;
-    for (const auto& weapon : game::kWeaponNames) {
-        const auto text = eng::read_text_file(*root / "weapons" / (std::string(weapon) + ".cfg"));
-        REQUIRE(text);
-        const auto config = game::parse_weapon_config(*text);
-        REQUIRE(config);
-        arsenal.weapons.push_back(*config);
-    }
     Harness h(game::MapGeometry{"maps/" + name, std::move(meshes), std::move(markers), mode},
-              std::move(arsenal));
+              shipped_arsenal());
     constexpr int bots = 6;
     for (int i = 0; i < bots; ++i)
         REQUIRE(h.game.add_bot("bot" + std::to_string(i + 1)));

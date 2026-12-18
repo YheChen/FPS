@@ -12,19 +12,13 @@
 
 #include "engine/net/byte_buffer.h"
 #include "game/client/mode_display.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
 
 namespace game {
 namespace {
 MapGeometry geometry(const Replay& replay, const eng::GltfModel& model, const MapMarkers& markers) {
-    MapGeometry map{replay.map_path, {}, markers, replay.mode};
-    for (const auto& node : model.nodes) {
-        if (node.mesh < 0)
-            continue;
-        for (const auto& primitive : model.meshes[static_cast<std::size_t>(node.mesh)].primitives)
-            map.meshes.emplace_back(primitive.mesh, node.transform);
-    }
-    return map;
+    return {replay.map_path, map_meshes(model), markers, replay.mode};
 }
 }  // namespace
 

@@ -28,7 +28,7 @@ TEST_CASE("arena01.glb loads with expected structure", "[gltf]") {
 
     // One mesh per box (so UVs can be scaled to each box's world size),
     // plus 16 spawns, 10 objective markers and 8 pickups.
-    CHECK(model->materials.size() == 4);
+    CHECK(model->materials.size() == 5);
     CHECK(model->meshes.size() == 14);
     CHECK(model->nodes.size() == 48);
 
@@ -294,7 +294,7 @@ TEST_CASE("arena UVs are scaled to world size so textures tile", "[gltf]") {
 
     const eng::GltfNode* floor = nullptr;
     for (const eng::GltfNode& node : model->nodes) {
-        if (node.name == "floor:concrete") {
+        if (node.name == "floor") {
             floor = &node;
         }
     }
@@ -319,7 +319,7 @@ TEST_CASE("arena node transforms and markers are imported", "[gltf]") {
     const eng::GltfNode* floor = nullptr;
     int spawn_count = 0;
     for (const eng::GltfNode& node : model->nodes) {
-        if (node.name == "floor:concrete") {
+        if (node.name == "floor") {
             floor = &node;
         }
         if (node.name.starts_with("spawn_")) {
@@ -352,7 +352,7 @@ TEST_CASE("image decoding can be skipped for headless loads", "[gltf]") {
         CHECK(image.pixels.empty());
     }
     CHECK(model->meshes.size() == 14);
-    CHECK(model->materials.size() == 4);
+    CHECK(model->materials.size() == 5);
 }
 
 TEST_CASE("asset cache returns the same pointer and rejects escapes", "[assets]") {

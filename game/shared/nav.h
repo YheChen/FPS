@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 
 #include "engine/rendering/mesh_data.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/traversal.h"
 
 // Navigation (M58): a walkability grid built from the map's collision
@@ -23,30 +24,11 @@
 // through the lane behind a gallery -- and an enemy behind any of those was an
 // enemy the bot slid along a wall toward forever.
 //
-// The grid is derived from the same (mesh, transform) pairs the physics world
-// is built from, so it describes the arena that is actually there rather than
-// a hand-placed waypoint set that drifts the first time a box moves. Each
-// cell records the height of the highest upward-facing surface under its
-// centre (one floor per cell: no bridges over walkways, which these maps do
-// not have) and whether a standing agent fits there, tested as a box the
-// agent's size against every triangle. Cells are joined when the floor
-// difference between them is within what the character controller can step
-// up, so a ramp reads as a run of connected cells and a platform lip as the
-// edge of the walkable world.
-//
-// Everything here is a pure function of the geometry and its arguments. No
-// physics world, no server, no file I/O: a test hands it a few boxes.
+// The grid comes from the same collision meshes as the controller. Each XZ
+// column stores standing surfaces from top to bottom. Layer numbers are
+// local to a column. Links follow the height of the floor, so a path can
+// stay on the pavement as it goes under a bridge and back into the open.
 namespace game {
-
-struct Breakable;
-
-// Every cell covered by the same trigger leads to the same landing.
-struct NavLink {
-    glm::vec3 entry;
-    glm::vec3 exit;
-    glm::ivec2 destination;
-    float cost;  // travel time in equivalent metres of walking
-};
 
 // What counts as standing room. Defaults match eng::CharacterConfig and the
 // controller's stair step, which is the point: a cell the grid calls walkable
@@ -64,6 +46,27 @@ struct NavParams {
     float max_slope_degrees = 50.0f;
 };
 
+struct NavCell {
+    int x = 0;
+    int y = 0;  // grid row, i.e. world Z
+    std::size_t layer = 0;
+
+    NavCell() = default;
+    NavCell(int column, int row, std::size_t level = 0) : x(column), y(row), layer(level) {}
+    NavCell(glm::ivec2 cell) : x(cell.x), y(cell.y) {}
+    bool operator==(const NavCell&) const = default;
+};
+
+struct Breakable;
+
+// Every cell covered by the same trigger leads to the same landing.
+struct NavLink {
+    glm::vec3 entry;
+    glm::vec3 exit;
+    NavCell destination;
+    float cost;  // travel time in equivalent metres of walking
+};
+
 class NavGrid {
 public:
     // An empty grid: nothing is walkable, every query says so. What a server
@@ -77,66 +80,61 @@ public:
     std::size_t walkable_count() const { return walkable_cells_.size(); }
     bool empty() const { return walkable_cells_.empty(); }
 
-    bool in_bounds(glm::ivec2 cell) const {
-        return cell.x >= 0 && cell.y >= 0 && cell.x < width_ && cell.y < depth_;
+    // A column always has a slot for its top surface, blocked if empty.
+    std::size_t slot_count() const { return floor_.size(); }
+    std::size_t storage_bytes() const;
+    std::size_t layer_count(int x, int y) const {
+        if (x < 0 || y < 0 || x >= width_ || y >= depth_)
+            return 0;
+        const auto column = static_cast<std::size_t>(y * width_ + x);
+        return offsets_[column + 1] - offsets_[column];
     }
-    bool walkable(glm::ivec2 cell) const {
-        return in_bounds(cell) && walkable_[index_of(cell)] != 0;
-    }
+    bool in_bounds(NavCell cell) const { return cell.layer < layer_count(cell.x, cell.y); }
+    bool walkable(NavCell cell) const { return in_bounds(cell) && walkable_[index_of(cell)] != 0; }
     // A blocked cell can still have a floor. Map validation distinguishes
     // a wall's clearance band from an exposed drop into empty space.
-    bool has_floor(glm::ivec2 cell) const {
-        return in_bounds(cell) && std::isfinite(floor_[index_of(cell)]);
+    bool has_floor(NavCell cell) const {
+        return in_bounds(cell) && std::isfinite(floor_height(cell));
     }
-    // Only meaningful for a cell with a floor.
-    float floor_height(glm::ivec2 cell) const { return floor_[index_of(cell)]; }
-    // Which connected patch of floor a cell belongs to, or 0 when it is not
-    // walkable. The tops of walls and pillars are regions of their own, which
-    // is how a roaming bot avoids being sent somewhere it could only reach by
-    // flying.
-    std::uint32_t region(glm::ivec2 cell) const {
+    float floor_height(NavCell cell) const { return floor_[index_of(cell)]; }
+    // Zero denotes an obstacle. Each connected patch has its own region.
+    std::uint32_t region(NavCell cell) const {
         return walkable(cell) ? region_[index_of(cell)] : 0u;
     }
 
-    // The cell under a world position, by X and Z alone; nullopt outside the
-    // grid. Says nothing about walkability.
-    std::optional<glm::ivec2> cell_of(const glm::vec3& position) const;
-    // The world point at a cell's centre, on its floor.
-    glm::vec3 center_of(glm::ivec2 cell) const;
+    // Prefer the supporting floor beneath the feet. An eroded cell can still
+    // be returned here. Use nearest_walkable to snap route endpoints.
+    std::optional<NavCell> cell_of(const glm::vec3& position) const;
+    glm::vec3 center_of(NavCell cell) const;
+    bool can_step(NavCell from, NavCell to) const;
+    // A standing player fits between successive floors, so at most one
+    // surface within a step can be a neighbour in this direction.
+    std::optional<NavCell> neighbour(NavCell from, glm::ivec2 offset) const;
 
-    // Whether an agent standing on `from` can walk straight onto `to`: both
-    // walkable, 8-adjacent, the floors within a step of each other. A
-    // diagonal additionally needs both cells it passes the corner of, so a
-    // route never clips the edge of a wall.
-    bool can_step(glm::ivec2 from, glm::ivec2 to) const;
-
-    // Call on map load and when the mask changes. Intact cover blocks
-    // standing room without replacing the permanent floor under it.
+    // Intact cover blocks standing room on the affected storeys.
+    // Reapply the complete mask on map load and whenever it changes.
     void block_breakables(std::span<const Breakable> pieces, std::uint64_t broken);
 
     // A trigger replaces the ordinary outgoing steps on its footprint.
     bool has_links() const { return !links_.empty(); }
-    const NavLink* link_from(glm::ivec2 cell) const;
+    const NavLink* link_from(NavCell cell) const;
     bool is_link(glm::vec3 from, glm::vec3 to) const;
-    float estimate_cost(glm::ivec2 from, glm::ivec2 goal) const;
+    float estimate_cost(NavCell from, NavCell goal) const;
 
-    // Every walkable cell, in index order, and the walkable cells of one
-    // region. Exposed for random choice and for tests that want to assert on
-    // the whole grid.
     std::span<const std::size_t> walkable_cells() const { return walkable_cells_; }
     std::span<const std::size_t> region_cells(std::uint32_t region) const;
-    glm::ivec2 cell_at_index(std::size_t index) const {
-        return {static_cast<int>(index % static_cast<std::size_t>(width_)),
-                static_cast<int>(index / static_cast<std::size_t>(width_))};
+    NavCell cell_at_index(std::size_t index) const {
+        const auto column = columns_[index];
+        const auto width = static_cast<std::uint32_t>(width_);
+        return {static_cast<int>(column % width), static_cast<int>(column / width),
+                index - offsets_[column]};
     }
-    // Callers pass in-bounds cells; the arithmetic is only meaningful then.
-    std::size_t index_of(glm::ivec2 cell) const {
-        return static_cast<std::size_t>(cell.y * width_ + cell.x);
+    std::size_t index_of(NavCell cell) const {
+        return offsets_[static_cast<std::size_t>(cell.y * width_ + cell.x)] + cell.layer;
     }
 
 private:
-    friend NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
-                                  const NavParams& params);
+    friend NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params);
     friend void add_traversal_links(NavGrid& grid, const Traversal& traversal);
     void rebuild_regions();
     void rebuild_links();
@@ -145,6 +143,10 @@ private:
     NavParams params_;
     int width_ = 0;
     int depth_ = 0;
+    // Contiguous ranges keep single-storey storage proportional to the map
+    // area, even if one building has many floors.
+    std::vector<std::uint32_t> offsets_;
+    std::vector<std::uint32_t> columns_;
     std::vector<float> floor_;
     std::vector<std::uint8_t> walkable_;
     std::vector<std::uint8_t> permanent_walkable_;
@@ -166,8 +168,7 @@ private:
 // Geometry too large for the cell size (over a few million cells) produces an
 // empty grid and a warning rather than a very long startup: the bots then
 // steer the way they did before this existed.
-NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
-                       const NavParams& params = {});
+NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params = {});
 
 // Attach the map's directed routes after rasterizing the walking regions.
 void add_traversal_links(NavGrid& grid, const Traversal& traversal);
@@ -183,14 +184,14 @@ bool triangle_intersects_box(const glm::vec3& a, const glm::vec3& b, const glm::
 // own height. A player hugging a wall stands inside the band the agent radius
 // erodes, so "the cell under their feet" is routinely not walkable; this is
 // how both ends of a route land on the grid.
-std::optional<glm::ivec2> nearest_walkable(const NavGrid& grid, const glm::vec3& position,
-                                           float max_distance = 2.0f);
+std::optional<NavCell> nearest_walkable(const NavGrid& grid, const glm::vec3& position,
+                                        float max_distance = 2.0f);
 
 // Whether the straight line between two cell centres can be walked: every
 // cell it crosses is steppable from the one before. The routes find_path
 // returns are pulled straight with this, so a bot walks a few long legs
 // rather than a staircase of half-metre cells.
-bool straight_walk_clear(const NavGrid& grid, glm::ivec2 from, glm::ivec2 to);
+bool straight_walk_clear(const NavGrid& grid, NavCell from, NavCell to);
 
 // A* from `from` to `to`. Returns the points to walk through in order, not
 // including where the bot already is and ending at `to`'s cell. A link

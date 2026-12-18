@@ -24,6 +24,7 @@ struct RayHit {
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
     float distance = 0.0f;
     std::uint32_t material = 0;
+    std::uint32_t tread = 0;  // optional finish for footfalls, zero uses material
 };
 
 struct SurfaceCrossing {
@@ -58,8 +59,11 @@ public:
 
     // Static collision geometry. `transform` is baked into the vertices.
     // The caller's material tag is returned on either side of the mesh.
+    // A player clip blocks character controllers only. Map rays, surface
+    // crossings and ragdolls pass through it.
     void add_static_mesh(const MeshData& mesh, const glm::mat4& transform,
-                         std::uint32_t material = 0);
+                         std::uint32_t material = 0, bool player_clip = false,
+                         std::uint32_t tread = 0);
     void add_static_box(const glm::vec3& center, const glm::vec3& half_extents);
 
     // Call once after all static geometry is added (broadphase rebuild).
@@ -69,6 +73,11 @@ public:
     // max_distance, or nullopt.
     std::optional<RayHit> raycast(const glm::vec3& from, const glm::vec3& direction,
                                   float max_distance) const;
+
+    // Probe the same geometry as the character controller, including clips,
+    // for stance clearance and the slope underfoot.
+    std::optional<RayHit> movement_raycast(const glm::vec3& from, const glm::vec3& direction,
+                                           float max_distance) const;
 
     // Both faces, in ray order. The body id pairs surfaces even when
     // different static meshes overlap.

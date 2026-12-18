@@ -23,6 +23,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
 #include "game/shared/lag_comp.h"
+#include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/match_flow.h"
 #include "game/shared/nav.h"
@@ -58,7 +59,7 @@ inline constexpr float kMatchRestartSeconds = 20.0f;
 // middle of a match handover, on the tick everyone is being respawned.
 struct MapGeometry {
     std::string name;  // asset path, e.g. "maps/arena02.glb"
-    std::vector<std::pair<eng::MeshData, glm::mat4>> meshes;
+    MapMeshes meshes;
     MapMarkers markers;
     MatchMode mode = MatchMode::Tdm;
 };

@@ -144,6 +144,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     if (const auto target = nearest_enemy(senses.position, bot.team, candidates)) {
         senses.has_target = true;
         senses.target_visible = true;
+        senses.target_id = static_cast<std::uint8_t>(*target);
         senses.target_position = candidates[*target].position;
         memory.last_seen = senses.target_position;
         memory.seen_at = tick_;
@@ -152,6 +153,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         senses.heard = memory.noise;
     } else if (memory.last_seen && tick_ - memory.seen_at <= 120) {
         senses.has_target = true;
+        senses.target_id = bot.bot_state.last_seen_id;
         senses.target_position = *memory.last_seen;
     }
     if (search && round_.phase == RoundPhase::Live && round_.carrier == kNoPlayer &&
@@ -164,9 +166,13 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     }
 
     int earlier_bots = 0;
-    for (std::uint8_t id = 0; id < bot_id; ++id) {
-        if (players_[id] && players_[id]->is_bot && players_[id]->team == bot.team)
-            ++earlier_bots;
+    int team_bots = 0;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (players_[id] && players_[id]->is_bot && players_[id]->team == bot.team) {
+            ++team_bots;
+            if (id < bot_id)
+                ++earlier_bots;
+        }
     }
     senses.objective = objective_goal(objectives_.state, objectives_.layout.bases, senses.position,
                                       bot.team, bot_id, earlier_bots == 1);
@@ -208,11 +214,16 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
                               glm::distance(senses.position, *senses.objective) < 2.5f;
         } else {
             std::size_t site = static_cast<std::size_t>(earlier_bots) % 2u;
-            if (bomb_spotted_ && tick_ - spotted_at_ < 300)
-                site =
-                    glm::distance(sites[0], spotted_bomb_) <= glm::distance(sites[1], spotted_bomb_)
-                        ? 0u
-                        : 1u;
+            // A sighting in mid can lead to either site. Keep one guard per
+            // site when the team has reserves. Send the reserves to support
+            // an approach within two plant radii. All bots rotate on a plant.
+            const bool reserve = team_bots <= 2 || earlier_bots >= 2;
+            if (reserve && bomb_spotted_ && tick_ - spotted_at_ < 300) {
+                const float a = glm::distance(sites[0], spotted_bomb_);
+                const float b = glm::distance(sites[1], spotted_bomb_);
+                if (std::min(a, b) < 6.0f)
+                    site = a <= b ? 0u : 1u;
+            }
             senses.objective = sites[site];
         }
     } else if (mode() == MatchMode::Ctf) {
@@ -234,8 +245,10 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
                 senses.objective = objectives_.layout.bases[side];
                 break;
             case FlagDuty::Escort:
+                // Stay with the carrier even when a supply detour is available.
                 senses.objective = enemy_flag.position;
-                break;
+                memory.cover.reset();
+                return senses;
             case FlagDuty::Recover:
                 senses.objective = ours.position;
                 break;
@@ -258,7 +271,10 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         return senses;
     }
     if (!senses.target_visible && bot.health.current < 35.0f) {
-        const auto goal = retreat_goal(senses.position, markers_.pickups, pickup_ticks_, friendly);
+        // Search disables map pickups. Regroup on an ally instead.
+        const auto goal =
+            search ? friendly
+                   : retreat_goal(senses.position, markers_.pickups, pickup_ticks_, friendly);
         if (goal) {
             memory.cover.reset();
             senses.objective = *goal;

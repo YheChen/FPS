@@ -113,6 +113,9 @@ Each of these has broken main before:
   `tools/gen_*.py` scripts, then regenerate. Never hand-edit a `.glb`, `.wav`
   or `.png`. Regenerating should leave untouched assets byte-identical; if it
   does not, say why in the pull request. Every map must be fully enclosed.
+  Kit maps come from `tools/gen_kit_map.py` and `tools/kits/`. Regenerate
+  the GLB and plan together. Never hand-edit the output. Use only CC0 kit
+  assets, and keep each kit's licence and source beside the pieces you use.
 - **Tests:**
   - Pure rules go in a free function in `game/shared`, tested in
     `tests/game/`.

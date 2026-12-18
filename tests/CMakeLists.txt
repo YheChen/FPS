@@ -33,9 +33,14 @@ add_executable(engine_tests
     game/interpolation_tests.cpp
     game/kill_cam_tests.cpp
     game/lag_comp_tests.cpp
+    game/map_chunks_tests.cpp
+    game/map_lighting_tests.cpp
+    game/map_geometry_tests.cpp
     game/map_markers_tests.cpp
     game/match_flow_tests.cpp
     game/nav_tests.cpp
+    game/nav_layers_tests.cpp
+    game/nav_regression_tests.cpp
     game/objectives_tests.cpp
     game/profile_tests.cpp
     game/player_class_tests.cpp

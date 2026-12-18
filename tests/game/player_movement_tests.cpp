@@ -216,7 +216,13 @@ TEST_CASE("a player cannot stand up under a low ceiling", "[movement]") {
     TestArena arena;
     // Slab 1.4 m above the floor: enough for a crouched player, not a
     // standing one.
-    arena.world.add_static_box({0.0f, 1.55f, 0.0f}, {2.0f, 0.15f, 2.0f});
+    SECTION("solid ceiling") {
+        arena.world.add_static_box({0.0f, 1.55f, 0.0f}, {2.0f, 0.15f, 2.0f});
+    }
+    SECTION("player clip") {
+        const auto slab = test::box({0, 1.55f, 0}, {4, 0.3f, 4});
+        arena.world.add_static_mesh(slab.mesh, slab.transform, 0, true);
+    }
     arena.world.optimize();
 
     eng::CharacterController controller{arena.world, {0.0f, 0.1f, 0.0f}};
@@ -312,10 +318,10 @@ TEST_CASE("a sprint slide boosts once, slows down and cannot restart on cooldown
 }
 
 TEST_CASE("a downhill slide carries more speed than a level one", "[movement][slide]") {
-    const auto speed = [](float tilt) {
+    const auto speed = [](float tilt, bool player_clip = false) {
         TestArena arena;
-        const auto [mesh, transform] = test::box({0, 4, 0}, {12, 0.4f, 6}, tilt);
-        arena.world.add_static_mesh(mesh, transform);
+        const auto ramp = test::box({0, 4, 0}, {12, 0.4f, 6}, tilt);
+        arena.world.add_static_mesh(ramp.mesh, ramp.transform, 0, player_clip);
         arena.world.optimize();
         game::PlayerState state;
         state.position.y = 4.5f;
@@ -333,7 +339,9 @@ TEST_CASE("a downhill slide carries more speed than a level one", "[movement][sl
         return state.velocity.x;
     };
     const auto flat = speed(0.0f);
-    CHECK(speed(-16.0f) > flat);
+    const auto downhill = speed(-16.0f);
+    CHECK(downhill > flat);
+    CHECK(speed(-16.0f, true) == Approx(downhill));
 }
 
 TEST_CASE("a mantle lifts then crosses a ledge in a fixed number of ticks", "[movement][mantle]") {

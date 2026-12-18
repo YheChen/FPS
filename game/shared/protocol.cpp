@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -50,11 +51,15 @@ std::optional<PlayerClass> read_class(eng::ByteReader& r) {
     return choice;
 }
 
-// Search warmup uses a class. During rounds the wallet always has a knife and
-// cannot buy a launcher. Neither packet carries the match phase.
-bool valid_ownership(std::uint8_t mask, bool allow_wallet) {
-    return valid_class_mask(mask) ||
-           (allow_wallet && owns_weapon(mask, kKnifeSlot) && !owns_weapon(mask, kRocketSlot));
+// WeaponStatus has no mode, so it accepts any of the three valid inventories.
+// Snapshots can enforce the mode, but Search can be in warmup or a shop round.
+bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
+    if (mode == MatchMode::GunGame) {
+        return std::has_single_bit(mask);
+    }
+    return valid_class_mask(mask) || (!mode && std::has_single_bit(mask)) ||
+           ((!mode || mode == MatchMode::Search) && owns_weapon(mask, kKnifeSlot) &&
+            !owns_weapon(mask, kRocketSlot));
 }
 
 void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
@@ -89,7 +94,7 @@ std::optional<GrenadeKind> read_grenade_kind(eng::ByteReader& r) {
 
 std::optional<MatchMode> read_mode(eng::ByteReader& r) {
     const auto mode = r.u8();
-    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Search)) {
+    if (!mode || *mode > static_cast<std::uint8_t>(MatchMode::Hardpoint)) {
         return std::nullopt;
     }
     return static_cast<MatchMode>(*mode);
@@ -111,6 +116,33 @@ void write_objectives(eng::ByteWriter& w, const ObjectiveState& state) {
             w.u8(point.capturing);
             w.u16(point.progress);
             w.u8(point.contested ? 1u : 0u);
+        }
+    } else if (state.mode == MatchMode::GunGame) {
+        for (const auto rung : state.rungs) {
+            w.u8(rung);
+        }
+    } else if (state.mode == MatchMode::KillConfirmed) {
+        const auto count = std::min(state.tags.size(), kMaxTags);
+        w.u8(static_cast<std::uint8_t>(count));
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& tag = state.tags[i];
+            w.u8(static_cast<std::uint8_t>(tag.team));
+            write_position(w, tag.position);
+            w.u16(tag.ticks);
+        }
+    } else if (state.mode == MatchMode::Hardpoint) {
+        w.u8(state.hill_index);
+        write_position(w, state.hill.position);
+        w.u8(state.hill.owner);
+        w.u8(state.hill.contested ? 1u : 0u);
+        w.u16(state.hill_ticks);
+        if (state.hill_ticks <= kHillWarningTicks) {
+            write_position(w, state.next_hill);
+        }
+    }
+    if (state.mode == MatchMode::KillConfirmed || state.mode == MatchMode::Hardpoint) {
+        for (const auto score : state.objective_counts) {
+            w.u16(score);
         }
     }
 }
@@ -151,6 +183,62 @@ bool read_objectives(eng::ByteReader& r, ObjectiveState& state) {
                 return false;
             }
             point = {*position, *owner, *capturing, *progress, *contested == 1};
+        }
+    } else if (*mode == MatchMode::GunGame) {
+        for (auto& rung : state.rungs) {
+            const auto value = r.u8();
+            if (!value || *value >= kMaxWeapons) {
+                return false;
+            }
+            rung = *value;
+        }
+    } else if (*mode == MatchMode::KillConfirmed) {
+        const auto count = r.u8();
+        if (!count || *count > kMaxTags) {
+            return false;
+        }
+        state.tags.reserve(*count);
+        for (std::uint8_t i = 0; i < *count; ++i) {
+            const auto team = r.u8();
+            const auto position = read_position(r);
+            const auto ticks = r.u16();
+            if (!team || *team > 1 || !position || !ticks || *ticks == 0 ||
+                *ticks > kTagLifetimeTicks) {
+                return false;
+            }
+            state.tags.push_back({static_cast<Team>(*team), *position, *ticks});
+        }
+    } else if (*mode == MatchMode::Hardpoint) {
+        const auto index = r.u8();
+        const auto position = read_position(r);
+        const auto owner = r.u8();
+        const auto contested = r.u8();
+        const auto ticks = r.u16();
+        if (!index || *index >= kMaxHills || !position || !owner ||
+            (*owner > 1 && *owner != kNoPlayer) || !contested || *contested > 1 ||
+            (*contested && *owner != kNoPlayer) || !ticks || *ticks == 0 || *ticks > kHillTicks) {
+            return false;
+        }
+        state.hill_index = *index;
+        state.hill.position = *position;
+        state.hill.owner = *owner;
+        state.hill.contested = *contested == 1;
+        state.hill_ticks = *ticks;
+        if (*ticks <= kHillWarningTicks) {
+            const auto next = read_position(r);
+            if (!next) {
+                return false;
+            }
+            state.next_hill = *next;
+        }
+    }
+    if (*mode == MatchMode::KillConfirmed || *mode == MatchMode::Hardpoint) {
+        for (auto& score : state.objective_counts) {
+            const auto value = r.u16();
+            if (!value) {
+                return false;
+            }
+            score = *value;
         }
     }
     return true;
@@ -1041,10 +1129,13 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
     const auto uav = r.u16();
     const auto owned = r.u8();
     const auto perk = r.u8();
+    const auto mode = m.objectives.mode;
     if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned ||
-        !valid_ownership(*owned, m.objectives.mode == MatchMode::Search) || !perk ||
-        !valid_perk(static_cast<Perk>(*perk)) || !read_deployments(r, m.strikes) ||
-        !read_deployments(r, m.sentries) || !read_rockets(r, m.rockets)) {
+        !valid_ownership(*owned, mode) || !perk ||
+        (mode == MatchMode::GunGame ? static_cast<Perk>(*perk) != Perk::None
+                                    : !valid_perk(static_cast<Perk>(*perk))) ||
+        !read_deployments(r, m.strikes) || !read_deployments(r, m.sentries) ||
+        !read_rockets(r, m.rockets)) {
         return std::nullopt;
     }
     m.streak = *streak;
@@ -1052,7 +1143,13 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
     m.uav_ticks = *uav;
     m.owned = *owned;
     m.perk = static_cast<Perk>(*perk);
-    if ((m.objectives.mode == MatchMode::Search && !read_round(r, m)) || !r.finished()) {
+    if (mode == MatchMode::GunGame &&
+        (m.rewards != 0 || m.uav_ticks != 0 || !m.strikes.empty() || !m.sentries.empty() ||
+         std::any_of(m.players.begin(), m.players.end(),
+                     [](const SnapshotPlayer& p) { return p.light_step; }))) {
+        return std::nullopt;
+    }
+    if ((mode == MatchMode::Search && !read_round(r, m)) || !r.finished()) {
         return std::nullopt;
     }
     return m;
@@ -1063,12 +1160,27 @@ std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r) {
     const auto index = r.u8();
     const auto player = r.u8();
     const auto team = r.u8();
-    if (!kind || *kind > static_cast<std::uint8_t>(ObjectiveKind::PointCaptured) || !index ||
-        !player || !valid_player_or_none(*player) || !team || *team > 1 || !r.finished()) {
+    if (!kind || *kind > static_cast<std::uint8_t>(ObjectiveKind::Demoted) || !index || !player ||
+        !valid_player_or_none(*player) || !team || *team > 1 || !r.finished()) {
         return std::nullopt;
     }
     const auto event = static_cast<ObjectiveKind>(*kind);
-    if (*index >= (event == ObjectiveKind::PointCaptured ? 3 : 2)) {
+    if (event == ObjectiveKind::Promoted || event == ObjectiveKind::Demoted) {
+        if (*index >= kMaxWeapons || *player == kNoPlayer ||
+            (event == ObjectiveKind::Promoted && *index == 0) ||
+            (event == ObjectiveKind::Demoted && *index == kMaxWeapons - 1)) {
+            return std::nullopt;
+        }
+    } else if (event == ObjectiveKind::HillChanged) {
+        if (*index >= kMaxHills || *player != kNoPlayer) {
+            return std::nullopt;
+        }
+    } else if (event == ObjectiveKind::Confirmed || event == ObjectiveKind::Denied) {
+        if (*index > 1 || *player == kNoPlayer ||
+            (*index == *team) != (event == ObjectiveKind::Denied)) {
+            return std::nullopt;
+        }
+    } else if (*index >= (event == ObjectiveKind::PointCaptured ? 3 : 2)) {
         return std::nullopt;
     }
     return ObjectiveEventMsg{event, *index, *player, static_cast<Team>(*team)};
@@ -1459,8 +1571,13 @@ std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
     const auto owned = r.u8();
     if (!tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
         *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !quickdraw ||
-        *quickdraw > 1 || !owned || !valid_ownership(*owned, true) || !owns_weapon(*owned, *slot) ||
-        !r.finished()) {
+        *quickdraw > 1 || !owned || !valid_ownership(*owned, std::nullopt) ||
+        !owns_weapon(*owned, *slot) || !r.finished()) {
+        return std::nullopt;
+    }
+    // Only Gun Game can omit the knife. A knife alone could also be a Search wallet.
+    if (!owns_weapon(*owned, kKnifeSlot) &&
+        (*quickdraw || *grenades || *cooking || *tactical != GrenadeKind::Frag)) {
         return std::nullopt;
     }
     m.recoil = {*yaw, *pitch, *shots, *idle};

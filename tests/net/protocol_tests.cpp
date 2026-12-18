@@ -1,5 +1,6 @@
 #include "game/shared/protocol.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -10,6 +11,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <glm/glm.hpp>
 
 #include "engine/core/sha1.h"
 #include "game/shared/player_class.h"
@@ -266,8 +268,11 @@ TEST_CASE("a forged class is rejected both at join and between spawns", "[protoc
     SECTION("unknown tactical") {
         choice.tactical = static_cast<game::GrenadeKind>(3);
     }
+    SECTION("Gun Game's no-perk value") {
+        choice.perk = game::Perk::None;
+    }
     SECTION("unknown perk") {
-        choice.perk = static_cast<game::Perk>(4);
+        choice.perk = static_cast<game::Perk>(5);
     }
     CHECK_FALSE(decode(encode(game::ClassChoiceMsg{choice}), game::MessageType::ClassChoice,
                        game::read_class_choice));
@@ -348,7 +353,7 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     rejects({"../outside.glb"});
     rejects({"/maps/arena01.glb"});
     rejects({std::string("foo\0bar", 7)});
-    rejects({valid.map, static_cast<game::MatchMode>(5)});
+    rejects({valid.map, static_cast<game::MatchMode>(8)});
     rejects({valid.map, valid.mode, game::kMaxPlayers, 0});
     rejects({valid.map, valid.mode, 0, 4});
 
@@ -828,7 +833,8 @@ TEST_CASE("snapshots carry private class state and each visible player's Light S
     snapshot.players[1].player_id = 1;
     snapshot.owned = game::class_weapons({game::kSniperSlot, game::kRocketSlot});
     for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
-                            game::MatchMode::Domination, game::MatchMode::Search}) {
+                            game::MatchMode::Domination, game::MatchMode::Search,
+                            game::MatchMode::KillConfirmed, game::MatchMode::Hardpoint}) {
         snapshot.objectives.mode = mode;
         for (const auto perk : {game::Perk::Quickdraw, game::Perk::LightStep,
                                 game::Perk::FlakJacket, game::Perk::Hardline}) {
@@ -852,7 +858,9 @@ TEST_CASE("snapshots reject invalid perks and masks outside the mode's rules",
     const auto read = [&] {
         return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
     };
-    snapshot.perk = static_cast<game::Perk>(4);
+    snapshot.perk = game::Perk::None;
+    CHECK_FALSE(read());
+    snapshot.perk = static_cast<game::Perk>(5);
     CHECK_FALSE(read());
     snapshot.perk = game::Perk::LightStep;
     snapshot.owned = 1u << game::kKnifeSlot;
@@ -1001,26 +1009,42 @@ TEST_CASE("movement snapshots reject invalid flags, timers and targets", "[proto
     CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
 }
 
-TEST_CASE("match and snapshot carry the same bounded game mode", "[protocol][objectives]") {
+TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
+          "[protocol][objectives]") {
+    using Type = game::MessageType;
     for (const auto mode : {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
                             game::MatchMode::Domination, game::MatchMode::Search,
-                            static_cast<game::MatchMode>(200)}) {
+                            game::MatchMode::GunGame, game::MatchMode::KillConfirmed,
+                            game::MatchMode::Hardpoint, static_cast<game::MatchMode>(8)}) {
+        CAPTURE(mode);
         game::MatchStateMsg match;
         match.mode = mode;
         game::Snapshot snapshot;
         snapshot.objectives.mode = mode;
-        const auto state =
-            decode(encode(match), game::MessageType::MatchState, game::read_match_state);
-        const auto snap =
-            decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
-        if (mode == static_cast<game::MatchMode>(200)) {
+        if (mode == game::MatchMode::GunGame) {
+            snapshot.perk = game::Perk::None;
+            snapshot.owned = 1u << game::kPistolSlot;
+        }
+        const game::RoomSettingsMsg settings{"maps/arena01.glb", mode};
+        const game::VoteTallyMsg tally{{{settings.map, mode, 0}}};
+        const auto state = decode(encode(match), Type::MatchState, game::read_match_state);
+        const auto snap = decode(encode(snapshot), Type::Snapshot, game::read_snapshot);
+        const auto room = decode(encode(settings), Type::RoomSettings, game::read_room_settings);
+        const auto vote = decode(encode(tally), Type::VoteTally, game::read_vote_tally);
+        if (mode == static_cast<game::MatchMode>(8)) {
             CHECK_FALSE(state);
             CHECK_FALSE(snap);
+            CHECK_FALSE(room);
+            CHECK_FALSE(vote);
         } else {
             REQUIRE(state);
             REQUIRE(snap);
+            REQUIRE(room);
+            REQUIRE(vote);
             CHECK(state->mode == mode);
             CHECK(snap->objectives.mode == mode);
+            CHECK(room->mode == mode);
+            CHECK(vote->choices.front().mode == mode);
         }
     }
 }
@@ -1098,37 +1122,252 @@ TEST_CASE("domination snapshots validate progress, teams and positions", "[proto
     CHECK_FALSE(read());
 }
 
+TEST_CASE("Gun Game snapshots carry every rung and exactly one weapon without a perk",
+          "[protocol][objectives]") {
+    game::Snapshot snapshot;
+    snapshot.objectives.mode = game::MatchMode::GunGame;
+    snapshot.objectives.rungs = {0, 7, 2, 3, 6, 5, 1, 4};
+    snapshot.perk = game::Perk::None;
+    const auto read = [&] {
+        return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    };
+    game::WeaponStatusMsg status;
+    const auto correction = [&] {
+        return decode(encode(status), game::MessageType::WeaponStatus, game::read_weapon_status);
+    };
+    for (std::uint8_t slot = 0; slot < game::kMaxWeapons; ++slot) {
+        snapshot.owned = static_cast<std::uint8_t>(1u << slot);
+        const auto packet = read();
+        REQUIRE(packet);
+        CHECK(packet->objectives.rungs == snapshot.objectives.rungs);
+        CHECK(packet->owned == snapshot.owned);
+        CHECK(packet->perk == game::Perk::None);
+        status.owned = snapshot.owned;
+        status.slot = slot;
+        const auto loadout = correction();
+        REQUIRE(loadout);
+        CHECK(loadout->owned == snapshot.owned);
+        CHECK(loadout->slot == slot);
+    }
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    status.slot = game::kPistolSlot;
+    CHECK_FALSE(correction());
+    status.owned = 0;
+    CHECK_FALSE(correction());
+    status.owned = 1u << game::kPistolSlot;
+    status.quickdraw = true;
+    CHECK_FALSE(correction());
+    status.quickdraw = false;
+    status.grenades = 1;
+    CHECK_FALSE(correction());
+    status.grenades = 0;
+    status.tactical = game::GrenadeKind::Smoke;
+    CHECK_FALSE(correction());
+    SECTION("unknown rung") {
+        snapshot.objectives.rungs.back() = game::kMaxWeapons;
+    }
+    SECTION("class equipment") {
+        snapshot.owned = game::class_weapons({});
+    }
+    SECTION("no weapon") {
+        snapshot.owned = 0;
+    }
+    SECTION("class perk") {
+        snapshot.perk = game::Perk::Quickdraw;
+    }
+    SECTION("remote class perk") {
+        snapshot.players.emplace_back().light_step = true;
+    }
+    SECTION("unspent reward") {
+        snapshot.rewards = 1;
+    }
+    SECTION("active radar") {
+        snapshot.uav_ticks = 1;
+    }
+    SECTION("active strike") {
+        snapshot.strikes.push_back({0, {}, 0.0f, 1});
+    }
+    SECTION("active sentry") {
+        snapshot.sentries.push_back({0, {}, 0.0f, 1, 100});
+    }
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("Kill Confirmed snapshots bound the tag list and preserve live objective scores",
+          "[protocol][objectives]") {
+    game::Snapshot snapshot;
+    auto& state = snapshot.objectives;
+    state.mode = game::MatchMode::KillConfirmed;
+    state.objective_counts.back() = 17;
+    const auto read = [&] {
+        return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    };
+    const auto empty = read();
+    REQUIRE(empty);
+    CHECK(empty->objectives.tags.empty());
+    CHECK(empty->objectives.objective_counts == state.objective_counts);
+    state.tags.resize(game::kMaxTags);
+    state.tags.back() = {game::Team::B, {2.0f, 1.5f, -1.0f}, 1};
+    const auto packet = read();
+    REQUIRE(packet);
+    REQUIRE(packet->objectives.tags.size() == game::kMaxTags);
+    CHECK(packet->objectives.tags.front().ticks == game::kTagLifetimeTicks);
+    const auto& last = packet->objectives.tags.back();
+    CHECK(last.team == game::Team::B);
+    CHECK(last.position == state.tags.back().position);
+    CHECK(last.ticks == 1);
+    CHECK(packet->objectives.objective_counts == state.objective_counts);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    SECTION("excess count with a complete extra record") {
+        const auto bytes = encode(snapshot);
+        constexpr std::size_t count_offset = 11;  // header and mode
+        constexpr std::size_t first_tag = count_offset + 1;
+        CHECK(bytes.size() == 21 + 17 + 15 * game::kMaxTags);
+        auto excess = bytes;
+        ++excess[count_offset];
+        excess.insert(excess.begin() + first_tag, bytes.begin() + first_tag,
+                      bytes.begin() + first_tag + 15);
+        CHECK_FALSE(decode(excess, game::MessageType::Snapshot, game::read_snapshot));
+        state.tags.emplace_back();
+        CHECK(encode(snapshot) == bytes);
+        return;
+    }
+    SECTION("unknown team") {
+        state.tags.back().team = static_cast<game::Team>(2);
+    }
+    SECTION("nonfinite position") {
+        state.tags.back().position.z = std::numeric_limits<float>::infinity();
+    }
+    SECTION("expired") {
+        state.tags.back().ticks = 0;
+    }
+    SECTION("excess lifetime") {
+        state.tags.front().ticks = game::kTagLifetimeTicks + 1;
+    }
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("Hardpoint snapshots reveal the next hill only during the rotation warning",
+          "[protocol][objectives]") {
+    game::Snapshot snapshot;
+    auto& state = snapshot.objectives;
+    state.mode = game::MatchMode::Hardpoint;
+    state.hill_index = game::kMaxHills - 1;
+    state.hill.position = {3.5f, 0.0f, -7.0f};
+    state.hill.owner = 1;
+    state.next_hill = {-3.5f, 0.0f, 7.0f};
+    state.objective_counts[2] = 23;
+    state.hill_ticks = game::kHillWarningTicks + 1;
+    const auto read = [&] {
+        return decode(encode(snapshot), game::MessageType::Snapshot, game::read_snapshot);
+    };
+    const auto early = read();
+    REQUIRE(early);
+    CHECK(early->objectives.hill.owner == 1);
+    CHECK(early->objectives.hill_index == state.hill_index);
+    CHECK(early->objectives.hill.position == state.hill.position);
+    CHECK(early->objectives.next_hill == glm::vec3{0.0f});
+    CHECK(early->objectives.objective_counts == state.objective_counts);
+    CHECK(encode(snapshot).size() == 21 + 33);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    state.hill_ticks = game::kHillWarningTicks;
+    state.hill.owner = game::kNoPlayer;
+    state.hill.contested = true;
+    const auto warning = read();
+    REQUIRE(warning);
+    CHECK(warning->objectives.hill_ticks == game::kHillWarningTicks);
+    CHECK(warning->objectives.hill.contested);
+    CHECK(warning->objectives.hill.owner == game::kNoPlayer);
+    CHECK(warning->objectives.next_hill == state.next_hill);
+    CHECK(warning->objectives.objective_counts == state.objective_counts);
+    CHECK(encode(snapshot).size() == 21 + 45);
+    check_framing(snapshot, game::MessageType::Snapshot, game::read_snapshot);
+    SECTION("unknown hill") {
+        state.hill_index = game::kMaxHills;
+    }
+    SECTION("invalid team") {
+        state.hill.contested = false;
+        state.hill.owner = 2;
+    }
+    SECTION("contested and owned") {
+        state.hill.owner = 0;
+    }
+    SECTION("invalid contested flag") {
+        auto bytes = encode(snapshot);
+        bytes.at(11 + 1 + 12 + 1) = 2;  // header, mode, index, position and owner
+        CHECK_FALSE(decode(bytes, game::MessageType::Snapshot, game::read_snapshot));
+        return;
+    }
+    SECTION("nonfinite live hill") {
+        state.hill.position.x = std::numeric_limits<float>::infinity();
+    }
+    SECTION("nonfinite next hill") {
+        state.next_hill.y = std::numeric_limits<float>::quiet_NaN();
+    }
+    SECTION("expired") {
+        state.hill_ticks = 0;
+    }
+    SECTION("excess time") {
+        state.hill_ticks = game::kHillTicks + 1;
+    }
+    CHECK_FALSE(read());
+}
+
 TEST_CASE("reliable objective feed validates the index for each kind", "[protocol][objectives]") {
     using Kind = game::ObjectiveKind;
-    for (const auto kind :
-         {Kind::Taken, Kind::Dropped, Kind::Returned, Kind::Captured, Kind::PointCaptured}) {
-        game::ObjectiveEventMsg event{kind, 1, 6, game::Team::B};
-        if (kind == Kind::PointCaptured) {
-            event.index = 2;
-        } else if (kind == Kind::Returned) {
-            event.player = game::kNoPlayer;
-        }
+    using Team = game::Team;
+    constexpr std::array<game::ObjectiveEventMsg, 10> events{{
+        {Kind::Taken, 1, 6, Team::A},
+        {Kind::Dropped, 1, 6, Team::A},
+        {Kind::Returned, 1, game::kNoPlayer, Team::B},
+        {Kind::Captured, 1, 6, Team::A},
+        {Kind::PointCaptured, 2, 6, Team::B},
+        {Kind::Confirmed, 1, 6, Team::A},
+        {Kind::Denied, 1, 6, Team::B},
+        {Kind::HillChanged, game::kMaxHills - 1, game::kNoPlayer, Team::A},
+        {Kind::Promoted, game::kMaxWeapons - 1, 6, Team::A},
+        {Kind::Demoted, game::kMaxWeapons - 2, 6, Team::B},
+    }};
+    for (auto event : events) {
+        CAPTURE(event.kind);
         const auto read = [&] {
             return decode(encode(event), game::MessageType::ObjectiveEvent,
                           game::read_objective_event);
         };
         const auto packet = read();
         REQUIRE(packet);
-        CHECK(packet->kind == kind);
+        CHECK(packet->kind == event.kind);
         CHECK(packet->index == event.index);
-        CHECK(packet->team == game::Team::B);
+        CHECK(packet->team == event.team);
         CHECK(packet->player == event.player);
         check_framing(event, game::MessageType::ObjectiveEvent, game::read_objective_event);
         ++event.index;
         CHECK_FALSE(read());
         --event.index;
+        if (event.kind == Kind::Promoted || event.kind == Kind::Demoted) {
+            event.index = 0;
+            CHECK(read().has_value() == (event.kind == Kind::Demoted));
+            event.index = 1;
+        }
+        if (event.kind == Kind::Confirmed || event.kind == Kind::Denied) {
+            event.team = game::other_team(event.team);
+            CHECK_FALSE(read());
+            event.team = packet->team;
+        }
+        if (event.kind == Kind::HillChanged || event.kind == Kind::Confirmed ||
+            event.kind == Kind::Denied || event.kind == Kind::Promoted ||
+            event.kind == Kind::Demoted) {
+            event.player = event.kind == Kind::HillChanged ? 0 : game::kNoPlayer;
+            CHECK_FALSE(read());
+            event.player = packet->player;
+        }
         event.team = static_cast<game::Team>(2);
         CHECK_FALSE(read());
-        event.team = game::Team::A;
+        event.team = packet->team;
         event.player = game::kMaxPlayers;
         CHECK_FALSE(read());
-        event.player = 0;
-        event.kind = static_cast<Kind>(200);
+        event.player = packet->player;
+        event.kind = static_cast<Kind>(10);
         CHECK_FALSE(read());
     }
 }
@@ -1789,7 +2028,7 @@ TEST_CASE("vote tallies bound the ballot and total votes", "[protocol][vote]") {
     CHECK_FALSE(read());
     tally.choices.resize(1);
     CHECK(read());
-    tally.choices[0].mode = static_cast<game::MatchMode>(5);
+    tally.choices[0].mode = static_cast<game::MatchMode>(8);
     CHECK_FALSE(read());
     tally.choices[0].mode = game::MatchMode::Tdm;
     tally.choices[0].map = std::string(65, 'x');

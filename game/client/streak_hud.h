@@ -204,8 +204,8 @@ void submit_sentries(const NetClient& net, Cube cube) {
 }
 
 inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera) {
-    if (net.search_frozen() || net.match_phase() != MatchPhase::Playing ||
-        net.state() != NetClient::State::InGame) {
+    if (net.match_mode() == MatchMode::GunGame || net.search_frozen() ||
+        net.match_phase() != MatchPhase::Playing || net.state() != NetClient::State::InGame) {
         return;
     }
     const auto display = ImGui::GetIO().DisplaySize;

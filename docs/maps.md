@@ -109,6 +109,7 @@ door frames mark routes through buildings. A and B mark the north and
 south lanes, with Search sites outside the eastern buildings. On this
 single-layer layout, a sealed warehouse ceiling faces down and clips keep
 players off it. The central roof sits over a solid foundation.
+The Hardpoint rotation follows Domination points B, A and C.
 
 ![Plan of Breakwater](screenshots/breakwater-plan.png)
 
@@ -153,7 +154,7 @@ The bases and four staircases mirror across the middle of the yard.
 Two bridges link the control rooms above the warehouses. Take the stairs
 to reach A or C, or run the flags under the bridges past B. The outer
 lanes offer long sightlines. Health sits on the bridges, armour below.
-Twinspan supports CTF, Domination, TDM and FFA.
+Twinspan supports every mode except Search. The hills rotate B, A, C.
 
 ![Plan of Twinspan](screenshots/twinspan-plan.png)
 
@@ -180,8 +181,8 @@ These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in ra
 Site A is on the north loading platform, 4.2 m above a through route.
 Reach it by the west catwalk, the east stairs or the stairs from mid.
 Site B is inside the southeast warehouse on the ground floor. Attackers
-start west of the sites in both halves. Drydock supports Search, CTF,
-TDM and FFA. Its flags define the Search spawn sides. It has no pickups.
+start west of the sites in both halves. Drydock supports every mode except Domination. The hills rotate from
+mid to A and then B. Its flags define the Search spawn sides. It has no pickups.
 
 To check the opening race, run
 `build/debug/tests/engine_tests "every Drydock defender*"`. It measures

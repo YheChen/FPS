@@ -16,7 +16,7 @@ constexpr std::size_t index(TouchButton button) {
 
 }  // namespace
 
-TouchLayout touch_layout(glm::vec2 display) {
+TouchLayout touch_layout(glm::vec2 display, bool gun_game) {
     TouchLayout layout;
     // Leave a clear strip above the ammo HUD and an open drag area beside
     // the reticle. Limit radii on narrower screens so targets stay separate.
@@ -27,13 +27,15 @@ TouchLayout touch_layout(glm::vec2 display) {
     };
     place(TouchButton::Menu, 0.06f, 0.22f);
     place(TouchButton::Scoreboard, 0.16f, 0.22f);
-    place(TouchButton::Streak, 0.26f, 0.22f);
+    if (!gun_game) {
+        place(TouchButton::Streak, 0.26f, 0.22f);
+        place(TouchButton::Grenade, 0.94f, 0.30f);
+        place(TouchButton::Cycle, 0.73f, 0.71f);
+    }
     place(TouchButton::Use, 0.715f, 0.30f);
     place(TouchButton::Aim, 0.825f, 0.275f);
-    place(TouchButton::Grenade, 0.94f, 0.30f);
     place(TouchButton::Reload, 0.72f, 0.50f);
     place(TouchButton::Fire, 0.86f, 0.49f, 0.09f);
-    place(TouchButton::Cycle, 0.73f, 0.71f);
     place(TouchButton::Crouch, 0.84f, 0.72f);
     place(TouchButton::Jump, 0.945f, 0.69f);
     return layout;
@@ -58,7 +60,7 @@ glm::vec2 touch_drag(glm::vec2 delta, float height, float sensitivity) {
 std::size_t TouchInput::hit_test(glm::vec2 point) const {
     for (std::size_t i = 0; i < layout.buttons.size(); ++i) {
         const auto& circle = layout.buttons[i];
-        if (glm::distance(point, circle.center) <= circle.radius)
+        if (circle.radius > 0 && glm::distance(point, circle.center) <= circle.radius)
             return i;
     }
     return point.x < display_.x * 0.5f ? kMove : kLook;
@@ -69,12 +71,15 @@ bool TouchInput::held(TouchButton button) const {
 }
 
 void TouchInput::update(const eng::InputState& input, glm::vec2 display, float sensitivity,
-                        bool class_picker) {
-    if (display != display_) {
+                        bool class_picker, bool gun_game) {
+    const auto reset = [&] {
         *this = {};
         display_ = display;
-        layout = touch_layout(display);
-    }
+        gun_game_ = gun_game;
+        layout = touch_layout(display, gun_game);
+    };
+    if (display != display_ || gun_game != gun_game_)
+        reset();
     if (display.x <= 0.0f || display.y <= 0.0f)
         return;
 
@@ -83,9 +88,7 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
     for (const auto& event : input.fingers()) {
         using eng::FingerPhase;
         if (event.phase == FingerPhase::CancelAll) {
-            *this = {};
-            display_ = display;
-            layout = touch_layout(display);
+            reset();
             continue;
         }
 

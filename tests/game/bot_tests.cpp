@@ -1093,6 +1093,44 @@ TEST_CASE("domination routes to the nearest non-owned point, ties by map order",
     CHECK_FALSE(goal());
 }
 
+TEST_CASE("bots chase to knife range on the last Gun Game rung", "[bot][gungame]") {
+    auto senses = looking_at_enemy(8.0f);
+    senses.held_slot = game::kKnifeSlot;
+    senses.owned = 1u << game::kKnifeSlot;
+    game::BotState state;
+    const game::BotConfig config = game::bot_config_for(game::BotSkill::Deadly);
+    const auto chase = run(state, senses, config, 20);
+    CHECK(chase.weapon_slot == game::kKnifeSlot);
+    CHECK(game::has_button(chase, game::Button::Forward));
+    CHECK(game::has_button(chase, game::Button::Sprint));
+    CHECK_FALSE(game::has_button(chase, game::Button::Fire));
+    senses.target_position.z = -1.2f;
+    const auto swing = run(state, senses, config, 20);
+    CHECK(game::has_button(swing, game::Button::Fire));
+    CHECK_FALSE(game::has_button(swing, game::Button::Back));
+}
+
+TEST_CASE("bots gather nearby tags and hold the active hill through the warning",
+          "[bot][killconfirmed][hardpoint]") {
+    game::ObjectiveState objectives;
+    const auto goal = [&] {
+        return game::objective_goal(objectives, {}, glm::vec3{0.0f}, game::Team::B, 1, false);
+    };
+    objectives.mode = game::MatchMode::KillConfirmed;
+    objectives.tags.push_back({game::Team::A, {30, 0, 0}});
+    CHECK_FALSE(goal());
+    objectives.tags.push_back({game::Team::A, {8, 0, 0}});
+    CHECK(goal() == objectives.tags.back().position);
+    objectives.tags.push_back({game::Team::B, {2, 0, 0}});
+    CHECK(goal() == objectives.tags.back().position);
+    objectives.mode = game::MatchMode::Hardpoint;
+    objectives.hill.position = {12, 0, 0};
+    objectives.hill.owner = 1;
+    objectives.hill_ticks = game::kHillWarningTicks;
+    objectives.next_hill = {-12, 0, 0};
+    CHECK(goal() == objectives.hill.position);
+}
+
 TEST_CASE("an objective route rounds cover and holds ground under fire", "[bot][route]") {
     const game::BotConfig config = game::bot_config_for(game::BotSkill::Deadly);
     game::BotState state;

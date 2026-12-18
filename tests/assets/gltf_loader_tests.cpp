@@ -24,10 +24,10 @@ TEST_CASE("arena01.glb loads with expected structure", "[gltf]") {
     REQUIRE(model != nullptr);
 
     // One mesh per box (so UVs can be scaled to each box's world size),
-    // plus 8 spawns, 7 objective markers and 8 pickups.
+    // plus 8 spawns, 10 objective markers and 8 pickups.
     CHECK(model->materials.size() == 4);
     CHECK(model->meshes.size() == 14);
-    CHECK(model->nodes.size() == 37);
+    CHECK(model->nodes.size() == 40);
 
     // Every mesh is an indexed cube: 24 vertices, 36 indices, valid indices.
     for (const eng::GltfMesh& mesh : model->meshes) {

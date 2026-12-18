@@ -4,6 +4,7 @@
 #include <system_error>
 
 #include "engine/core/log.h"
+#include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
 
 #if defined(__EMSCRIPTEN__)
@@ -131,6 +132,12 @@ std::string server_host(std::string_view address, std::uint16_t& port) {
 
 ClientArgs parse_client_args(int argc, char** argv) {
     ClientArgs args;
+    const auto bot_mode = [&](std::string_view value) {
+        if (const auto mode = match_mode_from_name(value))
+            args.bot_mode = *mode;
+        else
+            args.error = "Unknown bot match mode. Choose a mode in Play vs Bots.";
+    };
     const auto bot_count = [&](std::string_view value) {
         int count = 0;
         const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
@@ -159,6 +166,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
         } else if (arg == "--bots") {
             if (const auto value = next_value())
                 bot_count(*value);
+        } else if (arg == "--mode") {
+            bot_mode(next_value().value_or(""));
         } else if (arg == "--room") {
             args.room = next_value().value_or("");
         } else if (arg == "--create-private") {
@@ -274,6 +283,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
     // previously played on a different server.
     if (const auto count = query_param("bots"))
         bot_count(*count);
+    if (const auto mode = query_param("mode"); args.bots && mode)
+        bot_mode(*mode);
     if (const auto code = query_param("room")) {
         args.room = *code;
         args.connect_host = kWebServer;

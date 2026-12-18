@@ -10,7 +10,8 @@
 namespace game {
 
 enum class GrenadeKind : std::uint8_t { Frag, Smoke, Flash };
-enum class Perk : std::uint8_t { Quickdraw, LightStep, FlakJacket, Hardline };
+// None is the server-assigned Gun Game loadout, never a class choice.
+enum class Perk : std::uint8_t { Quickdraw, LightStep, FlakJacket, Hardline, None };
 
 // The knife and a frag are common to every class. Only the choices travel
 // from the player to the server, which derives the ownership bits itself.

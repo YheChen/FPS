@@ -233,7 +233,7 @@ public:
     // answers "is that one of mine" for a specific id.
     bool same_team(std::uint8_t id) const {
         const auto it = players_.find(id);
-        return match_mode_ != MatchMode::Ffa && it != players_.end() && it->second.team == my_team_;
+        return !free_for_all(match_mode_) && it != players_.end() && it->second.team == my_team_;
     }
 
     // One line of chat as the client will show it. The NAME is resolved at

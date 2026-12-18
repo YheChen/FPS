@@ -2696,6 +2696,36 @@ void play_objective_arena(const std::string& name, game::MatchMode mode,
     for (int i = 0; i < bots; ++i)
         REQUIRE(h.game.add_bot("bot" + std::to_string(i + 1)));
 
+    if (mode == game::MatchMode::GunGame || mode == game::MatchMode::KillConfirmed ||
+        mode == game::MatchMode::Hardpoint) {
+        // No observer to influence targeting, tag collection or control.
+        while (h.game.phase() == game::MatchPhase::Playing && h.game.current_tick() < 60 * 60 * 10)
+            h.tick();
+        CAPTURE(mode, h.game.current_tick());
+        REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+        REQUIRE(h.join(1, "watcher") == bots);
+        const auto results =
+            decode_to(h.net.sent, 1, MsgType::MatchSummary, game::read_match_summary);
+        REQUIRE(results.size() == 1);
+        REQUIRE(results.front().rows.size() == bots);
+        const auto winner = results.front().winner;
+        if (mode == game::MatchMode::GunGame) {
+            REQUIRE(winner < bots);
+            CHECK(results.front().rows[winner].objectives == game::kGunLadder.size());
+        } else {
+            REQUIRE(winner < 2);
+            const auto scores =
+                decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+            REQUIRE_FALSE(scores.empty());
+            CHECK(scores.back().score_a != scores.back().score_b);
+        }
+        // Exercise the vote log and restart path for every mode name.
+        h.tick(static_cast<int>(game::kMatchRestartSeconds * 60) + 1);
+        CHECK(h.game.phase() == game::MatchPhase::Playing);
+        CHECK(h.game.mode() == mode);
+        return;
+    }
+
     // Bots have no peers. Connect a passive client to receive their events.
     // In Search wait out the buy phase so it observes the opening round.
     if (mode == game::MatchMode::Search)
@@ -3822,4 +3852,114 @@ TEST_CASE("Flak jacket halves rocket self damage and keeps the launch", "[server
     REQUIRE(player);
     CHECK(player->health == 75);
     CHECK(player->velocity.y > game::kMove.jump_speed);
+}
+
+TEST_CASE("Gun Game ends when one of six bots lands the knife kill", "[server][gungame]") {
+    play_objective_arena("arena01.glb", game::MatchMode::GunGame);
+}
+TEST_CASE("Six bots complete Kill Confirmed with a winner", "[server][killconfirmed]") {
+    play_objective_arena("arena01.glb", game::MatchMode::KillConfirmed);
+}
+TEST_CASE("Six bots complete Hardpoint with a winner", "[server][hardpoint]") {
+    play_objective_arena("arena01.glb", game::MatchMode::Hardpoint);
+}
+
+TEST_CASE("Gun Game locks each rung through respawns and ends with a demotion",
+          "[server][gungame]") {
+    auto map = box_map(flat_floor(60), default_spawns());
+    map.mode = game::MatchMode::GunGame;
+    auto guns = test_arsenal();
+    // Isolate the ladder from projectile travel and melee range.
+    for (auto& gun : guns.weapons) {
+        gun = guns.weapons[0];
+        gun.damage = 200.0f;
+    }
+    Harness h(map, std::move(guns));
+    const auto d = set_up_duel(h);
+    const auto status = [&](std::uint32_t peer, std::size_t rung) {
+        const auto updates =
+            decode_to(h.net.sent, peer, MsgType::WeaponStatus, game::read_weapon_status);
+        REQUIRE_FALSE(updates.empty());
+        const auto& current = updates.back();
+        CHECK(current.slot == game::kGunLadder[rung]);
+        CHECK(current.owned == (1u << game::kGunLadder[rung]));
+        CHECK(current.grenades == 0);
+    };
+    status(d.shooter_peer, 0);
+    const auto target = h.observed(d.victim_peer, d.victim_id);
+    const auto shooter = h.observed(d.shooter_peer, d.shooter_id);
+    REQUIRE(target);
+    REQUIRE(shooter);
+    auto reverse = aim_at(target->position, shooter->position, true);
+    reverse.weapon_slot = game::kPistolSlot;
+    h.drive_tick(d.victim_peer, reverse);
+    game::set_button(reverse, game::Button::Fire, false);
+    h.drive_tick(d.victim_peer, reverse);
+    h.tick(230);
+    status(d.victim_peer, 1);
+    status(d.shooter_peer, 0);
+    for (std::size_t rung = 0; rung < game::kGunLadder.size(); ++rung) {
+        CAPTURE(rung);
+        h.net.clear();
+        // Ask for a forbidden switch, then fire the granted weapon.
+        auto wrong = d.hold_still;
+        wrong.weapon_slot = game::kGunLadder[(rung + 1) % game::kGunLadder.size()];
+        h.drive(d.shooter_peer, wrong, 30);
+        auto fire = d.fire;
+        fire.weapon_slot = game::kGunLadder[rung];
+        h.drive_tick(d.shooter_peer, fire);
+        REQUIRE(h.net.count_to(d.shooter_peer, MsgType::PlayerDied) == 1);
+        if (rung + 1 == game::kGunLadder.size())
+            break;
+        h.drive_tick(d.shooter_peer, d.hold_still);
+        h.tick(230);
+        status(d.shooter_peer, rung + 1);
+        status(d.victim_peer, 1);
+        const auto frames =
+            decode_to(h.net.sent, d.shooter_peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        CHECK(frames.back().objectives.rungs[d.shooter_id] == rung + 1);
+        CHECK(frames.back().perk == game::Perk::None);
+        CHECK(frames.back().streak == 0);
+        CHECK(frames.back().rewards == 0);
+    }
+    status(d.victim_peer, 0);
+    const auto results =
+        decode_to(h.net.sent, d.shooter_peer, MsgType::MatchSummary, game::read_match_summary);
+    REQUIRE(results.size() == 1);
+    CHECK(results.front().winner == d.shooter_id);
+    CHECK(results.front().rows.at(d.victim_id).objectives == 1);
+}
+
+TEST_CASE("Kill Confirmed leaves the team score at zero on a distant kill",
+          "[server][killconfirmed]") {
+    auto map = box_map(flat_floor(60), default_spawns());
+    map.mode = game::MatchMode::KillConfirmed;
+    Harness h(map);
+    const auto d = set_up_duel(h);
+    h.net.clear();
+    REQUIRE(h.drive_until(d.shooter_peer, d.fire, MsgType::PlayerDied, 60) > 0);
+    h.tick(60);
+    const auto scores =
+        decode_to(h.net.sent, d.shooter_peer, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(scores.empty());
+    CHECK(scores.back().score_a == 0);
+    CHECK(scores.back().score_b == 0);
+    const auto frames =
+        decode_to(h.net.sent, d.shooter_peer, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(frames.empty());
+    CHECK(frames.back().objectives.tags.size() == 1);
+}
+
+TEST_CASE("Hardpoint credits the last second to occupants before rotation", "[server][hardpoint]") {
+    auto map = box_map(flat_floor(60), default_spawns());
+    map.mode = game::MatchMode::Hardpoint;
+    map.markers.objectives.hills = default_spawns();
+    Harness h(map);
+    REQUIRE(h.join(1, "holder") == 0);
+    h.tick(game::kHillTicks);
+    const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(frames.empty());
+    CHECK(frames.back().objectives.hill_index == 1);
+    CHECK(frames.back().objectives.objective_counts[0] == 60);
 }

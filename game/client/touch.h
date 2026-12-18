@@ -40,7 +40,7 @@ struct TouchLayout {
     float stick_radius = 0.0f;
 };
 
-TouchLayout touch_layout(glm::vec2 display);
+TouchLayout touch_layout(glm::vec2 display, bool gun_game = false);
 glm::vec2 touch_stick(glm::vec2 offset, float radius);
 glm::vec2 touch_drag(glm::vec2 delta, float height, float sensitivity);
 
@@ -49,7 +49,7 @@ public:
     // Sample once per render frame. A tap between fixed ticks survives until
     // apply() merges it with the keyboard and controller on the next tick.
     void update(const eng::InputState& input, glm::vec2 display, float sensitivity,
-                bool class_picker = false);
+                bool class_picker = false, bool gun_game = false);
     void apply(InputCommand& command);
     bool held(TouchButton button) const;
 
@@ -74,6 +74,7 @@ private:
     static constexpr auto kLook = kMove + 1;
     std::array<std::optional<Finger>, kLook + 1> fingers_{};
     glm::vec2 display_{};
+    bool gun_game_ = false;
     std::array<bool, kTouchButtonCount> pending_{};
 
     std::size_t hit_test(glm::vec2 point) const;

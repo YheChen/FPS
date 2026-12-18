@@ -120,12 +120,16 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
         const auto& player = *players_[row.id];
         if (player.profile.empty())
             continue;
-        const bool won =
-            summary_.winner ==
-            (mode() == MatchMode::Ffa ? row.id : static_cast<std::uint8_t>(player.team));
+        const bool won = summary_.winner ==
+                         (free_for_all(mode()) ? row.id : static_cast<std::uint8_t>(player.team));
         const auto* previous = stats_->find_profile(player.profile);
         const auto level = profile_level(previous ? previous->xp : 0u);
-        const auto award = profile_xp(row.kills, row.assists, row.objectives, won, true);
+        auto objectives = row.objectives;
+        if (mode() == MatchMode::GunGame)
+            objectives = 0;  // Ladder kills have already earned XP.
+        if (mode() == MatchMode::Hardpoint)
+            objectives /= 10;  // One objective per ten seconds held.
+        const auto award = profile_xp(row.kills, row.assists, objectives, won, true);
         stats_->record_match(player.name, player.profile, award);
         if (const auto* updated = stats_->find_profile(player.profile)) {
             eng::ByteWriter writer;

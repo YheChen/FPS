@@ -7,6 +7,7 @@
 
 #include "game/server/server_game.h"
 #include "game/server/stats_store.h"
+#include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
 
 namespace game {
@@ -32,22 +33,6 @@ std::size_t utf8_length(std::string_view text) {
         (first == 0xf0 && second < 0x90) || (first == 0xf4 && second > 0x8f))
         return 0;
     return length;
-}
-
-std::string_view mode_name(MatchMode mode) {
-    switch (mode) {
-        case MatchMode::Ffa:
-            return "ffa";
-        case MatchMode::Tdm:
-            return "tdm";
-        case MatchMode::Ctf:
-            return "ctf";
-        case MatchMode::Domination:
-            return "domination";
-        case MatchMode::Search:
-            return "search";
-    }
-    return "unknown";
 }
 
 std::string_view phase_name(MatchPhase phase) {
@@ -93,7 +78,7 @@ std::string ServerGame::status_json() const {
     const auto state = match_state();
     std::string result = std::format(
         R"({{"map":{},"mode":"{}","phase":"{}","seconds_remaining":{},"team_scores":[{},{}],"players":[)",
-        json_string(map_name_), mode_name(state.mode), phase_name(state.phase),
+        json_string(map_name_), match_mode_name(state.mode), phase_name(state.phase),
         state.seconds_remaining, state.score_a, state.score_b);
     for (const auto& player : players_) {
         if (!player)

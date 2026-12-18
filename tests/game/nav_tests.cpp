@@ -526,7 +526,7 @@ TEST_CASE("every Drydock defender can beat the fastest attacker to either bomb s
 }
 
 TEST_CASE("every spawn can reach every objective on the shipped arenas",
-          "[nav][assets][arena][ctf][dom][search]") {
+          "[nav][assets][arena][ctf][dom][search][hardpoint]") {
     for (const std::string name : kArenas) {
         INFO(name);
         const auto arena = test::load_arena(name);
@@ -534,24 +534,28 @@ TEST_CASE("every spawn can reach every objective on the shipped arenas",
         const auto& [meshes, markers] = *arena;
         REQUIRE_FALSE(markers.spawns.empty());
         const game::NavGrid grid = game::build_nav_grid(meshes);
+        const auto check_goal = [&](glm::vec3 goal) {
+            INFO("goal " << goal.x << ", " << goal.y << ", " << goal.z);
+            for (const auto& spawn : markers.spawns) {
+                INFO("spawn " << spawn.x << ", " << spawn.y << ", " << spawn.z);
+                const auto route = game::find_path(grid, spawn, goal);
+                REQUIRE_FALSE(route.empty());
+                require_legs_walkable(grid, spawn, route);
+                CHECK(glm::distance(route.back(), goal) <= grid.cell_size());
+            }
+        };
         const auto check_goals = [&](const auto& goals, const auto& present) {
             for (std::size_t i = 0; i < goals.size(); ++i) {
-                if (!present[i])
-                    continue;
-                const auto& goal = goals[i];
-                INFO("goal " << goal.x << ", " << goal.y << ", " << goal.z);
-                for (const auto& spawn : markers.spawns) {
-                    INFO("spawn " << spawn.x << ", " << spawn.y << ", " << spawn.z);
-                    const auto route = game::find_path(grid, spawn, goal);
-                    REQUIRE_FALSE(route.empty());
-                    require_legs_walkable(grid, spawn, route);
-                    CHECK(glm::distance(route.back(), goal) <= grid.cell_size());
-                }
+                if (present[i])
+                    check_goal(goals[i]);
             }
         };
         check_goals(markers.objectives.bases, markers.flags_present);
         check_goals(markers.objectives.points, markers.points_present);
         check_goals(markers.sites, markers.sites_present);
+        REQUIRE(markers.objectives.hills.size() >= 2);
+        for (const auto& hill : markers.objectives.hills)
+            check_goal(hill);
     }
 }
 

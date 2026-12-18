@@ -42,6 +42,7 @@ inline game::MapMarkers arena01_markers() {
                 {0, 0.1f, 16},  {0, 0.1f, -16},  {16, 0.1f, 0},   {-16, 0.1f, 0}};
     m.objectives.bases = {{{-18, 0, 0}, {18, 0, 0}}};
     m.objectives.points = {{{-12, 0, -10}, {0, 1.5f, 0}, {12, 0, 10}}};
+    m.objectives.hills = {{0, 1.5f, 0}, {-12, 0, -10}, {12, 0, 10}};
     m.sites = {{{10, 0, -10}, {10, 0, 10}}};
     m.flags_present.set();
     m.points_present.set();
@@ -60,6 +61,7 @@ inline game::MapMarkers arena02_markers() {
                 {0, 0.1f, -14}, {0, 0.1f, 14}, {10, 0.1f, 0},   {-10, 0.1f, 0}};
     m.objectives.bases = {{{-20, 1.5f, 0}, {20, 1.5f, 0}}};
     m.objectives.points = {{{-16, 1.5f, -6}, {0, 0, 5}, {16, 1.5f, 6}}};
+    m.objectives.hills = {{0, 0, 5}, {-18, 1.5f, 0}, {18, 1.5f, 0}};
     m.sites = {{{7, 0, -5}, {7, 0, 5}}};
     m.flags_present.set();
     m.points_present.set();

@@ -61,7 +61,7 @@ puts Search defenders on a connector between two sites. The rooftop
 showcase demonstrates lighting and materials in practice.
 
 [Breakwater](screenshots/breakwater-plan.png) is a 68 × 52 m kit map for
-all five modes. Flank through the four service buildings, take the open
+all eight modes. Flank through the four service buildings, take the open
 perimeter or climb either stair to the centre roof.
 
 [Twinspan](maps.md#twinspan) and [Drydock](maps.md#drydock) are 76 × 60 m.

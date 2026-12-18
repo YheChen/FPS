@@ -222,4 +222,18 @@ TEST_CASE("choosing a class by touch cannot activate a streak at spawn", "[touch
     CHECK_FALSE(has_button(screen.tick(), Button::Streak));
 }
 
+TEST_CASE("Gun Game frees unused touch buttons and restores them on rotation", "[touch][modes]") {
+    Screen screen;
+    const auto grenade = screen.center(TouchButton::Grenade);
+    screen.finger(1, FingerPhase::Down, grenade);
+    screen.touch.update(screen.input, screen.display, 1.0f, false, true);
+    for (const auto button : {TouchButton::Streak, TouchButton::Cycle, TouchButton::Grenade})
+        CHECK(screen.touch.layout.buttons[static_cast<std::size_t>(button)].radius == 0.0f);
+    CHECK_FALSE(has_button(screen.tick(), Button::Grenade));
+    screen.input.begin_frame();
+    screen.finger(2, FingerPhase::Down, grenade);
+    screen.frame();
+    CHECK(has_button(screen.tick(), Button::Grenade));
+}
+
 }  // namespace

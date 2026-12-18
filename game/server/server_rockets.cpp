@@ -49,7 +49,7 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
     targets.reserve(2 * kMaxPlayers);
     for (auto it = rockets_.begin(); it != rockets_.end();) {
         const auto shooter = it->view.shooter;
-        const bool ffa = mode() == MatchMode::Ffa;
+        const bool ffa = free_for_all(mode());
         targets.clear();
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             const auto& player = players_[id];

@@ -55,6 +55,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     MapMarkers markers;
     // Bound storage by actual node count, never by an untrusted suffix.
     std::vector<std::optional<glm::vec3>> spawns;
+    std::vector<std::optional<glm::vec3>> hills;
     std::array<std::optional<PickupSpawn>, kMaxPickups> pickups{};
     std::size_t pickup_count = 0;
     bool has_kill_height = false;
@@ -63,7 +64,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         const bool is_kill_height = name == "kill_height";
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
             !name.starts_with("point_") && !name.starts_with("site_") &&
-            !name.starts_with("pickup_") && !is_kill_height) {
+            !name.starts_with("pickup_") && !name.starts_with("hill_") && !is_kill_height) {
             continue;
         }
         const glm::vec3 position{node.transform[3]};
@@ -80,20 +81,22 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             }
             has_kill_height = true;
             markers.objectives.kill_height = position.y;
-        } else if (name.starts_with("spawn_")) {
-            const auto index = index_of(name.substr(6));
-            if (!index || *index >= nodes.size()) {
-                error = "invalid spawn index: " + node.name;
+        } else if (name.starts_with("spawn_") || name.starts_with("hill_")) {
+            const bool hill = name.starts_with("hill_");
+            auto& positions = hill ? hills : spawns;
+            const auto index = index_of(name.substr(hill ? 5u : 6u));
+            if (!index || *index >= nodes.size() || (hill && *index >= kMaxHills)) {
+                error = "invalid marker index: " + node.name;
                 return std::nullopt;
             }
-            if (spawns.size() <= *index) {
-                spawns.resize(*index + 1);
+            if (positions.size() <= *index) {
+                positions.resize(*index + 1);
             }
-            if (spawns[*index]) {
+            if (positions[*index]) {
                 error = "duplicate marker: " + node.name;
                 return std::nullopt;
             }
-            spawns[*index] = position;
+            positions[*index] = position;
         } else if (name.starts_with("pickup_")) {
             const PickupType* type = nullptr;
             for (const auto& candidate : pickup_types) {
@@ -138,12 +141,19 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             }
         }
     }
-    for (std::size_t i = 0; i < spawns.size(); ++i) {
-        if (!spawns[i]) {
-            error = "missing spawn_" + std::to_string(i);
-            return std::nullopt;
+    const auto collect = [&](const auto& positions, auto& result, const char* prefix) {
+        for (std::size_t i = 0; i < positions.size(); ++i) {
+            if (!positions[i]) {
+                error = prefix + std::to_string(i);
+                return false;
+            }
+            result.push_back(*positions[i]);
         }
-        markers.spawns.push_back(*spawns[i]);
+        return true;
+    };
+    if (!collect(spawns, markers.spawns, "missing spawn_") ||
+        !collect(hills, markers.objectives.hills, "missing hill_")) {
+        return std::nullopt;
     }
     for (std::size_t i = 0; i < pickup_count; ++i) {
         if (!pickups[i]) {
@@ -183,6 +193,14 @@ std::optional<std::string> marker_error(const MapMarkers& markers, MatchMode mod
         case MatchMode::Search:
             require(sites, markers.sites_present);
             break;
+        case MatchMode::Hardpoint:
+            if (markers.objectives.hills.empty())
+                append("hill_0");
+            if (markers.objectives.hills.size() < 2)
+                append("hill_1");
+            break;
+        case MatchMode::GunGame:
+        case MatchMode::KillConfirmed:
         case MatchMode::Tdm:
         case MatchMode::Ffa:
             break;
@@ -192,6 +210,9 @@ std::optional<std::string> marker_error(const MapMarkers& markers, MatchMode mod
     }
     if (markers.pickups.size() > kMaxPickups) {
         return "too many pickup markers";
+    }
+    if (markers.objectives.hills.size() > kMaxHills) {
+        return "too many hill markers";
     }
     return std::nullopt;
 }

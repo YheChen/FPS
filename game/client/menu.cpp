@@ -18,6 +18,7 @@
 #include "engine/core/log.h"
 #include "engine/core/version.h"
 #include "game/client/class_ui.h"
+#include "game/client/mode_display.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
@@ -34,9 +35,6 @@ constexpr ImVec2 kMiddle{0, 0.5f};
 constexpr ImVec2 kCenter{0.5f, 0.5f};
 
 enum class Icon { Player, Server, Practice, Play, Power, Back };
-
-constexpr std::array kModes{"Free for All", "Team Deathmatch", "Capture the Flag", "Domination",
-                            "Search & Destroy"};
 
 bool same_settings(const RoomSettingsMsg& a, const RoomSettingsMsg& b) {
     return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill;
@@ -272,7 +270,8 @@ struct Column {
         setup.map = maps[choice(238, "Map", std::filesystem::path(setup.map).stem().string(), index,
                                 maps.size())];
         const auto mode = static_cast<std::size_t>(setup.mode);
-        setup.mode = static_cast<MatchMode>(choice(296, "Mode", kModes[mode], mode, kModes.size()));
+        setup.mode =
+            static_cast<MatchMode>(choice(296, "Mode", kModes[mode].menu, mode, kModes.size()));
         setup.bots = static_cast<std::uint8_t>(
             min_bots + choice(354, "Bots", std::to_string(setup.bots), setup.bots - min_bots,
                               kMaxPlayers - min_bots));
@@ -305,7 +304,8 @@ struct Column {
         text(draw, at(0, 592), 20 * s, accent,
              std::format("CLASS {} SELECTED FOR NEXT SPAWN", prefs.selected_class + 1), kMiddle,
              true);
-        text(draw, at(0, 621), 17 * s, muted, "Search & Destroy uses only your perk.", kMiddle);
+        text(draw, at(0, 621), 17 * s, muted, "Search uses only your perk. Gun Game skips classes.",
+             kMiddle);
     }
 
     void settings(Settings& prefs, int& section, bool touch, ProfileEditor& profile,
@@ -851,7 +851,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             const auto& current = room_.settings;
             text(draw, body.at(0, 285), 26 * s, white,
                  std::format("{}   /   {}", std::filesystem::path(current.map).stem().string(),
-                             kModes[static_cast<std::size_t>(current.mode)]),
+                             mode_display(current.mode).menu),
                  kMiddle, true);
             text(draw, body.at(0, 327), 20 * s, muted,
                  room_.owner ? "Change settings between matches."

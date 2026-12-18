@@ -13,9 +13,11 @@
 #include <utility>
 #include <vector>
 
+#include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
 
 namespace game {
@@ -26,7 +28,7 @@ std::string match_player_name(const NetClient& net, std::uint8_t id) {
 }
 
 glm::vec3 match_player_color(const NetClient& net, std::uint8_t id) {
-    if (net.match_mode() != MatchMode::Ffa) {
+    if (!free_for_all(net.match_mode())) {
         if (const auto it = net.players().find(id); it != net.players().end()) {
             return ui::team_tint(it->second.team);
         }
@@ -92,27 +94,15 @@ void draw_progress(ImDrawList* draw, ImVec2 center, float s, const NetClient& ne
              {0.5f, 0.5f}, true);
 }
 
-std::string_view mode_name(MatchMode mode) {
-    switch (mode) {
-        case MatchMode::Search:
-            return "SEARCH & DESTROY";
-        case MatchMode::Tdm:
-            return "TEAM DEATHMATCH";
-        case MatchMode::Ctf:
-            return "CAPTURE THE FLAG";
-        case MatchMode::Domination:
-            return "DOMINATION";
-        case MatchMode::Ffa:
-            return "FREE FOR ALL";
-    }
-    return {};
-}
-
 // Objective scores survive a player leaving. Only FFA uses individual kills.
 std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
     if (net.match_phase() != MatchPhase::Ended) {
         return "SCOREBOARD";
     }
+    // Only the summary identifies the winning knife kill. Two players can
+    // occupy the last rung with different kill counts.
+    if (net.match_mode() == MatchMode::GunGame)
+        return "MATCH OVER";
     if (net.match_mode() == MatchMode::Ffa) {
         if (rows.empty() || rows.front().second.kills == 0 ||
             (rows.size() > 1 && rows[0].second.kills == rows[1].second.kills)) {
@@ -131,11 +121,13 @@ std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
 
 void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net,
                  const std::vector<Row>& rows) {
-    const bool ffa = net.match_mode() == MatchMode::Ffa;
+    const bool ffa = free_for_all(net.match_mode());
     const float x = origin.x;
     const float right = x + width;
     const float kills = right - 90 * s;
-    const float voice = kills - 64 * s;
+    const auto stat = mode_display(net.match_mode()).stat;
+    const float objective = kills - 64 * s;
+    const float voice = objective - (stat.empty() ? 0.0f : 64.0f * s);
     const float deaths = right - 14 * s;
     float y = origin.y;
     for (const Team team : {net.my_team(), other_team(net.my_team())}) {
@@ -154,6 +146,8 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
                      std::to_string(net.team_score(team)), {0, 0.5f}, true);
         }
         ui::text(draw, {voice, mid}, 14 * s, ui::muted, "MUTE", {1, 0.5f}, true);
+        if (!stat.empty())
+            ui::text(draw, {objective, mid}, 14 * s, ui::accent, stat, {1, 0.5f}, true);
         ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
         ui::text(draw, {deaths, mid}, 14 * s, ui::muted, "DEATHS", {1, 0.5f}, true);
         y += 38 * s;
@@ -192,10 +186,15 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
                 cell(draw, {voice - 32 * s, cy}, 55 * s, 15 * s, muted ? ui::danger : ui::accent,
                      muted ? "MUTED" : "TALKING", true, true);
             }
-            const float space = width - (muted || talking ? 310 : 252) * s;
+            const float space = voice - x - (muted || talking ? 156 : 98) * s;
             draw_name_card(draw, {x + 58 * s, cy}, space, s,
                            it == net.players().end() ? std::uint8_t{} : it->second.level(),
                            match_player_name(net, id), mine);
+            if (!stat.empty()) {
+                const auto value = live_objective_score(net.match_mode(), net.objectives(), id);
+                ui::text(draw, {objective, cy}, 20 * s, ui::accent, std::to_string(value),
+                         {1, 0.5f}, true);
+            }
             ui::text(draw, {kills, cy}, 20 * s, ui::white, std::to_string(score.kills), {1, 0.5f},
                      true);
             ui::text(draw, {deaths, cy}, 20 * s, ui::white, std::to_string(score.deaths), {1, 0.5f},
@@ -268,7 +267,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         return row.shots == 0 ? std::string("-")
                               : std::format("{:.1f}%", 100.0 * row.hits / row.shots);
     };
-    const bool ffa = net.match_mode() == MatchMode::Ffa;
+    const bool ffa = free_for_all(net.match_mode());
     std::string result = "DRAW";
     if (summary.winner != kNoPlayer) {
         if (!ffa && summary.winner <= static_cast<std::uint8_t>(Team::B)) {
@@ -280,7 +279,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     draw->AddRectFilled({}, display, fade(ui::ink, 0.83f));
     rect(0, 0, 960, 620, ui::panel);
     rect(0, 0, 960, 3, ui::accent);
-    label(22, 26, 380, 16, ui::accent, mode_name(net.match_mode()));
+    label(22, 26, 380, 16, ui::accent, mode_display(net.match_mode()).heading);
     draw_progress(draw, at(560, 26), s, net);
     label(22, 60, 410, 42, ui::white, result);
     if (!ffa) {
@@ -303,14 +302,20 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     award(22, "MOST DAMAGE", summary.most_damage,
           [](const MatchRow& row) { return std::to_string(row.damage); });
     award(330, "BEST ACCURACY   /   20+ SHOTS", summary.best_accuracy, accuracy);
-    award(638, "MOST OBJECTIVES", summary.most_objectives,
+    const auto& mode = mode_display(net.match_mode());
+    award(638, mode.award, summary.most_objectives,
           [](const MatchRow& row) { return std::to_string(row.objectives); });
 
     label(36, 196, 170, 16, ui::muted, "PLAYER");
     constexpr std::array<float, 8> columns{268, 332, 396, 480, 608, 704, 804, 924};
-    constexpr std::array<std::string_view, 8> headings{"KILLS",      "DEATHS",       "ASSISTS",
-                                                       "DAMAGE",     "HITS / SHOTS", "ACCURACY",
-                                                       "OBJECTIVES", "LONGEST LIFE"};
+    const std::array<std::string_view, 8> headings{"KILLS",
+                                                   "DEATHS",
+                                                   "ASSISTS",
+                                                   "DAMAGE",
+                                                   "HITS / SHOTS",
+                                                   "ACCURACY",
+                                                   mode.stat.empty() ? "OBJECTIVES" : mode.stat,
+                                                   "LONGEST LIFE"};
     for (std::size_t i = 0; i < columns.size(); ++i) {
         label(columns[i], 196, i < 3 ? 56.0f : 82.0f, 16, ui::muted, headings[i], true);
     }
@@ -356,7 +361,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
             map.remove_suffix(4);
         }
         label(u + 60, 551, 165, 23, ui::white, map);
-        label(u + 60, 576, 165, 16, ui::muted, mode_name(choice.mode));
+        label(u + 60, 576, 165, 16, ui::muted, mode_display(choice.mode).heading);
         label(u + 286, 551, 52, 24, ui::accent, std::to_string(choice.votes), true);
         label(u + 286, 576, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);
     }
@@ -366,19 +371,27 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     const auto display = ImGui::GetIO().DisplaySize;
     const bool ended = net.match_phase() == MatchPhase::Ended;
     const bool careers = !net.leaderboard().empty();
-    const bool stacked = careers && display.x < 920 * ui::scale() && display.x < display.y;
+    const float extra = mode_display(net.match_mode()).stat.empty() ? 0.0f : 64.0f;
+    const bool stacked =
+        careers && display.x < (920 + extra) * ui::scale() && display.x < display.y;
     std::vector<Row> rows(net.scores().begin(), net.scores().end());
-    std::stable_sort(rows.begin(), rows.end(),
-                     [](const Row& a, const Row& b) { return a.second.kills > b.second.kills; });
+    const auto score = [&](const Row& row) {
+        return live_objective_score(net.match_mode(), net.objectives(), row.first);
+    };
+    std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
+        if (score(a) != score(b))
+            return score(a) > score(b);
+        return a.second.kills > b.second.kills;
+    });
 
     // All eight active players and ten optional career records have to fit
     // without scrolling. In portrait windows put careers below the roster.
     const float roster =
-        (net.match_mode() == MatchMode::Ffa ? 38 : 88) + static_cast<float>(rows.size()) * 34;
+        (free_for_all(net.match_mode()) ? 38 : 88) + static_cast<float>(rows.size()) * 34;
     const float records = careers ? 76 + static_cast<float>(net.leaderboard().size()) * 29 : 0;
     const float h =
         (ended ? 120.0f : 146.0f) + (stacked ? roster + 14 + records : std::max(roster, records));
-    const float w = !careers ? 612.0f : (stacked ? 478.0f : 920.0f);
+    const float w = !careers ? 612.0f : (stacked ? 478.0f : 920.0f) + extra;
     const float s = std::min({ui::scale(), display.x / (w + 32), display.y / (h + 32)});
     if (s <= 0.0f) {
         return;
@@ -390,27 +403,35 @@ void draw_scores(ImDrawList* draw, const NetClient& net) {
     draw->AddRectFilled({x, y}, {right, y + h * s}, ui::panel);
     draw->AddRect({x, y}, {right, y + h * s}, ui::line);
     draw->AddRectFilled({x, y}, {right, y + 3 * s}, ui::accent);
-    ui::text(draw, {x + 22 * s, y + 26 * s}, 16 * s, ui::accent, mode_name(net.match_mode()),
-             {0, 0.5f}, true);
+    ui::text(draw, {x + 22 * s, y + 26 * s}, 16 * s, ui::accent,
+             mode_display(net.match_mode()).heading, {0, 0.5f}, true);
     draw_progress(draw, {x + (w / 2 + 30) * s, y + 26 * s}, s, net);
     cell(draw, {x + 22 * s, y + 61 * s}, (w - 194) * s, 40 * s, ui::white, result_title(net, rows),
          false, true);
+    const bool ladder =
+        net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::GunGame;
     const bool round_clock =
         net.match_phase() == MatchPhase::Playing && net.match_mode() == MatchMode::Search;
     const int seconds = round_clock ? (net.round().ticks + 59) / 60 : net.match_seconds();
     ui::text(draw, {right - 22 * s, y + 26 * s}, 15 * s, ui::muted,
              net.match_phase() == MatchPhase::Warmup ? "WARMUP"
              : ended                                 ? "NEXT MATCH"
+             : ladder                                ? "YOUR RUNG"
              : round_clock                           ? "ROUND TIME"
                                                      : "TIME LEFT",
              {1, 0.5f}, true);
-    ui::text(draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
-             std::format("{:02}:{:02}", seconds / 60, seconds % 60), {1, 0.5f}, true);
+    ui::text(
+        draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
+        ladder ? std::format("{} / {}",
+                             live_objective_score(net.match_mode(), net.objectives(), net.my_id()),
+                             kGunLadder.size())
+               : std::format("{:02}:{:02}", seconds / 60, seconds % 60),
+        {1, 0.5f}, true);
     const ImVec2 origin{x + 20 * s, y + 98 * s};
-    draw_roster(draw, origin, ((careers && !stacked) ? 440 : w - 40) * s, s, net, rows);
+    draw_roster(draw, origin, ((careers && !stacked) ? 440 + extra : w - 40) * s, s, net, rows);
     if (careers) {
         const ImVec2 pos = stacked ? ImVec2{origin.x, origin.y + (roster + 14) * s}
-                                   : ImVec2{origin.x + 460 * s, origin.y};
+                                   : ImVec2{origin.x + (460 + extra) * s, origin.y};
         draw_careers(draw, pos, (stacked ? w - 40 : 420) * s, s, net);
     }
     if (!ended) {

@@ -58,6 +58,7 @@ fps_enable_sanitizers(game_shared)
 # game. Only the dedicated executable opens network listeners.
 add_library(game_server STATIC
     server/server_game.cpp
+    server/server_modes.cpp
     server/server_profiles.cpp
     server/server_rockets.cpp
     server/server_game.h
@@ -96,6 +97,7 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/gamepad.cpp
         client/gamepad.h
         client/rocket_view.h
+        client/mode_display.h
         client/weapon_controls.h
         client/settings.cpp
         client/settings.h
@@ -144,6 +146,7 @@ add_executable(fps_client
     client/practice_range.h
     client/class_ui.cpp
     client/class_ui.h
+    client/objective_models.h
     client/profile_ui.cpp
     client/profile_ui.h
     client/menu.cpp

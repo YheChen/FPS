@@ -555,6 +555,10 @@ def generate(name):
         arena.storey(rows, level, above)
     markers = {f"spawn_{i}": pos for i, pos in enumerate(layout["spawns"])}
     markers.update(layout["markers"], kill_height=(0, -6, 0))
+    # Begin in mid, then alternate ends. Drydock uses its two plant sites.
+    hills = ((markers["point_1"], markers["point_0"], markers["point_2"])
+             if "point_1" in markers else ((0, 0, 0), markers["site_a"], markers["site_b"]))
+    markers.update({f"hill_{i}": pos for i, pos in enumerate(hills)})
     arena.export(ROOT / "assets/maps" / (name + ".glb"), name, markers, layout["lighting"])
     write_plan(ROOT / "docs/screenshots" / (name + "-plan.png"), name, storeys, markers)
 

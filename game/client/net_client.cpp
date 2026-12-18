@@ -99,6 +99,10 @@ void NetClient::choose_class(PlayerClass choice) {
     if (state_ != State::InGame)
         return;
     pending_class_ = choice;
+    // A pause-menu edit in Gun Game should survive the next map rotation.
+    // The server ignores class messages until a class-based mode starts.
+    if (match_mode_ == MatchMode::GunGame)
+        return;
     if (last_class_tick_ &&
         latest_server_tick_ - *last_class_tick_ < kClassChoiceCooldownTicks + kSnapshotDivisor)
         return;
@@ -135,7 +139,7 @@ void NetClient::poll() {
                 break;
         }
     }
-    if (pending_class_)
+    if (pending_class_ && match_mode_ != MatchMode::GunGame)
         choose_class(*pending_class_);
 }
 
@@ -368,14 +372,14 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             latest_server_tick_ = snapshot->server_tick;
             rockets_.snapshot(std::move(snapshot->rockets), latest_server_tick_);
-            objectives_ = snapshot->objectives;
+            objectives_ = std::move(snapshot->objectives);
             round_ = snapshot->round;
             std::erase_if(smoke_clouds_, [&](const SmokeCloud& cloud) {
                 // A reliable burst may overtake a snapshot from before it.
                 return latest_server_tick_ >= cloud.tick &&
                        latest_server_tick_ - cloud.tick >= kSmokeTicks;
             });
-            if (snapshot->objectives.mode == MatchMode::Search && search_frozen()) {
+            if (objectives_.mode == MatchMode::Search && search_frozen()) {
                 grenades_.clear();
                 smoke_clouds_.clear();
                 flash_left_ = 0;
@@ -408,8 +412,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (sp.player_id == my_id_) {
                     // A mid-round join may start in spectator mode without
                     // having received a corresponding death event.
-                    if (!life_known_ && snapshot->objectives.mode == MatchMode::Search &&
-                        !player.alive) {
+                    if (!life_known_ && objectives_.mode == MatchMode::Search && !player.alive) {
                         self_alive_ = false;
                         self_health_ = 0.0f;
                         self_armor_ = 0;

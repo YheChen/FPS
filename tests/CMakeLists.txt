@@ -15,6 +15,7 @@ add_executable(engine_tests
     audio/audio_listener_tests.cpp
     client/gamepad_tests.cpp
     client/rocket_view_tests.cpp
+    client/mode_display_tests.cpp
     client/settings_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp

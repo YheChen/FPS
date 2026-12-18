@@ -129,6 +129,8 @@ std::optional<std::uint8_t> ServerGame::find_player_by_peer(std::uint32_t peer) 
 }
 
 void ServerGame::handle_event(const eng::NetEvent& event, eng::IServerTransport& net) {
+    if (recording_ && !replay_complete_)
+        record_input(event);
     switch (event.type) {
         case eng::NetEvent::Type::Connected:
             eng::log::info("Peer {} connected (awaiting hello)", event.peer);
@@ -214,6 +216,8 @@ void ServerGame::resume_players(const ServerGame& previous, eng::IServerTranspor
             join_player(player->peer, player->name, player->last_processed_input, net,
                         player->profile, player->selected);
     }
+    if (recording_)
+        begin_replay(false);
 }
 
 void ServerGame::send_identity(std::uint32_t peer, eng::IServerTransport& net) const {
@@ -269,7 +273,6 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
                 player.health.current = 0.0f;
             }
         }
-        recorder_.add_player(slot, name, spawn);
     }
     player.controller = std::make_unique<eng::CharacterController>(world_, player.state.position);
     players_[slot] = std::move(player);
@@ -491,6 +494,9 @@ bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
     for (std::uint8_t i = kMaxPlayers; i > 0 && bots > count; --i) {
         const auto slot = static_cast<std::uint8_t>(i - 1);
         if (players_[slot] && players_[slot]->is_bot) {
+            record_event({tick_,
+                          {eng::NetEvent::Type::Disconnected, slot, eng::NetChannel::Reliable, {}},
+                          "-"});
             drop_player(slot, net);
             --bots;
         }
@@ -549,23 +555,11 @@ bool ServerGame::add_bot(std::string name) {
         }
     }
     players_[*slot] = std::move(player);
-    recorder_.add_player(*slot, players_[*slot]->name, spawn);
+    if (recording_)
+        record_event({tick_, {}, players_[*slot]->name});
 
     eng::log::info("Bot {} '{}' added", *slot, players_[*slot]->name);
     return true;
-}
-
-void ServerGame::start_recording(std::filesystem::path path) {
-    replay_path_ = std::move(path);
-    recorder_.begin(map_name_, static_cast<std::uint16_t>(std::lround(1.0f / kTickSeconds)));
-    eng::log::info("Recording replay to '{}'", replay_path_.string());
-}
-
-bool ServerGame::write_replay() const {
-    if (!recorder_.recording()) {
-        return true;
-    }
-    return write_replay_file(replay_path_, recorder_.replay());
 }
 
 void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net) {
@@ -626,7 +620,8 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
 void ServerGame::tick(eng::IServerTransport& net) {
     ++tick_;
     expire_reservations();
-    update_match(net);
+    if (!std::exchange(replay_first_tick_, false))
+        update_match(net);
     std::erase_if(smoke_,
                   [this](const SmokeCloud& cloud) { return tick_ - cloud.tick >= kSmokeTicks; });
     const bool search = mode() == MatchMode::Search && phase_ != MatchPhase::Warmup;
@@ -746,12 +741,6 @@ void ServerGame::tick(eng::IServerTransport& net) {
         const bool tactical = has_button(command, Button::Tactical) &&
                               !has_button(player.last_command, Button::Tactical);
         player.last_command = command;
-        // Recorded here, at the point of consumption. Recording arriving
-        // packets instead would miss the starvation path above, where the
-        // server reuses the previous command -- and a replay that skipped
-        // those ticks would diverge.
-        if (phase_ == MatchPhase::Playing && (!survival || player.alive))
-            recorder_.record(tick_, id, command);
         player.view_yaw = command.yaw;
         player.view_pitch = command.pitch;
 
@@ -870,9 +859,11 @@ void ServerGame::tick(eng::IServerTransport& net) {
         }
     }
 
-    if (tick_ % kSnapshotDivisor == 0) {
+    if (!replaying_ && tick_ % kSnapshotDivisor == 0) {
         send_snapshots(net);
     }
+    if (recording_ || replaying_)
+        finish_replay_tick();
 }
 
 Contestants ServerGame::contestants() const {
@@ -1173,6 +1164,13 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
 
 void ServerGame::broadcast_reliable(const std::vector<std::uint8_t>& data,
                                     eng::IServerTransport& net) {
+    if (recording_ || replaying_)
+        record_broadcast(data);
+    if (replaying_) {
+        // One neutral loopback observer for every actor, including bots.
+        net.broadcast(data, eng::NetChannel::Reliable, true);
+        return;
+    }
     for (const auto& player : players_) {
         if (player && !player->is_bot) {
             net.send(player->peer, data, eng::NetChannel::Reliable, true);
@@ -1828,8 +1826,6 @@ void ServerGame::respawn_player(std::uint8_t player_id, eng::IServerTransport& n
     const glm::vec3 spawn = pick_spawn(player.team);
     player.state = {};
     player.state.position = spawn;
-    if (mode() == MatchMode::Survival)
-        recorder_.reset_player(player_id, spawn);
     player.controller->set_position(spawn);
     player.controller->set_velocity({0.0f, 0.0f, 0.0f});
     reset_health(player.health);
@@ -1962,6 +1958,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
         (round_.phase == RoundPhase::Planted || round_.reason == RoundReason::Defused)) {
         ++players_[round_.actor]->stats.objectives;
         highlight_.objective(tick_, round_.actor);
+        record_mark(false, round_.actor);
         pay(players_[round_.actor]->wallet, 300);
     }
     if (round_.phase == RoundPhase::Result) {
@@ -2248,6 +2245,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         if (players_[id] &&
             (players_[id]->invader || (next_survival && !was_survival && players_[id]->is_bot)))
             drop_player(id, net);
+    next_grenade_id_ = 1;
     survival_ = {};
     spawned_ = 0;
     phase_ = rotate && warmup_enabled_ ? MatchPhase::Warmup : MatchPhase::Playing;
@@ -2295,21 +2293,25 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         player.damage_dealt = 0;
         player.vote.reset();
         player.last_command = {};
+        // New matches cannot inherit the previous round's aim, crouched
+        // controller shape or queued bot decisions.
+        player.view_yaw = 0;
+        player.view_pitch = 0;
+        player.last_class_choice.reset();
+        player.starved_ticks = 0;
+        player.input_packets_this_second = 0;
+        player.view_tick = player.pending.empty() ? 0 : player.view_tick;
         player.bot_state = {};
         broadcast_reliable(encode(ScoreUpdateMsg{id, 0, 0}), net);
         respawn_player(id, net);
+        player.controller =
+            std::make_unique<eng::CharacterController>(world_, player.state.position);
     }
     broadcast_reliable(encode(match_state()), net);
     if (stats_ && next_survival != was_survival)
         broadcast_reliable(encode(leaderboard()), net);
-    // A replay has one map and one initial spawn per player. Exclude
-    // free practice and take the actual spawns at the start of play.
-    if (!rotate && recorder_.recording() && recorder_.frame_count() == 0) {
-        recorder_.begin(map_name_, static_cast<std::uint16_t>(kTickRate));
-        for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
-            if (players_[id])
-                recorder_.add_player(id, players_[id]->name, players_[id]->state.position);
-    }
+    if (phase_ == MatchPhase::Playing && (replay_sink_ || !replay_path_.empty()))
+        begin_replay(true);
     summary_ = {};
     tally_ = {};
     eng::log::info("Match restarted: {}", phase_ == MatchPhase::Warmup ? "Warmup" : "Playing");

@@ -58,6 +58,7 @@ add_executable(engine_tests
     game/player_movement_tests.cpp
     game/prediction_tests.cpp
     game/replay_tests.cpp
+    game/theater_tests.cpp
     game/rocket_tests.cpp
     game/shot_prediction_tests.cpp
     game/visibility_tests.cpp
@@ -89,6 +90,7 @@ if(NOT EMSCRIPTEN)
         server/moderation_tests.cpp
         server/vote_kick_tests.cpp
         server/server_game_tests.cpp
+    server/replay_archive_tests.cpp
         server/signalling_router_tests.cpp
         server/stats_store_tests.cpp
     )

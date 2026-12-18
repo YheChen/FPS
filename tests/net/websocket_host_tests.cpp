@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,6 +16,7 @@
 
 #if !defined(__EMSCRIPTEN__)
 #include "game/server/status.h"
+#include "tests/server/temp_dir.h"
 #endif
 
 // Same shim as websocket_host.cpp: the client half of these tests is a raw
@@ -488,6 +490,30 @@ TEST_CASE("HTTP paths return JSON or 404 and close without game events", "[webso
     CHECK(fetch(*host, port, "POST /status.json").starts_with("HTTP/1.1 404 "));
     CHECK(host->peer_count() == 0);
 }
+
+#if !defined(__EMSCRIPTEN__)
+TEST_CASE("HTTP streams binary files across polls without opening a game connection",
+          "[websocket][http]") {
+    constexpr std::uint16_t port = 47821;
+    auto host = eng::WebSocketHost::create_server(port, 1);
+    REQUIRE(host);
+    test::TempDir dir;
+    const auto path = dir.file("binary");
+    std::string body(150000, '\0');
+    body.front() = 'A';
+    body.back() = 'B';
+    REQUIRE((std::ofstream(path, std::ios::binary) << body).good());
+    host->set_get_handler(
+        [&](std::string_view) { return std::ifstream(path, std::ios::binary | std::ios::ate); });
+    const auto response = fetch(*host, port, "GET /file");
+    CHECK(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    CHECK(response.contains("Content-Type: application/octet-stream\r\n"));
+    CHECK(response.contains("Content-Length: 150000\r\n"));
+    CHECK(response.contains("Access-Control-Allow-Origin: *\r\n"));
+    CHECK(response.ends_with(body));
+    CHECK(host->peer_count() == 0);
+}
+#endif
 
 TEST_CASE("GET still works at WebSocket capacity without opening another player slot",
           "[websocket][http]") {

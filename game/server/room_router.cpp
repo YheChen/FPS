@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -79,8 +80,7 @@ std::optional<std::string> random_code() {
     return code;
 }
 
-void add_bots(ServerGame& game, int count, const BotConfig& config) {
-    game.set_bot_config(config);
+void add_bots(ServerGame& game, int count) {
     if (game.mode() == MatchMode::Survival)
         return;
     for (int i = 0; i < count; ++i)
@@ -98,13 +98,15 @@ void reject(std::uint32_t peer, RejectReason reason, eng::IServerTransport& net)
 
 RoomRouter::RoomRouter(std::vector<MapGeometry> rotation, Arsenal arsenal, std::size_t max_rooms,
                        int bots, BotConfig config, StatsStore* stats,
-                       std::optional<std::filesystem::path> record)
+                       std::optional<std::filesystem::path> record,
+                       std::function<void(const Replay&)> replay_sink)
     : rotation_(std::move(rotation)),
       arsenal_(std::move(arsenal)),
       max_rooms_(max_rooms),
       bots_(bots),
       config_(config),
-      stats_(stats) {
+      stats_(stats),
+      replay_sink_(std::move(replay_sink)) {
     if (rotation_.empty() || max_rooms_ == 0 || bots_ < 0 || bots_ > kMaxPlayers)
         throw std::invalid_argument("invalid room capacity, bot count or map rotation");
     for (const auto& entry : rotation_)
@@ -120,11 +122,14 @@ RoomRouter::Room& RoomRouter::open_public(const std::optional<std::filesystem::p
     if (rotation_.size() > 1)
         room.game->set_map_rotation(rotation_);
     room.game->set_stats(stats_);
+    room.game->set_bot_config(config_);
+    if (replay_sink_)
+        room.game->set_replay_sink(replay_sink_);
     if (record)
         room.game->start_recording(*record);
     // An all-bot first room is useful for headless runs. A new Quick Play
     // room must always have a slot for the human who caused it to open.
-    add_bots(*room.game, rooms_.size() == 1 ? bots_ : std::min(bots_, kMaxPlayers - 1), config_);
+    add_bots(*room.game, rooms_.size() == 1 ? bots_ : std::min(bots_, kMaxPlayers - 1));
     eng::log::info("Public room {} opened with {} bots", room.number, room.game->player_count());
     return room;
 }
@@ -228,7 +233,8 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     }
     geometry.mode = settings.mode;
     auto replacement = std::make_unique<ServerGame>(geometry, arsenal_);
-    add_bots(*replacement, settings.bots, bot_config_for(static_cast<BotSkill>(settings.skill)));
+    replacement->set_bot_config(bot_config_for(static_cast<BotSkill>(settings.skill)));
+    add_bots(*replacement, settings.bots);
     // Reliable order makes the new geometry available before its welcome.
     room.custom_json = std::move(json);
     for (const auto peer : room.peers)

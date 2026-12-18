@@ -17,7 +17,7 @@ namespace game {
 // Draw the touch targets in the same light and depth passes as pickups.
 // The server owns positions, lifetimes and control. Only the spin is local.
 template <class Cube>
-void submit_objectives(const NetClient& net, float seconds, Cube cube) {
+void submit_objectives(const auto& net, float seconds, Cube cube) {
     const auto& state = net.objectives();
     if (net.match_phase() != MatchPhase::Playing || state.mode != net.match_mode())
         return;

@@ -1,0 +1,88 @@
+#include "game/server/match_replay.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "engine/core/sha1.h"
+
+namespace game {
+MatchReplay::MatchReplay(const MapGeometry& map, const Replay& replay)
+    : map_(map), replay_(replay) {
+    restart();
+}
+
+void MatchReplay::restart() {
+    next_ = 0;
+    pair_ = eng::make_loopback();
+    game_ = std::make_unique<ServerGame>(map_, replay_.arsenal, replay_.warmup);
+    auto& g = *game_;
+    g.replaying_ = true;
+    g.replay_first_tick_ = replay_.restarted;
+    g.tick_ = replay_.start_tick;
+    g.next_spawn_ = replay_.next_spawn;
+    g.set_bot_config(replay_.bots);
+    for (const auto& seat : replay_.players) {
+        auto& p = g.players_[seat.id].emplace();
+        p.is_bot = seat.bot;
+        p.peer = seat.peer;
+        p.name = seat.name;
+        p.team = seat.team;
+        p.selected = seat.selected;
+        if (!seat.alias.empty())
+            p.profile = eng::sha1_hex(seat.alias);
+        p.weapon_sequence = p.last_processed_input = seat.sequence;
+        p.state.position = seat.spawn;
+        p.controller = std::make_unique<eng::CharacterController>(g.world_, seat.spawn);
+        g.set_spawn_loadout(p, seat.id);
+        if (g.mode() == MatchMode::Search && !replay_.warmup)
+            g.prepare_search_player(p, false);
+    }
+    messages_.clear();
+    pair_.client->poll(messages_);  // consume the local connection notification
+    messages_.clear();
+    pump();
+}
+
+void MatchReplay::pump() {
+    while (next_ < replay_.events.size() && replay_.events[next_].tick == tick()) {
+        const auto& input = replay_.events[next_++];
+        if (input.add_bot == "-") {
+            const auto id = static_cast<std::uint8_t>(input.event.peer);
+            if (id < kMaxPlayers && game_->players_[id] && game_->players_[id]->is_bot)
+                game_->drop_player(id, *pair_.server);
+        } else if (!input.add_bot.empty()) {
+            game_->add_bot(input.add_bot);
+        } else {
+            game_->handle_event(input.event, *pair_.server);
+        }
+    }
+}
+
+void MatchReplay::step() {
+    messages_.clear();
+    if (finished())
+        return;
+    game_->tick(*pair_.server);
+    pump();
+    pair_.client->poll(messages_);
+}
+
+ReplayActor MatchReplay::actor(std::uint8_t id) const {
+    if (id >= kMaxPlayers || !game_->players_[id])
+        return {};
+    const auto& p = *game_->players_[id];
+    return {true, p.alive, p.team, p.state, p.view_yaw, p.view_pitch, p.health, p.loadout, p.stats};
+}
+
+std::array<std::string, kMaxPlayers> MatchReplay::names() const {
+    std::array<std::string, kMaxPlayers> out;
+    for (std::size_t i = 0; i < out.size(); ++i)
+        if (game_->players_[i])
+            out[i] = game_->players_[i]->name;
+    return out;
+}
+}  // namespace game

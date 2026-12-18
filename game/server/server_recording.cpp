@@ -1,0 +1,208 @@
+#include "game/server/server_game.h"
+
+#include <bit>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "engine/core/log.h"
+#include "engine/core/sha1.h"
+#include "engine/net/byte_buffer.h"
+#include "game/shared/rng.h"
+
+namespace game {
+namespace {
+template <class T>
+std::vector<std::uint8_t> packet(const T& message) {
+    eng::ByteWriter w;
+    write(w, message);
+    return {w.data().begin(), w.data().end()};
+}
+}  // namespace
+
+void ServerGame::set_bot_config(const BotConfig& config) {
+    bot_config_ = config;
+    if (recording_ && tick_ == recording_->start_tick)
+        recording_->bots = config;
+}
+
+void ServerGame::set_replay_sink(std::function<void(const Replay&)> sink) {
+    replay_sink_ = std::move(sink);
+    // Long empty warmups cost nothing. Start afresh at the first
+    // competitive tick, preserving the server's absolute tick number.
+    if (replay_sink_ && phase_ == MatchPhase::Playing && !recording_)
+        begin_replay(false);
+}
+
+void ServerGame::start_recording(std::filesystem::path path) {
+    replay_path_ = std::move(path);
+    begin_replay(false);
+}
+
+std::string ServerGame::replay_alias(const std::string& profile) {
+    if (profile.empty())
+        return {};
+    // Preserve equality across reconnects, without publishing either the
+    // bearer token or its persistent lookup hash.
+    auto [it, inserted] = aliases_.try_emplace(profile);
+    if (inserted)
+        it->second = std::format("{:032x}", aliases_.size());
+    return it->second;
+}
+
+void ServerGame::begin_replay(bool restarted) {
+    auto& replay = recording_.emplace();
+    aliases_.clear();
+    replay_bytes_ = 8192;  // Reserve room for the largest arsenal and roster.
+    replay_complete_ = false;
+    checksum_ = 0;
+    replay.map_path = map_name_;
+    replay.mode = mode();
+    replay.warmup = phase_ == MatchPhase::Warmup;
+    replay.restarted = restarted;
+    replay.start_tick = restarted ? tick_ - 1 : tick_;
+    replay.end_tick = replay.start_tick;
+    replay.arsenal = arsenal_;
+    replay.bots = bot_config_;
+    replay.next_spawn = next_spawn_;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!players_[id])
+            continue;
+        const auto& p = *players_[id];
+        replay.players.push_back({id, p.name, p.state.position, p.is_bot, p.peer, p.team,
+                                  p.selected, p.last_processed_input, replay_alias(p.profile)});
+        // A command already received during the countdown may be consumed
+        // on the first live tick. Preserve that input window in slot order.
+        for (const auto& [sequence, command] : p.pending) {
+            const InputPacket input{sequence, 0, p.view_tick, {command}};
+            record_event(
+                {replay.start_tick,
+                 {eng::NetEvent::Type::Message, p.peer, eng::NetChannel::Sequenced, packet(input)},
+                 {}});
+        }
+    }
+}
+
+void ServerGame::record_event(ReplayEvent event) {
+    if (!recording_ || replay_complete_)
+        return;
+    replay_bytes_ += 16 + event.event.data.size() + event.add_bot.size();
+    if (replay_bytes_ > kMaxReplayBytes || recording_->events.size() >= kMaxReplayEvents) {
+        eng::log::warn("Replay exceeded its event budget");
+        recording_.reset();
+        return;
+    }
+    recording_->events.push_back(std::move(event));
+}
+
+void ServerGame::record_input(const eng::NetEvent& event) {
+    if (event.type != eng::NetEvent::Type::Message) {
+        record_event({tick_, {event.type, event.peer, event.channel, {}}, {}});
+        return;
+    }
+    // Whitelist simulation traffic. Never persist voice, chat, connection
+    // details, malformed packets or arbitrary data appended to a hello.
+    if (!valid_replay_message(event.data))
+        return;
+    eng::ByteReader r{event.data};
+    if (read_message_type(r) == MessageType::ClientHello) {
+        auto hello = read_client_hello(r);
+        if (!hello)
+            return;
+        if (!hello->secret.empty())
+            hello->secret = replay_alias(eng::sha1_hex(hello->secret));
+        hello->room.clear();
+        hello->create_private = false;
+        record_event({tick_, {event.type, event.peer, event.channel, packet(*hello)}, {}});
+    } else
+        record_event({tick_, event, {}});
+}
+
+void ServerGame::record_mark(bool kill, std::uint8_t id) {
+    if ((kill && id == kNoPlayer) || !recording_ || replay_complete_ ||
+        recording_->marks.size() >= kMaxReplayMarks)
+        return;
+    if (replay_bytes_ + 6 <= kMaxReplayBytes) {
+        recording_->marks.push_back({tick_, kill, id});
+        replay_bytes_ += 6;
+    }
+}
+
+void ServerGame::record_broadcast(const std::vector<std::uint8_t>& bytes) {
+    if (replay_complete_)
+        return;
+    eng::ByteReader r{bytes};
+    const auto type = read_message_type(r);
+    if (type == MessageType::PlayerDied) {
+        if (auto death = read_player_died(r))
+            record_mark(true, death->killer);
+    } else if (type == MessageType::ObjectiveEvent) {
+        if (auto event = read_objective_event(r))
+            record_mark(false, event->player);
+    } else if (type != MessageType::FireEvent && type != MessageType::RocketExploded &&
+               type != MessageType::GrenadeExploded)
+        return;
+    for (const auto byte : bytes)
+        checksum_ = hash_combine(checksum_, byte);
+}
+
+void ServerGame::finish_replay_tick() {
+    if (replay_complete_)
+        return;
+    const auto mix = [&](std::uint32_t value) { checksum_ = hash_combine(checksum_, value); };
+    const auto scalar = [&](float value) { mix(std::bit_cast<std::uint32_t>(value)); };
+    const auto state = match_state();
+    mix(tick_);
+    mix(state.score_a);
+    mix(state.score_b);
+    mix(static_cast<std::uint32_t>(state.phase));
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!players_[id])
+            continue;
+        const auto& p = *players_[id];
+        mix(id);
+        mix(p.pose_flags());
+        mix(p.stats.kills);
+        mix(p.stats.deaths);
+        mix(p.stats.objectives);
+        mix(p.loadout.slot);
+        scalar(p.health.current);
+        scalar(p.health.armor);
+        scalar(p.state.position.x);
+        scalar(p.state.position.y);
+        scalar(p.state.position.z);
+        scalar(p.state.velocity.x);
+        scalar(p.state.velocity.y);
+        scalar(p.state.velocity.z);
+    }
+    if (!recording_)
+        return;
+    auto& r = *recording_;
+    if (tick_ - r.start_tick > kMaxReplayTicks) {
+        eng::log::warn("Replay exceeded its duration budget");
+        recording_.reset();
+        return;
+    }
+    r.end_tick = tick_;
+    r.checksum = checksum_;
+    if (phase_ == MatchPhase::Ended) {
+        replay_complete_ = true;
+        if (replay_sink_)
+            replay_sink_(r);
+        if (replay_path_.empty())
+            recording_.reset();
+    }
+}
+
+bool ServerGame::write_replay() const {
+    if (replay_path_.empty())
+        return true;
+    if (!recording_)
+        return false;
+    return write_replay_file(replay_path_, *recording_);
+}
+}  // namespace game

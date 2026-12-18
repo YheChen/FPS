@@ -108,6 +108,8 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
     replacement->set_bot_config(config_);
     if (rotation_.size() > 1)
         replacement->set_map_rotation(rotation_);
+    if (replay_sink_)
+        replacement->set_replay_sink(replay_sink_);
     const auto count = map.mode == MatchMode::Survival || room.game->mode() == MatchMode::Survival
                            ? 0u
                            : room.game->player_count() - room.peers.size();

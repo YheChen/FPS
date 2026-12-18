@@ -74,6 +74,11 @@ fps_enable_sanitizers(game_shared)
 # game. Only the dedicated executable opens network listeners.
 add_library(game_server STATIC
     server/server_game.cpp
+    server/match_replay.cpp
+    server/match_replay.h
+    server/server_recording.cpp
+    server/replay_archive.cpp
+    server/replay_archive.h
     server/server_survival.cpp
     server/server_modes.cpp
     server/server_bots.cpp
@@ -113,6 +118,8 @@ fps_enable_sanitizers(game_server)
 # Client rules tested headlessly. Keep platform backends out of this target.
 if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
     add_library(game_client_core STATIC
+        client/theater_controls.cpp
+        client/theater_controls.h
         client/gamepad.cpp
         client/gamepad.h
         client/scoreboard.h
@@ -132,7 +139,7 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/voice_jitter.h
     )
     add_library(fps::game_client_core ALIAS game_client_core)
-    target_link_libraries(game_client_core PUBLIC fps::game_shared)
+    target_link_libraries(game_client_core PUBLIC fps::game_shared PRIVATE fps_json)
     if(WIN32)
         target_link_libraries(game_client_core PRIVATE bcrypt)
     endif()
@@ -151,6 +158,11 @@ fps_enable_sanitizers(game_voice_codec)
 add_executable(fps_client
     client/box_scene.h
     client/map_history.h
+    client/theater_hud.h
+    client/replay_session.cpp
+    client/replay_session.h
+    client/theater.cpp
+    client/theater.h
     client/map_editor.cpp
     client/map_editor.h
     client/main.cpp

@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -26,9 +25,9 @@
 #if defined(FPS_HAS_WEBRTC)
 #include "engine/net/webrtc_host.h"
 #endif
-#include "engine/physics/character_controller.h"
-#include "engine/physics/physics_world.h"
+#include "game/server/match_replay.h"
 #include "game/server/moderation.h"
+#include "game/server/replay_archive.h"
 #include "game/server/room_router.h"
 #include "game/server/server_game.h"
 #include "game/server/signalling_router.h"
@@ -53,6 +52,7 @@ struct ServerArgs {
     bool verbose = false;
     std::optional<std::string> record_path;  // --record: write a replay
     std::optional<std::string> replay_path;  // --replay: re-simulate one and exit
+    std::optional<std::filesystem::path> replay_dir;
     std::size_t max_rooms = 4;
     int bots = 0;                          // --bots N: fill N slots with AI
     std::string map = "maps/arena01.glb";  // --map: which arena to host
@@ -115,6 +115,9 @@ ServerArgs parse_args(int argc, char** argv) {
             if (i + 1 < argc) {
                 args.record_path = argv[++i];
             }
+        } else if (arg == "--replay-dir") {
+            if (const auto value = next_value())
+                args.replay_dir = *value;
         } else if (arg == "--replay") {
             if (i + 1 < argc) {
                 args.replay_path = argv[++i];
@@ -205,54 +208,24 @@ ServerArgs parse_args(int argc, char** argv) {
     return args;
 }
 
-// Re-simulates a recording headlessly and reports where everyone ended up.
-//
-// This runs the SAME advance_player the live server runs, on inputs only --
-// no positions were recorded. So a replay that lands somewhere different is
-// not a replay bug, it is a determinism bug in the simulation, which is
-// exactly what makes this worth having as a tool.
+// Headless determinism check using the same simulation as the theater.
 int run_replay(const std::filesystem::path& path, const game::Replay& replay,
                const game::MapGeometry& map) {
-    eng::log::info("Replay '{}': map '{}', {} players, {} frames at {} Hz", path.string(),
-                   replay.map_path, replay.players.size(), replay.frames.size(),
-                   replay.tick_rate_hz);
+    eng::log::info("Replay '{}': {} {}, {} ticks, {} events", path.string(), replay.map_path,
+                   game::match_mode_name(replay.mode), replay.end_tick - replay.start_tick,
+                   replay.events.size());
 
-    eng::PhysicsWorld world;
-    game::add_map_collision(world, map.meshes);
-
-    struct Simulated {
-        game::PlayerState state;
-        std::unique_ptr<eng::CharacterController> controller;
-    };
-    std::array<std::optional<Simulated>, game::kMaxPlayers> players;
-    for (const game::ReplayPlayer& recorded : replay.players) {
-        Simulated simulated;
-        simulated.state.position = recorded.spawn;
-        simulated.controller = std::make_unique<eng::CharacterController>(world, recorded.spawn);
-        players[recorded.id] = std::move(simulated);
+    const auto start = std::chrono::steady_clock::now();
+    game::MatchReplay player(map, replay);
+    while (!player.finished())
+        player.step();
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+    eng::log::info("Replay finished in {:.3f} s, checksum {:08x}: {}", elapsed.count(),
+                   player.checksum(), player.game().status_json());
+    if (player.checksum() != replay.checksum) {
+        eng::log::error("Replay diverged: expected checksum {:08x}", replay.checksum);
+        return 1;
     }
-
-    for (const game::ReplayFrame& frame : replay.frames) {
-        for (const game::ReplayCommand& entry : frame.commands) {
-            auto& player = players[entry.player_id];
-            if (!player) {
-                continue;  // a command for a player the header never declared
-            }
-            game::advance_replay_player(player->state, entry, *player->controller, world,
-                                        map.markers.traversal);
-        }
-    }
-
-    for (const game::ReplayPlayer& recorded : replay.players) {
-        const auto& player = players[recorded.id];
-        if (!player) {
-            continue;
-        }
-        const glm::vec3& p = player->state.position;
-        eng::log::info("  player {} '{}': final pos ({:.4f}, {:.4f}, {:.4f}) on_ground {}",
-                       recorded.id, recorded.name, p.x, p.y, p.z, player->state.on_ground);
-    }
-    eng::log::info("Replay finished");
     return 0;
 }
 
@@ -321,14 +294,17 @@ int main(int argc, char** argv) try {
     std::optional<game::Replay> replay;
     if (args.replay_path) {
         replay = game::read_replay_file(*args.replay_path);
-        if (!replay)
+        if (!replay) {
+            eng::log::error("Cannot read replay '{}': missing, damaged or incompatible",
+                            *args.replay_path);
             return 1;
+        }
     }
     std::vector<game::MapGeometry> rotation;
     for (const auto& entry : args.map_rotation) {
         game::MapGeometry geometry;
         geometry.name = eng::normalize_asset_path(replay ? replay->map_path : entry.path);
-        geometry.mode = entry.mode.value_or(args.mode);
+        geometry.mode = replay ? replay->mode : entry.mode.value_or(args.mode);
         if (geometry.name.empty() || eng::asset_path_escapes_root(geometry.name)) {
             eng::log::error("Map '{}' is not a path inside assets/", entry.path);
             return 1;
@@ -381,12 +357,18 @@ int main(int argc, char** argv) try {
     game::StatsStore stats;
     if (args.stats_path)
         stats = game::StatsStore::open(*args.stats_path);
-    game::RoomRouter server(std::move(rotation), std::move(arsenal), args.max_rooms, args.bots,
-                            bot_config, &stats, args.record_path);
-    const auto bans_path =
-        args.stats_path ? std::filesystem::path(*args.stats_path).parent_path() / "fps_bans.txt"
-                        : std::filesystem::path("fps_bans.txt");
-    server.enable_moderation(bans_path, *assets_root / "moderation.txt");
+    // The container's writable volume holds career stats and bans as well.
+    const auto data_dir = args.stats_path ? std::filesystem::path(*args.stats_path).parent_path()
+                                          : std::filesystem::path{};
+    game::ReplayArchive archive(args.replay_dir.value_or(data_dir / "replays"),
+                                game::ReplayArchive::Access::ReadWrite);
+    game::RoomRouter server(
+        std::move(rotation), std::move(arsenal), args.max_rooms, args.bots, bot_config, &stats,
+        args.record_path, [&archive](const game::Replay& match) {
+            if (!archive.save(match))
+                eng::log::warn("Failed to archive public match on '{}'", match.map_path);
+        });
+    server.enable_moderation(data_dir / "fps_bans.txt", *assets_root / "moderation.txt");
     game::AdminConsole console;
     // One spare handshake gets a reasoned rejection even when games are full.
     const auto capacity = args.max_rooms * game::kMaxPlayers + 1;
@@ -407,13 +389,20 @@ int main(int argc, char** argv) try {
         }
         // The listener calls this from net.poll() on the simulation thread.
         // The server outlives the composite transport, including this handler.
-        host->set_get_handler([&server](std::string_view path) -> std::optional<std::string> {
-            if (path == "/status.json")
-                return server.status_json();
-            if (path == "/leaderboard.json")
-                return server.first().leaderboard_json();
-            return std::nullopt;
-        });
+        host->set_get_handler(
+            [&server,
+             &archive](std::string_view path) -> std::optional<eng::WebSocketHost::GetResponse> {
+                if (path == "/status.json")
+                    return server.status_json();
+                if (path == "/leaderboard.json")
+                    return server.first().leaderboard_json();
+                if (path == "/replays.json")
+                    return archive.list_json();
+                constexpr std::string_view prefix = "/replays/";
+                if (path.starts_with(prefix))
+                    return archive.open(path.substr(prefix.size()));
+                return std::nullopt;
+            });
         transports.push_back(std::make_unique<eng::WebSocketHost>(std::move(*host)));
     }
     // The WebRTC host is a CompositeTransport child like any other, so
@@ -520,9 +509,7 @@ int main(int argc, char** argv) try {
     if (args.stats_path)
         stats.save();
 
-    // Written on the way out rather than incrementally: a match is a few
-    // hundred KB of inputs, and a partial file would decode to a truncated
-    // match that looks legitimate.
+    // --record also captures a match interrupted by a clean shutdown.
     if (!server.first().write_replay()) {
         eng::log::error("Failed to write the replay");
         return 1;

@@ -12,6 +12,7 @@
 #include "engine/rendering/texture.h"
 #include "game/client/profile_ui.h"
 #include "game/client/settings.h"
+#include "game/client/theater.h"
 #include "game/shared/protocol.h"
 
 namespace game {
@@ -27,6 +28,7 @@ enum class MenuAction {
     Edit,
     TestMap,
     Practice,
+    Replay,
     Resume,
     Leave,
     Quit,
@@ -52,6 +54,8 @@ public:
     MenuAction draw(const MenuStatus& status, Settings& settings, std::span<char> name,
                     std::span<char> address, const eng::InputState& input);
     void reset() {
+        if (page_ == Page::Recent)
+            theater.cancel();
         page_ = Page::Play;
         profile_ = {};
         capture_.reset();
@@ -70,9 +74,10 @@ public:
             draft_.map = path;
     }
     const RoomSettingsMsg& room_settings() const { return draft_; }
+    Theater theater;
 
 private:
-    enum class Page { Play, Settings, Controls, Classes, Confirm, Bots, JoinRoom };
+    enum class Page { Play, Settings, Controls, Classes, Confirm, Bots, JoinRoom, Recent };
     enum class Feedback { Ready, Pending, Applied, Rejected, Invalid };
     Page page_ = Page::Play;
     RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};

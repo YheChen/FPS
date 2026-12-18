@@ -7,10 +7,13 @@
 #include <cstddef>
 #include <cstring>
 #include <format>
+#include <fstream>
+#include <ios>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
 #include "engine/core/log.h"
 #include "engine/core/sha1.h"
@@ -219,6 +222,8 @@ struct WebSocketHost::Impl {
         bool closing = false;
         std::vector<std::uint8_t> in;   // raw bytes received, not yet parsed
         std::vector<std::uint8_t> out;  // framed bytes pending send
+        std::optional<std::ifstream> download;
+        std::size_t remaining = 0;
         // Reassembly across continuation frames.
         std::vector<std::uint8_t> message;
         std::uint8_t message_opcode = 0;
@@ -271,17 +276,44 @@ struct WebSocketHost::Impl {
             body = R"({"error":"too many requests"})";
         } else if (get_handler && !path.empty()) {
             if (auto result = get_handler(path)) {
-                status = "200 OK";
-                body = std::move(*result);
+                if (auto* json = std::get_if<std::string>(&*result)) {
+                    status = "200 OK";
+                    body = std::move(*json);
+                } else {
+                    auto& file = std::get<std::ifstream>(*result);
+                    const auto size = file.tellg();
+                    if (size > 0 && file.seekg(0)) {
+                        status = "200 OK";
+                        body.clear();
+                        conn.download.emplace(std::move(file));
+                        conn.remaining = static_cast<std::size_t>(size);
+                    }
+                }
             }
         }
         const auto response = std::format(
-            "HTTP/1.1 {}\r\nContent-Type: application/json; charset=utf-8\r\n"
+            "HTTP/1.1 {}\r\nContent-Type: {}\r\n"
             "Access-Control-Allow-Origin: *\r\nCache-Control: max-age=2\r\n"
             "Connection: close\r\nContent-Length: {}\r\n\r\n{}",
-            status, body.size(), body);
+            status, conn.download ? "application/octet-stream" : "application/json; charset=utf-8",
+            conn.download ? conn.remaining : body.size(), body);
         conn.out.assign(response.begin(), response.end());
         conn.closing = true;
+    }
+
+    // At most one chunk per poll, and none while the socket is backed up.
+    // A slow reader holds only one buffer, even for a multi-megabyte GET.
+    void read_chunk(Connection& conn) {
+        constexpr std::size_t kChunkBytes = 64 * 1024;
+        const auto count = std::min(conn.remaining, kChunkBytes);
+        conn.out.resize(count);
+        if (!conn.download->read(reinterpret_cast<char*>(conn.out.data()),
+                                 static_cast<std::streamsize>(count))) {
+            conn.remaining = 0;
+            conn.out.clear();
+            return;
+        }
+        conn.remaining -= count;
     }
 
     // Tries to flush a connection's outgoing buffer; keeps the remainder.
@@ -552,8 +584,14 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
             }
         }
 
+        if (!closed && conn.remaining && conn.out.empty())
+            impl_->read_chunk(conn);
+        const auto pending = conn.out.size();
         impl_->flush(conn);
-        if (closed || (!conn.handshaked && conn.closing && conn.out.empty())) {
+        // Bound idle time, not total download time on a slower connection.
+        if (conn.download && conn.out.size() < pending)
+            conn.accepted_at = now;
+        if (closed || (!conn.handshaked && conn.closing && conn.out.empty() && !conn.remaining)) {
             dead.push_back(id);
         }
     }

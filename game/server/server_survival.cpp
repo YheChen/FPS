@@ -99,7 +99,6 @@ bool ServerGame::send_invader(eng::IServerTransport& net) {
     ++spawned_;
     forget_visibility(slot);
     const auto& bot = *players_[slot];
-    recorder_.add_player(slot, bot.name, *spawn);
     broadcast_reliable(reliable_bytes(PlayerJoined{slot, bot.name, Team::B, true}), net);
     return true;
 }
@@ -123,7 +122,6 @@ void ServerGame::revive(std::uint8_t id, eng::IServerTransport& net) {
     p.weapon_sequence = p.last_processed_input;
     p.bot_state = {};
     p.memory = {};
-    recorder_.reset_player(id, feet);
     forget_visibility(id);
     broadcast_reliable(reliable_bytes(PlayerRespawnedMsg{id, feet}), net);
     send_weapon_status(p, net);

@@ -87,6 +87,7 @@ struct Settings {
     float sensitivity = 0.002f;      // radians per pixel
     float touch_sensitivity = 1.0f;  // multiplier for a drag on the look side
     bool touch_configured = false;
+    bool tutorial_offered = false;
     float ads_multiplier = 1.0f;
     bool invert_y = false;
     float fov_degrees = 70.0f;
@@ -132,7 +133,9 @@ struct Settings {
 
 // Applied once on the first touch launch and when restoring defaults on a phone.
 void apply_touch_defaults(Settings& settings);
-// Keep identity, last server, classes and both binding sets across a preferences reset.
+// Mark the first lobby visit when the offer can actually be shown.
+bool offer_tutorial(Settings& settings);
+// Keep first-run flags, identity, last server, classes and bindings across a reset.
 void reset_preferences(Settings& settings, bool touch);
 // Returns true only when a new code was created and needs saving.
 bool ensure_profile(Settings& settings);

@@ -43,7 +43,7 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
     // background cache fill must not enter the first lobby frame timestamp.
     await send('Page.addScriptToEvaluateOnNewDocument', {
         source: `requestAnimationFrame(function lobby() {
-            if (window.Module?.fpsSmoke?.ui === 'lobby') window.menuMs = performance.now();
+            if (['lobby', 'tutorial-offer'].includes(window.Module?.fpsSmoke?.ui)) window.menuMs = performance.now();
             else requestAnimationFrame(lobby);
         })`,
     });
@@ -64,7 +64,9 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
         return requests;
     };
     const first = await visit('first');
+    if (pwa) assert.equal(await evaluate('Module.fpsSmoke.ui'), 'tutorial-offer');
     const repeat = await visit('repeat');
+    if (pwa) assert.equal(await evaluate('Module.fpsSmoke.ui'), 'lobby');
     if (!pwa) return;
 
     const arenas = requests => requests.map(r => r.rel).filter(name => name.startsWith('maps/'));

@@ -314,6 +314,15 @@ node tools/web_smoke.mjs --ui --screenshots build/ui-preview
 node tools/web_smoke.mjs --map maps/showcase.glb  # measure practice at yaw 0
 ```
 
+### Tutorial walkthrough
+
+Run `./build/debug/game/fps_client --tutorial-capture build/tutorial --no-vsync --run-seconds 60`
+from the project root. The native driver sends practice commands, captures
+each of the 13 lessons, the plant progress and the completion screen,
+then starts the easy bot match. Check for `14-complete.png` and
+`5 bots, skill easy` in the log. If a lesson stalls, the last screenshot
+identifies it. Allow extra time on slower machines for PNG encoding.
+
 ## The browser smoke test
 
 Use `--map maps/NAME.glb` for a repeatable practice view. The smoke server
@@ -329,13 +338,14 @@ drive the DevTools protocol) and a system Chrome or Chromium. No `npm install`.
 
 Use `--measure` for a first and repeat lobby visit in one fresh profile.
 The server counts uncompressed HTTP response bodies through the offline
-cache fill. The menu timer stops at the first rendered lobby. Add
+cache fill. The menu timer stops at the first offer or lobby frame. Add
 `--delay-ms 100` to delay every HTTP response by 100 ms. Use
 `--dir PATH` to compare an older build. Run `--pwa` separately to verify
 Chrome installability, offline play, two simulated updates, a protocol
 reload and an on-demand map that remains playable offline.
 
-Add `--ui` to click through the lobby, settings and controls, enter offline
+Add `--ui` to start, skip and reopen the tutorial, click through the lobby,
+settings and controls, enter offline
 practice, pause, resume, and confirm the return to the lobby. The optional
 `--screenshots DIR` saves a PNG for each step, including a failed transition.
 

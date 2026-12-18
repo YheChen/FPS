@@ -23,6 +23,7 @@ add_executable(engine_tests
     client/ping_tests.cpp
     client/mode_display_tests.cpp
     client/settings_tests.cpp
+    client/tutorial_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp
     core/input_tests.cpp

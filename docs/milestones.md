@@ -2734,3 +2734,37 @@ modes and Chrome smoke and offline update checks passed.
 
 - No spare bullet storage or earned reloads beyond one loaded round.
 - No late entry with fresh lives, ranked results or series for party modes.
+
+## M101 — learn the controls in a guided practice run ✅
+
+The first ordinary lobby visit offers a 13-step tutorial. A saved preference
+keeps that offer from interrupting later visits. Direct connections and bot
+launches bypass it. Start again from the lobby, leave on any lesson, or
+finish with a five-bot Easy match.
+
+A headless step function checks movement, weapon events, target hits,
+grenade release and an uninterrupted plant. The range uses Arena01's
+generated center platform, 1.2 m south ledge and existing site B. The
+HUD shows the current input binding and points to each landmark.
+
+**What went wrong.** A player can reach the reload lesson with a full magazine
+after an automatic reload. The prompt now asks for a shot first. Recording
+all steps also took longer than the first 19 s capture window because
+saving a large PNG pauses rendering. The driver waits for each screenshot
+before issuing the next command.
+
+**Measured results.** All 904 headless and 907 client-enabled tests passed.
+Nine focused tests passed 154 assertions including movement on the
+shipped arena, a clear shot from the ledge, and a failed frag cook followed
+by a successful release. A native run captured 15 frames covering all 13
+lessons, the hold bar and the finish screen, then joined five Easy bots.
+Chrome passed the ordinary, UI and offline/update smoke tests. The first
+visit showed the offer and the second went straight to the lobby. A
+simulated touch swipe advanced Look and the touch menu button skipped
+back to the lobby. No physical controller was tested.
+
+**Not done, deliberately**
+
+- No permanent tutorial progress or rewards. The saved flag remembers
+  the offer, and each replay starts at the first lesson.
+- No separate training map or online protocol changes.

@@ -20,7 +20,7 @@ namespace game {
 
 class NetClient;
 
-enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots };
+enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots, TutorialComplete };
 enum class MenuAction {
     None,
     Join,
@@ -31,6 +31,8 @@ enum class MenuAction {
     Edit,
     TestMap,
     Practice,
+    Tutorial,
+    TutorialBots,
     Replay,
     Resume,
     Leave,
@@ -81,7 +83,18 @@ public:
     Theater theater;
 
 private:
-    enum class Page { Play, Settings, Controls, Classes, Confirm, Bots, JoinRoom, Recent };
+    enum class Page {
+        Play,
+        Settings,
+        Controls,
+        Classes,
+        Confirm,
+        Bots,
+        JoinRoom,
+        Recent,
+        TutorialOffer,
+        TutorialComplete
+    };
     enum class Feedback { Ready, Pending, Applied, Rejected, Invalid };
     enum class RoomTab { Setup, Rules, Team };
     Page page_ = Page::Play;

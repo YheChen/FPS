@@ -43,12 +43,13 @@ struct ClientArgs {
     // line without this. ONLINE ONLY, and that is not an oversight -- grenades
     // are server-owned and offline practice has no server to own them.
     std::optional<double> grenade_cook;
-    bool tactical = false;                  // --tactical throws one second after joining
-    std::optional<std::uint8_t> weapon;     // start on this slot (1-based, as the keys are)
-    std::optional<float> fixed_yaw;         // lock the view yaw (radians)
-    std::optional<float> fixed_pitch;       // lock the view pitch (radians, + is up)
-    std::optional<Quality> quality;         // override AO, shadows and fog for this run
-    std::optional<std::string> screenshot;  // PNG written on the final frame
+    bool tactical = false;                        // --tactical throws one second after joining
+    std::optional<std::uint8_t> weapon;           // start on this slot (1-based, as the keys are)
+    std::optional<float> fixed_yaw;               // lock the view yaw (radians)
+    std::optional<float> fixed_pitch;             // lock the view pitch (radians, + is up)
+    std::optional<Quality> quality;               // override AO, shadows and fog for this run
+    std::optional<std::string> tutorial_capture;  // Native scripted walkthrough directory.
+    std::optional<std::string> screenshot;        // PNG written on the final frame
     // --screenshot-at S: write the PNG at S seconds instead of on the final
     // frame. Without it, anything that only exists DURING a transition -- the
     // sights rising, a map rotating, a reload arcing, a weapon coming up --

@@ -2987,6 +2987,55 @@ the bot's corner.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
 
+## M134 — Nuketown ✅
+
+Players can cross a moving truck, fight from either upstairs window or
+carry the flag through the garages on [Nuketown](maps.md#nuketown). The
+map has 16 starts, six pickups, two Search sites and three Domination
+points. Hardpoint moves from the street to the two upstairs rooms.
+
+**Design.** The supplied overhead drawing sets the footprint at 6 cm per
+pixel. Each house, vehicle and section of fence has its own direction.
+The generator fills the irregular ground polygon in horizontal strips.
+This keeps bot navigation inside the same 23 edges as the physical fence
+and the 16 m tall player clips. Each house has two stairways. The stair
+treads use Kenney's CC0 kit over smooth ramps. The other geometry is
+procedural. The plan shows a horizontal slice of the same pieces, with
+separate insets for the upstairs rooms.
+
+**What went wrong.** The first plan drew a perimeter clip across the
+upstairs inset and hid the interior stairs under the floor finish. The
+plan now filters tall clips and draws stair arrows last. A native view
+also caught the Nuketown lettering floating perpendicular to its board.
+Rotating the board and its supports together put the cover back on the
+short diagonal in the drawing. The heatmap tool used to round rotations
+to quarter turns. It now projects the truck and buildings at their actual
+angles.
+
+**Measured results.** The GLB adds 603,116 bytes on first selection. It
+uses 57 meshes across 2,711 nodes. The other kit maps and plans regenerate
+byte-for-byte. Every start can reach every other start and all objectives.
+At 9.3 m/s the slowest defender beats the fastest attacker to A by 4.99 s
+and B by 1.39 s. Six-bot simulations captured a flag, took a control point
+and planted the bomb. A separate 40-second Domination game with six
+bots and two WebSocket clients recorded four captures at 58.3–60.0 Hz.
+Both clients received 596 snapshots during play.
+
+Before integrating Dust II, all 996 server-only and 999 client-enabled
+tests passed, including seven new cases. After integration, regenerating
+all five kit maps and plans preserved every file byte for byte. The
+native client ran Hardpoint with five bots. Headless Chrome
+passed the default smoke test, practice on Nuketown and a five-bot team
+deathmatch. SwiftShader measured 2.6 fps in practice and 1.7 fps in the
+repeat team match on a busy machine. No protocol change (42).
+
+**Not done, deliberately**
+
+- The image provides no interior plans or exact heights. The two storeys,
+  furnishings, sightlines and objective locations are specific to FPS.
+- Vehicles stay parked. The public server rotation and deploy guards are
+  unchanged.
+
 ## M118 — Updates that don't end matches ✅
 
 **Shipped.** Players see a server message at the start of an update and

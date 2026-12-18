@@ -40,6 +40,9 @@ server, the build and the deployment pipeline are the project.
 - **[Dust II](docs/maps.md#dust-ii)** — approach A up Long or the Short
   stairs, or take B through Upper Tunnels or Mid. Cross under the raised
   approach to A when rotating between sites.
+- **[Nuketown](docs/maps.md#nuketown)** — cut through the moving truck,
+  fight between a pair of upstairs windows or flank through the garages.
+  The school bus shields the crossing at the south end of the street.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -492,7 +495,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1005 Catch2 test cases (1002 with client off) + a shell test suite
+tests/            1,012 Catch2 test cases (1,009 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -510,9 +513,10 @@ The generator writes named empty nodes into the GLB. Number `spawn_N` and
 share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
 two timer slots. The client and server must ship the same built-in maps.
 
-The four kit maps use [a separate generator](tools/gen_kit_map.py).
+The five kit maps use [a separate generator](tools/gen_kit_map.py).
 Run `python3 tools/gen_kit_map.py dust2` to rebuild Dust II and its plan
-from [the layout](tools/dust2.py).
+from [its layout](tools/dust2.py). Use `python3 tools/gen_kit_map.py nuketown`
+for [Nuketown](tools/nuketown.py).
 
 For an editable copy, run `python3 tools/gen_arena.py --json`. The four
 examples under `assets/maps` use the same coordinates as the GLBs. Each
@@ -583,6 +587,11 @@ For a local objective rotation, start the server with
 `--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
 Use `--map maps/twinspan.glb` to start the client on the first map.
 Movement, flag pickup, planting and defusing use the existing controls.
+
+For Nuketown, choose **Play vs Bots** and cycle the map to **nuketown**.
+Start directly with `fps_client --map maps/nuketown.glb --bots 5` for
+team deathmatch. Add `--mode hardpoint` to contest the street and then
+each upstairs room. Both stairways in each house use normal movement.
 
 Choose **Play vs Bots** in the lobby, including during a failed connection.
 For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
@@ -754,7 +763,7 @@ progress across server restarts.
 
 Collect public games with `--balance-dir PATH` on the dedicated server.
 Run `python3 tools/balance_report.py PATH --out build/balance` and open
-`build/balance/report.md`. Heatmaps cover all eight arenas, using the
+`build/balance/report.md`. Heatmaps cover all nine arenas, using the
 generated GLBs for kit maps. Add `--exclude-bots` for human play. The
 [operator guide](docs/balance.md) explains retention, metrics and the
 optional `fps_balance_sim` target.
@@ -864,8 +873,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1005 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1002, omitting just the three Opus codec tests. Coverage includes
+**1,012 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,009, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -957,7 +966,8 @@ the code most:
 
 ## Credits
 
-Breakwater, Twinspan, Drydock and Dust II use [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
+Breakwater, Twinspan, Drydock, Dust II and Nuketown use
+[Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
 by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
 Dust II adapts a supplied top-down callout plan. Its crates, barrels and
@@ -1084,6 +1094,10 @@ Drydock gives Search defenders a shorter opening route to both sites.
 Dust II puts the attackers south of Mid and the defenders between the two
 sites. All three arenas support FFA, TDM and CTF.
 
+Nuketown supports every mode. Its angled lots and road follow a supplied
+overhead drawing. The rooms, vehicles and landmarks were built for this
+engine.
+
 Bot navigation supports stacked floors with standing clearance. Stair
 links obey the controller's step limit. Bots still need a walking route.
 
@@ -1099,12 +1113,13 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports sixteen players per room and twelve match modes across
-eight arenas. The first three arenas and Twinspan have eight pickups each,
-and Breakwater has six. Arena04, Drydock and Dust II rely on the Search
-buy phase for supplies. New maps can define objectives and up to 16 pickups without a
-C++ change. The server owns warmup, voting, tactical equipment and
-visibility. Public lobby data excludes positions and network addresses.
+This project supports sixteen players per room and twelve match modes
+across nine arenas. The first three arenas and Twinspan have eight
+pickups each. Breakwater and Nuketown each have six. Arena04, Drydock
+and Dust II rely on the Search buy phase for supplies. New maps can
+define objectives and up to 16 pickups without a C++ change.
+The server owns warmup, voting, tactical equipment and visibility.
+Public lobby data excludes positions and network addresses.
 The server relays voice without recording or decoding it.
 
 Settings stay on the device. The browser supports landscape touch controls

@@ -90,8 +90,9 @@ the optional range and passes through walls. Only the sun casts shadows.
 ## Kit layouts
 
 Run `python3 tools/gen_kit_map.py` to write the maps and plans together.
-[Dust II](#dust-ii) uses measured footprints. For the other kit maps,
-edit the text blocks and marker coordinates in `tools/gen_kit_map.py`.
+[Dust II](#dust-ii) and [Nuketown](#nuketown) use measured footprints.
+For Breakwater, Twinspan and Drydock, edit the text blocks and marker
+coordinates in `tools/gen_kit_map.py`.
 Rows run from north to south and columns from west to east. Each cell is
 4 m across. The centre of the grid is (0, 0) in XZ. Add another block of
 the same size for each storey, spaced 4.2 m vertically. Leave both cells
@@ -292,3 +293,60 @@ Player input controls the view during play.
 | `spawn_15` | -1.89 | -0.045 | [Open](screenshots/dust2/spawn_15.webp) |
 | `site_a` | -0.3 | 0.095 | [Open](screenshots/dust2/site_a.webp) |
 | `site_b` | -0.35 | 0.085 | [Open](screenshots/dust2/site_b.webp) |
+
+## Nuketown
+
+Start a five-bot match with
+`./build/debug/game/fps_client --map maps/nuketown.glb --bots 5`.
+The yellow house faces east and the aqua house faces west. To get upstairs,
+enter from the kitchen and take the inside stairs, or climb from the yard
+to the back deck. The upstairs windows look across the vehicles at each
+other. Downstairs, take the garages to flank or cross the truck bed through
+the side openings. The bus blocks fire across the southern lane.
+
+![Street, starts, objectives and upper floors of Nuketown](screenshots/nuketown-plan.png)
+
+**How the layout was measured.** The supplied 2048 × 2048 overhead image
+has no scale or floor heights. With north up, each source pixel represents
+6 cm. Pixel (1024, 1068) is the world origin, with +X right and +Z down.
+The 23 fence segments enclose a 97.68 × 42.18 m footprint. The plan sets
+the house angles, opposite garage wings, open yards and vehicle positions.
+The room divisions, 3.6 m storeys, 3.2 m truck passage, cover heights,
+starts and objectives are gameplay choices. The generator uses the CC0
+Kenney stairs over smooth ramps and builds the other pieces procedurally.
+
+**Routes.** Each yard has eight starts and a flag. Domination runs from
+the yellow garage through the street to the aqua garage. Hardpoint starts
+at point 1 and moves to yellow upstairs, then aqua upstairs. In Search,
+attackers take the west starts. A is by the northeast shed and B is at
+the bend by the truck. Run
+`build/debug/tests/engine_tests "every Nuketown defender*"` to measure
+the opening sprint from each start, using the same method as Drydock.
+
+| Search site | Attacker sprint | Defender sprint | Minimum defender lead |
+| --- | ---: | ---: | ---: |
+| A | 7.07–7.69 s | 1.17–2.09 s | 4.99 s |
+| B | 4.99–5.73 s | 2.82–3.60 s | 1.39 s |
+
+**Regeneration.** Edit the survey points in [nuketown.py](../tools/nuketown.py).
+The [houses](../tools/nuketown_houses.py) and [vehicles](../tools/nuketown_vehicles.py)
+are in local metres. Run `python3 tools/gen_kit_map.py nuketown` to rebuild
+the 603,116-byte GLB and its plan. The web client fetches the map on demand.
+
+![The yellow house, open garage and Nuketown sign from the street](screenshots/nuketown/point_1.webp)
+
+To reproduce these views, pass the marker to `--screenshot-marker` and
+the angles in radians to `--fixed-yaw` and `--fixed-pitch`.
+
+| Native view | Marker | Yaw | Pitch |
+| --- | --- | ---: | ---: |
+| [Yellow yard](screenshots/nuketown/spawn_2.webp) | `spawn_2` | 1.36 | 0.15 |
+| [Aqua yard](screenshots/nuketown/spawn_5.webp) | `spawn_5` | -1.61 | 0.14 |
+| [Yellow garage](screenshots/nuketown/point_0.webp) | `point_0` | 1.39 | 0.02 |
+| [Yellow front door](screenshots/nuketown/point_1.webp) | `point_1` | -1.12 | 0.15 |
+| [North sign and tower](screenshots/nuketown/north.webp) | `point_1` | -0.48 | 0.04 |
+| [Aqua garage](screenshots/nuketown/point_2.webp) | `point_2` | -1.72 | 0.10 |
+| [Yellow upstairs](screenshots/nuketown/hill_1.webp) | `hill_1` | 1.63 | -0.05 |
+| [Aqua upstairs](screenshots/nuketown/hill_2.webp) | `hill_2` | -1.72 | -0.08 |
+| [Northeast shed](screenshots/nuketown/site_a.webp) | `site_a` | -2.36 | 0.08 |
+| [Bus and truck](screenshots/nuketown/site_b.webp) | `site_b` | -1.22 | 0.08 |

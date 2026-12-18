@@ -11,6 +11,7 @@ import struct
 from pathlib import Path
 
 import dust2
+import nuketown
 from gen_arena import GlbBuilder, box_geometry
 from kit_plan import write_plan
 
@@ -137,6 +138,7 @@ ___________________
 
 MAPS = {
     "dust2": dust2.LAYOUT,
+    "nuketown": nuketown.LAYOUT,
     "drydock": {
         "storeys": [DRYDOCK_GROUND, DRYDOCK_DECK],
         "signs": {"site_a": "A", "site_b": "B"},
@@ -218,7 +220,7 @@ def source_mesh(name, kit=KIT):
 
 
 def hull(faces):
-    """Invisible collision triangles, wound outward. No external mesh utility."""
+    """Triangulate convex faces with outward winding and flat normals."""
     positions, normals, indices = [], [], []
     for face in faces:
         a, b, c = face[:3]
@@ -253,6 +255,7 @@ class Arena:
         self.tints = layout.get("tints", {})
         self.finishes = layout.get("finishes", {})
         self.pieces = layout.get("pieces", {})
+        self.shapes = layout.get("shapes", {})
         self.signs = {layout["markers"][key]: letter
                       for key, letter in layout.get("signs", {}).items()}
         self.builder = GlbBuilder()
@@ -300,8 +303,11 @@ class Arena:
             shapes = {"ramp": ramp, "box": lambda: box_geometry(repeat),
                       "ceiling": lambda: hull([[(-1, 0, -1), (1, 0, -1),
                                                 (1, 0, 1), (-1, 0, 1)]])}
-            shape, surface = name.split("_")
-            vertices, normals, uv, indices = shapes[shape]()
+            shape, surface = name.split("_", 1)
+            if shape in self.shapes:
+                vertices, normals, uv, indices = hull(self.shapes[shape]())
+            else:
+                vertices, normals, uv, indices = shapes[shape]()
             if surface in self.trim:
                 # Batch all painted wood in a cell together, regardless of colour.
                 u = (list(self.trim).index(surface) + .5) / len(self.trim)
@@ -426,8 +432,8 @@ class Arena:
         self.decor("detail-pipe", (x, y, z), (1.35, 1, 1.35))
         self.lamp_strip(x, y, z)
 
-    def lamp_strip(self, x, y, z):
-        light = {"type": "point", "color": [1, .64, .32], "intensity": 18, "range": 8}
+    def lamp_strip(self, x, y, z, intensity=18):
+        light = {"type": "point", "color": [1, .64, .32], "intensity": intensity, "range": 8}
         self.nodes.append({"name": f"lamp_{len(self.lights)}", "translation": [x, y - .15, z],
                            "extensions": {"KHR_lights_punctual": {"light": len(self.lights)}}})
         self.lights.append(light)

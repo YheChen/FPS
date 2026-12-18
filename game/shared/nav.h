@@ -10,6 +10,7 @@
 #include <glm/glm.hpp>
 
 #include "engine/rendering/mesh_data.h"
+#include "game/shared/map_geometry.h"
 
 // Navigation (M58): a walkability grid built from the map's collision
 // triangles, and A* over it.
@@ -107,8 +108,7 @@ public:
     }
 
 private:
-    friend NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
-                                  const NavParams& params);
+    friend NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params);
 
     glm::vec2 origin_{0.0f};  // world X/Z of the corner of cell (0, 0)
     float cell_size_ = 0.5f;
@@ -130,8 +130,7 @@ private:
 // Geometry too large for the cell size (over a few million cells) produces an
 // empty grid and a warning rather than a very long startup: the bots then
 // steer the way they did before this existed.
-NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
-                       const NavParams& params = {});
+NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params = {});
 
 // Separating-axis test between a triangle and an axis-aligned box. Public
 // because it is the one piece of geometry in here worth testing on its own:

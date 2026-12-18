@@ -27,14 +27,18 @@ struct Triangle {
     glm::vec3 c;
     glm::vec3 min;
     glm::vec3 max;
+    bool player_clip = false;
     glm::vec3 normal;  // unit, or zero for a degenerate triangle
 };
 
-std::vector<Triangle> world_triangles(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes) {
+std::vector<Triangle> world_triangles(std::span<const MapMesh> meshes) {
     std::vector<Triangle> triangles;
-    for (const auto& [mesh, transform] : meshes) {
+    for (const auto& piece : meshes) {
+        const auto& mesh = piece.mesh;
+        const auto& transform = piece.transform;
         for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
             Triangle t;
+            t.player_clip = piece.player_clip;
             t.a = glm::vec3{transform * glm::vec4{mesh.vertices[mesh.indices[i]].position, 1.0f}};
             t.b =
                 glm::vec3{transform * glm::vec4{mesh.vertices[mesh.indices[i + 1]].position, 1.0f}};
@@ -169,8 +173,7 @@ bool NavGrid::can_step(glm::ivec2 from, glm::ivec2 to) const {
     return true;
 }
 
-NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> meshes,
-                       const NavParams& params) {
+NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params) {
     NavGrid grid;
     grid.cell_size_ = params.cell_size;
     grid.step_height_ = params.step_height;
@@ -217,7 +220,7 @@ NavGrid build_nav_grid(std::span<const std::pair<eng::MeshData, glm::mat4>> mesh
         last = std::clamp(static_cast<int>(std::floor((hi - origin) / cell)), 0, limit - 1);
     };
     for (const Triangle& t : triangles) {
-        if (t.normal.y < min_normal_y) {
+        if (t.player_clip || t.normal.y < min_normal_y) {
             continue;
         }
         int x0 = 0;

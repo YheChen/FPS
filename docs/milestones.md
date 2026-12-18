@@ -1765,3 +1765,30 @@ microphone was used.
 - Mutes belong to a connection. There are no persistent account identities.
 - Push to talk can use a keyboard or mouse. Individual mute shortcuts use
   number keys. The touch layout does not add a microphone button.
+
+## M104 — shoot through player barriers and penetrate cover by material ✅
+
+Server, practice, replay and tests now build the same collision pieces. The
+client uses the same node roles for drawing and shadow bounds. Player clips
+block the capsule and routes without giving cover. Stance and slide probes
+see clips, while shots, grenade rays, decals and ragdolls ignore them.
+
+The loader reads seven material tags with a pinned JSON parser. Thickness
+is charged in metres of default cover. Metal keeps its original unit cost
+because the arenas already use it for penetrable crates. One height marker
+controls player deaths and dropped flag returns.
+
+**What went wrong.** Ordinary ray filters also hid low clip ceilings from the
+uncrouch check. A movement probe now queries the same geometry as the
+capsule. Navigation also excludes clip tops from candidate floors.
+
+**Measured results.** All 547 headless and 550 client-enabled tests passed.
+A fixed 1,056 shots across arena01–04 matched the old unit cost for range,
+exit count and distances. Regeneration changed only the four material tag
+sets. All binary chunks matched the originals and a second run reproduced
+the files exactly. Six CTF bots ran 2,100 ticks on arena01 at 60 Hz.
+The native screenshot and WebAssembly Chrome smoke passed.
+
+**Not done, deliberately**
+
+- Moving platforms, opening doors and footstep sounds remain separate work.

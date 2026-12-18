@@ -9,11 +9,15 @@
 #define STBI_NO_STDIO_WRITE
 #include <stb_image.h>
 
+#include <yyjson.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <utility>
 
 #include "engine/core/log.h"
 
@@ -23,6 +27,39 @@ namespace {
 
 std::string path_string(const std::filesystem::path& path) {
     return path.string();
+}
+
+std::optional<Surface> read_surface(const cgltf_extras& extras) {
+    // glTF permits arbitrary extras. Only an object can have a surface property.
+    if (extras.data == nullptr || extras.data[0] != '{')
+        return Surface::Default;
+
+    const std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+        yyjson_read(extras.data, std::strlen(extras.data), YYJSON_READ_NOFLAG), yyjson_doc_free);
+    if (!doc)
+        return std::nullopt;
+
+    yyjson_val* tag = nullptr;
+    auto iter = yyjson_obj_iter_with(yyjson_doc_get_root(doc.get()));
+    while (auto* key = yyjson_obj_iter_next(&iter)) {
+        if (yyjson_equals_str(key, "surface")) {
+            if (tag != nullptr)
+                return std::nullopt;  // ambiguous duplicate
+            tag = yyjson_obj_iter_get_val(key);
+        }
+    }
+    if (tag == nullptr)
+        return Surface::Default;
+
+    constexpr std::pair<const char*, Surface> names[]{
+        {"default", Surface::Default}, {"metal", Surface::Metal}, {"concrete", Surface::Concrete},
+        {"brick", Surface::Brick},     {"wood", Surface::Wood},   {"glass", Surface::Glass},
+        {"dirt", Surface::Dirt}};
+    for (const auto& [name, surface] : names) {
+        if (yyjson_equals_str(tag, name))
+            return surface;
+    }
+    return std::nullopt;
 }
 
 std::optional<MeshData> read_primitive(const cgltf_primitive& primitive,
@@ -221,6 +258,13 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
         const cgltf_material& material = data->materials[i];
         GltfMaterial out;
         out.name = material.name != nullptr ? material.name : "";
+        const auto surface = read_surface(material.extras);
+        if (!surface) {
+            log::error("glTF '{}': material {} ('{}') has invalid or duplicate extras.surface",
+                       path.string(), i, out.name);
+            return std::nullopt;
+        }
+        out.surface = *surface;
         if (material.has_pbr_metallic_roughness != 0) {
             const cgltf_pbr_metallic_roughness& pbr = material.pbr_metallic_roughness;
             const float* c = pbr.base_color_factor;

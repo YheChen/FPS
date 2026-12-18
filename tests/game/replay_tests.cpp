@@ -1,3 +1,4 @@
+#include "game/shared/map_geometry.h"
 #include "game/shared/replay.h"
 
 #include <algorithm>
@@ -225,16 +226,7 @@ TEST_CASE("replaying recorded inputs reproduces the simulation exactly", "[repla
     REQUIRE(map != nullptr);
 
     eng::PhysicsWorld world;
-    for (const eng::GltfNode& node : map->nodes) {
-        if (node.mesh < 0) {
-            continue;
-        }
-        for (const eng::GltfPrimitive& primitive :
-             map->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-            world.add_static_mesh(primitive.mesh, node.transform);
-        }
-    }
-    world.optimize();
+    game::add_map_collision(world, game::map_meshes(*map));
 
     const glm::vec3 spawn{15.0f, 0.5f, 15.0f};
 

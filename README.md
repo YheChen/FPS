@@ -26,6 +26,8 @@ server, the build and the deployment pipeline are the project.
   state (positions, health, weapons, hits, deaths, scores, team assignment,
   match timer), consumes one validated input per player per tick, broadcasts
   20 Hz snapshots. Clients never send positions or hit claims.
+- **Map surfaces** — walk past trim, shoot through invisible player barriers
+  and punch through glass more easily than concrete. Metal gets metal decals.
 - **Match flow** — practice during warmup, compare the final scoreboard
   and awards, then vote for the next map and mode during a 20-second break.
 - **Tactical grenades** — smoke screens block vision for players, sentries
@@ -389,7 +391,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            541 Catch2 test cases (538 with client off) + a shell test suite
+tests/            550 Catch2 test cases (547 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -437,6 +439,10 @@ For an objective rotation use
 Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
 Search & Destroy requires `site_a` and `site_b`.
+
+`--map` reads `vis_` (decoration), `col_` (invisible solids), `clip_` (player
+barriers), material `extras.surface` and the optional `kill_height` marker.
+No controls changed. See [map authoring](docs/maps.md).
 
 Useful server flags: `--map`/`--maps a.glb,b.glb` (rotation), `--bots N`,
 `--bot-skill easy|normal|hard|deadly`, `--stats PATH` (career records),
@@ -535,8 +541,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**541 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 538, omitting just the three Opus codec tests. Coverage includes
+**550 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 547, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -626,6 +632,9 @@ the code most:
   rather than an opaque blob.
 
 ## Scope
+
+Static map collision, penetration and fall deaths come from the arena GLB.
+All four original arenas retain their dimensions and penetration distances.
 
 This personal project supports eight players and five match modes across
 four arenas. Three arenas have eight pickups each. The Search yard uses the

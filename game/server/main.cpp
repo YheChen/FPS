@@ -5,6 +5,7 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -25,6 +26,7 @@
 #include "engine/net/transport.h"
 #include "engine/net/websocket_host.h"
 #include "game/shared/map_geometry.h"
+#include "game/shared/protocol.h"
 #if defined(FPS_HAS_WEBRTC)
 #include "engine/net/webrtc_host.h"
 #endif
@@ -291,8 +293,13 @@ private:
 }  // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::printf("fps_server %s (protocol %u)\n", eng::version_string(),
+                    static_cast<unsigned>(game::kProtocolVersion));
+        return 0;
+    }
     eng::log::set_level(eng::log::Level::Info);
-    eng::log::info("FPS dedicated server starting (engine v{})", eng::version_string());
+    eng::log::info("FPS dedicated server starting (engine {})", eng::version_string());
 
     const ServerArgs args = parse_args(argc, argv);
     if (!args.replay_path && (std::signal(SIGTERM, request_shutdown) == SIG_ERR ||

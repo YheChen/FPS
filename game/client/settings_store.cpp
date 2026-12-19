@@ -32,19 +32,49 @@ EM_JS(int, fps_store_preferences, (const char* encoded), {
 });
 // clang-format on
 #else
-#if defined(_WIN32)
-#include <fstream>
-#else
-#include <unistd.h>
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_stdinc.h>
 
-#include <cstdio>
-#include <cstdlib>
-#endif
+#include <filesystem>
+#include <string_view>
+#include <system_error>
 
-#include "engine/assets/paths.h"
+#include "game/client/user_data.h"
 #endif
 
 namespace game {
+
+#if !defined(__EMSCRIPTEN__)
+namespace {
+
+std::filesystem::path from_utf8(std::string_view text) {
+    // SDL paths are UTF-8 even when the native filesystem uses wide paths.
+    return std::filesystem::path{std::u8string(text.begin(), text.end())};
+}
+
+UserData resolve_user_data() {
+    if (const auto* redirect = SDL_getenv("FPS_USER_DATA_DIR"); redirect && *redirect)
+        return UserData{{}, {}, from_utf8(redirect)};
+
+    std::filesystem::path directory;
+    if (auto* preferences = SDL_GetPrefPath("FPS", "FPS")) {
+        directory = from_utf8(preferences);
+        SDL_free(preferences);
+    } else {
+        eng::log::warn("User data folder unavailable. Settings are read-only.");
+    }
+    std::error_code ec;
+    const auto working = std::filesystem::current_path(ec);
+    return UserData{directory, working};
+}
+
+}  // namespace
+
+UserData& user_data() {
+    static auto data = resolve_user_data();
+    return data;
+}
+#endif
 
 Settings load_settings() {
     Settings settings;
@@ -53,7 +83,7 @@ Settings load_settings() {
     if (fps_load_preferences(saved.data(), static_cast<int>(saved.size())))
         settings = parse_settings(saved.data());
 #else
-    if (const auto text = eng::read_text_file("fps_settings.cfg", false))
+    if (const auto text = user_data().read_settings())
         settings = parse_settings(*text);
 #endif
     // A browser tab can be closed before the first menu change.
@@ -67,23 +97,9 @@ void save_settings(const Settings& settings) {
 #if defined(__EMSCRIPTEN__)
     if (!fps_store_preferences(text.c_str()))
         eng::log::warn("Settings could not be saved to browser storage");
-#elif defined(_WIN32)
-    std::ofstream file("fps_settings.cfg", std::ios::binary | std::ios::trunc);
-    if (!(file << text))
-        eng::log::warn("Could not save fps_settings.cfg");
 #else
-    // The old file may be world-readable. Create its replacement as 0600
-    // and preserve the previous code in case the write fails.
-    char path[] = "fps_settings.cfg.XXXXXX";
-    const int fd = mkstemp(path);
-    if (fd >= 0) {
-        const bool written =
-            ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
-        if (::close(fd) == 0 && written && std::rename(path, "fps_settings.cfg") == 0)
-            return;
-        std::remove(path);
-    }
-    eng::log::warn("Could not save fps_settings.cfg");
+    if (!user_data().write_settings(text))
+        eng::log::warn("Could not save fps_settings.cfg. Previous settings retained.");
 #endif
 }
 

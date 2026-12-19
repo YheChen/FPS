@@ -1528,8 +1528,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
         if (!status.touch && !capturing())
             hint(145, gamepad ? "A" : "ENTER", "Select");
-        text(draw, {display.x - margin, footer.at(0, 31).y}, 15 * s, muted,
-             std::format("V {}", eng::version_string()), {1, 0.5f}, true);
+        text(draw, {display.x - margin, footer.at(0, 31).y}, 15 * s, muted, eng::version_string(),
+             {1, 0.5f}, true);
     }
     ImGui::EndDisabled();
     ImGui::End();

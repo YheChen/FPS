@@ -53,6 +53,7 @@
 #include "engine/rendering/sky.h"
 #include "engine/rendering/texture.h"
 #include "game/client/map_renderer.h"
+#include "game/shared/protocol.h"
 
 #include "game/client/atmosphere.h"
 #include "game/client/box_scene.h"
@@ -1256,6 +1257,11 @@ struct DamageNumber {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::printf("fps_client %s (protocol %u)\n", eng::version_string(),
+                    static_cast<unsigned>(game::kProtocolVersion));
+        return 0;
+    }
     const auto args = game::parse_client_args(argc, argv);
     if (args.screenshot_marker &&
         (!args.screenshot || !args.run_seconds || args.bots || args.editor || args.connect_host ||
@@ -1269,7 +1275,7 @@ int main(int argc, char** argv) {
     // Far too noisy to leave on, and the only way to check the left/right
     // sign of a running client from the outside.
     eng::log::set_level(args.audio_trace ? eng::log::Level::Trace : eng::log::Level::Debug);
-    eng::log::info("FPS client starting (engine v{})", eng::version_string());
+    eng::log::info("FPS client starting (engine {})", eng::version_string());
 
     auto window =
         eng::Window::create({.title = "FPS", .width = 1280, .height = 720, .vsync = args.vsync});

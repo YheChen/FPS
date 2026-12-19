@@ -20,6 +20,7 @@
 #include "game/client/moderation_state.h"
 #include "game/client/rocket_view.h"
 #include "game/client/voice_chat.h"
+#include "game/client/zombie_tracks.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
@@ -69,6 +70,7 @@ struct NetPlayer {
     std::uint32_t peer = 0;
     std::optional<std::uint32_t> xp;
     std::uint16_t best_wave = 0;
+    std::uint16_t best_round = 0;
     RankTier tier = RankTier::Unranked;
     std::uint8_t badge = 0;
     Cosmetics equipped{};
@@ -226,7 +228,8 @@ public:
     bool has_pickup_state(std::size_t count) const {
         return state_ == State::InGame && match_phase_ == MatchPhase::Playing &&
                !round_mode(match_mode_) && !party_mode(match_mode_) &&
-               objectives_.mode == match_mode_ && pickup_ticks_.size() == count;
+               match_mode_ != MatchMode::Zombies && objectives_.mode == match_mode_ &&
+               pickup_ticks_.size() == count;
     }
     const std::vector<std::uint16_t>& pickup_ticks() const { return pickup_ticks_; }
     std::uint8_t streak() const { return streak_; }
@@ -260,13 +263,14 @@ public:
         return match_mode_ == MatchMode::GunGame || match_mode_ == MatchMode::Oitc ||
                match_mode_ == MatchMode::Duel || infected();
     }
-    bool uses_team_camera() const {
-        return round_mode(match_mode_) || match_mode_ == MatchMode::Survival;
-    }
+    bool uses_team_camera() const { return round_mode(match_mode_) || coop_mode(match_mode_); }
     bool downed(std::uint8_t id) const {
-        return match_mode_ == MatchMode::Survival && id < kMaxPlayers &&
+        return coop_mode(match_mode_) && id < kMaxPlayers &&
                (survival_.down_mask & (1u << id)) != 0;
     }
+    // Zombies (M126): the horde near us, tracked per serial for drawing.
+    ZombieTracks& zombie_tracks() { return zombie_tracks_; }
+    const ZombieTracks& zombie_tracks() const { return zombie_tracks_; }
     bool boss(std::uint8_t id) const {
         return match_mode_ == MatchMode::Survival && id < kMaxPlayers &&
                (survival_.boss_mask & (1u << id)) != 0;
@@ -425,6 +429,7 @@ private:
     MatchMode match_mode_ = MatchMode::Tdm;
     RoundView round_;
     SurvivalView survival_;
+    ZombieTracks zombie_tracks_;
     std::uint16_t money_ = 0;
     std::uint8_t owned_ = 0;
     Perk perk_ = Perk::Quickdraw;

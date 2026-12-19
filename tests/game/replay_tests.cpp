@@ -153,6 +153,36 @@ TEST_CASE("timeouts preserve order, duration and overtime settings in replays",
     CHECK(game::encode_replay(replay).empty());
 }
 
+TEST_CASE("a Zombies replay keeps its start round and crowd", "[replay][zombies]") {
+    auto replay = empty_replay();
+    replay.mode = game::MatchMode::Zombies;
+    replay.rules.damage_scale = 1.5f;
+    replay.zombie_round = 12;
+    replay.zombie_crowd = 48;
+    const auto loaded = game::decode_replay(game::encode_replay(replay));
+    REQUIRE(loaded);
+    CHECK(loaded->rules == replay.rules);
+    CHECK(loaded->zombie_round == 12);
+    CHECK(loaded->zombie_crowd == 48);
+    replay.zombie_round = 0;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_round = 1000;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_round = 999;
+    replay.zombie_crowd = 65;
+    CHECK(game::encode_replay(replay).empty());
+    // Other modes have no horde to start.
+    replay.mode = game::MatchMode::Tdm;
+    replay.zombie_round = 2;
+    replay.zombie_crowd = 0;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_round = 1;
+    replay.zombie_crowd = 1;
+    CHECK(game::encode_replay(replay).empty());
+    replay.zombie_crowd = 0;
+    CHECK_FALSE(game::encode_replay(replay).empty());
+}
+
 TEST_CASE("full match setup, ordered events and timeline round-trip", "[replay]") {
     const auto original = small_replay();
     const auto bytes = game::encode_replay(original);
@@ -260,7 +290,7 @@ TEST_CASE("replays preserve house rules and refuse an invalid setup", "[replay][
 TEST_CASE("a corrupt setup or oversized event count fails before playback", "[replay]") {
     auto bytes = game::encode_replay(empty_replay());
     const auto mode = 9 + empty_replay().map_path.size();
-    REQUIRE(bytes.size() > mode + 20);
+    REQUIRE(bytes.size() > mode + 22);
     SECTION("path escapes asset root") {
         bytes[9] = '.';
         bytes[10] = '.';
@@ -278,8 +308,16 @@ TEST_CASE("a corrupt setup or oversized event count fails before playback", "[re
     SECTION("more than two hours") {
         bytes[mode + 10] = 1;
     }
-    SECTION("no weapons") {
+    SECTION("invalid Zombies start round") {
+        bytes[mode] = static_cast<std::uint8_t>(game::MatchMode::Zombies);
         bytes[mode + 19] = 0;
+    }
+    SECTION("oversized Zombies crowd") {
+        bytes[mode] = static_cast<std::uint8_t>(game::MatchMode::Zombies);
+        bytes[mode + 21] = game::kMaxZombieCrowd + 1u;
+    }
+    SECTION("no weapons") {
+        bytes[mode + 22] = 0;
     }
     SECTION("advertised count does not fit in the file") {
         bytes.back() = 0xff;

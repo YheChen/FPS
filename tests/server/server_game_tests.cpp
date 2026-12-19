@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -54,6 +55,7 @@
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 #include "tests/server/fake_transport.h"
@@ -3392,6 +3394,380 @@ TEST_CASE("a solo survival run starts and the last down persists the wave reache
     CHECK(list.front().best_wave == 1);
     h.tick(1200);
     CHECK(h.game.phase() == game::MatchPhase::Warmup);
+}
+
+namespace {
+
+// Zombies on open ground. Nothing on a bare floor is ever out of sight, so
+// the round's own horde never rises and a test places each zombie itself.
+game::MapGeometry zombie_room(std::vector<glm::vec3> spawns = default_spawns()) {
+    auto room = box_map(flat_floor(50), std::move(spawns));
+    room.mode = game::MatchMode::Zombies;
+    return room;
+}
+
+const game::Zombie* first_zombie(const game::ServerGame& game) {
+    for (const auto& zombie : game.zombies())
+        if (zombie)
+            return &*zombie;
+    return nullptr;
+}
+
+std::uint32_t snapshot_tick(const test::Sent& message) {
+    if (message.type() != MsgType::Snapshot || message.data.size() < 5)
+        return 0;
+    return static_cast<std::uint32_t>(message.data[1]) |
+           (static_cast<std::uint32_t>(message.data[2]) << 8u) |
+           (static_cast<std::uint32_t>(message.data[3]) << 16u) |
+           (static_cast<std::uint32_t>(message.data[4]) << 24u);
+}
+
+}  // namespace
+
+TEST_CASE("a shot at a zombie is resolved where the shooter saw it", "[server][zombies]") {
+    Harness h(zombie_room());
+    // A late round, so the zombie covers ground: serial 1 walks at 4 m/s.
+    h.game.set_zombie_start_round(30);
+    REQUIRE(h.join(1, "shooter") == 0);
+    REQUIRE(h.join(2, "bait") == 1);
+    h.tick(30);
+    REQUIRE(h.game.zombie_round() == 30);
+    const auto shooter = h.observed(1, 0);
+    const auto bait = h.observed(1, 1);
+    REQUIRE(shooter);
+    REQUIRE(bait);
+    // It walks at the bait, across the shooter's line of sight.
+    REQUIRE(h.game.add_zombie(bait->position + glm::vec3{0.0f, 0.0f, -4.0f}));
+    const game::InputCommand still;
+    h.drive(1, still, game::kZombieRiseTicks + 6);
+    while (h.game.current_tick() % static_cast<std::uint32_t>(game::kSnapshotDivisor) != 0)
+        h.drive_tick(1, still);
+    const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(frames.empty());
+    const auto& seen = frames.back();
+    REQUIRE(seen.server_tick == h.game.current_tick());
+    REQUIRE(seen.zombies.size() == 1);
+    CHECK(seen.zombies[0].state == game::ZombieState::Chasing);
+    const glm::vec3 then = game::zombie_feet(seen.zombies[0]);
+    const std::uint32_t view_tick = seen.server_tick;
+
+    // 150 ms later the zombie is well clear of where the shooter saw it.
+    h.drive(1, still, 8);
+    const auto* zombie = first_zombie(h.game);
+    REQUIRE(zombie);
+    REQUIRE(zombie->state == game::ZombieState::Chasing);
+    REQUIRE(glm::length(glm::vec2{zombie->position.x - then.x, zombie->position.z - then.z}) >
+            0.5f);
+    const float before = zombie->health;
+    const auto shot = aim_at(shooter->position, then, true);
+    h.net.clear();
+    h.drive_tick(1, shot, view_tick);
+    CHECK(h.game.current_tick() - view_tick == 9);
+    const auto confirms = decode_to(h.net.sent, 1, MsgType::HitConfirm, game::read_hit_confirm);
+    REQUIRE(confirms.size() == 1);
+    CHECK(confirms[0].victim == game::kZombieTarget);
+    CHECK(first_zombie(h.game)->health == before - 25.0f);
+    const auto fired = decode_to(h.net.sent, 1, MsgType::FireEvent, game::read_fire_event);
+    REQUIRE(fired.size() == 1);
+    REQUIRE(fired[0].rays.size() == 1);
+    CHECK(fired[0].rays[0].hit_player == game::kZombieTarget);
+
+    // The same aim at the present tick hits nothing.
+    h.drive(1, still, 6);
+    const float untouched = first_zombie(h.game)->health;
+    h.net.clear();
+    h.drive_tick(1, shot, h.game.current_tick() + 1u);
+    CHECK(h.net.count_to(1, MsgType::FireEvent) == 1);
+    CHECK(h.net.count(MsgType::HitConfirm) == 0);
+    CHECK(first_zombie(h.game)->health == untouched);
+}
+
+TEST_CASE("a zombie takes double from the head and less from the legs", "[server][zombies]") {
+    game::HouseRules rules;
+    SECTION("standard damage") {}
+    SECTION("half damage") {
+        rules.damage_scale = 0.5f;
+    }
+    Harness h(zombie_room({{0.0f, 1.0f, 0.0f}}), test_arsenal(), false, rules);
+    REQUIRE(h.join(1, "shooter") == 0);
+    h.tick(30);
+    const auto shooter = h.observed(1, 0);
+    REQUIRE(shooter);
+    REQUIRE(h.game.add_zombie(shooter->position + glm::vec3{0.0f, 0.0f, -8.0f}));
+    h.drive(1, {}, game::kZombieRiseTicks);
+    struct Hit {
+        float damage = 0.0f;
+        game::HitKind kind = game::HitKind::Body;
+    };
+    const auto shoot = [&](float height) {
+        const auto* zombie = first_zombie(h.game);
+        REQUIRE(zombie);
+        REQUIRE(zombie->state == game::ZombieState::Chasing);
+        const float before = zombie->health;
+        h.net.clear();
+        h.drive_tick(1, aim_at(shooter->position, zombie->position, true, height));
+        CHECK(first_zombie(h.game)->flash > 0);  // the client tints it
+        h.drive(1, {}, 6);                       // off the trigger while the rifle cycles
+        const auto confirms = decode_to(h.net.sent, 1, MsgType::HitConfirm, game::read_hit_confirm);
+        REQUIRE(confirms.size() == 1);
+        CHECK(confirms[0].victim == game::kZombieTarget);
+        return Hit{before - first_zombie(h.game)->health, confirms[0].kind};
+    };
+    const auto body = shoot(1.0f);
+    const auto head = shoot(1.6f);
+    const auto legs = shoot(0.4f);
+    CHECK(body.damage == 25.0f * rules.damage_scale);
+    CHECK(body.kind == game::HitKind::Body);
+    CHECK(head.damage == 2.0f * body.damage);
+    CHECK(head.kind == game::HitKind::Headshot);
+    CHECK(legs.damage == 0.75f * body.damage);
+}
+
+TEST_CASE("a zombie's swing lands only on a player still in reach", "[server][zombies]") {
+    Harness h(zombie_room({{0.0f, 1.0f, 0.0f}}));
+    REQUIRE(h.join(1, "runner") == 0);
+    h.tick(30);
+    const auto start = h.observed(1, 0);
+    REQUIRE(start);
+    // Yaw 0 looks down -Z, so the zombie is ahead and Back walks away.
+    REQUIRE(h.game.add_zombie(start->position + glm::vec3{0.0f, 0.0f, -3.0f}));
+    const auto winding_up = [&] {
+        const auto* zombie = first_zombie(h.game);
+        return zombie && zombie->state == game::ZombieState::WindUp;
+    };
+    for (int i = 0; i < 600 && !winding_up(); ++i)
+        h.drive_tick(1, {});
+    REQUIRE(winding_up());
+    h.net.clear();
+    SECTION("standing still, the swing lands") {
+        h.drive(1, {}, game::kZombieWindUpTicks);
+        const auto hits =
+            decode_to(h.net.sent, 1, MsgType::PlayerDamaged, game::read_player_damaged);
+        REQUIRE(hits.size() == 1);
+        CHECK(hits[0].victim == 0);
+        CHECK(hits[0].attacker == game::kNoPlayer);
+        CHECK(hits[0].amount == game::kZombieStrikeDamage);
+        CHECK(hits[0].health == 100.0f - game::kZombieStrikeDamage);
+    }
+    SECTION("backing away during the wind-up, it misses") {
+        game::InputCommand back;
+        game::set_button(back, game::Button::Back, true);
+        h.drive(1, back, game::kZombieWindUpTicks);
+        CHECK(first_zombie(h.game)->state == game::ZombieState::Recover);
+        CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+        const auto now = h.observed(1, 0);
+        REQUIRE(now);
+        CHECK(now->health == 100);
+    }
+}
+
+TEST_CASE("a solo Zombies run ends at its player's down and keeps the round reached",
+          "[server][zombies]") {
+    Harness h(zombie_room({{0.0f, 1.0f, 0.0f}}), test_arsenal(), true);
+    TempDir dir;
+    const auto path = dir.file("zombies.bin");
+    auto stats = game::StatsStore::open(path);
+    const auto profile = eng::sha1_hex(code_a);
+    stats.record_match("solo", profile, 1'000);
+    const game::Cosmetics choice{1, 1, 1};
+    REQUIRE(stats.equip_cosmetics(profile, choice));
+    h.game.set_stats(&stats);
+    h.game.set_zombie_start_round(4);
+    REQUIRE(h.join(1, "solo", code_a) == 0);
+    h.tick(601);
+    REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+    h.tick(3);
+    REQUIRE(h.game.zombie_round() == 4);
+    const auto initial = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(initial.empty());
+    CHECK(initial.back().survival.wave == 4);
+    CHECK(initial.back().survival.remaining == game::zombie_round_total(4, 1));
+    const auto me = h.observed(1, 0);
+    REQUIRE(me);
+    REQUIRE(h.game.add_zombie(me->position + glm::vec3{0.0f, 0.0f, -2.0f}));
+    h.net.clear();
+    // Three swings of 40 take the full 100.
+    for (int i = 0; i < 1200 && h.net.count(MsgType::PlayerDied) == 0; ++i)
+        h.drive_tick(1, {});
+    const auto deaths = decode_to(h.net.sent, 1, MsgType::PlayerDied, game::read_player_died);
+    REQUIRE(deaths.size() == 1);
+    CHECK(deaths[0].victim == 0);
+    CHECK(deaths[0].killer == game::kNoPlayer);
+    CHECK(deaths[0].source == game::KillSource::Zombie);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 3);
+    CHECK(h.game.phase() == game::MatchPhase::Ended);
+    const auto final = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
+    REQUIRE_FALSE(final.empty());
+    CHECK(final.back().score_a == 4);
+    const auto progress =
+        decode_to(h.net.sent, 1, MsgType::ProfileProgress, game::read_profile_progress);
+    REQUIRE(progress.size() == 1);
+    CHECK(progress[0].best_round == 4);
+    CHECK(progress[0].best_wave == 0);
+    CHECK(progress[0].xp == 1'000u + game::zombies_xp(0, 0, 4));
+    CHECK(progress[0].equipped == choice);
+    CHECK(progress[0].owned == game::earned_cosmetics(progress[0].xp));
+    const auto reload = game::StatsStore::open(path);
+    const auto board = reload.top_rounds(10);
+    REQUIRE(board.size() == 1);
+    CHECK(board.front().best_round == 4);
+    CHECK(board.front().equipped == choice);
+    CHECK(reload.top_waves(10).empty());
+    CHECK(h.game.leaderboard_json().contains(R"("best_round":4)"));
+}
+
+TEST_CASE("a recorded Zombies run replays the horde exactly", "[server][zombies][replay]") {
+    // Four walls open at the corners: zombies rise out of sight behind them
+    // and come round to the player.
+    auto meshes = flat_floor(25);
+    meshes.push_back(test::box({0.0f, 2.0f, -9.0f}, {10.0f, 4.0f, 1.0f}));
+    meshes.push_back(test::box({0.0f, 2.0f, 9.0f}, {10.0f, 4.0f, 1.0f}));
+    meshes.push_back(test::box({-9.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 10.0f}));
+    meshes.push_back(test::box({9.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 10.0f}));
+    auto map = box_map(std::move(meshes), {{0.0f, 1.0f, 0.0f}});
+    map.mode = game::MatchMode::Zombies;
+    Harness h(map, test_arsenal(), true);
+    // Playback has to start from the same round with the same crowd.
+    h.game.set_zombie_start_round(2);
+    h.game.set_zombie_crowd(6);
+    TempDir dir;
+    const auto file = dir.file("zombies.replay");
+    h.game.start_recording(file);
+    REQUIRE(h.join(1, "holdout", code_a) == 0);
+    h.tick(601);
+    REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+    std::size_t most = 0;
+    bool killed = false;
+    for (int i = 0; i < 2400 && h.game.phase() == game::MatchPhase::Playing; ++i) {
+        const auto me = h.observed(1, 0);
+        game::InputCommand command;
+        const game::Zombie* nearest = nullptr;
+        std::size_t live = 0;
+        for (const auto& zombie : h.game.zombies()) {
+            if (!zombie)
+                continue;
+            ++live;
+            if (zombie->state == game::ZombieState::Dying) {
+                killed = true;
+                continue;
+            }
+            if (me && zombie->state != game::ZombieState::Rising &&
+                (!nearest || glm::distance(zombie->position, me->position) <
+                                 glm::distance(nearest->position, me->position)))
+                nearest = &*zombie;
+        }
+        most = std::max(most, live);
+        if (me && nearest && glm::distance(nearest->position, me->position) < 12.0f)
+            command = aim_at(me->position, nearest->position, true);
+        else if (i % 120 == 0)
+            game::set_button(command, game::Button::Reload, true);
+        h.drive_tick(1, command);
+    }
+    REQUIRE(most > 0);
+    REQUIRE(killed);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(file);
+    REQUIRE(replay);
+    CHECK(replay->zombie_round == 2);
+    CHECK(replay->zombie_crowd == 6);
+    game::MatchReplay player(map, *replay);
+    while (!player.finished())
+        player.step();
+    CHECK(player.game().status_json() == h.game.status_json());
+    CHECK(player.checksum() == h.game.replay_checksum());
+    CHECK(player.game().zombie_round() == h.game.zombie_round());
+}
+
+// Not run by default: `engine_tests "[zombies][bench]"`. Two clients, each
+// acknowledging every snapshot before the next, like the M87 measurement.
+TEST_CASE("zombie horde tick cost and snapshot bytes", "[.][zombies][bench]") {
+    double baseline = 0.0;
+    for (const std::size_t horde : {std::size_t{0}, std::size_t{24}, std::size_t{48}}) {
+        Harness h(zombie_room({{0.0f, 1.0f, 0.0f}, {2.0f, 1.0f, 0.0f}}));
+        REQUIRE(h.join(1, "one") == 0);
+        REQUIRE(h.join(2, "two") == 1);
+        h.tick(30);
+        for (std::size_t i = 0; i < horde; ++i) {
+            const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(horde);
+            const float radius = 11.0f + 2.0f * static_cast<float>(i % 4);
+            REQUIRE(h.game.add_zombie({radius * std::cos(angle), 0.0f, radius * std::sin(angle)}));
+        }
+        std::array<std::uint32_t, 3> acked{};
+        std::size_t bytes = 0;
+        std::vector<double> ticks;
+        std::vector<double> snapshot_ticks;
+        constexpr int kWarm = 60;  // the rise
+        constexpr int kMeasured = 240;
+        for (int i = 0; i < kWarm + kMeasured; ++i) {
+            for (const std::uint32_t peer : {1u, 2u})
+                h.net.queue_message(peer, test::input_bytes(++h.sequence[peer], {}, 0, acked[peer]),
+                                    eng::NetChannel::Sequenced);
+            h.pump();
+            h.net.clear();
+            const auto start = std::chrono::steady_clock::now();
+            h.tick();
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                    .count();
+            for (const auto& message : h.net.sent) {
+                const auto tick = snapshot_tick(message);
+                if (!tick || message.peer > 2)
+                    continue;
+                acked[message.peer] = tick;
+                if (i >= kWarm)
+                    bytes += message.data.size();
+            }
+            if (i >= kWarm) {
+                ticks.push_back(ms);
+                if (h.game.current_tick() % static_cast<std::uint32_t>(game::kSnapshotDivisor) == 0)
+                    snapshot_ticks.push_back(ms);
+            }
+        }
+        REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+        std::size_t live = 0;
+        for (const auto& zombie : h.game.zombies())
+            live += zombie.has_value() ? 1u : 0u;
+        CHECK(live == horde);
+        double mean = 0.0;
+        for (const double ms : ticks)
+            mean += ms;
+        mean /= static_cast<double>(ticks.size());
+        std::sort(snapshot_ticks.begin(), snapshot_ticks.end());
+        const double p95 = snapshot_ticks[snapshot_ticks.size() * 95 / 100];
+        if (horde == 0)
+            baseline = mean;
+        const double seconds = kMeasured / 60.0;
+        WARN(horde << " zombies: " << static_cast<double>(bytes) / 2.0 / seconds
+                   << " B/s per client, mean tick " << mean << " ms, snapshot tick p95 " << p95
+                   << " ms, per zombie "
+                   << (horde ? (mean - baseline) / static_cast<double>(horde) : 0.0) << " ms");
+    }
+}
+
+TEST_CASE("The Zombies seat limit holds across a withdrawn featured map",
+          "[server][rotation][library][zombies]") {
+    const auto home = zombie_room();
+    Harness h(home);
+    REQUIRE(h.join(1, "solo"));
+    SECTION("in Zombies") {
+        CHECK_FALSE(h.game.set_bot_count(1, h.net));
+    }
+    SECTION("on the featured map") {
+        const auto featured = library_arena("Foundry");
+        h.game.set_map_rotation({home});
+        h.game.set_featured_maps({featured});
+        h.tick(15);
+        REQUIRE(h.drive_until(1, grenade_command(true), MsgType::PlayerDied, 240) > 0);
+        REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+        h.tick(1200);
+        REQUIRE(h.game.map_name() == featured.name);
+        h.game.set_featured_maps({}, &h.net);
+        CHECK_FALSE(h.game.set_bot_count(game::kMaxZombiePlayers, h.net));
+    }
+    for (std::uint32_t peer = 2; peer <= game::kMaxZombiePlayers; ++peer)
+        REQUIRE(h.join(peer, "ally" + std::to_string(peer)));
+    CHECK_FALSE(h.join(9, "late"));
+    CHECK(h.game.player_count() == game::kMaxZombiePlayers);
 }
 
 TEST_CASE("Featured matches reserve the Survival fallback seat for humans and bot commands",

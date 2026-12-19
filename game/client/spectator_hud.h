@@ -58,7 +58,7 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
 
     const auto mode = net.match_mode();
     const bool ladder = mode == MatchMode::GunGame;
-    const bool wave = mode == MatchMode::Survival;
+    const bool wave = coop_mode(mode);
     const int seconds =
         mode == MatchMode::Search ? (net.round().ticks + 59) / 60 : net.match_seconds();
     auto timer = std::format("{:02}:{:02}", seconds / 60, seconds % 60);
@@ -69,7 +69,7 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
     else if (ladder)
         timer = "RUNG";
     else if (wave && !seconds)
-        timer = "WAVE";
+        timer = mode == MatchMode::Zombies ? "ROUND" : "WAVE";
     label(cx, 31, 120, 25, ui::white, timer);
     label(cx, 55, 145, 15, ui::muted, mode_display(mode).heading);
     const auto id = view.follow();
@@ -92,7 +92,8 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
         }
         right = std::format("BEST   {}", best);
     } else if (wave) {
-        left = std::format("WAVE   {}", net.team_score(Team::A));
+        left = std::format("{}   {}", mode == MatchMode::Zombies ? "ROUND" : "WAVE",
+                           net.team_score(Team::A));
         right = std::format("{} LEFT", net.survival().remaining);
     } else {
         left = std::format("A   {}", net.team_score(Team::A));

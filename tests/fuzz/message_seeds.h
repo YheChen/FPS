@@ -49,6 +49,10 @@ inline std::vector<std::vector<std::uint8_t>> message_seeds() {
     snapshot.server_tick = 999;
     snapshot.last_processed_input = 42;
     snapshot.players.push_back({1, {1, 2, 3}, {-1, 0, 4}, 0.7f, -0.2f, 1});
+    snapshot.objectives.mode = MatchMode::Zombies;
+    snapshot.survival = {1, 1};
+    snapshot.zombies.push_back(
+        {1, ZombieKind::Walker, ZombieState::WindUp, true, {64, 0, -64}, 42});
     add(snapshot);
 
     add(FireEventMsg{
@@ -114,7 +118,8 @@ inline std::vector<std::vector<std::uint8_t>> message_seeds() {
                            RankTier::Diamond,
                            4,
                            {3, 1, 2},
-                           kAllCosmetics});
+                           kAllCosmetics,
+                           kMaxZombieRound});
     add(RocketExplodedMsg{7, 0x12345678u, {5.5f, 1, -2}, 0x87654321u});
     add(ClassChoiceMsg{choice});
     add(PingRequestMsg{Callout::Help});

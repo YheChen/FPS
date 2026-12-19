@@ -54,6 +54,11 @@ TEST_CASE("switching mode drops incompatible overrides and keeps other house rul
     CHECK(rules.headshots_only);
     CHECK(rules.weapons == game::HouseRules{}.weapons);
     CHECK(rules.speed_scale == 1.5f);
+    auto zombies = rules;
+    game::adapt_house_rules(zombies, MatchMode::Zombies);
+    CHECK_FALSE(zombies.headshots_only);
+    CHECK(zombies.speed_scale == 1.5f);
+    CHECK(game::valid_rules(zombies, MatchMode::Zombies));
     game::adapt_house_rules(rules, MatchMode::GunGame);
     CHECK_FALSE(rules.headshots_only);
     CHECK(game::offer_headshots(MatchMode::Ffa, 1u << game::kKnifeSlot));

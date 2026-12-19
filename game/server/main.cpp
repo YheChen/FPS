@@ -45,6 +45,7 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/replay.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 
 namespace {
 
@@ -92,6 +93,10 @@ struct ServerArgs {
     // because a server that suddenly needs a writable path is a server that
     // suddenly has a new way to fail to start.
     std::optional<std::string> stats_path;
+    // --zombie-round N: Zombies runs in the public room start at round N.
+    std::uint16_t zombie_round = 1;
+    // --zombie-crowd N: for measurement, keep N zombies alive at once.
+    std::uint8_t zombie_crowd = 0;
 };
 
 ServerArgs parse_args(int argc, char** argv) {
@@ -219,6 +224,22 @@ ServerArgs parse_args(int argc, char** argv) {
                 } else {
                     eng::log::warn("--bot-weapon '{}' is outside 1..{}", *value, game::kMaxWeapons);
                 }
+            }
+        } else if (arg == "--zombie-round") {
+            if (const auto value = next_value()) {
+                int round = 0;
+                if (std::from_chars(value->data(), value->data() + value->size(), round).ec ==
+                    std::errc{})
+                    args.zombie_round = static_cast<std::uint16_t>(
+                        std::clamp(round, 1, static_cast<int>(game::kMaxZombieRound)));
+            }
+        } else if (arg == "--zombie-crowd") {
+            if (const auto value = next_value()) {
+                int count = 0;
+                if (std::from_chars(value->data(), value->data() + value->size(), count).ec ==
+                    std::errc{})
+                    args.zombie_crowd = static_cast<std::uint8_t>(
+                        std::clamp(count, 0, static_cast<int>(game::kMaxZombieCrowd)));
             }
         } else if (arg == "--verbose") {
             args.verbose = true;
@@ -424,6 +445,8 @@ int main(int argc, char** argv) try {
                             bot_config, &stats, args.record_path);
     server.enable_archive(archive);
     server.enable_reviews(archive);
+    server.first().set_zombie_start_round(args.zombie_round);
+    server.first().set_zombie_crowd(args.zombie_crowd);
     if (balance)
         server.enable_balance([&balance](std::string_view match) {
             if (!balance->save(match))
@@ -516,6 +539,9 @@ int main(int argc, char** argv) try {
     double last_stats_log = 0.0;
     double next_balance_prune = 60.0;
     std::uint32_t ticks_at_last_log = 0;
+    double tick_ms_total = 0.0;
+    double tick_ms_peak = 0.0;
+    std::uint32_t ticks_timed = 0;
 
     std::optional<double> drain_deadline;
     bool running = true;
@@ -559,7 +585,14 @@ int main(int argc, char** argv) try {
 
         step.advance(clock.tick());
         while (!server.drained() && step.consume_tick()) {
+            // Measured outside the simulation, which never sees a clock.
+            const auto tick_start = std::chrono::steady_clock::now();
             server.tick(net);
+            const std::chrono::duration<double, std::milli> spent =
+                std::chrono::steady_clock::now() - tick_start;
+            tick_ms_total += spent.count();
+            tick_ms_peak = std::max(tick_ms_peak, spent.count());
+            ++ticks_timed;
         }
         if (server.drained())
             break;
@@ -572,9 +605,14 @@ int main(int argc, char** argv) try {
         if (elapsed - last_stats_log >= 5.0) {
             const double tick_rate =
                 (server.first().current_tick() - ticks_at_last_log) / (elapsed - last_stats_log);
-            eng::log::info("tick {} ({:.1f}/s) | players {} | rx {} B tx {} B",
-                           server.first().current_tick(), tick_rate, server.player_count(),
-                           net.stats().bytes_received, net.stats().bytes_sent);
+            eng::log::info(
+                "tick {} ({:.1f}/s) | players {} | rx {} B tx {} B | {:.3f} ms/tick, peak {:.3f}",
+                server.first().current_tick(), tick_rate, server.player_count(),
+                net.stats().bytes_received, net.stats().bytes_sent,
+                ticks_timed ? tick_ms_total / static_cast<double>(ticks_timed) : 0.0, tick_ms_peak);
+            tick_ms_total = 0.0;
+            tick_ms_peak = 0.0;
+            ticks_timed = 0;
             ticks_at_last_log = server.first().current_tick();
             last_stats_log = elapsed;
         }

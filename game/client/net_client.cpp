@@ -412,6 +412,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 objectives_ = {};
                 round_ = {};
                 survival_ = {};
+                zombie_tracks_.clear();
                 grenades_.clear();
                 rockets_ = {};
                 rocket_blasts_.clear();
@@ -483,6 +484,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (it != players_.end() && !it->second.bot) {
                     it->second.xp = progress->xp;
                     it->second.best_wave = progress->best_wave;
+                    it->second.best_round = progress->best_round;
                     it->second.tier = progress->tier;
                     it->second.badge = progress->badge;
                     it->second.equipped = progress->equipped;
@@ -579,6 +581,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             objectives_ = std::move(snapshot->objectives);
             round_ = snapshot->round;
             survival_ = snapshot->survival;
+            if (objectives_.mode == MatchMode::Zombies)
+                zombie_tracks_.push(latest_server_tick_, snapshot->zombies);
+            else if (zombie_tracks_.size())
+                zombie_tracks_.clear();
             std::erase_if(smoke_clouds_, [&](const SmokeCloud& cloud) {
                 // A reliable burst may overtake a snapshot from before it.
                 return latest_server_tick_ >= cloud.tick &&
@@ -619,7 +625,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     // Joining an ongoing match or resuming a profile may
                     // put us between lives without a death event.
                     if (!life_known_ && !player.alive &&
-                        (round_mode(objectives_.mode) || objectives_.mode == MatchMode::Survival ||
+                        (round_mode(objectives_.mode) || coop_mode(objectives_.mode) ||
                          party_mode(objectives_.mode))) {
                         self_alive_ = false;
                         self_health_ = 0.0f;
@@ -713,7 +719,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         for (const auto& sentry : sentries_)
                             if (sentry.owner == m->killer)
                                 hit.origin = sentry.position;
-                    } else {
+                    } else if (m->source != KillSource::Zombie) {
                         hit.origin = last_blast_;
                     }
                 }

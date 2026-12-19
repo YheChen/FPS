@@ -40,7 +40,7 @@ inline void draw_theater_hud(const MatchReplay& player, const Theater& theater,
     constexpr ImVec2 middle{0.5f, 0.5f};
     draw->AddRectFilled(at(-190, 14), at(190, 70), ui::panel, 2 * s);
     const bool ladder = score.mode == MatchMode::GunGame;
-    const bool wave = score.mode == MatchMode::Survival;
+    const bool wave = coop_mode(score.mode);
     const auto seconds = score.seconds_remaining;
     auto timer = std::format("{:02}:{:02}", seconds / 60, seconds % 60);
     if (score.phase == MatchPhase::Ended)
@@ -89,7 +89,10 @@ inline void draw_theater_hud(const MatchReplay& player, const Theater& theater,
             side(-130, std::format("#{}   {}", id + 1, points(id, actor)), ui::accent);
         side(130, std::format("BEST   {}", best), ui::white);
     } else if (wave) {
-        side(-130, std::format("WAVE   {}", score.score_a), ui::accent);
+        side(-130,
+             std::format("{}   {}", score.mode == MatchMode::Zombies ? "ROUND" : "WAVE",
+                         score.score_a),
+             ui::accent);
         if (actor.active)
             side(130, std::format("KILLS   {}", actor.stats.kills), ui::white);
     } else {

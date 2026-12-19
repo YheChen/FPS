@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -24,6 +25,7 @@
 #include "game/shared/party.h"
 #include "game/shared/series.h"
 #include "game/shared/survival.h"
+#include "game/shared/zombies.h"
 
 namespace game {
 
@@ -78,7 +80,7 @@ bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode, const Hou
     if (mode == MatchMode::GunGame) {
         return std::has_single_bit(mask);
     }
-    if ((!mode || mode == MatchMode::Survival) && owns_weapon(mask, kKnifeSlot) &&
+    if ((!mode || coop_mode(*mode)) && owns_weapon(mask, kKnifeSlot) &&
         (owns_weapon(mask, kRocketSlot) || owns_weapon(mask, kPistolSlot)) &&
         std::any_of(kPrimarySlots.begin(), kPrimarySlots.end(),
                     [mask](auto slot) { return owns_weapon(mask, slot); })) {
@@ -209,8 +211,7 @@ std::optional<MatchMode> read_mode(eng::ByteReader& r) {
 }
 
 bool has_objective_counts(MatchMode mode) {
-    return mode == MatchMode::KillConfirmed || mode == MatchMode::Hardpoint ||
-           mode == MatchMode::Survival;
+    return mode == MatchMode::KillConfirmed || mode == MatchMode::Hardpoint || coop_mode(mode);
 }
 
 void write_objectives(eng::ByteWriter& w, const ObjectiveState& state) {
@@ -533,9 +534,19 @@ bool read_survival(eng::ByteReader& r, Snapshot& m) {
     const auto pause = r.u16();
     const auto down = r.u16();
     const auto boss = r.u16();
-    if (!wave || *wave > kMaxSurvivalWave || !remaining || *remaining > survival_wave_size(*wave) ||
-        !pause || *pause > kSurvivalBreakTicks || !down || !boss || (*down & *boss) ||
-        (*boss && (!std::has_single_bit(*boss) || *wave % 5 != 0 || *remaining == 0))) {
+    if (!wave || !remaining || !pause || !down || !boss || (*down & *boss))
+        return false;
+    if (m.objectives.mode == MatchMode::Zombies) {
+        // Zombies are not players, so no player slot is ever a boss. A
+        // measurement crowd (--zombie-crowd) can outnumber an early round.
+        const auto most =
+            std::max<std::uint32_t>(zombie_round_total(*wave, kMaxZombiePlayers), kMaxZombieCrowd);
+        if (*wave > kMaxZombieRound || *remaining > most || *pause > kZombieBreakTicks ||
+            *boss != 0)
+            return false;
+    } else if (*wave > kMaxSurvivalWave || *remaining > survival_wave_size(*wave) ||
+               *pause > kSurvivalBreakTicks ||
+               (*boss && (!std::has_single_bit(*boss) || *wave % 5 != 0 || *remaining == 0))) {
         return false;
     }
     // Replace the entire section so a revive clears both inherited timers.
@@ -560,13 +571,105 @@ bool read_survival(eng::ByteReader& r, Snapshot& m) {
 
 // A delta can hide a player or change a team's slot without updating the
 // wave section. Validate inherited masks against today's visible roster too.
+// Zombies has no enemy players at all.
 bool valid_survival_masks(const Snapshot& m, std::uint16_t present) {
     std::uint16_t enemies = 0;
     for (const auto& player : m.players) {
         if (player.flags & kFlagTeamB)
             enemies |= bit(player.player_id);
     }
+    if (m.objectives.mode == MatchMode::Zombies &&
+        (enemies || m.players.size() > kMaxZombiePlayers))
+        return false;
     return !(m.survival.down_mask & (~present | enemies)) && !(m.survival.boss_mask & ~enemies);
+}
+
+// M126. Zombies ascend by serial. A delta row moves a zombie the baseline
+// already had by at most 127 units on each axis; anything else is sent whole.
+constexpr std::uint8_t kZombieFlash = 1u << 6;
+constexpr std::uint8_t kZombieDelta = 1u << 7;
+
+const ZombieView* find_zombie(std::span<const ZombieView> zombies, std::uint16_t serial) {
+    const auto it = std::lower_bound(
+        zombies.begin(), zombies.end(), serial,
+        [](const ZombieView& zombie, std::uint16_t value) { return zombie.serial < value; });
+    return it != zombies.end() && it->serial == serial ? &*it : nullptr;
+}
+
+void write_zombies(eng::ByteWriter& w, std::span<const ZombieView> zombies,
+                   std::span<const ZombieView> baseline) {
+    const auto count = std::min(zombies.size(), kMaxZombieViews);
+    w.u8(static_cast<std::uint8_t>(count));
+    for (const auto& zombie : zombies.first(count)) {
+        const auto* old = find_zombie(baseline, zombie.serial);
+        std::array<int, 3> step{};
+        bool delta = old != nullptr;
+        for (std::size_t axis = 0; old && axis < 3; ++axis) {
+            step[axis] = zombie.position[axis] - old->position[axis];
+            delta = delta && step[axis] >= -127 && step[axis] <= 127;
+        }
+        w.u8(static_cast<std::uint8_t>(
+            static_cast<unsigned>(zombie.state) | (static_cast<unsigned>(zombie.kind) << 3) |
+            (zombie.flash ? kZombieFlash : 0u) | (delta ? kZombieDelta : 0u)));
+        w.u16(zombie.serial);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            if (delta)
+                w.u8(static_cast<std::uint8_t>(static_cast<std::int8_t>(step[axis])));
+            else
+                w.u16(static_cast<std::uint16_t>(zombie.position[axis]));
+        }
+        w.u8(zombie.yaw);
+    }
+}
+
+bool read_zombies(eng::ByteReader& r, std::vector<ZombieView>& zombies,
+                  std::span<const ZombieView> baseline) {
+    const auto count = r.u8();
+    if (!count || *count > kMaxZombieViews)
+        return false;
+    zombies.clear();
+    zombies.reserve(*count);
+    for (std::uint8_t i = 0; i < *count; ++i) {
+        const auto head = r.u8();
+        const auto serial = r.u16();
+        if (!head || !serial || !*serial ||
+            (*head & 7u) > static_cast<unsigned>(kLastZombieState) ||
+            ((*head >> 3) & 7u) > static_cast<unsigned>(kLastZombieKind) ||
+            (!zombies.empty() && *serial <= zombies.back().serial)) {
+            return false;
+        }
+        ZombieView zombie;
+        zombie.serial = *serial;
+        zombie.state = static_cast<ZombieState>(*head & 7u);
+        zombie.kind = static_cast<ZombieKind>((*head >> 3) & 7u);
+        zombie.flash = (*head & kZombieFlash) != 0;
+        const auto* old = (*head & kZombieDelta) ? find_zombie(baseline, *serial) : nullptr;
+        if ((*head & kZombieDelta) && !old)
+            return false;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            if (old) {
+                const auto step = r.u8();
+                if (!step || *step == 128)
+                    return false;
+                const int moved = old->position[axis] + static_cast<std::int8_t>(*step);
+                if (moved < std::numeric_limits<std::int16_t>::min() ||
+                    moved > std::numeric_limits<std::int16_t>::max())
+                    return false;
+                zombie.position[axis] = static_cast<std::int16_t>(moved);
+            } else {
+                const auto word = r.u16();
+                if (!word)
+                    return false;
+                zombie.position[axis] = static_cast<std::int16_t>(*word);
+            }
+        }
+        const auto yaw = r.u8();
+        if (!yaw)
+            return false;
+        zombie.yaw = *yaw;
+        zombies.push_back(zombie);
+    }
+    return true;
 }
 
 using PlayerIndex = std::array<const SnapshotPlayer*, kMaxPlayers>;
@@ -794,21 +897,27 @@ bool read_player(eng::ByteReader& r, SnapshotPlayer& p, std::uint16_t fields, bo
     return true;
 }
 
-// The first six sections are present in every full frame. The seventh is
-// Search-only. Deltas replace entire sections so empty lists clear old data.
-constexpr std::uint8_t kObjectives = 1u << 0;
-constexpr std::uint8_t kPickups = 1u << 1;
-constexpr std::uint8_t kInventory = 1u << 2;
-constexpr std::uint8_t kStrikes = 1u << 3;
-constexpr std::uint8_t kSentries = 1u << 4;
-constexpr std::uint8_t kRockets = 1u << 5;
-constexpr std::uint8_t kRound = 1u << 6;
-constexpr std::uint8_t kBroken = 1u << 7;
-constexpr std::uint8_t kAllSections =
-    kObjectives | kPickups | kInventory | kStrikes | kSentries | kRockets | kRound | kBroken;
+// Most sections are present in every full frame. The round section belongs
+// to the round and co-op modes, and the zombie section to Zombies alone.
+// Deltas replace entire sections so empty lists clear old data.
+constexpr std::uint16_t kObjectives = 1u << 0;
+constexpr std::uint16_t kPickups = 1u << 1;
+constexpr std::uint16_t kInventory = 1u << 2;
+constexpr std::uint16_t kStrikes = 1u << 3;
+constexpr std::uint16_t kSentries = 1u << 4;
+constexpr std::uint16_t kRockets = 1u << 5;
+constexpr std::uint16_t kRound = 1u << 6;
+constexpr std::uint16_t kBroken = 1u << 7;
+constexpr std::uint16_t kZombies = 1u << 8;
+constexpr std::uint16_t kAllSections = kObjectives | kPickups | kInventory | kStrikes | kSentries |
+                                       kRockets | kRound | kBroken | kZombies;
 
-std::uint8_t changed_sections(const Snapshot& m, const Snapshot& old) {
-    std::uint8_t mask = 0;
+constexpr bool has_round_section(MatchMode mode) {
+    return round_mode(mode) || coop_mode(mode);
+}
+
+std::uint16_t changed_sections(const Snapshot& m, const Snapshot& old) {
+    std::uint16_t mask = 0;
     if (m.broken != old.broken)
         mask |= kBroken;
     if (m.objectives != old.objectives) {
@@ -831,10 +940,11 @@ std::uint8_t changed_sections(const Snapshot& m, const Snapshot& old) {
         mask |= kRockets;
     }
     if ((round_mode(m.objectives.mode) && (m.round != old.round || m.money != old.money)) ||
-        (m.objectives.mode == MatchMode::Survival &&
-         (m.survival != old.survival || m.money != old.money))) {
+        (coop_mode(m.objectives.mode) && (m.survival != old.survival || m.money != old.money))) {
         mask |= kRound;
     }
+    if (m.objectives.mode == MatchMode::Zombies && m.zombies != old.zombies)
+        mask |= kZombies;
     return mask;
 }
 
@@ -1092,7 +1202,7 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
     const auto sections = baseline ? changed_sections(m, *baseline) : kAllSections;
     if (baseline) {
         w.u16(changed);
-        w.u8(sections);
+        w.u16(sections);
     }
     if (sections & kBroken) {
         w.u32(static_cast<std::uint32_t>(m.broken));
@@ -1142,8 +1252,13 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
     }
     if ((sections & kRound) && round_mode(m.objectives.mode)) {
         write_round(w, m);
-    } else if ((sections & kRound) && m.objectives.mode == MatchMode::Survival) {
+    } else if ((sections & kRound) && coop_mode(m.objectives.mode)) {
         write_survival(w, m);
+    }
+    if ((sections & kZombies) && m.objectives.mode == MatchMode::Zombies) {
+        write_zombies(w, m.zombies,
+                      baseline ? std::span<const ZombieView>{baseline->zombies}
+                               : std::span<const ZombieView>{});
     }
 }
 
@@ -1222,6 +1337,7 @@ void write(eng::ByteWriter& w, const LeaderboardMsg& m) {
             w.u32(row.matches);
             w.u16(row.best_wave);
             w.u8(static_cast<std::uint8_t>(row.tier));
+            w.u16(row.best_round);
         }
     };
     write_board(m.entries);
@@ -1258,6 +1374,7 @@ void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u8(m.badge);
     write_cosmetics(w, m.equipped);
     w.u16(m.owned);
+    w.u16(m.best_round);
 }
 
 void write(eng::ByteWriter& w, const EquipCosmeticsMsg& m) {
@@ -1959,17 +2076,17 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
     PlayerIndex old{};
     Snapshot m;
     std::uint16_t changed = *present;
-    std::uint8_t sections = kAllSections;
+    std::uint16_t sections = kAllSections;
     if (*base_tick) {
         const auto base = std::find_if(history.begin(), history.end(), [&](const Snapshot& s) {
             return s.server_tick == *base_tick;
         });
         const auto players = r.u16();
-        const auto mask = r.u8();
+        const auto mask = r.u16();
         if (*base_tick >= *tick || base == history.end() || !index_players(*base, old) ||
-            !players || (*players & ~*present) || !mask ||
-            ((*mask & kRound) && !round_mode(base->objectives.mode) &&
-             base->objectives.mode != MatchMode::Survival)) {
+            !players || (*players & ~*present) || !mask || (*mask & ~kAllSections) ||
+            ((*mask & kRound) && !has_round_section(base->objectives.mode)) ||
+            ((*mask & kZombies) && base->objectives.mode != MatchMode::Zombies)) {
             return std::nullopt;
         }
         changed = *players;
@@ -2075,11 +2192,19 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
     }
     if (sections & kRound) {
         if ((round_mode(mode) && !read_round(r, m, rules)) ||
-            (mode == MatchMode::Survival && !read_survival(r, m))) {
+            (coop_mode(mode) && !read_survival(r, m))) {
             return std::nullopt;
         }
     }
-    if ((mode == MatchMode::Survival && !valid_survival_masks(m, *present)) || !r.finished()) {
+    if ((sections & kZombies) && mode == MatchMode::Zombies) {
+        // The baseline's rows are the only ones a delta row can move.
+        const auto previous = std::move(m.zombies);
+        if (!read_zombies(r, m.zombies, previous))
+            return std::nullopt;
+    } else if (mode != MatchMode::Zombies) {
+        m.zombies.clear();
+    }
+    if ((coop_mode(mode) && !valid_survival_masks(m, *present)) || !r.finished()) {
         return std::nullopt;
     }
     return m;
@@ -2138,7 +2263,7 @@ std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r) {
         const auto ty = r.f32();
         const auto tz = r.f32();
         const auto hit = r.u8();
-        if (!tx || !ty || !tz || !hit || !valid_player_or_none(*hit)) {
+        if (!tx || !ty || !tz || !hit || (!valid_player_or_none(*hit) && *hit != kZombieTarget)) {
             return std::nullopt;
         }
         m.rays.push_back(FireRay{{*tx, *ty, *tz}, *hit});
@@ -2179,7 +2304,7 @@ std::optional<HitConfirmMsg> read_hit_confirm(eng::ByteReader& r) {
     const auto kind = r.u8();
     const auto victim = r.u8();
     if (!kind || *kind > static_cast<std::uint8_t>(HitKind::Kill) || !victim ||
-        *victim >= kMaxPlayers || !r.finished()) {
+        (*victim >= kMaxPlayers && *victim != kZombieTarget) || !r.finished()) {
         return std::nullopt;
     }
     return HitConfirmMsg{static_cast<HitKind>(*kind), *victim};
@@ -2190,7 +2315,9 @@ std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r) {
     const auto killer = r.u8();
     const auto source = r.u8();
     if (!victim || *victim >= kMaxPlayers || !killer || !valid_player_or_none(*killer) || !source ||
-        *source > static_cast<std::uint8_t>(KillSource::Rocket) || !r.finished()) {
+        *source > static_cast<std::uint8_t>(KillSource::Zombie) ||
+        (*source == static_cast<std::uint8_t>(KillSource::Zombie) && *killer != kNoPlayer) ||
+        !r.finished()) {
         return std::nullopt;
     }
     return PlayerDiedMsg{*victim, *killer, static_cast<KillSource>(*source)};
@@ -2230,10 +2357,12 @@ std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r) {
             const auto matches = r.u32();
             const auto best_wave = r.u16();
             const auto tier = read_tier(r);
+            const auto best_round = r.u16();
             if (!name || name->empty() || !kills || !deaths || !matches || !best_wave ||
-                *best_wave > kMaxSurvivalWave || !tier || (rated && *tier == RankTier::Unranked))
+                *best_wave > kMaxSurvivalWave || !tier || (rated && *tier == RankTier::Unranked) ||
+                !best_round || *best_round > kMaxZombieRound)
                 return false;
-            rows.push_back({*name, *kills, *deaths, *matches, *best_wave, *tier});
+            rows.push_back({*name, *kills, *deaths, *matches, *best_wave, *tier, *best_round});
         }
         return true;
     };
@@ -2253,13 +2382,15 @@ std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r) {
     const auto badge = r.u8();
     const auto equipped = read_cosmetics(r);
     const auto owned = r.u16();
+    const auto best_round = r.u16();
     if (!equipped || !owned || !owns_cosmetics(*owned, *equipped) || !id || *id >= kMaxPlayers ||
         !xp || !level_up || *level_up > 1 || !best_wave || *best_wave > kMaxSurvivalWave || !tier ||
-        !badge || *badge > kMaxChallengeBadge || !r.finished()) {
+        !badge || *badge > kMaxChallengeBadge || !best_round || *best_round > kMaxZombieRound ||
+        !r.finished()) {
         return std::nullopt;
     }
-    return ProfileProgressMsg{*id,   *xp,    *level_up != 0, *best_wave,
-                              *tier, *badge, *equipped,      *owned};
+    return ProfileProgressMsg{*id,    *xp,       *level_up != 0, *best_wave, *tier,
+                              *badge, *equipped, *owned,         *best_round};
 }
 
 std::optional<EquipCosmeticsMsg> read_equip_cosmetics(eng::ByteReader& r) {
@@ -2637,7 +2768,7 @@ std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r) {
     const auto mode = read_mode(r);
     if (!phase || *phase > static_cast<std::uint8_t>(MatchPhase::Ended) || !seconds || !score_a ||
         !score_b || !mode || (*mode == MatchMode::Survival && *score_a > kMaxSurvivalWave) ||
-        !r.finished()) {
+        (*mode == MatchMode::Zombies && *score_a > kMaxZombieRound) || !r.finished()) {
         return std::nullopt;
     }
     const auto state = static_cast<MatchPhase>(*phase);

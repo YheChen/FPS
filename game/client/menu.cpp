@@ -417,12 +417,18 @@ struct Column {
             if (offer_headshots(setup.mode, rules.weapons))
                 toggle(c, "Headshots only", rules.headshots_only);
             else
-                text(draw, at(0, c), 18 * s, muted, "Launcher kills require body damage.", kMiddle);
+                text(draw, at(0, c), 18 * s, muted,
+                     setup.mode == MatchMode::Zombies ? "Zombie attacks require body damage."
+                                                      : "Launcher kills require body damage.",
+                     kMiddle);
         } else if (page == 3) {
             weapon_rules(a, setup);
         } else {
             toggle(a, "Grenades", rules.grenades);
-            toggle(b, "Killstreak rewards", rules.killstreaks);
+            if (setup.mode == MatchMode::Zombies)
+                text(draw, at(0, b), 18 * s, muted, "No killstreak rewards in Zombies.", kMiddle);
+            else
+                toggle(b, "Killstreak rewards", rules.killstreaks);
             toggle(c, "Hardcore HUD", rules.hardcore);
         }
         ImGui::PopID();
@@ -467,6 +473,23 @@ struct Column {
                  kMiddle, true);
             text(draw, at(0, info + 31), 17 * s, muted, "A boss joins every fifth wave.", kMiddle);
             text(draw, at(0, info + 57), 17 * s, muted, "Buy equipment between waves.", kMiddle);
+            return;
+        }
+        if (setup.mode == MatchMode::Zombies) {
+            // The horde is the server's, so there is no bot count to pick.
+            if (min_bots == 0) {
+                setup.bots = 0;
+                setup.skill = RoomSettingsMsg{}.skill;
+            }
+            const float info = top + 2 * step - 3;
+            text(draw, at(0, info), 20 * s, white,
+                 min_bots ? "Hold out alone against the horde."
+                          : "Up to eight players against the horde.",
+                 kMiddle, true);
+            text(draw, at(0, info + 31), 17 * s, muted,
+                 "Each round brings a faster, tougher horde.", kMiddle);
+            text(draw, at(0, info + 57), 17 * s, muted, "Revive teammates. Stay alive together.",
+                 kMiddle);
             return;
         }
         if (setup.mode == MatchMode::Duel) {

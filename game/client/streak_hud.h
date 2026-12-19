@@ -44,6 +44,10 @@ inline bool draw_kill_source(KillSource source, float alpha, ImDrawList* draw, I
         draw->AddTriangleFilled(at(0.47f, -0.47f), at(0.34f, -0.08f), at(0.08f, -0.34f), color);
         draw->AddLine(at(0.2f, -0.2f), at(-0.23f, 0.23f), color, size * 0.32f);
         draw->AddTriangleFilled(at(-0.13f, 0.13f), at(-0.45f, 0.03f), at(-0.03f, 0.45f), color);
+    } else if (source == KillSource::Zombie) {
+        // Three claw marks.
+        for (const float x : {-0.3f, 0.0f, 0.3f})
+            draw->AddLine(at(x + 0.12f, -0.44f), at(x - 0.12f, 0.44f), color, size * 0.12f);
     } else {
         return false;
     }
@@ -205,8 +209,9 @@ void submit_sentries(const auto& net, Cube cube) {
 
 inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera) {
     if (net.match_mode() == MatchMode::GunGame || net.match_mode() == MatchMode::Oitc ||
-        net.match_mode() == MatchMode::Duel || net.combat_frozen() ||
-        net.match_phase() != MatchPhase::Playing || net.state() != NetClient::State::InGame) {
+        net.match_mode() == MatchMode::Duel || net.match_mode() == MatchMode::Zombies ||
+        net.combat_frozen() || net.match_phase() != MatchPhase::Playing ||
+        net.state() != NetClient::State::InGame) {
         return;
     }
     const auto display = ImGui::GetIO().DisplaySize;

@@ -1,5 +1,6 @@
 #include "game/shared/protocol.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -25,6 +26,7 @@
 #include "game/shared/replay.h"
 #include "game/shared/series.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 #include "tests/fuzz/message_seeds.h"
 
 namespace {
@@ -387,7 +389,7 @@ TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
         CHECK(decoded->owned == message.owned);
     }
     auto bytes = encode(game::ProfileProgressMsg{1, 500, true});
-    REQUIRE(bytes.size() == 16);
+    REQUIRE(bytes.size() == 18);
     bytes[11] = 1;
     CHECK_FALSE(decode(bytes, type, read));  // locked choice
     bytes[11] = 0;
@@ -1579,18 +1581,19 @@ TEST_CASE("streak snapshots reject invalid deployments and timers", "[protocol][
 
 TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
     using Source = game::KillSource;
-    for (const auto source :
-         {Source::Weapon, Source::Grenade, Source::Airstrike, Source::Sentry, Source::Rocket}) {
-        const game::PlayerDiedMsg event{2, 6, source};
+    for (const auto source : {Source::Weapon, Source::Grenade, Source::Airstrike, Source::Sentry,
+                              Source::Rocket, Source::Zombie}) {
+        const auto killer = source == Source::Zombie ? game::kNoPlayer : std::uint8_t{6};
+        const game::PlayerDiedMsg event{2, killer, source};
         const auto packet =
             decode(encode(event), game::MessageType::PlayerDied, game::read_player_died);
         REQUIRE(packet);
         CHECK(packet->source == source);
-        CHECK(packet->killer == 6);
+        CHECK(packet->killer == killer);
         CHECK(packet->victim == 2);
         check_framing(event, game::MessageType::PlayerDied, game::read_player_died);
     }
-    const game::PlayerDiedMsg invalid{2, 6, static_cast<Source>(5)};
+    const game::PlayerDiedMsg invalid{2, 6, static_cast<Source>(6)};
     CHECK_FALSE(decode(encode(invalid), game::MessageType::PlayerDied, game::read_player_died));
 }
 
@@ -1778,10 +1781,10 @@ TEST_CASE("Survival snapshots replace wave, timer pairs and wallet together",
     auto next = base;
     next.server_tick += 3;
     const auto delta = [&] { return snapshot_bytes(next, 0, &base); };
-    CHECK(delta().size() == 19);
+    CHECK(delta().size() == 20);
     SECTION("funds change alone") {
         next.money -= 200;
-        CHECK(delta().size() == 19 + 12 + 2 * 4);
+        CHECK(delta().size() == 20 + 12 + 2 * 4);
     }
     SECTION("revival clears inherited timers") {
         next.objectives.objective_counts[0]++;
@@ -1791,7 +1794,7 @@ TEST_CASE("Survival snapshots replace wave, timer pairs and wallet together",
     }
     SECTION("a break carries no stale downed or boss slots") {
         next.survival = {5, 0, 1200};
-        CHECK(delta().size() == 19 + 12);
+        CHECK(delta().size() == 20 + 12);
     }
     SECTION("hidden boss") {
         next.players.erase(next.players.begin() + 1);
@@ -1921,14 +1924,14 @@ TEST_CASE("All 64 breakable slots survive full, delta and restore snapshots",
     auto next = first;
     ++next.server_tick;
     const auto delta = [&] { return snapshot_bytes(next, observer, &*full); };
-    CHECK(delta().size() == 19);
+    CHECK(delta().size() == 20);
     for (auto mask : {first.broken, ~std::uint64_t{0}, std::uint64_t{0}}) {
         next.broken = mask;
         auto bytes = delta();
         auto frame = receive_snapshot(bytes, observer, {&*full, 1});
         REQUIRE(frame);
         CHECK(frame->broken == mask);
-        CHECK(bytes.size() == (mask == first.broken ? 19 : 27));
+        CHECK(bytes.size() == (mask == first.broken ? 20 : 28));
         bytes.pop_back();
         CHECK_FALSE(receive_snapshot(bytes, observer, {&*full, 1}));
     }
@@ -2025,7 +2028,7 @@ TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never dri
             p.pitch = -0.876f;
         }
         auto bytes = snapshot_bytes(next, 0, &raw);
-        CHECK(bytes.size() == 323);  // header + 16 masks + one exact and 15 quantized poses
+        CHECK(bytes.size() == 324);  // header + 16 masks + one exact and 15 quantized poses
         const auto moved = receive_snapshot(bytes, 0, {&raw, 1});
         REQUIRE(moved);
         CHECK(snapshot_bytes(*moved, 0) == snapshot_bytes(next, 0));
@@ -2046,7 +2049,7 @@ TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never dri
         next.broken = 1;
         next.objectives.tags.resize(game::kMaxTags);
         bytes = snapshot_bytes(next, 0, &raw);
-        CHECK(bytes.size() == 2623);
+        CHECK(bytes.size() == 2624);
         const auto maximum = receive_snapshot(bytes, 0, {&raw, 1});
         REQUIRE(maximum);
         CHECK(snapshot_bytes(*maximum, 0) == snapshot_bytes(next, 0));
@@ -2060,9 +2063,9 @@ TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never dri
             next.players[15].position.x += 0.0004f;
             const auto bytes = snapshot_bytes(next, 0, &raw);
             if (step == 1) {
-                CHECK(bytes.size() == 19);  // only the delta header, including masks
+                CHECK(bytes.size() == 20);  // only the delta header, including masks
             }
-            CHECK(bytes.size() <= 23);  // one field mask and one coordinate at most
+            CHECK(bytes.size() <= 24);  // one field mask and one coordinate at most
             client = receive_snapshot(bytes, 0, {&*client, 1});
             REQUIRE(client);
             CHECK(std::abs(client->players[15].position.x - next.players[15].position.x) <=
@@ -2112,7 +2115,7 @@ TEST_CASE("malformed deltas cannot invent players, omit a new row or use invalid
     const auto read = [&](std::span<const std::uint8_t> data) {
         return receive_snapshot(data, 0, {&base, 1});
     };
-    REQUIRE(bytes.size() == 23);
+    REQUIRE(bytes.size() == 24);
     REQUIRE(read(bytes));
     for (std::size_t cut = 1; cut < bytes.size(); ++cut) {
         CHECK_FALSE(read(std::span{bytes}.first(cut)));
@@ -2136,10 +2139,16 @@ TEST_CASE("malformed deltas cannot invent players, omit a new row or use invalid
         bytes[14] = 1;
     }
     SECTION("zero field mask") {
-        bytes[19] = 0;
+        bytes[20] = 0;
     }
     SECTION("unknown field mask") {
-        bytes[20] = 0x80;
+        bytes[21] = 0x80;
+    }
+    SECTION("unknown section") {
+        bytes[19] = 0x80;
+    }
+    SECTION("zombie section in TDM") {
+        bytes[19] = 0x01;
     }
     SECTION("breakable section missing the replacement mask") {
         bytes[18] = 0x80;
@@ -2148,14 +2157,14 @@ TEST_CASE("malformed deltas cannot invent players, omit a new row or use invalid
         bytes[18] = 0x40;
     }
     SECTION("invalid angle") {
-        bytes[21] = 0;
-        bytes[22] = 0x80;
+        bytes[22] = 0;
+        bytes[23] = 0x80;
     }
     SECTION("non-finite owner coordinate") {
         next.players[0].position.x = 1.0f;
         bytes = snapshot_bytes(next, 0, &base);
-        bytes[23] = 0xc0;
-        bytes[24] = 0x7f;
+        bytes[24] = 0xc0;
+        bytes[25] = 0x7f;
     }
     SECTION("invalid changed health") {
         next.players[0].health = 101;
@@ -2346,7 +2355,7 @@ TEST_CASE("full snapshots and cooldown-only deltas preserve jump state and telep
         frame.server_tick += 3;
         player.tech.teleport_cooldown = static_cast<std::uint8_t>(remaining);
         const auto bytes = snapshot_bytes(frame, 0, &*base);
-        CHECK(bytes.size() == 19 + 2 + 4);  // header, mask, movement
+        CHECK(bytes.size() == 20 + 2 + 4);  // header, mask, movement
         base = receive_snapshot(bytes, 0, {&*base, 1});
         REQUIRE(base);
         CHECK(base->players.front().tech.jump_held);
@@ -2390,7 +2399,8 @@ TEST_CASE("matches, snapshots, rooms and votes carry the same bounded mode",
          {game::MatchMode::Ffa, game::MatchMode::Tdm, game::MatchMode::Ctf,
           game::MatchMode::Domination, game::MatchMode::Search, game::MatchMode::GunGame,
           game::MatchMode::KillConfirmed, game::MatchMode::Hardpoint, game::MatchMode::Survival,
-          game::MatchMode::Infected, game::MatchMode::Oitc, game::MatchMode::Duel, kUnknownMode}) {
+          game::MatchMode::Infected, game::MatchMode::Oitc, game::MatchMode::Duel,
+          game::MatchMode::Zombies, kUnknownMode}) {
         CAPTURE(mode);
         game::MatchStateMsg match;
         match.mode = mode;
@@ -3286,6 +3296,10 @@ TEST_CASE("hit confirmations validate kind and victim", "[protocol][hit]") {
     CHECK_FALSE(read());
     event.victim = game::kNoPlayer;
     CHECK_FALSE(read());
+    // Zombies (M126) are not players. A hit on one names the zombie marker.
+    event.victim = game::kZombieTarget;
+    REQUIRE(read());
+    CHECK(read()->victim == game::kZombieTarget);
 }
 
 TEST_CASE("hostile combat messages are rejected", "[protocol]") {
@@ -3779,9 +3793,14 @@ TEST_CASE("the rating leaders are a separate top ten with public tiers only",
     bytes[2] = 11;
     CHECK_FALSE(decode(bytes, type, read));
     bytes = capped;
-    bytes.back() = 0;  // Unranked profiles cannot appear in the rating order.
+    // Each row ends with its tier, then the best Zombies round (u16).
+    const auto tier = bytes.size() - 3;
+    bytes[tier] = 0;  // Unranked profiles cannot appear in the rating order.
     CHECK_FALSE(decode(bytes, type, read));
-    bytes.back() = 6;
+    bytes[tier] = 6;
+    CHECK_FALSE(decode(bytes, type, read));
+    bytes = capped;
+    bytes[bytes.size() - 1] = 0x04;  // round 1024 is past the last round
     CHECK_FALSE(decode(bytes, type, read));
     sent.entries.push_back(got->entries.front());
     sent.entries.front().tier = static_cast<game::RankTier>(6);
@@ -4198,6 +4217,243 @@ TEST_CASE("chat keeps text a player would legitimately type", "[protocol][chat]"
     CHECK(game::sanitize_chat("gg wp :)") == "gg wp :)");
     CHECK(game::sanitize_chat("caf\xC3\xA9") == "caf\xC3\xA9");
     CHECK(game::sanitize_chat("<b>not html</b>") == "<b>not html</b>");
+}
+
+// --- Zombies (M126) ---------------------------------------------------------
+
+game::ZombieView zombie_row(std::uint16_t serial, std::int16_t x, std::int16_t z,
+                            game::ZombieState state = game::ZombieState::Chasing) {
+    game::ZombieView zombie;
+    zombie.serial = serial;
+    zombie.state = state;
+    zombie.position = {x, 0, z};
+    zombie.yaw = static_cast<std::uint8_t>(serial & 0xffu);
+    return zombie;
+}
+
+game::Snapshot zombies_snapshot() {
+    game::Snapshot frame;
+    frame.server_tick = 60;
+    frame.objectives.mode = game::MatchMode::Zombies;
+    frame.players.resize(2);
+    frame.players[0].player_id = 0;
+    frame.players[1].player_id = 5;
+    frame.survival = {3, 20, 0, 1u << 5};
+    frame.survival.bleed_ticks[5] = 600;
+    frame.zombies = {zombie_row(4, 640, -640), zombie_row(9, -32000, 32000),
+                     zombie_row(260, 0, 64, game::ZombieState::WindUp)};
+    frame.zombies[1].flash = true;
+    return frame;
+}
+
+TEST_CASE("Zombies is a co-op mode with its own name", "[protocol][zombies]") {
+    CHECK(game::match_mode_from_name("zombies") == game::MatchMode::Zombies);
+    CHECK(game::match_mode_name(game::MatchMode::Zombies) == "zombies");
+    CHECK(game::coop_mode(game::MatchMode::Zombies));
+    CHECK(game::coop_mode(game::MatchMode::Survival));
+    CHECK_FALSE(game::coop_mode(game::MatchMode::Tdm));
+    CHECK_FALSE(game::round_mode(game::MatchMode::Zombies));
+    CHECK_FALSE(game::free_for_all(game::MatchMode::Zombies));
+    CHECK_FALSE(game::series_mode(game::MatchMode::Zombies));
+}
+
+TEST_CASE("the zombie section round-trips in full and as per-serial deltas",
+          "[protocol][zombies][snapshot]") {
+    const auto base = zombies_snapshot();
+    check_framing(base, game::MessageType::Snapshot, game::read_snapshot);
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    CHECK(full->zombies == base.zombies);
+    CHECK(full->survival == base.survival);
+    // Full rows: a head byte, the serial, three coordinates and the heading.
+    CHECK(snapshot_bytes(base, 0).size() == snapshot_bytes(
+                                                [&] {
+                                                    auto empty = base;
+                                                    empty.zombies.clear();
+                                                    return empty;
+                                                }(),
+                                                0)
+                                                    .size() +
+                                                3 * 10);
+
+    auto next = base;
+    next.server_tick += 3;
+    const auto delta = [&] { return snapshot_bytes(next, 0, &base); };
+    CHECK(delta().size() == 20);  // nothing moved: no zombie section at all
+    SECTION("a short step moves every row by bytes") {
+        next.zombies[0].position[0] += 50;
+        next.zombies[2].position[2] -= 127;
+        next.zombies[1].flash = false;
+        CHECK(delta().size() == 20 + 1 + 3 * 7);
+    }
+    SECTION("a long step falls back to a full row") {
+        next.zombies[0].position[1] += 128;
+        CHECK(delta().size() == 20 + 1 + 10 + 2 * 7);
+    }
+    SECTION("rows come and go by serial") {
+        next.zombies.erase(next.zombies.begin());
+        next.zombies.insert(next.zombies.begin() + 1, zombie_row(50, 1, 2));
+        next.zombies.back().state = game::ZombieState::Dying;
+        CHECK(delta().size() == 20 + 1 + 7 + 10 + 7);
+    }
+    SECTION("the horde can leave the snapshot entirely") {
+        next.zombies.clear();
+        CHECK(delta().size() == 20 + 1);
+    }
+    const auto got = receive_snapshot(delta(), 0, {&*full, 1});
+    REQUIRE(got);
+    CHECK(got->zombies == next.zombies);
+    CHECK(got->survival == next.survival);
+}
+
+TEST_CASE("malformed zombie sections are rejected", "[protocol][zombies][snapshot]") {
+    auto frame = zombies_snapshot();
+    const auto read = [&] { return receive_snapshot(snapshot_bytes(frame, 0), 0); };
+    REQUIRE(read());
+    // The section closes the frame, so its rows are found from the end.
+    auto bytes = snapshot_bytes(frame, 0);
+    const auto last = bytes.size() - 10;
+    const auto count = bytes.size() - 3 * 10 - 1;
+    REQUIRE(bytes[count] == 3);
+    const auto tampered = [&](std::size_t at, std::uint8_t value) {
+        auto copy = bytes;
+        copy[at] = value;
+        return receive_snapshot(copy, 0);
+    };
+    CHECK_FALSE(tampered(last, 5));        // no such state
+    CHECK_FALSE(tampered(last, 1u << 3));  // no such kind
+    CHECK_FALSE(tampered(last, 1u << 7));  // a delta row with no baseline row
+    CHECK_FALSE(tampered(last + 2, 0));    // serial 260 becomes 4, out of order
+    CHECK_FALSE(tampered(count, static_cast<std::uint8_t>(game::kMaxZombieViews + 1)));
+    CHECK(tampered(last, 1u << 6));  // a hit flash is fine
+
+    SECTION("serial zero is reserved") {
+        frame.zombies.front().serial = 0;
+        CHECK_FALSE(read());
+    }
+    SECTION("serials out of order") {
+        std::swap(frame.zombies[0], frame.zombies[1]);
+        CHECK_FALSE(read());
+    }
+    SECTION("a delta row that would overflow its coordinate") {
+        frame.zombies[1].position[0] = 32700;
+        const auto base = receive_snapshot(snapshot_bytes(frame, 0), 0);
+        REQUIRE(base);
+        auto next = frame;
+        next.server_tick += 3;
+        next.zombies[1].position[0] = 32767;
+        auto moved = snapshot_bytes(next, 0, &frame);
+        REQUIRE(receive_snapshot(moved, 0, {&*base, 1}));
+        // Row 2 of 3 is a delta row: head, serial, dx, dy, dz, yaw.
+        const auto dx = moved.size() - 7 - 4;
+        REQUIRE(moved[dx] == 67);
+        moved[dx] = 128;  // -128 is outside the short-step range.
+        CHECK_FALSE(receive_snapshot(moved, 0, {&*base, 1}));
+        moved[dx] = 127;
+        CHECK_FALSE(receive_snapshot(moved, 0, {&*base, 1}));
+    }
+    SECTION("a zombie section outside Zombies") {
+        const auto base = receive_snapshot(snapshot_bytes(frame, 0), 0);
+        REQUIRE(base);
+        auto next = frame;
+        next.server_tick += 3;
+        next.zombies[0].position[0] += 1;
+        const auto moved = snapshot_bytes(next, 0, &frame);
+        auto survival = *base;
+        survival.objectives.mode = game::MatchMode::Survival;
+        survival.zombies.clear();
+        CHECK_FALSE(receive_snapshot(moved, 0, {&survival, 1}));
+        // And a full frame of another mode never carries zombies.
+        frame.objectives.mode = game::MatchMode::Tdm;
+        frame.survival = {};
+        const auto tdm = read();
+        REQUIRE(tdm);
+        CHECK(tdm->zombies.empty());
+    }
+}
+
+TEST_CASE("Zombies snapshots bound the round, the horde and the casualties",
+          "[protocol][zombies][snapshot]") {
+    auto frame = zombies_snapshot();
+    auto& view = frame.survival;
+    const auto read = [&] { return receive_snapshot(snapshot_bytes(frame, 0), 0); };
+    REQUIRE(read());
+    SECTION("the last round") {
+        view.wave = game::kMaxZombieRound;
+        view.remaining = game::zombie_round_total(view.wave, game::kMaxZombiePlayers);
+        REQUIRE(read());
+        ++view.wave;
+        game::MatchStateMsg state;
+        state.mode = game::MatchMode::Zombies;
+        state.score_a = game::kMaxZombieRound;
+        REQUIRE(decode(encode(state), game::MessageType::MatchState, game::read_match_state));
+        state.score_a = view.wave;
+        CHECK_FALSE(decode(encode(state), game::MessageType::MatchState, game::read_match_state));
+    }
+    SECTION("more zombies than the round can hold") {
+        view.remaining = static_cast<std::uint16_t>(
+            std::max<std::uint32_t>(game::zombie_round_total(view.wave, game::kMaxZombiePlayers),
+                                    game::kMaxZombieCrowd) +
+            1u);
+    }
+    SECTION("a measurement crowd outnumbers an early round, up to its cap") {
+        view.wave = 1;
+        REQUIRE(game::zombie_round_total(1, game::kMaxZombiePlayers) < game::kMaxZombieCrowd);
+        view.remaining = game::kMaxZombieCrowd;
+        REQUIRE(read());
+        ++view.remaining;
+    }
+    SECTION("break") {
+        view.break_ticks = game::kZombieBreakTicks + 1u;
+    }
+    SECTION("a boss") {
+        view.boss_mask = 1;
+    }
+    SECTION("too many players in the co-op team") {
+        frame.players.resize(game::kMaxZombiePlayers + 1);
+        for (std::uint8_t id = 0; id <= game::kMaxZombiePlayers; ++id)
+            frame.players[id].player_id = id;
+    }
+    SECTION("a player on the horde's side") {
+        frame.players[1].flags = game::kFlagTeamB;
+    }
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("a zombie death cannot credit a player slot", "[protocol][zombies]") {
+    game::PlayerDiedMsg death{1, game::kNoPlayer, game::KillSource::Zombie};
+    check_framing(death, game::MessageType::PlayerDied, game::read_player_died);
+    death.killer = 0;
+    CHECK_FALSE(decode(encode(death), game::MessageType::PlayerDied, game::read_player_died));
+}
+
+TEST_CASE("leaderboards and profile progress carry the best Zombies round",
+          "[protocol][zombies][profile]") {
+    game::ProfileProgressMsg progress{3,
+                                      900,
+                                      false,
+                                      0,
+                                      game::RankTier::Unranked,
+                                      0,
+                                      {3, 1, 2},
+                                      game::kAllCosmetics,
+                                      game::kMaxZombieRound};
+    check_framing(progress, game::MessageType::ProfileProgress, game::read_profile_progress);
+    const auto got =
+        decode(encode(progress), game::MessageType::ProfileProgress, game::read_profile_progress);
+    REQUIRE(got);
+    CHECK(got->best_round == game::kMaxZombieRound);
+    CHECK(got->equipped == progress.equipped);
+    CHECK(got->owned == progress.owned);
+    ++progress.best_round;
+    CHECK_FALSE(
+        decode(encode(progress), game::MessageType::ProfileProgress, game::read_profile_progress));
+
+    game::LeaderboardMsg board;
+    board.entries.push_back({"horde", 40, 3, 2, 0, game::RankTier::Unranked, 27});
+    const auto rows = decode(encode(board), game::MessageType::Leaderboard, game::read_leaderboard);
+    REQUIRE(rows);
+    CHECK(rows->entries.front().best_round == 27);
 }
 
 }  // namespace

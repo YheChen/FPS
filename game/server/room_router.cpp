@@ -91,7 +91,7 @@ std::optional<std::string> random_code() {
 }
 
 void add_bots(ServerGame& game, int count) {
-    if (game.mode() == MatchMode::Survival)
+    if (coop_mode(game.mode()))
         return;
     for (int i = 0; i < count; ++i)
         game.add_bot("bot" + std::to_string(i + 1));
@@ -330,6 +330,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
          (arsenal_.size() != kMaxWeapons || !arsenal_.at(4).melee)) ||
         (settings.mode == MatchMode::Survival &&
          (room.peers.size() >= kMaxPlayers || settings.bots != 0)) ||
+        (settings.mode == MatchMode::Zombies &&
+         (room.peers.size() > kMaxZombiePlayers || settings.bots != 0)) ||
         room.peers.size() + settings.bots > kMaxPlayers)
         return false;
     MapGeometry geometry;

@@ -125,6 +125,8 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
     if ((map.mode == MatchMode::Survival && room.peers.size() >= kMaxPlayers) ||
         (map.mode == MatchMode::Duel && room.game->player_count() > 2))
         return false;
+    if (map.mode == MatchMode::Zombies && room.peers.size() > kMaxZombiePlayers)
+        return false;
     if (!room.game->write_replay())
         return false;
     room.game->flush_review();
@@ -145,7 +147,7 @@ bool RoomRouter::change_map(const AdminCommand& command, eng::IServerTransport& 
     }
     finish_reports(room);
     replacement->set_featured_maps(featured_);
-    const auto count = map.mode == MatchMode::Survival || room.game->mode() == MatchMode::Survival
+    const auto count = coop_mode(map.mode) || coop_mode(room.game->mode())
                            ? 0u
                            : room.game->player_count() - room.peers.size();
     for (std::size_t i = 0; i < count; ++i)

@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 47;
+inline constexpr std::uint16_t kProtocolVersion = 48;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -256,9 +256,17 @@ enum class MatchMode : std::uint8_t {
     Infected,
     Oitc,
     // M104. A private 1v1: one life a round, the same weapon for both sides.
-    Duel
+    Duel,
+    // M126. Co-op: up to eight players hold out against rounds of zombies.
+    Zombies
 };
-inline constexpr MatchMode kLastMatchMode = MatchMode::Duel;
+inline constexpr MatchMode kLastMatchMode = MatchMode::Zombies;
+
+// Co-op modes: one team against the server, no respawn inside a wave or
+// round, teammates revive the downed, and the run ends when nobody stands.
+constexpr bool coop_mode(MatchMode mode) {
+    return mode == MatchMode::Survival || mode == MatchMode::Zombies;
+}
 
 constexpr bool free_for_all(MatchMode mode) {
     return mode == MatchMode::Ffa || mode == MatchMode::GunGame || mode == MatchMode::Oitc;
@@ -525,11 +533,12 @@ struct LeaderboardEntry {
     std::uint32_t matches = 0;
     std::uint16_t best_wave = 0;
     RankTier tier = RankTier::Unranked;
+    std::uint16_t best_round = 0;  // Zombies (M126)
 };
 
 struct LeaderboardMsg {
     // Independent top tens. Sorting just the kills leaders would miss skilled players.
-    std::vector<LeaderboardEntry> entries;  // career kills, or waves in Survival
+    std::vector<LeaderboardEntry> entries;  // career kills, waves in Survival, rounds in Zombies
     std::vector<LeaderboardEntry> rated{};  // placed profiles in server rating order
 };
 
@@ -542,6 +551,7 @@ struct ProfileProgressMsg {
     std::uint8_t badge = 0;
     Cosmetics equipped{};
     std::uint16_t owned = 0;
+    std::uint16_t best_round = 0;  // Zombies (M126)
 };
 
 struct EquipCosmeticsMsg {
@@ -860,6 +870,34 @@ struct SurvivalView {
     bool operator==(const SurvivalView&) const = default;
 };
 
+// Zombies (M126) are not players: they live in their own pool on the server
+// and cross the wire in serial order after selecting the nearest, at most
+// kMaxZombieViews to each recipient.
+enum class ZombieState : std::uint8_t { Rising, Chasing, WindUp, Recover, Dying };
+inline constexpr ZombieState kLastZombieState = ZombieState::Dying;
+enum class ZombieKind : std::uint8_t { Walker };
+inline constexpr ZombieKind kLastZombieKind = ZombieKind::Walker;
+inline constexpr std::size_t kMaxZombieViews = 48;
+// Kept as integers so a delta against the acknowledged baseline is exact.
+inline constexpr float kZombieUnitsPerMetre = 64.0f;
+// The highest Zombies round, and the most zombies any one round can hold.
+inline constexpr std::uint16_t kMaxZombieRound = 999;
+// The most zombies a measurement crowd (--zombie-crowd) keeps alive at once.
+inline constexpr std::uint8_t kMaxZombieCrowd = 64;
+inline constexpr std::uint16_t kMaxZombieRoundSize = 60000;
+// A FireRay or HitConfirm that struck a zombie rather than a player.
+inline constexpr std::uint8_t kZombieTarget = 254;
+
+struct ZombieView {
+    std::uint16_t serial = 0;  // unique for the whole run, ascending in a snapshot
+    ZombieKind kind = ZombieKind::Walker;
+    ZombieState state = ZombieState::Chasing;
+    bool flash = false;                      // took a hit in the last few ticks
+    std::array<std::int16_t, 3> position{};  // feet, in 1/kZombieUnitsPerMetre m
+    std::uint8_t yaw = 0;                    // 256 steps per turn
+    bool operator==(const ZombieView&) const = default;
+};
+
 struct Snapshot {
     std::uint32_t server_tick = 0;
     std::uint32_t last_processed_input = 0;  // per recipient
@@ -875,7 +913,7 @@ struct Snapshot {
     std::vector<StrikeView> strikes;
     std::vector<SentryView> sentries;
     std::vector<RocketView> rockets;
-    // Search & Destroy and Survival share a section with the recipient's funds.
+    // Search, Duel, Survival and Zombies share a section with the recipient's funds.
     RoundView round{};
     SurvivalView survival{};
     std::uint16_t money = 0;
@@ -883,10 +921,12 @@ struct Snapshot {
     std::uint8_t owned = class_weapons(PlayerClass{});
     Perk perk = PlayerClass{}.perk;
     std::uint64_t broken = 0;  // map marker index, one bit per removed piece
+    // Zombies only. The recipient's nearest zombies, sorted by serial.
+    std::vector<ZombieView> zombies;
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or
-// nothing.
+// nothing, and kZombieTarget a zombie.
 struct FireRay {
     glm::vec3 to{0.0f};
     std::uint8_t hit_player = kNoPlayer;
@@ -934,7 +974,8 @@ struct HitConfirmMsg {
     std::uint8_t victim = 0;
 };
 
-enum class KillSource : std::uint8_t { Weapon, Grenade, Airstrike, Sentry, Rocket };
+// Zombie: a zombie's swing downed the victim (M126).
+enum class KillSource : std::uint8_t { Weapon, Grenade, Airstrike, Sentry, Rocket, Zombie };
 
 struct PlayerDiedMsg {
     std::uint8_t victim = 0;

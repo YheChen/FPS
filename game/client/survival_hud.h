@@ -15,6 +15,7 @@
 #include "game/client/settings.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/client/zombies_hud.h"
 #include "game/shared/protocol.h"
 #include "game/shared/survival.h"
 
@@ -24,8 +25,9 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
                               bool touch, bool gamepad) {
     const auto screen = ImGui::GetIO().DisplaySize;
     const float s = ShopControls::scale(screen.x, screen.y);
-    if (s <= 0 || net.objectives().mode != MatchMode::Survival)
+    if (s <= 0 || !coop_mode(net.objectives().mode))
         return;
+    const bool zombies = net.objectives().mode == MatchMode::Zombies;
     const auto& wave = net.survival();
     auto* draw = ImGui::GetBackgroundDrawList();
     const search_ui::Panel bar{draw, {screen.x * 0.5f, 13 * s}, s};
@@ -38,8 +40,25 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
     bar.box(-174, 0, 348, 52, ui::panel);
     bar.box(-174, 0, 4, 52, ui::accent);
     const auto number = net.team_score(Team::A);
-    label(-115, 26, 24, 98, ui::accent, std::format("WAVE {}", number));
-    if (net.buy_phase()) {
+    if (zombies) {
+        std::size_t team = 0;
+        for (const auto& [id, player] : net.players())
+            team += player.team == Team::A ? 1u : 0u;
+        const auto top = zombies_ui::top_bar(number, wave, team);
+        label(-115, 26, 24, 98, ui::accent, top.round);
+        const bool resting = top.left.empty();
+        label(resting ? 48.0f : 0.0f, 16, resting ? 20.0f : 18.0f, resting ? 215.0f : 112.0f,
+              ui::white, top.status);
+        label(resting ? 48.0f : 0.0f, 37, 14, resting ? 215.0f : 112.0f, ui::muted, top.detail);
+        if (!resting)
+            label(115, 26, 24, 100, top.alert ? ui::danger : ui::white, top.left);
+        bar.box(-174, 52, 348.0f * top.fill, 3, top.alert ? ui::danger : ui::accent);
+    } else {
+        label(-115, 26, 24, 98, ui::accent, std::format("WAVE {}", number));
+    }
+    // Zombies has no shop: its break is a countdown, and the revive prompt
+    // below is shared.
+    if (!zombies && net.buy_phase()) {
         const int ticks = wave.break_ticks ? wave.break_ticks : net.match_seconds() * 60;
         label(48, 16, 20, 215, ui::white,
               std::format("CLEARED   /   NEXT IN {}s", (ticks + 59) / 60));
@@ -51,15 +70,18 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
         return;
     }
 
-    const bool boss_wave = number != 0 && number % 5 == 0;
-    label(0, 16, 18, 112, boss_wave ? ui::danger : ui::white, boss_wave ? "BOSS WAVE" : "SURVIVAL");
-    label(0, 37, 14, 112, ui::muted,
-          std::format("${}   /   {} ARMOR", net.money(), net.self_armor()));
-    const auto total = survival_wave_size(number);
-    const auto remaining = wave.wave == number ? wave.remaining : total;
-    label(115, 26, 24, 100, ui::white, std::format("{} LEFT", remaining));
-    if (total)
-        bar.box(-174, 52, 348.0f * remaining / total, 3, ui::accent);
+    if (!zombies) {
+        const bool boss_wave = number != 0 && number % 5 == 0;
+        label(0, 16, 18, 112, boss_wave ? ui::danger : ui::white,
+              boss_wave ? "BOSS WAVE" : "SURVIVAL");
+        label(0, 37, 14, 112, ui::muted,
+              std::format("${}   /   {} ARMOR", net.money(), net.self_armor()));
+        const auto total = survival_wave_size(number);
+        const auto remaining = wave.wave == number ? wave.remaining : total;
+        label(115, 26, 24, 100, ui::white, std::format("{} LEFT", remaining));
+        if (total)
+            bar.box(-174, 52, 348.0f * remaining / total, 3, ui::accent);
+    }
 
     // Use the same feet-to-feet range and slot ordering as the server.
     // A second ally may be holding Use, so report progress on the casualty.
@@ -74,7 +96,8 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
         }
         if (!net.downed(me)) {
             bar.box(-174, 58, 348, 28, ui::panel);
-            label(0, 72, 16, 328, ui::accent, "OUT   /   REJOIN NEXT WAVE");
+            label(0, 72, 16, 328, ui::accent,
+                  zombies ? zombies_ui::out_line() : std::string("OUT   /   REJOIN NEXT WAVE"));
             return;
         }
         target = me;

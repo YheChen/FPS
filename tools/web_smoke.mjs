@@ -97,6 +97,18 @@ const DELAY_MS = Number(flag('--delay-ms', has('--delay-ms') ? NaN : 0));
 const UI = has('--ui') || PWA;
 // Optional practice-map benchmark. Keep the published page and regular CI run untouched.
 const MAP = flag('--map');
+// --connect HOST:PORT joins a running server instead of a local view, and
+// --settle-ms waits before the frame-rate window (e.g. for a horde to gather).
+const CONNECT = flag('--connect');
+if (has('--connect') && !/^[a-zA-Z0-9.-]+:[0-9]+$/.test(CONNECT ?? '')) {
+    throw new Error('--connect takes HOST:PORT');
+}
+const SETTLE_MS = Number(flag('--settle-ms', 0));
+// --yaw R holds the connected client's view at R radians.
+const YAW = flag('--yaw');
+if (has('--yaw') && (!CONNECT || !Number.isFinite(Number(YAW)))) {
+    throw new Error('Use --connect HOST:PORT --yaw RADIANS');
+}
 if (has('--map') && !/^maps\/[a-zA-Z0-9_-]+\.glb$/.test(MAP)) {
     throw new Error('Expected --map maps/NAME.glb');
 }
@@ -152,9 +164,11 @@ function startFileServer(root) {
             let body = site.overrides.get(rel) ?? await readFile(path);
             // Keep the worker's unmodified, integrity-checked HTML at its
             // original URL. Only the benchmark navigation gets custom argv.
-            if (MAP && rel === PAGE && new URL(req.url, 'http://localhost').searchParams.has('benchmark')) {
+            const query = new URL(req.url, 'http://localhost').searchParams;
+            if (rel === PAGE && ((MAP && query.has('benchmark')) || (YAW && query.has('connect')))) {
                 // Set argv before the generated Emscripten loader consumes Module.
-                const argv = ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300'];
+                const argv = MAP ? ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300']
+                                 : ['--fixed-yaw', YAW];
                 body = Buffer.from(body.toString().replace(
                     /<script\b[^>]*src=["']?fps_client\.js[^>]*>/i,
                     (tag) => `<script>Module.arguments = ${JSON.stringify(argv)}</script>${tag}`));
@@ -519,8 +533,9 @@ async function main() {
         }
         log(`adding ${DELAY_MS} ms before each HTTP response`);
     }
-    if (has('--screenshots') && (!UI || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
-        throw new Error('Use --ui --screenshots DIR to save UI captures');
+    if (has('--screenshots') &&
+        (!(UI || CONNECT) || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
+        throw new Error('Use --ui or --connect with --screenshots DIR to save captures');
     }
     await checkArtifacts(ROOT);
 
@@ -565,6 +580,12 @@ async function main() {
                 const text = d.exception?.description ?? d.text;
                 exceptions.push(text);
                 vlog('exception:', text);
+            } else if (msg.method === 'Page.javascriptDialogOpening' && CONNECT &&
+                       msg.params.message.includes('is a custom server')) {
+                // --connect names the server on purpose, and this throwaway
+                // profile has no recovery code to give away.
+                log('accepting the custom-server prompt');
+                cdp.send('Page.handleJavaScriptDialog', { accept: true }, sessionId);
             }
         });
         await cdp.send('Runtime.enable', {}, sessionId);
@@ -608,8 +629,12 @@ async function main() {
             page.searchParams.set('quality', quality);
         }
         if (MAP) page.searchParams.set('benchmark', '1');
+        if (CONNECT) {
+            page.searchParams.set('connect', CONNECT);
+            page.searchParams.set('name', 'smoke');
+        }
         const url = page.href;
-        if (MAP) {
+        if (MAP || CONNECT) {
             await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
                 source: `
                     window.webglDraws = 0;
@@ -726,6 +751,10 @@ async function main() {
 
             // Step 2: frame rate, measured with the client's own monotonic
             // clock so a busy CI host cannot skew it the way a JS timer would.
+            if (SETTLE_MS > 0) {
+                log(`settling for ${SETTLE_MS / 1000}s...`);
+                await sleep(SETTLE_MS);
+            }
             log(`measuring frame rate for ${MEASURE_MS / 1000}s...`);
             const before = await read();
             await sleep(MEASURE_MS);
@@ -742,6 +771,15 @@ async function main() {
                 }
                 const draws = (after.draws - before.draws) / dFrames;
                 log(`${MAP}  ${draws.toFixed(1)} draws/frame, ${(1000 / fps).toFixed(2)} ms/frame`);
+            }
+            if (CONNECT && dFrames > 0) {
+                const draws = (after.draws - before.draws) / dFrames;
+                log(`${CONNECT}  ${draws.toFixed(1)} draws/frame on the ${after.ui} screen`);
+                if (SCREENSHOTS) {
+                    const { data } = await cdp.send(
+                        'Page.captureScreenshot', { format: 'png' }, sessionId);
+                    await writeFile(join(SCREENSHOTS, 'connect.png'), Buffer.from(data, 'base64'));
+                }
             }
             if (!MAP && fps > 0) log(`mean frame time: ${(1000 / fps).toFixed(2)} ms`);
             if (fps < MIN_FPS) {

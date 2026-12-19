@@ -29,7 +29,10 @@ using test::TempDir;
 constexpr std::size_t kChallengeStateBytes = 256;
 // v6 adds a u16 ownership mask and three equipped IDs after the challenges.
 constexpr std::size_t kCosmeticBytes = 5;
-constexpr std::size_t kAfterRating = kChallengeStateBytes + kCosmeticBytes;
+// v7 adds a u16 best Zombies round after equipment.
+constexpr std::size_t kBestRoundBytes = 2;
+constexpr std::size_t kAfterChallenges = kCosmeticBytes + kBestRoundBytes;
+constexpr std::size_t kAfterRating = kChallengeStateBytes + kAfterChallenges;
 
 void write_bytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -190,7 +193,7 @@ TEST_CASE("v3 profiles start placements from zero and preserve exact skill acros
     CHECK(player->xp == 500);
     CHECK(player->best_wave == 11);
     CHECK(player->rating == rating);
-    CHECK(loaded.serialize()[8] == 6);
+    CHECK(loaded.serialize()[8] == 7);
 
     bytes.back() = 0xff;
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
@@ -218,6 +221,68 @@ TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats
     CHECK(loaded->serialize() == store.serialize());
 }
 
+TEST_CASE("v6 profiles keep equipment and start with no Zombies round", "[stats][zombies]") {
+    const auto profile = eng::sha1_hex("survivor");
+    game::StatsStore store;
+    store.record_match("name", profile, 1000, 12);
+    store.record_rating("name", profile, {1400.5, 120.5, 10});
+    const game::Cosmetics choice{1, 1, 1};
+    REQUIRE(store.equip_cosmetics(profile, choice));
+    // A one-profile v6 file ends immediately after its equipment.
+    auto bytes = store.serialize();
+    REQUIRE(bytes.size() > kBestRoundBytes);
+    bytes.resize(bytes.size() - kBestRoundBytes);
+    bytes[8] = 6;
+    const auto loaded = game::StatsStore::deserialize(bytes);
+    REQUIRE(loaded);
+    const auto* player = loaded->find_profile(profile);
+    REQUIRE(player);
+    CHECK(player->xp == 1000);
+    CHECK(player->equipped == choice);
+    CHECK(player->best_wave == 12);
+    CHECK(player->best_round == 0);
+    CHECK(loaded->top_rounds(10).empty());
+    CHECK(loaded->serialize() == store.serialize());
+
+    // A v7 file that ends inside the round is damaged, not old.
+    auto cut = store.serialize();
+    cut.pop_back();
+    CHECK_FALSE(game::StatsStore::deserialize(cut));
+    // So is a round no run can reach.
+    auto bad = store.serialize();
+    bad[bad.size() - 2] = 0xe8;  // 1000
+    bad[bad.size() - 1] = 0x03;
+    CHECK_FALSE(game::StatsStore::deserialize(bad));
+}
+
+TEST_CASE("Zombies ranks each profile's best round apart from Survival waves",
+          "[stats][profile][zombies][status]") {
+    game::StatsStore store;
+    const std::string a(40, 'a');
+    const std::string b(40, 'b');
+    store.record_match("waves only", eng::sha1_hex("waves"), 10, 9);
+    store.record_match("tie", b, 10, 0, 7);
+    store.record_match("tie", a, 10, 0, 7);
+    store.record_match("tie", a, 10, 0, 3);  // A worse run keeps the best.
+    store.record_match("champ", eng::sha1_hex("champ"), 10, 0, game::kMaxZombieRound);
+    store.record_match("impossible", eng::sha1_hex("x"), 10, 0, game::kMaxZombieRound + 1);
+    const auto board = store.top_rounds(10);
+    REQUIRE(board.size() == 3);
+    CHECK(board[0].name == "champ");
+    CHECK(board[0].best_round == game::kMaxZombieRound);
+    CHECK(board[1].profile == a);
+    CHECK(board[1].best_round == 7);
+    CHECK(board[2].profile == b);
+    CHECK(store.top_rounds(0).empty());
+    CHECK(store.top_waves(10).size() == 1);
+    const auto json = game::leaderboard_json(store, game::MatchMode::Zombies);
+    CHECK(
+        json.starts_with(R"([{"name":"champ","kills":0,"deaths":0,"matches":1,"best_round":999})"));
+    CHECK_FALSE(json.contains("waves only"));
+    CHECK_FALSE(json.contains("best_wave"));
+    CHECK_FALSE(game::leaderboard_json(store, game::MatchMode::Survival).contains("best_round"));
+}
+
 TEST_CASE("v5 profiles unlock cosmetics from past XP and keep equipped art after a restart",
           "[stats][cosmetics]") {
     const auto profile = eng::sha1_hex("veteran");
@@ -231,8 +296,8 @@ TEST_CASE("v5 profiles unlock cosmetics from past XP and keep equipped art after
     original.record_rating("veteran", profile, rating);
     original.apply_challenges("veteran", profile, state, 100);
     auto bytes = original.serialize();
-    REQUIRE(bytes.size() > kCosmeticBytes);
-    bytes.resize(bytes.size() - kCosmeticBytes);
+    REQUIRE(bytes.size() > kAfterChallenges);
+    bytes.resize(bytes.size() - kAfterChallenges);
     bytes[8] = 5;
     TempDir dir;
     const auto path = dir.file("v5.bin");
@@ -272,9 +337,9 @@ TEST_CASE("stats files reject forged inventories, unearned choices and truncated
     store.record_match("new", profile, 1000);
     REQUIRE(store.equip_cosmetics(profile, {1, 1, 1}));
     const auto bytes = store.serialize();
-    REQUIRE(bytes.size() > kCosmeticBytes);
-    const auto start = bytes.size() - kCosmeticBytes;
-    for (std::size_t index = start; index < bytes.size(); ++index) {
+    REQUIRE(bytes.size() > kAfterChallenges);
+    const auto start = bytes.size() - kAfterChallenges;
+    for (std::size_t index = start; index < start + kCosmeticBytes; ++index) {
         auto bad = bytes;
         bad[index] = 2;
         CHECK_FALSE(game::StatsStore::deserialize(bad));
@@ -355,7 +420,7 @@ TEST_CASE("invalid challenge counters and dates cannot update a profile or load 
     bad[start + kChallengeStateBytes - 1] = 1;  // Achievement date beyond the rotation date.
     CHECK_FALSE(game::StatsStore::deserialize(bad));
     for (std::size_t cut = 1; cut <= kChallengeStateBytes; ++cut) {
-        bad.resize(bytes.size() - kCosmeticBytes - cut);
+        bad.resize(bytes.size() - kAfterChallenges - cut);
         CHECK_FALSE(game::StatsStore::deserialize(bad));
     }
 }

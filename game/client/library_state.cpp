@@ -63,7 +63,7 @@ RoomSettingsMsg library_setup(const LibraryEntry& entry, MatchMode mode, std::si
     RoomSettingsMsg setup{entry.map, mode};
     setup.ready_up = true;
     const std::size_t capacity = mode == MatchMode::Duel ? std::size_t{2} : kMaxPlayers;
-    if (mode != MatchMode::Survival && humans < capacity)
+    if (!coop_mode(mode) && humans < capacity)
         setup.bots = static_cast<std::uint8_t>(std::min<std::size_t>(5, capacity - humans));
     return setup;
 }

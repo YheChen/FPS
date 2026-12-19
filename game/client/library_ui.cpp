@@ -21,6 +21,7 @@
 #include "game/shared/box_map.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
+#include "game/shared/zombies.h"
 
 namespace game {
 namespace {
@@ -294,7 +295,8 @@ LibraryChoice LibraryScreen::detail(const MenuPanel& p, NetClient& net, const Li
     const bool host = net.room_owner() && net.match_phase() != MatchPhase::Playing &&
                       net.competition().stage != SeriesStage::Playing;
     const bool available = host && (mode != MatchMode::Duel || humans <= 2) &&
-                           (mode != MatchMode::Survival || humans < kMaxPlayers);
+                           (mode != MatchMode::Survival || humans < kMaxPlayers) &&
+                           (mode != MatchMode::Zombies || humans <= kMaxZombiePlayers);
     if (p.button("bots", 0, 471, half, "LEAVE & PLAY OFFLINE", false, enabled && preview)) {
         setup_ = library_setup(item, mode, 1);
         return LibraryChoice::Bots;

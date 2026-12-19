@@ -42,17 +42,27 @@ std::size_t ServerGame::roster_limit() const {
     };
     if (mode() == MatchMode::Duel || offered(MatchMode::Duel))
         return 2;
-    // A featured map can disappear at any tick. If all permanent choices
-    // have a seat limit, leave room for an invader on the Survival fallback.
-    if (offered(MatchMode::Survival) ||
-        (shared_json_ && operator_maps_ != 0 &&
-         std::all_of(rotation_.begin(),
-                     rotation_.begin() + static_cast<std::ptrdiff_t>(operator_maps_),
-                     [](const auto& entry) {
-                         return entry.mode == MatchMode::Survival || entry.mode == MatchMode::Duel;
-                     })))
-        return kMaxPlayers - 1;
-    return kMaxPlayers;
+    if (mode() == MatchMode::Zombies || offered(MatchMode::Zombies))
+        return kMaxZombiePlayers;
+    // A featured map can disappear at any tick. Retain enough seats for
+    // at least one permanent map even when its co-op roster is capped.
+    std::size_t limit = offered(MatchMode::Survival) ? kMaxPlayers - 1 : kMaxPlayers;
+    if (shared_json_ && operator_maps_ != 0) {
+        std::size_t fallback = 0;
+        for (std::size_t i = 0; i < operator_maps_; ++i) {
+            const auto candidate = rotation_[i].mode;
+            std::size_t seats = kMaxPlayers;
+            if (candidate == MatchMode::Duel)
+                seats = 2;
+            else if (candidate == MatchMode::Zombies)
+                seats = kMaxZombiePlayers;
+            else if (candidate == MatchMode::Survival)
+                seats = kMaxPlayers - 1;
+            fallback = std::max(fallback, seats);
+        }
+        limit = std::min(limit, fallback);
+    }
+    return limit;
 }
 
 std::uint8_t ServerGame::next_slot(std::string_view profile) const {
@@ -115,6 +125,7 @@ void ServerGame::restore_player(Player& player, Reservation& entry, std::uint8_t
     player.last_spray = saved.last_spray;
     player.loadout = saved.loadout;
     player.health = saved.health;
+    player.hurt_tick = saved.hurt_tick;
     player.alive = saved.alive;
     player.observing = saved.observing;
     player.respawn_remaining = saved.respawn_remaining;
@@ -155,7 +166,8 @@ ProfileProgressMsg ServerGame::profile_progress(std::uint8_t id, bool level_up) 
             rank_tier(record->rating),
             challenge_badge(record->challenges),
             record->equipped,
-            record->owned};
+            record->owned,
+            record->best_round};
 }
 
 void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const {
@@ -179,8 +191,9 @@ void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net
 void ServerGame::credit_profiles(eng::IServerTransport& net) {
     if (!stats_)
         return;
-    const bool survival = mode() == MatchMode::Survival;
-    const auto wave = survival ? match_state().score_a : std::uint16_t{0};
+    const bool survival = coop_mode(mode());
+    const auto wave = mode() == MatchMode::Survival ? match_state().score_a : std::uint16_t{0};
+    const auto round = mode() == MatchMode::Zombies ? match_state().score_a : std::uint16_t{0};
     for (const auto& row : summary_.rows) {
         const auto& player = *players_[row.id];
         if (player.profile.empty() || (mode() == MatchMode::Oitc && player.observing) ||
@@ -200,8 +213,11 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
             objectives = 0;  // Ladder kills have already earned XP.
         if (mode() == MatchMode::Hardpoint)
             objectives /= 10;  // One objective per ten seconds held.
-        const auto award = profile_xp(row.kills, row.assists, objectives, won, true);
-        stats_->record_match(player.name, player.profile, award, wave);
+        // Zombies pays by the round reached rather than by winning.
+        const auto award = mode() == MatchMode::Zombies
+                               ? zombies_xp(row.kills, row.objectives, round)
+                               : profile_xp(row.kills, row.assists, objectives, won, true);
+        stats_->record_match(player.name, player.profile, award, wave, round);
         if (const auto* updated = stats_->find_profile(player.profile)) {
             eng::ByteWriter writer;
             write(writer, profile_progress(row.id, profile_level(updated->xp) > level));

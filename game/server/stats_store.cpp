@@ -28,7 +28,7 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 6;
+constexpr std::uint16_t kStatsVersion = 7;
 
 // Keep both doubles bit-exact across restarts. The network buffer only has
 // f32, so use two little-endian words per value on disk.
@@ -73,7 +73,8 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
     writer.u16(kStatsVersion);
     // Keep the v1 name table intact. V2 appended a separate profile table
     // with digests and XP. V3 adds best wave, v4 rating and v5 challenge
-    // progress. V6 appends the earned inventory and equipment to profiles only.
+    // progress. V6 appends the earned inventory and equipment.
+    // V7 appends the best Zombies round. These additions affect profiles only.
     const auto write_rows = [&](const Records& rows) {
         writer.u32(static_cast<std::uint32_t>(rows.size()));
         for (const auto& [key, record] : rows) {
@@ -93,6 +94,7 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
                 writer.u8(record.equipped.skin);
                 writer.u8(record.equipped.emblem);
                 writer.u8(record.equipped.spray);
+                writer.u16(record.best_round);
             }
         }
     };
@@ -173,6 +175,12 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                     record.equipped = {*skin, *emblem, *spray};
                     if (!owns_cosmetics(*owned, record.equipped))
                         return false;
+                }
+                if (*version >= 7) {
+                    const auto round = reader.u16();
+                    if (!round || *round > kMaxZombieRound)
+                        return false;
+                    record.best_round = *round;
                 }
             }
             const auto& key = profiled ? record.profile : record.name;
@@ -304,12 +312,14 @@ void StatsStore::record_death(std::string_view name, std::string_view profile) {
 }
 
 void StatsStore::record_match(std::string_view name, std::string_view profile,
-                              std::uint32_t xp_award, std::uint16_t wave) {
+                              std::uint32_t xp_award, std::uint16_t wave, std::uint16_t round) {
     if (auto* record = touch(name, profile)) {
         ++record->matches;
         award_xp(*record, xp_award);
         if (wave <= kMaxSurvivalWave)
             record->best_wave = std::max(record->best_wave, wave);
+        if (round <= kMaxZombieRound)
+            record->best_round = std::max(record->best_round, round);
     }
 }
 
@@ -404,6 +414,22 @@ std::vector<PlayerRecord> StatsStore::top_waves(std::size_t count) const {
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
         if (a.best_wave != b.best_wave)
             return a.best_wave > b.best_wave;
+        return a.name != b.name ? a.name < b.name : a.profile < b.profile;
+    });
+    if (ordered.size() > count)
+        ordered.resize(count);
+    return ordered;
+}
+
+std::vector<PlayerRecord> StatsStore::top_rounds(std::size_t count) const {
+    std::vector<PlayerRecord> ordered;
+    for (const auto& [key, record] : profiles_) {
+        if (record.best_round > 0)
+            ordered.push_back(record);
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
+        if (a.best_round != b.best_round)
+            return a.best_round > b.best_round;
         return a.name != b.name ? a.name < b.name : a.profile < b.profile;
     });
     if (ordered.size() > count)

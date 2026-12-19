@@ -319,7 +319,10 @@ bool valid_header(const Replay& replay, std::size_t weapons) {
              !party_mode(replay.mode))) &&
            replay.end_tick >= replay.start_tick &&
            replay.end_tick - replay.start_tick <= kMaxReplayTicks &&
-           std::in_range<std::uint32_t>(replay.next_spawn);
+           std::in_range<std::uint32_t>(replay.next_spawn) && replay.zombie_round >= 1 &&
+           replay.zombie_round <= kMaxZombieRound && replay.zombie_crowd <= kMaxZombieCrowd &&
+           (replay.mode == MatchMode::Zombies ||
+            (replay.zombie_round == 1 && replay.zombie_crowd == 0));
 }
 
 }  // namespace
@@ -372,6 +375,8 @@ std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     w.u32(replay.end_tick);
     w.u32(static_cast<std::uint32_t>(replay.next_spawn));
     w.u32(replay.checksum);
+    w.u16(replay.zombie_round);
+    w.u8(replay.zombie_crowd);
     w.u8(static_cast<std::uint8_t>(replay.arsenal.size()));
     for (const auto& gun : replay.arsenal.weapons) {
         if (!valid_weapon(gun))
@@ -428,6 +433,8 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
     replay.end_tick = r.u32().value_or(0);
     replay.next_spawn = r.u32().value_or(0);
     replay.checksum = r.u32().value_or(0);
+    replay.zombie_round = r.u16().value_or(0);
+    replay.zombie_crowd = r.u8().value_or(0xff);
     const auto weapons = r.u8();
     if (!warmup || *warmup > 1 || !restarted || (*restarted & ~5) || !weapons ||
         !valid_header(replay, *weapons))

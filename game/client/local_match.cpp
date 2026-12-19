@@ -16,6 +16,7 @@
 #include "game/shared/house_rules.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
+#include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/weapon.h"
 
@@ -47,8 +48,9 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
         error = "Check the house rules for this mode.";
         return nullptr;
     }
-    const bool survival = mode == MatchMode::Survival;
-    if (!survival && (bots < 1 || bots >= kMaxPlayers)) {
+    // Co-op enemies join the local player under server control.
+    const bool coop = coop_mode(mode);
+    if (!coop && (bots < 1 || bots >= kMaxPlayers)) {
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
         return nullptr;
     }
@@ -60,7 +62,7 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
         error = path + ": " + *issue;
         return nullptr;
     }
-    if ((round_mode(mode) || mode == MatchMode::GunGame || survival || party_mode(mode)) &&
+    if ((round_mode(mode) || mode == MatchMode::GunGame || coop || party_mode(mode)) &&
         (arsenal.size() != kMaxWeapons || !arsenal.at(kKnifeSlot).melee)) {
         error = "This mode requires the full arsenal, including the knife";
         return nullptr;
@@ -77,9 +79,9 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
 
     auto pair = eng::make_loopback();
     auto state = std::make_unique<State>(map, arsenal, std::move(pair.server), rules);
-    if (survival) {
+    if (coop) {
         // Wave enemies join after the local player, under server control.
-        eng::log::info("Local survival on '{}'", path);
+        eng::log::info("Local {} on '{}'", match_mode_name(mode), path);
     } else {
         state->server.set_bot_config(bot_config_for(skill));
         for (int i = 1; i <= bots; ++i) {

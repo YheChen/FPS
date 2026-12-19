@@ -37,6 +37,10 @@ TEST_CASE("house rules reject invalid scales, incompatible equipment and goals",
         CHECK_FALSE(game::valid_rules({.time_limit = 90}, mode));
     }
     CHECK_FALSE(game::valid_rules({.headshots_only = true}, Mode::GunGame));
+    CHECK_FALSE(game::valid_rules({.headshots_only = true}, Mode::Zombies));
+    CHECK_FALSE(game::valid_rules({.time_limit = 90}, Mode::Zombies));
+    CHECK_FALSE(game::valid_rules({.score_limit = 1}, Mode::Zombies));
+    CHECK(game::valid_rules({.damage_scale = 2.0f}, Mode::Zombies));
     CHECK_FALSE(game::valid_rules({.weapons = 128, .headshots_only = true}, Mode::Tdm));
     CHECK_FALSE(game::valid_rules({.score_limit = 1}, Mode::Survival));
     CHECK_FALSE(game::valid_rules({.weapons = 136, .headshots_only = true}, Mode::Duel));

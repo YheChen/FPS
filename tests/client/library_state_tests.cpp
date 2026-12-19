@@ -120,6 +120,8 @@ TEST_CASE("Shared match presets reserve human seats and keep special modes playa
     CHECK(library_setup(item, MatchMode::Duel, 1).bots == 1);
     CHECK(library_setup(item, MatchMode::Duel, 2).bots == 0);
     CHECK(library_setup(item, MatchMode::Survival, 1).bots == 0);
+    CHECK(library_setup(item, MatchMode::Zombies, 1).bots == 0);
+    CHECK(library_setup(item, MatchMode::Zombies, 8).bots == 0);
 }
 
 }  // namespace

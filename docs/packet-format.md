@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 47, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 48, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,15 +30,15 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join or team reassignment | 25 B | id, name, team, bot (u8, 0 or 1), peer (u32) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
-| 7  | Snapshot        | S→C | U | 20/s | 2,623 B | full or delta against this recipient's acknowledged snapshot |
-| 8  | FireEvent       | S→C | R | on attack | 21 + 13·pellets B | shooter, weapon slot, **input sequence**, origin, pellet count, one ray (endpoint + victim) per pellet, stab flag |
+| 7  | Snapshot        | S→C | U | 20/s | 2,624 B | full or delta against this recipient's acknowledged snapshot |
+| 8  | FireEvent       | S→C | R | on attack | 21 + 13·pellets B | shooter, weapon slot, **input sequence**, origin, pellet count, one ray (endpoint + victim, 254 for a zombie since M126) per pellet, stab flag |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after (0–150 times the health scale), damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
-| 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket) |
+| 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket, 5 zombie) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
 | 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 116 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw and weapon mask |
-| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 3 + 32·rows B, ≤ 10 rows per list | career records and tiers, ordered by kills or waves and separately by rating |
+| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 3 + 34·rows B, ≤ 10 rows per list | career records and tiers, ordered by kills, waves or rounds and separately by rating |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
 | 18 | RtcAnswer       | S→C | R | once per WebRTC join (M19b) | 8195 B | SDP |
@@ -59,7 +59,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | up to once per second | 103 B | creator requests map, mode, bots, house rules, spectator access and competitive rules |
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 109 B | code, recipient's ownership and settings |
-| 36 | ProfileProgress | S→C | R | join, equip, rewards and match end | 16 B | player id, XP, level-up flag, best wave, tier, badge, equipped cosmetics and inventory |
+| 36 | ProfileProgress | S→C | R | join, equip, rewards and match end | 18 B | player id, XP, level-up flag, best wave, tier, badge, equipped cosmetics, inventory and best Zombies round |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
 | 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
@@ -76,7 +76,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 50 | AdminPage | S→admin | R | on request | 2,692 B | up to four rows for one list |
 | 51 | ModerationNotice | S→C | R | on change or response | 3 B | notice kind and reason |
 | 52 | LibraryRequest | C→S | R | on request | 6 or 63 B | list, publish, download, vote, report or moderate a map |
-| 53 | LibraryPage | S→C | R | on listing | ≤ 722 B | up to four shared maps |
+| 53 | LibraryPage | S→C | R | on listing | ≤ 726 B | up to four shared maps |
 | 54 | LibraryResult | S→C | R | on action or listing error | 4 or 61 B | action, status and map identifier |
 
 ### ClientHello (C→S, reliable, once)
@@ -184,7 +184,7 @@ eligible frame. While the buffer fills, the welcome identifies the map
 with tick zero and the server withholds match state. Spectator chat is
 immediate and separate.
 
-### ProfileProgress (M81, extended through M120, protocol 45, S→C, reliable)
+### ProfileProgress (M81, extended through M126, protocol 48, S→C, reliable)
 
 | Field | Type | Validation |
 |-------|------|------------|
@@ -196,6 +196,7 @@ immediate and separate.
 | badge | u8 | 0 for none, 1–4 for earning at least 1, 5, 15 or 30 permanent achievements respectively |
 | skin, emblem, spray | 3 × u8 | 0 for stock or none, otherwise an owned item 1–3 |
 | owned | u16 | bits 0–2 skins, 3–5 emblems, 6–8 sprays. Higher bits must be clear. |
+| best_round | u16 | 0–999, highest round reached in a finished Zombies run, 0 if none |
 
 On join, the new client receives one message per profile in the room. If
 the newcomer has a profile, the server also sends its progress to existing
@@ -332,15 +333,17 @@ RoomSettings without uploading it again. A public room can select only
 featured library maps. Map changes and welcomes use the same verified
 transfer, including on the delayed spectator timeline.
 
-### Leaderboard (M29, extended in M91 and M97, protocol 38, S→C, reliable)
+### Leaderboard (M29, extended in M91, M97 and M126, protocol 48, S→C, reliable)
 
 Two lists follow the message type. Each starts with its own row count
 (u8, 0–10) followed by the rows in server order. Each row carries
 the display name (string, 1–16 bytes), career kills, deaths and matches
-(three u32 values), `best_wave` (u16, 0–32000) and `tier` (u8, as above).
+(three u32 values), `best_wave` (u16, 0–32000), `tier` (u8, as above) and
+`best_round` (u16, 0–999).
 
 The first list ranks career kills, except in Survival where it ranks
-completed runs by highest wave per profile. The second list ranks
+completed runs by highest wave per profile, and in Zombies by highest
+round per profile. The second list ranks
 profiles by descending skill rating and rejects Unranked rows. Each
 list can contain players absent from the other. The client can switch
 between the two orders without learning any exact rating.
@@ -356,8 +359,8 @@ and whether the bots fit alongside the human players.
 | Field | Type | Validation |
 |-------|------|------------|
 | map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
-| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the Chamber, 11 Duel |
-| bots  | u8 | 0–15. The server requires 0 in Survival and reserves at least one slot for wave enemies. |
+| mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the Chamber, 11 Duel, 12 Zombies |
+| bots  | u8 | 0–15. The server requires 0 in Survival and Zombies. Survival reserves at least one slot for enemies. Zombies allows up to eight players. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 | rules | 29 B | house rules in the order below |
 | spectators | u8 | 0 = disabled, 1 = allowed (default) |
@@ -367,12 +370,12 @@ and whether the bots fit alongside the human players.
 | pauses | u8 | 0 = disabled, 1 = allow team pauses and automatic pauses on disconnect |
 
 The last four fields default to zero. The server limits series to team
-matches on rotation maps, excluding Survival and Infected. It accepts
+matches on rotation maps, excluding Survival, Zombies and Infected. It accepts
 overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 10 replay. The replay stores
+the settings in a room reply and a version 11 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -382,7 +385,7 @@ them immediately after the bot weapon slot. Earlier replays are rejected.
 | gravity, speed, jump height | 3 × f32 | finite multipliers, 0.5–2 each |
 | health, damage | 2 × f32 | finite multipliers of 0.1–1.5 and 0.25–10 respectively |
 | weapon slots | u8 | nonzero bit mask, bit 0 = rifle through bit 7 = rocket. Gun Game, Infected and One in the Chamber require 255. |
-| headshots only, grenades, killstreaks, hardcore | 4 × u8 | each 0 or 1, defaults 0, 1, 1, 0. Headshots only excludes Gun Game, rocket-only games and Duel launcher rounds without an allowed pistol or knife. |
+| headshots only, grenades, killstreaks, hardcore | 4 × u8 | each 0 or 1, defaults 0, 1, 1, 0. Headshots only excludes Gun Game, Zombies, rocket-only games and Duel launcher rounds without an allowed pistol or knife. |
 
 With a restricted weapon list the owned mask must be a nonempty subset
 of the allowed slots. The raised weapon must be owned. Health in a snapshot
@@ -543,11 +546,12 @@ acknowledges a partially decoded frame.
 | recipient | u8 | player ID 0–15 required in the presence mask, or 255 for spectators |
 | present | u16 | bit i set when slot i is visible now |
 | changed | u16 | deltas only, a subset of present including every newly visible slot |
-| sections | u8 | deltas only, bits 0–6 select replacement sections below, bit 7 replaces broken |
+| sections | u16 | deltas only, bits 0–6 select replacement sections below, bit 7 replaces broken, bit 8 the zombies (M126), bits 9–15 zero |
 | broken | 2 × u32 | full frames and deltas with bit 7 set, low word first, before player rows |
 
 The complete header including message type is 24 bytes for a full frame
-and 19 for a delta plus 8 whenever the broken mask changes. In protocol
+and 20 for a delta plus 8 whenever the broken mask changes. Protocol 48
+widened the section mask to two bytes when the zombies took the ninth bit. In protocol
 39, bit i is set when glass or crate i has broken. All 64 bits are legal.
 The server clears the mask at match start and each Search round. Clients
 replace the whole mask before reconciling movement across that geometry.
@@ -587,29 +591,31 @@ crossing an interval always sends the new absolute value.
 
 A full player costs 39 bytes for the recipient and 23 for a remote player,
 plus 12 while mantling. A delta with all 16 players changing all eight
-pose components and everything else unchanged takes 323 bytes.
+pose components and everything else unchanged takes 324 bytes.
 
 #### Remaining sections
 
 A set bit replaces the entire section, including its counts. Zero counts
 clear previous lists. An unset bit retains the baseline's section. The
-mode cannot change in a delta. Only Search & Destroy and Survival use bit 6.
+mode cannot change in a delta. Only Search & Destroy, Duel, Survival and Zombies use
+bit 6, and only Zombies uses bit 8.
 
 | Mask bit | Section | Contents in wire order |
 |---|---|---|
-| 0 | mode and objectives | u8 mode followed by CTF 32 B, Domination 51 B, Gun Game 16 B, Kill Confirmed 33 + 15·tags B, Hardpoint 49 or 61 B, Survival 32 B, otherwise 0 B |
+| 0 | mode and objectives | u8 mode followed by CTF 32 B, Domination 51 B, Gun Game 16 B, Kill Confirmed 33 + 15·tags B, Hardpoint 49 or 61 B, Survival and Zombies 32 B, otherwise 0 B |
 | 1 | pickups | u8 count 0–16, then one u16 timer per marker in index order, 0 available or 1–1800 ticks until respawn |
 | 2 | private state | streak (u8), rewards (u8, bits 0 UAV, 1 airstrike, 2 sentry, others zero), UAV ticks (u16, 0–600), owned weapon mask (u8), perk (u8, 4 for Gun Game, One in the Chamber and team B in Infected, 0–3 otherwise) |
 | 3 | strikes | u8 count 0–16, then 19 bytes per strike |
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
-| 6 | round or wave, including private funds | 26 B in Search & Destroy, 12 + 4·downed B in Survival |
+| 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 12 + 4·downed B in Survival and Zombies |
+| 8 | zombies | u8 count 0–48, then 7 or 10 bytes per zombie (below), written after every other section |
 
 With unrestricted gear, the owner's class mask has exactly one primary, one secondary and the knife.
 Search snapshots also accept a shop mask with a knife and any subset of
 the purchasable guns.
 Both forms are legal there because Search warmup uses classes and the
-match phase travels in a separate message. In Survival the player keeps
+match phase travels in a separate message. In Survival and Zombies the player keeps
 the knife, at least one primary and at least one secondary. Purchases can
 add guns to a class that already has a launcher. Each visible player's Light
 Step bit lets listeners suppress footsteps beyond four metres. The
@@ -670,7 +676,7 @@ The server resolves contact, splash damage and knockback. The usual player
 velocity and ground flag in the next snapshot carry the impulse through
 reconciliation, including the shooter's own rocket jump.
 
-### Match modes and objectives (M59, extended through M100, protocol 40)
+### Match modes and objectives (M59, extended through M126, protocol 48)
 
 `MatchState` ends with a mode byte after the two u16 scores. Full snapshots
 include their own mode and deltas inherit it. This lets the receiver parse
@@ -678,7 +684,8 @@ snapshots even when packets on the two channels arrive in a different
 order. Modes are 0 FFA, 1 team
 deathmatch, 2 capture the flag, 3 Domination, 4 Search & Destroy, 5 Gun Game,
 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the
-Chamber and 11 Duel (M116, protocol 42). Room settings and votes use the same
+Chamber, 11 Duel (M116, protocol 42) and 12 Zombies (M126, protocol 48).
+Room settings and votes use the same
 codes. Other values are invalid.
 
 * **CTF** sends two flags in team order. Each carries status (u8, 0 home,
@@ -700,7 +707,7 @@ codes. Other values are invalid.
   A contested hill must have owner 255. At 600 ticks or fewer, the next
   hill's position (3×f32, finite) follows. The block ends with sixteen u16
   scores in player ID order, counting seconds each player held a scoring hill.
-* **Survival** sends sixteen u16 revive counts in player ID order. The
+* **Survival and Zombies** send sixteen u16 revive counts in player ID order. The
   wave, downed players and wallet travel separately in section 6.
 * **Infected** uses the two scores for survivor and infected counts, up to
   16 players combined. The live clock runs from 180 seconds to zero. The
@@ -729,7 +736,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 10 uses
+team flags even when a delta inherits those fields. Replay version 11 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -806,6 +813,45 @@ whenever a field changes, including the recipient's money alone.
 Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
+
+### Zombies (M126, protocol 48)
+
+Up to eight players join team A. The server maintains the horde in its
+own pool of 64 entities. Team A's `MatchState` score is the round reached
+(0–999), and during play the timer reports seconds left in the break
+between rounds. Revives use the Use button, as in Survival.
+
+Section 6 uses the Survival layout. `wave` is the round
+(0–999), `remaining` is the zombies still to kill this round (at most the
+eight-player total for that round, or 64 if that is larger, since a server
+measuring with `--zombie-crowd` keeps up to 64 up), `break_ticks` is 0–600, `boss_mask` is
+zero, and the down mask may name only team A players. Money keeps its
+Survival limit and stays at zero during M126.
+
+Section 8 prioritizes zombies within 30 m,
+then those within 90 m that sit inside a 150° cone ahead of the viewer,
+nearest first, at most 48. Rows arrive in strictly ascending serial order.
+
+| Field in wire order | Type | Validation |
+|---|---|---|
+| head | u8 | bits 0–2 state (0 rising, 1 chasing, 2 winding up, 3 recovering, 4 dying), bits 3–5 kind (0 walker), bit 6 hit flash, bit 7 delta |
+| serial | u16 | the zombie's id, nonzero and above the previous row's |
+| position | 3 × i8 or 3 × i16 | feet in 1/64 m. With the delta bit, the change from the baseline row with the same serial; without it, absolute. A delta row needs a baseline row and must land inside ±512 m. |
+| yaw | u8 | heading in 1/256 turns |
+
+The server sends the delta form when every axis moved less than 128 units
+since the baseline row, so a walking zombie costs 7 bytes and a new one 10.
+A rising zombie's position already includes how far it is still below the
+floor. Clients draw from these rows, interpolated like players, and test
+their predicted shots against the same capsules.
+
+`FireEvent` rays and `HitConfirm` name 254 for a zombie hit. A death caused
+by a zombie's swing reports kill source 5 and killer 255.
+
+Replay version 11 writes the starting round (u16, 1–999) and optional
+measurement crowd size (u8, 0–64) after the checksum and before the
+weapon count. Other modes require 1 and 0 respectively. House rules
+remain part of the recording.
 
 ## Versioning
 
@@ -933,7 +979,7 @@ Only the snapshot carries a mode, so it enforces the mode-specific masks.
 
 The server sends `HitConfirm` reliably to the shooter. The first u8 selects
 the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
-the victim (0–15). A lethal hit takes precedence over its hit zone. The
+the victim (0–15), or 254 for a zombie (M126). A lethal hit takes precedence over its hit zone. The
 client waits for this message before showing the marker.
 
 ## Warmup, results and voting (M67, protocol 21)
@@ -960,7 +1006,7 @@ reused player slot cannot change the results. Fields appear in this order.
 | after the rows, most damage, best accuracy, most objectives | 3 × u8 | row ids, or 255 for no award. Accuracy requires at least 20 shots |
 
 `VoteTally` begins with a u8 count of 1–3 distinct map and mode pairs.
-Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–10) and
+Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–12) and
 vote count (u8). The total cannot exceed sixteen. Entry zero is next in the
 rotation and wins ties and empty ballots.
 

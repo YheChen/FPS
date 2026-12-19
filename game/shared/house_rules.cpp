@@ -26,7 +26,8 @@ std::uint16_t max_score_limit(MatchMode mode) {
 bool offer_headshots(MatchMode mode, std::uint8_t weapons) {
     // Splash damage has no head zone. Gun Game requires a rocket kill, and
     // a Duel launcher round needs an allowed sidearm to remain winnable.
-    if (mode == MatchMode::GunGame || weapons == (1u << kRocketSlot))
+    // Zombies attack with melee swings, which cannot hit a head zone.
+    if (mode == MatchMode::GunGame || mode == MatchMode::Zombies || weapons == (1u << kRocketSlot))
         return false;
     return mode != MatchMode::Duel || !owns_weapon(weapons, kRocketSlot) ||
            owns_weapon(weapons, kPistolSlot) || owns_weapon(weapons, kKnifeSlot);

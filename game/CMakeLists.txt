@@ -65,6 +65,7 @@ add_library(game_shared STATIC
     shared/cosmetics.h
     shared/secure_random.h
     shared/house_rules.cpp
+    shared/decode_message.cpp
     shared/protocol.cpp
     shared/protocol.h
     shared/rating.cpp
@@ -147,7 +148,7 @@ fps_set_warnings(game_server)
 fps_enable_sanitizers(game_server)
 
 # Client rules tested headlessly. Keep platform backends out of this target.
-if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
+if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
     add_library(game_client_core STATIC
         client/spectator_view.cpp
         client/spectator_view.h
@@ -196,11 +197,14 @@ endif()
 
 # The graphical client. Skipped for a dedicated-server build, which does not
 # have engine_platform at all (see engine/CMakeLists.txt).
-if(FPS_BUILD_CLIENT)
+if(FPS_BUILD_CLIENT OR FPS_BUILD_FUZZERS)
 add_library(game_voice_codec STATIC client/voice_codec.cpp client/voice_codec.h)
 target_link_libraries(game_voice_codec PRIVATE fps::game_shared opus)
 fps_set_warnings(game_voice_codec)
 fps_enable_sanitizers(game_voice_codec)
+endif()
+
+if(FPS_BUILD_CLIENT)
 
 add_executable(fps_client
     client/box_scene.h

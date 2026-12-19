@@ -40,6 +40,8 @@ add_library(engine STATIC
     net/websocket_handshake.h
     net/websocket_host.cpp
     net/websocket_host.h
+    net/websocket_parser.cpp
+    net/websocket_parser.h
     physics/character_controller.cpp
     physics/character_controller.h
     physics/physics_internal.h

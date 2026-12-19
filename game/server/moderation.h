@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <map>
 #include <optional>
 #include <set>
@@ -59,6 +60,7 @@ class BanStore {
 public:
     BanStore() = default;
     explicit BanStore(std::filesystem::path path);
+    static bool valid_records(std::istream& input) { return BanStore{}.read_records(input); }
 
     bool ban(std::string_view address, std::int64_t seconds, std::int64_t now,
              std::string_view profile = {}, ReportReason reason = ReportReason::Other);
@@ -72,6 +74,7 @@ public:
     bool banned(std::string_view address, std::int64_t now, std::string_view profile = {}) const;
 
 private:
+    bool read_records(std::istream& input);
     bool add(std::string key, std::int64_t seconds, std::int64_t now, std::string_view profile,
              ReportReason reason);
     void save() const;
@@ -91,11 +94,13 @@ class WordFilter {
 public:
     WordFilter() = default;
     explicit WordFilter(const std::filesystem::path& path);
+    static bool valid_words(std::istream& input) { return WordFilter{}.read_words(input); }
 
     bool matches(std::string_view text) const;
     std::string mask(std::string_view text) const;
 
 private:
+    bool read_words(std::istream& input, const std::filesystem::path* source = nullptr);
     std::set<std::string> words_;
 };
 

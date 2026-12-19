@@ -207,6 +207,9 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/lag_comp.h`](game/shared/lag_comp.h): per-player position
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
+- **Parser regression tests** — ten Clang targets exercise game messages,
+  WebSocket input, voice, maps, replays, settings, stats, listings, glTF
+  and server records. Native unit tests replay saved inputs on every OS.
 - **Custom binary protocol** —
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
@@ -505,7 +508,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,121 Catch2 test cases (1,115 with client off) + a shell test suite
+tests/            1,132 Catch2 test cases (1,126 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -954,8 +957,13 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,121 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,115, omitting the Opus and desktop transport tests.
+For [in-process parser tests](docs/build.md#parser-regression-tests)
+configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
+`fuzzers` target. The **Parser checks** workflow saves failing samples
+and logs for conversion into permanent regression tests.
+
+**1,132 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,126, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1060,6 +1068,11 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Parser checks exercise byte and file readers in memory. They do not
+simulate gameplay or contact running servers. Normal builds replay
+the saved corpus without libFuzzer. The headless build checks voice
+framing and the codec-enabled build also checks Opus decoding.
 
 Reports and admin roles stay on this server. Reports never trigger an
 automatic penalty. The operator is responsible for reviewing the evidence.

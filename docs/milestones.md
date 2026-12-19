@@ -3482,3 +3482,47 @@ a protocol mismatch while the previous server was live.
 - No encryption for ENet or the proxy's private upstream hop.
 - No credentials in the live probe and no global test trust changes.
 - No accounts, passwords, new listeners or wire format changes.
+
+## M124 — Fuzz testing every parser in CI ✅
+
+**Shipped.** The optional Clang build exercises ten parser families with
+AddressSanitizer, UndefinedBehaviorSanitizer and libFuzzer. Native
+Catch2 tests replay checked-in inputs without the fuzzing runtime.
+An independent CI workflow runs each family for 15 seconds and retains
+failure inputs and logs.
+
+**Design.** One type dispatcher covers all 54 current messages. The host
+and corpus runner share the same socket-free WebSocket parsers. The glTF
+loader can read bounded memory with no external resources. The other
+targets cover voice and Opus, replays, editor JSON and share codes,
+settings, stats, listings and server records. Seeds use the game writers
+and small checked-in fixtures. Only copies under the build directory
+are mutated.
+
+**What went wrong.** The local Apple toolchain lacked a libFuzzer runtime.
+A separately built LLVM 21 runtime initially mixed incompatible sanitizer
+annotations in its own vector bookkeeping. Rebuilding that runtime with
+ASan fixed its startup failure. The driver now disables game log output
+while preserving sanitizer diagnostics, since ordinary rejected records
+otherwise generated gigabytes of warnings. Review also caught two glTF
+compatibility issues. Unreadable images now keep a checkerboard slot,
+and application metadata inside extras can use keys such as count
+without triggering accessor rules. Both have regression tests.
+The Linux Clang build with libstdc++ rejected no-argument optional
+construction of the nested spectator frame and replay player. Explicit
+default values preserve both initial states across toolchains.
+
+**Measured results.** All ten targets completed 601 seconds each on
+AppleClang with 57,548,488 inputs total and no reproducible sanitizer
+failure. The headless suite passed 1,126 tests. The client build passed
+1,132 Catch2 cases plus the TLS loopback test. Both GCC checks, native
+screenshot and Chrome smoke passed. Chrome measured 27.2 FPS in isolation.
+A six-bot CTF server held 60 ticks per second for a minute. Protocol 47
+is unchanged.
+
+**Not done, deliberately**
+
+- No changes to gameplay or network behavior. No external targets or
+  third-party testing in isolation. The in-memory model reader excludes
+  file references, sparse accessors and meshopt-compressed views.
+- No new corpus crash case without a reproducible parser failure.

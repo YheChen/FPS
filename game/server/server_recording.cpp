@@ -70,6 +70,7 @@ void ServerGame::begin_replay(bool restarted) {
     replay.end_tick = replay.start_tick;
     replay.arsenal = arsenal_;
     replay.bots = bot_config_;
+    replay.rules = rules_;
     replay.next_spawn = next_spawn_;
     if (mode() == MatchMode::Zombies) {
         replay.zombie_round = zombie_start_round_;
@@ -230,7 +231,10 @@ void ServerGame::finish_replay_tick() {
     if (phase_ == MatchPhase::Ended) {
         replay_complete_ = true;
         flush_review();
-        if (replay_sink_)
+        // The public replay format references installed assets by name. A
+        // withdrawn library file could no longer be resolved by viewers.
+        // Moderation reviews above keep their own copy of its geometry.
+        if (replay_sink_ && !shared_json_)
             replay_sink_(r);
         if (replay_path_.empty())
             recording_.reset();

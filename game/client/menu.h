@@ -12,6 +12,9 @@
 #include "engine/platform/input.h"
 #include "engine/rendering/texture.h"
 #include "game/client/challenge_ui.h"
+#include "game/client/cosmetic_ui.h"
+#include "game/client/library_ui.h"
+#include "game/client/moderation_ui.h"
 #include "game/client/profile_ui.h"
 #include "game/client/settings.h"
 #include "game/client/theater.h"
@@ -29,6 +32,9 @@ enum class MenuAction {
     CreateRoom,
     ApplySettings,
     UploadMap,
+    Library,
+    Publish,
+    LibraryBots,
     Edit,
     TestMap,
     Practice,
@@ -68,6 +74,15 @@ public:
         capture_.reset();
         pad_capture_.reset();
     }
+    void open_library(NetClient& net, const BoxMap* publish = nullptr, bool new_room = false) {
+        library_.open(net, publish, new_room);
+        page_ = Page::Library;
+    }
+    const RoomSettingsMsg& library_setup() const { return library_.setup(); }
+    void open_players() {
+        players_ = {};
+        page_ = Page::Players;
+    }
     bool capturing() const { return capture_.has_value() || pad_capture_.has_value(); }
     bool back();  // true if a subpage consumed Escape
     const char* page_name(bool paused) const;
@@ -90,6 +105,9 @@ private:
         Settings,
         Controls,
         Classes,
+        Cosmetics,
+        Players,
+        Library,
         Confirm,
         Bots,
         JoinRoom,
@@ -98,13 +116,15 @@ private:
         TutorialComplete
     };
     enum class Feedback { Ready, Pending, Applied, Rejected, Invalid };
-    enum class RoomTab { Setup, Rules, Team };
+    enum class RoomTab { Setup, Rules, House, Team };
     Page page_ = Page::Play;
     RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};
     // Allow an extra character so pasting an overlong code fails validation.
     std::array<char, kRoomCodeLength + 2> code_{};
     RoomInfoMsg room_;
     RoomTab room_tab_ = RoomTab::Setup;
+    std::size_t bots_tab_ = 0;
+    std::size_t house_tab_ = 0;
     std::size_t veto_choice_ = 0;
     RoomSettingsMsg draft_;
     std::string invite_;
@@ -113,6 +133,9 @@ private:
     std::vector<std::string> maps_;
     ProfileEditor profile_;
     ChallengeScreen challenges_;
+    CosmeticScreen cosmetics_;
+    ModerationScreen players_;
+    LibraryScreen library_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     int preferences_ = 0;
     int controls_ = 0;

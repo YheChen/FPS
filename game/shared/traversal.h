@@ -5,6 +5,8 @@
 
 #include <glm/glm.hpp>
 
+#include "game/shared/move_config.h"
+
 namespace game {
 
 inline constexpr float kTraversalRadius = 0.9f;
@@ -27,8 +29,10 @@ struct Traversal {
     std::vector<Teleporter> teleporters;
 };
 
-// Solve once when collecting the map's paired markers.
-JumpPad make_jump_pad(glm::vec3 position, glm::vec3 target);
+// Map markers initially use the default solution. Recompute after selecting
+// a match's gravity and air speed, leaving shared map assets untouched.
+JumpPad make_jump_pad(glm::vec3 position, glm::vec3 target, const MoveConfig& movement = kMove);
+void configure_jump_pads(Traversal& traversal, const MoveConfig& movement);
 
 // The navigation grid uses the same footprint as player movement.
 bool in_traversal_trigger(const glm::vec3& position, const glm::vec3& entry, bool pad);

@@ -1,5 +1,6 @@
 #include "game/server/server_game.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -19,7 +20,9 @@ void ServerGame::ladder_kill(std::uint8_t killer, std::uint8_t victim, std::uint
         gun_winner_ = killer;
     const auto change = [&](std::uint8_t id, ObjectiveKind kind) {
         auto& player = *players_[id];
-        set_spawn_loadout(player, id);
+        // Changing rungs does not start a fresh life or reset health.
+        equip_rung(player.loadout, arsenal_, rungs[id]);
+        player.wallet.owned = player.loadout.owned;
         player.weapon_sequence = player.last_processed_input;
         send_weapon_status(player, net);
         eng::ByteWriter writer;
@@ -35,6 +38,18 @@ void ServerGame::ladder_kill(std::uint8_t killer, std::uint8_t victim, std::uint
 }
 
 void ServerGame::step_objectives(eng::IServerTransport& net) {
+    if (rules_.score_limit && (mode() == MatchMode::Tdm || mode() == MatchMode::Ffa)) {
+        // Resolve all damage for this tick before declaring the winner, even
+        // when a single blast credits several kills.
+        const bool won = mode() == MatchMode::Tdm
+                             ? std::max(team_kills_[0], team_kills_[1]) >= rules_.score_limit
+                             : std::any_of(players_.begin(), players_.end(), [&](const auto& slot) {
+                                   return slot && slot->stats.kills >= rules_.score_limit;
+                               });
+        if (won)
+            end_match(net);
+        return;
+    }
     if (mode() == MatchMode::GunGame && gun_winner_ != kNoPlayer) {
         end_match(net);
         return;

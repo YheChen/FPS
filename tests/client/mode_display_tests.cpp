@@ -69,7 +69,7 @@ TEST_CASE("team mode scoreboards discard stale objectives across a map change", 
     CHECK(live_objective_score(state.mode, state, kNoPlayer) == 0);
 }
 
-TEST_CASE("Survival scores each player's revives separately from the wave", "[client][survival]") {
+TEST_CASE("Co-op scoreboards count each player's revives", "[client][survival][zombies]") {
     ObjectiveState state;
     state.mode = MatchMode::Survival;
     state.objective_counts[15] = 4;
@@ -79,6 +79,13 @@ TEST_CASE("Survival scores each player's revives separately from the wave", "[cl
     CHECK(live_objective_score(state.mode, state, 15) == 4);
     CHECK(live_objective_score(state.mode, state, 0) == 0);
     CHECK(live_objective_score(MatchMode::Hardpoint, state, 15) == 0);
+    state.mode = MatchMode::Zombies;
+    state.objective_counts[5] = 2;
+    CHECK(mode_display(state.mode).menu == "Zombies");
+    CHECK(mode_display(state.mode).stat == "REVIVES");
+    CHECK(mode_display(state.mode).award == "MOST REVIVES");
+    CHECK(live_objective_score(state.mode, state, 5) == 2);
+    CHECK(live_objective_score(MatchMode::Survival, state, 5) == 0);
 }
 
 TEST_CASE("the party HUD names each side and ranks Chamber players by lives", "[client][modes]") {

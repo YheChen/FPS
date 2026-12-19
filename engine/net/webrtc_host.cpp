@@ -1,6 +1,7 @@
 #include "engine/net/webrtc_host.h"
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -42,6 +43,7 @@ struct WebRtcHost::Impl {
         std::string address;
         bool announced = false;  // Connected event already emitted
         bool closed = false;
+        std::optional<std::chrono::steady_clock::time_point> close_after;
     };
 
     Config config;
@@ -312,6 +314,8 @@ void WebRtcHost::poll(std::vector<NetEvent>& out) {
     // therefore deadlocks: poll() waits for the thread, the thread waits for
     // the mutex. So the doomed peers are moved out under the lock and
     // destroyed after it is released.
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<std::uint32_t> due;
     std::vector<Impl::Peer> doomed;
     {
         const std::lock_guard lock{impl_->mutex};
@@ -320,11 +324,16 @@ void WebRtcHost::poll(std::vector<NetEvent>& out) {
                 doomed.push_back(std::move(it->second));
                 it = impl_->peers.erase(it);
             } else {
+                if (it->second.close_after && now >= *it->second.close_after)
+                    due.push_back(it->first);
                 ++it;
             }
         }
     }
     doomed.clear();  // destructors run here, with no lock held
+    // close() can synchronously invoke queue_close(), which takes the lock.
+    for (const auto id : due)
+        disconnect(id);
 }
 
 void WebRtcHost::send(std::uint32_t peer, std::span<const std::uint8_t> data, NetChannel channel,
@@ -372,6 +381,15 @@ void WebRtcHost::disconnect(std::uint32_t peer) {
     }
     found->second.connection->close();
     impl_->queue_close(peer);
+}
+
+void WebRtcHost::disconnect_after_send(std::uint32_t peer) {
+    // Closing the whole connection immediately can discard a queued reliable
+    // notice. Let SCTP transmit it within the server's final polling window.
+    const std::lock_guard lock{impl_->mutex};
+    const auto it = impl_->peers.find(peer);
+    if (it != impl_->peers.end() && !it->second.closed && !it->second.close_after)
+        it->second.close_after = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
 }
 
 std::string WebRtcHost::remote_address(std::uint32_t peer) const {

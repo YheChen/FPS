@@ -164,11 +164,25 @@ For read-only monitoring, use `docker logs -f fps-server`.
 | `suspects` | Print aim review evidence from this and the previous match in each room. No player action is taken. |
 | `kick <id>` | Disconnect the player. They can reconnect immediately. |
 | `ban <id> [minutes]` | Disconnect the player and block their IP and profile server-wide. Omit the duration for a permanent ban. |
-| `unban <address>` | Remove the ban for an IPv4 or IPv6 address and its linked profiles. |
+| `banprofile <id> [minutes]` | Ban only a connected player's profile. Omit minutes for a permanent ban. |
+| `unban <address or profile hash>` | Remove an address and its linked profiles, or lift just the profile restriction. |
+| `admin add <id>`, `admin remove <id>` | Grant or revoke in-game administration for a connected profile. |
+| `reports` | Print the open reports, including recent chat and available replay references. |
 | `mute <id>` | Toggle the player's chat and voice for everyone in the room. |
 | `say <text>` | Send an announcement to every room. |
 | `map <map> [mode]` | Switch the first public room to a configured map and optional mode. |
 | `bots <n>` | Set the bot count in the first public room. |
+| `drain` | Warn players, refuse new games, finish active matches and exit. |
+
+`SIGTERM` and `SIGINT` also start a drain. Empty rooms, warmups and
+between-match rooms close immediately. A series finishes only its current
+map. The server waits up to ten minutes, then saves and exits. A second
+signal skips the wait. Quick Play clients retry automatically. Private
+rooms close, so their hosts need to create new rooms after the update.
+
+Compose allows 11 minutes for a stop, including a minute for final writes.
+For a standalone container, use `docker stop --timeout 660 fps-server`.
+The native `fps-server.service` uses the same 660-second stop timeout.
 
 The server saves up to 100 flagged matches under
 `<replay-dir>/reviews/<id>/`. Keep this directory private. It may include
@@ -182,10 +196,32 @@ recording's start tick from a reported tick and divide by 60 for seconds.
 Review the whole exchange before deciding whether to act. Latency, short
 sightlines and a player's control setup can affect the measurements.
 
-The server adds profile hashes to the address entry for each ban. A
+Keep the `maps/` directory beside the stats file private. Each `.fpsmap`
+contains the validated editor JSON, the publisher's profile hash, voter
+hashes, play count and featured flag. The server checks the filename against
+the JSON digest and revalidates the map on restart. Back up the directory
+along with the profiles. Players receive only public metadata and JSON over
+the game connection. Use the in-game map library to remove a publication.
+
+Keep `fps_admins.txt` and `fps_reports.txt` private beside the bans file.
+The admin list holds up to 256 profile hashes. Changes from the console
+take effect immediately. Every in-game action requires a current admin
+profile. The server logs actions and limits list requests to ten per
+second and mutations to one per second. Only the local console grants
+roles. Treat admin recovery codes as credentials. ENet is unencrypted,
+so use WSS on desktop or in the browser for remote administration.
+
+The newest 128 open reports keep the room, time, map, reason, available
+profile hashes and up to 360 bytes of recent filtered chat. When a public
+match is archived, the server replaces its pending reference with the
+archive filename. Replay retention still applies. Private and warmup
+games have no public recording. Resolving a report removes its evidence
+from the queue. Neither file is served by the HTTP endpoints.
+
+The server adds profile hashes to the address entry for each address ban. A
 profile remains blocked if its owner changes networks. The ban file
 also accepts older address-only rows. Back up the stats volume before
-upgrading. After the first save, stats use version 2 and older servers
+upgrading. After the first save, stats use version 6 and older servers
 cannot load the file. Existing name-only records stay on the leaderboard.
 
 Address bans include everyone sharing the same public IP. Check `status`
@@ -760,8 +796,23 @@ CI publishes the client on every push to `main`. Nothing published the
 including a merged fix for a denial of service it was still vulnerable to.
 Nobody decided that. It is what happens when shipping depends on remembering.
 
-`tools/server_autodeploy.sh` closes it. A timer on the T14 asks GitHub whether
-`main` moved, and if so rebuilds and restarts.
+`tools/server_autodeploy.sh` closes it. A timer on the T14 checks whether
+`main` moved. Once the protocol guard permits the update, Compose runs
+the following steps in order.
+
+1. `build server` prepares the new image while the current game continues.
+   A failed build leaves the running server alone.
+2. `stop server` sends SIGTERM and waits for the drain. Caddy stays up.
+   A failed stop prevents the replacement from starting.
+3. `up -d --no-build --wait` brings up the stack and waits for health.
+   A failed start repeats the sequence with the rollback commit.
+
+The timer's oneshot unit allows 52 minutes in `TimeoutStartSec`. This
+retains the 30-minute build budget and allows an 11-minute stop for both
+the update and a possible rollback. Only a server already running the
+drain handler can finish matches this way, so schedule the first upgrade
+between games. On existing installations, reinstall the script and unit
+files below and reload systemd to pick up the new sequence and timeouts.
 
 The script has to be installed to `/opt`, **not** run from the clone. On an
 SELinux host — which Fedora is, enforcing — a file under `/home` carries
@@ -775,6 +826,7 @@ sudo install -D -m 0755 tools/server_autodeploy.sh /opt/fps/tools/server_autodep
 
 ```bash
 sudo cp deploy/fps-autodeploy.* /etc/systemd/system/
+sudo systemctl daemon-reload
 ```
 
 ```bash
@@ -816,7 +868,7 @@ An unhealthy or missing container is redeployed **regardless of any SHA** — a
 running server behind a stopped proxy is unreachable from the internet, which
 is the only place players are.
 
-`tests/deploy/autodeploy_test.sh` is the decision table as fourteen cases,
+`tests/deploy/autodeploy_test.sh` covers the decision table in sixteen cases,
 with `docker` stubbed and a temp repository standing in for GitHub. Cases 3
 and 4 are the two outages above, and they fail against the old script. It runs
 in CI, in about a second.
@@ -906,6 +958,8 @@ A push to `main` must pass all ten build, test, image and formatting jobs.
 The single `deploy-web` job stages that run’s smoke-tested artifact with
 `vercel deploy --prod --skip-domain`. The public domain stays on the old
 deployment. CI verifies both deployment IDs, project ownership and readiness.
+It compares the project's production target with the public domain both
+before and after staging. A mismatch stops the job before the server drains.
 
 `tools/publish_gate.sh` checks the exact main commit, artifact version and
 `client-live`. It probes the game through the public TLS WebSocket with
@@ -927,18 +981,22 @@ must accept either the previous protocol or the new one.
    It builds a Git archive of the exact candidate into a separate image.
    The old image is retained as `fps-server:previous`. The worker copies the
    existing stats file, when present, to `~/.local/state/fps/stats-before-protocol.bin`.
-3. **Restart only the game server.** The worker rechecks the authorization
-   and records the attempt and image IDs before switching. Compose waits for
-   the server’s WebSocket health check. The ordinary timer, checkout, stamp
-   and `client-live` stay unchanged during the switch. A restart ends current
-   matches. Old clients may see “Server is updating” until promotion completes.
-4. **Publish and confirm.** CI waits up to 20 minutes for two successful
-   probes 20 seconds apart and checks again immediately before promotion.
-   If main or the live tag moves before promotion, the job stands down.
-   After public verification CI records the served commit in `client-live`.
-   The worker confirms the public version and tag, fast-forwards the host
-   checkout and records the healthy commit. The ordinary timer can also
-   finish this step once publication is confirmed.
+3. **Drain only the game server.** The worker rechecks authorization,
+   records the attempt and image IDs, then stops just the server. An M118
+   server has up to eleven minutes to finish matches and save. The first
+   update from an older server can interrupt matches. After the stop, the
+   same attempt must still be waiting on the same commit. The worker starts
+   the new image with the candidate's Compose file and waits for health.
+   The checkout, deployment record and `client-live` stay unchanged.
+4. **Publish and confirm.** CI allows up to 26 minutes for the build,
+   drain, restart and two successful WebSocket probes 20 seconds apart.
+   It checks main, the tag and the handshake again before promotion.
+   `tools/release_site.sh` sends one project-scoped promotion request to
+   Vercel and waits for both the project target and public domain to point
+   at the staged deployment. Only read requests retry on transient errors.
+   CI verifies the public files before updating `client-live`. The worker
+   then records the healthy commit and fast-forwards the checkout. The
+   ordinary timer can also finish once publication is confirmed.
 
 ### Install the protocol worker once on the T14
 
@@ -964,9 +1022,11 @@ once there is no pending switch. No host credentials are stored in Actions.
 ### Recovery
 
 - A failed health check restores the previous image when the old public
-  site and tag still match. A failed promotion or verification asks Vercel
-  to restore the prior deployment only if the domain still points to this
-  attempt and the live tag is unchanged.
+  site and tag still match. If verification fails after a domain switch,
+  the separate Vercel rollback request requires the project target and
+  domain to still point to this attempt and the live tag to be unchanged.
+  On a rejected request, inspect the HTTP status in the job. A successful
+  upload alone does not prove authorization to promote.
 - If CI disappears, the next cron runs read `~/.local/state/fps/protocol-pending.json`.
   With a healthy candidate, rollback waits for the attempt to finish, at least
   90 seconds for late alias changes, no other active deployment and fresh
@@ -976,9 +1036,12 @@ once there is no pending switch. No host credentials are stored in Actions.
 - A new site with a failed tag write keeps its matching server. Correct the
   cause, then use **Re-run all jobs** on the current main push. A partial
   rerun cannot authorize a fresh server switch. Each attempt can switch once.
-- Roll out changes to Compose or Caddy separately from protocol bumps.
-  Automatic switches require a forward version change with unchanged running
-  service configuration. Rollbacks never overwrite the live stats volume.
+- Keep Caddy and service configuration changes separate from protocol
+  bumps. The worker compares the resolved Compose projects, including
+  mounts, networks and environment. The only permitted transition adds
+  the M118 server's 11-minute shutdown allowance. Every other effective
+  configuration change holds the release. Recovery uses the previous
+  manifest and image and never overwrites the stats volume.
 
 ## 6. End-to-end check
 
@@ -1002,9 +1065,17 @@ This puts a **hand-written C++ WebSocket frame parser on your home network's
 edge**, reachable by anyone. That parser had an unbounded peer-controlled
 length field until M20 (a declared length near 2^64 both wrapped an arithmetic
 check and requested a 16-exabyte allocation); it is fixed and tested, but the
-lesson is that this is prototype network code, not a hardened service. There
-is no authentication and no rate limiting. See
-[networking.md](networking.md).
+lesson is that this is prototype network code, not a hardened service. HTTP requests are
+rate-limited by address. Profiles use bearer secrets. Admin actions require
+an authorized profile and have separate rate limits. These controls do not
+authenticate a person's identity or protect plaintext network traffic.
+
+Browsers and desktop clients connect to Caddy over WSS. Use a certificate
+trusted by your players' operating systems whose names include the public
+hostname. Keep the unencrypted upstream hop to `fps_server` on the same
+host or a private network. Never expose cleartext WS or ENet to carry
+profile secrets or room codes over an untrusted network. See
+[the desktop transport decision](decisions/0006-desktop-websocket.md).
 
 The difference from a cloud VM is the blast radius: a compromised throwaway VM
 costs you a VM, while the T14 sits inside your LAN. If that matters to you:

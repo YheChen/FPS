@@ -4,8 +4,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <vector>
 
+#include "game/shared/footsteps.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/traversal.h"
 
@@ -33,14 +37,16 @@ struct FakeServer {
     eng::CharacterController controller;
     game::PlayerState state;
     std::uint32_t last_processed = 0;
+    game::MoveConfig movement;
 
-    FakeServer(eng::PhysicsWorld& world, const glm::vec3& spawn) : controller(world, spawn) {
+    FakeServer(eng::PhysicsWorld& world, const glm::vec3& spawn, const game::HouseRules& rules = {})
+        : controller(world, spawn), movement(game::move_config(rules)) {
         state.position = spawn;
     }
 
     void process(eng::PhysicsWorld& world, const game::InputCommand& command,
                  const game::Traversal& traversal = {}) {
-        game::advance_player(state, command, game::kTickSeconds, controller, world, game::kMove,
+        game::advance_player(state, command, game::kTickSeconds, controller, world, movement,
                              traversal);
         last_processed = command.sequence;
     }
@@ -70,6 +76,104 @@ TEST_CASE("prediction matches the server exactly on a clean network", "[predicti
     }
     CHECK(max_error == Approx(0.0f).margin(1e-5f));
     CHECK(prediction.pending().size() == 4);  // the in-flight tail
+}
+
+TEST_CASE("house rules scale speed, gravity and jump height without changing the defaults",
+          "[prediction][movement][rules]") {
+    CHECK(game::move_config({}) == game::kMove);
+    game::HouseRules rules;
+    rules.speed_scale = 1.5f;
+    rules.gravity_scale = 0.5f;
+    rules.jump_scale = 2.0f;
+    const auto movement = game::move_config(rules);
+    CHECK(movement.max_speed == 9.0f);
+    CHECK(movement.max_air_speed == 18.0f);
+    CHECK(movement.max_slide_speed == 22.5f);
+    CHECK(movement.gravity == 10.0f);
+    CHECK(movement.jump_speed == Approx(7.0f * std::sqrt(2.0f)));
+    // Hearing and visibility use the same gait even in a faster match.
+    CHECK(game::footstep_hearing_range(9.0f, false, false, movement) ==
+          game::footstep_hearing_range(6.0f, false));
+}
+
+TEST_CASE("prediction replays 150 ms of inputs under low gravity and 1.5x speed",
+          "[prediction][movement][rules]") {
+    TestArena arena;
+    game::HouseRules rules;
+    rules.gravity_scale = 0.5f;
+    rules.speed_scale = 1.5f;
+    const glm::vec3 spawn{0.0f, 0.1f, 12.0f};
+    game::Prediction prediction{arena.world, spawn, {}, game::move_config(rules)};
+    FakeServer server{arena.world, spawn, rules};
+    constexpr std::uint32_t delay = 9;
+    std::vector<game::PlayerState> snapshots;
+    float highest = 0.0f;
+    for (std::uint32_t seq = 1; seq <= 130; ++seq) {
+        CAPTURE(seq);
+        auto command = forward_command(seq);
+        game::set_button(command, game::Button::Jump, seq == 30);
+        prediction.tick(command);
+        server.process(arena.world, command);
+        highest = std::max(highest, server.state.position.y);
+        snapshots.push_back(server.state);
+        if (seq > delay) {
+            const auto ack = seq - delay;
+            const auto result = prediction.reconcile(snapshots[ack - 1], ack);
+            CHECK_FALSE(result.corrected);
+            CHECK(result.replayed == delay);
+            CHECK(result.error_meters == 0.0f);
+        }
+        CHECK(prediction.state().position == server.state.position);
+        CHECK(prediction.state().velocity == server.state.velocity);
+    }
+    CHECK(highest > 2.2f);
+    CHECK(server.state.on_ground);
+    CHECK(-server.state.velocity.z == Approx(9.0f).margin(0.01f));
+}
+
+TEST_CASE("low gravity jump pads preserve their landing through delayed reconciliation",
+          "[prediction][traversal][rules]") {
+    TestArena arena;
+    game::HouseRules rules;
+    rules.gravity_scale = 0.5f;
+    rules.speed_scale = 1.5f;
+    game::Traversal map;
+    map.pads.push_back(game::make_jump_pad({0, 0, 0}, {0, 0, -10}));
+    const glm::vec3 spawn{0.0f, 0.1f, 0.6f};
+    game::Prediction prediction{arena.world, spawn, map, game::move_config(rules)};
+    FakeServer server{arena.world, spawn, rules};
+    auto traversal = map;
+    game::configure_jump_pads(traversal, server.movement);
+    REQUIRE(traversal.pads.front().flight_seconds > map.pads.front().flight_seconds);
+    std::vector<game::PlayerState> snapshots;
+    bool launched = false;
+    bool landed = false;
+    constexpr std::uint32_t delay = 9;
+    for (std::uint32_t seq = 1; seq <= 110; ++seq) {
+        CAPTURE(seq);
+        game::InputCommand command;
+        command.sequence = seq;
+        if (prediction.tick(command).launched)
+            launched = true;
+        server.process(arena.world, command, traversal);
+        // Check the landing tick. On later ticks the player coasts along
+        // the floor until ground friction dissipates the launch velocity.
+        if (launched && !landed && server.state.on_ground) {
+            CHECK(glm::distance(server.state.position, map.pads.front().target) < 0.5f);
+            landed = true;
+        }
+        snapshots.push_back(server.state);
+        if (seq <= delay)
+            continue;
+        const auto ack = seq - delay;
+        const auto result = prediction.reconcile(snapshots[ack - 1], ack);
+        CHECK(result.error_meters == 0.0f);
+        CHECK(prediction.state().position == server.state.position);
+        CHECK(prediction.state().velocity == server.state.velocity);
+    }
+    REQUIRE(launched);
+    REQUIRE(landed);
+    CHECK(server.state.on_ground);
 }
 
 TEST_CASE("reconciliation converges after a forced server correction", "[prediction]") {

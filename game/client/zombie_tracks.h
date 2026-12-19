@@ -49,12 +49,14 @@ public:
         latest_ = tick;
         for (const auto& view : zombies) {
             auto& track = tracks_[view.serial];
-            if (track.samples.empty() || track.samples.back().view.state != view.state) {
-                track.state_tick = tick;
-                if (view.state == ZombieState::WindUp && windups_.size() < kMaxWindups)
-                    windups_.push_back(zombie_feet(view));
-            }
-            track.samples.push_back({tick, view});
+            const bool entered =
+                track.samples.empty() || track.samples.back().view.state != view.state;
+            if (entered && view.state == ZombieState::WindUp && windups_.size() < kMaxWindups)
+                windups_.push_back(zombie_feet(view));
+            // Keep the start time on each sample. A later transition can have
+            // arrived while the render tick is still showing the wind-up.
+            const auto state_tick = entered ? tick : track.samples.back().state_tick;
+            track.samples.push_back({tick, state_tick, view});
             track.last_seen = tick;
             while (track.samples.size() > 2 && track.samples[1].tick + kKeepTicks < tick)
                 track.samples.pop_front();
@@ -71,7 +73,10 @@ public:
         poses.reserve(tracks_.size());
         for (const auto& [serial, track] : tracks_) {
             const auto& samples = track.samples;
-            if (samples.empty() || static_cast<double>(track.last_seen) < tick - 1.0)
+            // Hold the latest pose across a delayed packet. A *newer*
+            // snapshot that omits the serial confirms it has disappeared.
+            if (samples.empty() ||
+                (track.last_seen < latest_ && static_cast<double>(track.last_seen) < tick - 1.0))
                 continue;  // gone before the render tick reached it
             // The newest sample at or before the render tick, and the next.
             std::size_t later = 0;
@@ -98,7 +103,7 @@ public:
             float turn = zombie_yaw(b.view) - yaw_a;
             turn = std::remainder(turn, 2.0f * std::numbers::pi_v<float>);
             pose.yaw = yaw_a + turn * std::clamp(t, 0.0f, 1.0f);
-            pose.state_age = std::max(0.0, tick - static_cast<double>(track.state_tick));
+            pose.state_age = tick - static_cast<double>(a.state_tick);
             poses.push_back(pose);
         }
         return poses;
@@ -118,12 +123,12 @@ public:
 private:
     struct Sample {
         std::uint32_t tick = 0;
+        std::uint32_t state_tick = 0;
         ZombieView view;
     };
     struct Track {
         std::deque<Sample> samples;
         std::uint32_t last_seen = 0;
-        std::uint32_t state_tick = 0;
     };
     std::map<std::uint16_t, Track> tracks_;
     std::vector<glm::vec3> windups_;

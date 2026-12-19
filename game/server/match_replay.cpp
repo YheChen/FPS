@@ -18,7 +18,7 @@ MatchReplay::MatchReplay(const MapGeometry& map, const Replay& replay)
 void MatchReplay::restart() {
     next_ = 0;
     pair_ = eng::make_loopback();
-    game_ = std::make_unique<ServerGame>(map_, replay_.arsenal, replay_.warmup);
+    game_ = std::make_unique<ServerGame>(map_, replay_.arsenal, replay_.warmup, replay_.rules);
     auto& g = *game_;
     g.replaying_ = true;
     g.replay_first_tick_ = replay_.restarted;
@@ -29,7 +29,7 @@ void MatchReplay::restart() {
     g.zombie_crowd_ = replay_.zombie_crowd;
     g.set_bot_config(replay_.bots);
     for (const auto& seat : replay_.players) {
-        auto& p = g.players_[seat.id].emplace();
+        auto& p = g.players_[seat.id].emplace(ServerGame::Player{});
         p.is_bot = seat.bot;
         p.peer = seat.peer;
         p.name = seat.name;

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -24,10 +25,13 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/secure_random.h"
 #include "game/shared/series.h"
+#include "game/shared/update_notice.h"
 
 namespace game {
 namespace {
 
+constexpr auto kDrainTicks = static_cast<std::uint32_t>(RoomRouter::kDrainSeconds * kTickRate);
+constexpr auto kReminderTicks = static_cast<std::uint32_t>(30 * kTickRate);
 constexpr auto kEmptyTicks = static_cast<std::uint32_t>(60 * kTickRate);
 constexpr auto kSettingsCooldown = static_cast<std::uint32_t>(kTickRate);
 
@@ -52,6 +56,10 @@ public:
     void disconnect(std::uint32_t peer) override {
         if (peers_.contains(peer))
             net_.disconnect(peer);
+    }
+    void disconnect_after_send(std::uint32_t peer) override {
+        if (peers_.contains(peer))
+            net_.disconnect_after_send(peer);
     }
     std::uint32_t rtt_ms(std::uint32_t peer) const override {
         return peers_.contains(peer) ? net_.rtt_ms(peer) : 0;
@@ -93,7 +101,7 @@ void reject(std::uint32_t peer, RejectReason reason, eng::IServerTransport& net)
     eng::ByteWriter writer;
     write(writer, ServerReject{reason});
     net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
-    net.disconnect(peer);
+    net.disconnect_after_send(peer);
 }
 
 }  // namespace
@@ -119,12 +127,36 @@ RoomRouter::RoomRouter(std::vector<MapGeometry> rotation, Arsenal arsenal, std::
 
 void RoomRouter::enable_reviews(ReplayArchive& archive) {
     review_archive_ = &archive;
-    review_sink_ = [&archive](const Replay& recording, std::string_view evidence) {
-        if (!archive.save_review(recording, evidence))
-            eng::log::warn("Unable to store aim review for '{}'", recording.map_path);
-    };
     for (auto& room : rooms_)
-        room.game->set_review_sink(review_sink_);
+        bind_review(room);
+}
+
+void RoomRouter::bind_review(Room& room) {
+    if (!review_archive_)
+        return;
+    // The game owns this callback. Its address is stable even when the
+    // router moves rooms. Public maps can rotate within the same game.
+    room.game->set_review_sink(
+        [archive = review_archive_, game = room.game.get(), layout = room.custom_json](
+            const Replay& recording, std::string_view evidence) {
+            const auto& json = layout.empty() ? game->shared_json() : layout;
+            if (!archive->save_review(recording, evidence, json))
+                eng::log::warn("Unable to store aim review for '{}'", recording.map_path);
+        });
+}
+
+void RoomRouter::refresh_featured(eng::IServerTransport* net) {
+    featured_ = library_.featured();
+    for (auto& room : rooms_) {
+        if (room.closed || !room.code.empty())
+            continue;
+        if (net) {
+            RoomTransport view{*net, room.peers};
+            room.game->set_featured_maps(featured_, &view);
+        } else {
+            room.game->set_featured_maps(featured_);
+        }
+    }
 }
 
 void RoomRouter::enable_balance(ServerGame::BalanceSink sink) {
@@ -148,15 +180,14 @@ RoomRouter::Room& RoomRouter::open_public(const std::optional<std::filesystem::p
     auto& room = rooms_.emplace_back();
     room.number = next_number_++;
     room.game = std::make_unique<ServerGame>(rotation_.front(), arsenal_);
-    if (rotation_.size() > 1)
-        room.game->set_map_rotation(rotation_);
+    // Keep even a lone operator map available for the return from a feature.
+    room.game->set_map_rotation(rotation_);
+    room.game->set_featured_maps(featured_);
     room.game->set_stats(stats_);
     room.game->set_balance_sink(balance_sink_);
     room.game->set_bot_config(config_);
-    if (replay_sink_)
-        room.game->set_replay_sink(replay_sink_);
-    if (review_sink_)
-        room.game->set_review_sink(review_sink_);
+    bind_archive(room);
+    bind_review(room);
     if (record)
         room.game->start_recording(*record);
     // An all-bot first room is useful for headless runs. A new Quick Play
@@ -207,8 +238,8 @@ RoomRouter::Room* RoomRouter::select_room(const ClientHello& hello, std::uint32_
         room.settings = {rotation_.front().name, rotation_.front().mode};
         // Private rooms have local operator review, no public archive or stats.
         room.game = std::make_unique<ServerGame>(rotation_.front(), arsenal_);
-        if (review_sink_)
-            room.game->set_review_sink(review_sink_);
+        room.game->set_cosmetic_store(stats_);
+        bind_review(room);
         return &room;
     }
     eng::log::error("Could not generate a unique private room code");
@@ -216,7 +247,7 @@ RoomRouter::Room* RoomRouter::select_room(const ClientHello& hello, std::uint32_
 }
 
 void RoomRouter::Room::send_map(std::uint32_t peer, eng::IServerTransport& net) const {
-    for (const auto& chunk : map_chunks(custom_json)) {
+    for (const auto& chunk : map_chunks(code.empty() ? game->shared_json() : custom_json)) {
         eng::ByteWriter writer;
         write(writer, chunk);
         net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
@@ -233,6 +264,7 @@ void RoomRouter::Room::leave_spectator(std::uint32_t peer) {
     stream.leave(peer);
     spectators.erase(peer);
     spectator_names.erase(peer);
+    library_views.erase(peer);
     profiles.erase(peer);
     last_command.erase(peer);
     muted.erase(peer);
@@ -256,7 +288,8 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     const bool same_rules = settings.map == old.map && settings.mode == old.mode &&
                             settings.bots == old.bots && settings.skill == old.skill &&
                             settings.ready_up == old.ready_up && settings.best_of == old.best_of &&
-                            settings.overtime == old.overtime && settings.pauses == old.pauses;
+                            settings.overtime == old.overtime && settings.pauses == old.pauses &&
+                            settings.rules == old.rules;
     if (same_rules && settings.spectators != old.spectators) {
         // Privacy can change mid-series without restarting play. When reopening,
         // discard the buffer captured while spectators were disabled.
@@ -288,6 +321,7 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
                               eng::IServerTransport& net, bool continue_series) {
     const auto now = room.game->current_tick();
     if (room.game->phase() == MatchPhase::Playing ||
+        !ServerGame::supports_rules(settings.rules, settings.mode, arsenal_.size()) ||
         ((settings.mode == MatchMode::GunGame || settings.mode == MatchMode::Duel ||
           party_mode(settings.mode)) &&
          arsenal_.size() < kMaxWeapons) ||
@@ -307,8 +341,14 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
         // both before parsing JSON or building the navigation grid.
         if (room.validated_at && now - *room.validated_at < kSettingsCooldown)
             return false;
-        json =
-            settings.map == room.settings.map ? room.custom_json : room.upload.take(settings.map);
+        // Library selections need no client copy. A stale hash can never
+        // revive a removed library entry from a room's retained payload.
+        if (const auto published = library_.json(settings.map); !published.empty())
+            json = published;
+        else if (settings.map == room.settings.map && !room.from_library)
+            json = room.custom_json;
+        else
+            json = room.upload.take(settings.map);
         if (json.empty())
             return false;
         room.validated_at = now;
@@ -330,7 +370,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
         geometry = *map;
     }
     geometry.mode = settings.mode;
-    auto replacement = std::make_unique<ServerGame>(geometry, arsenal_);
+    auto replacement = std::make_unique<ServerGame>(geometry, arsenal_, true, settings.rules);
+    replacement->set_cosmetic_store(stats_);
     replacement->set_competition(settings);
     replacement->hold_intermission(settings.best_of != 0);
     replacement->set_bot_config(bot_config_for(static_cast<BotSkill>(settings.skill)));
@@ -338,22 +379,17 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     // Reliable order makes the new geometry available before its welcome.
     room.game->flush_review();
     room.custom_json = std::move(json);
-    if (review_archive_) {
-        replacement->set_review_sink([archive = review_archive_, layout = room.custom_json](
-                                         const Replay& recording, std::string_view evidence) {
-            if (!archive->save_review(recording, evidence, layout))
-                eng::log::warn("Unable to store private aim review");
-        });
-    }
+    room.from_library = library_.find(settings.map) != nullptr;
+    room.retired = false;
     for (const auto peer : room.peers)
         room.send_map(peer, net);
-    if (settings.spectators)
-        for (const auto peer : room.spectators)
-            room.send_map(peer, net);
     // A late snapshot from before the change must never outrank a fresh one.
     RoomTransport view{net, room.peers};
     replacement->resume_players(*room.game, view);
     room.game = std::move(replacement);
+    bind_review(room);
+    room.recent_chat.clear();
+    grant_admins(room, net);
     if (!continue_series)
         room.stream.reset();
     eng::log::info("Private room {} changed to '{}' with {} humans and {} bots", room.number,
@@ -367,8 +403,14 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         awaiting_hello_.insert(peer);
         return;
     }
-    if (event.type == eng::NetEvent::Type::Disconnected)
+    if (event.type == eng::NetEvent::Type::Disconnected) {
         awaiting_hello_.erase(peer);
+        removing_.erase(peer);
+        feedback_limits_.erase(peer);
+    } else if (removing_.contains(peer)) {
+        // A queued packet must not authorize anything after a kick or ban.
+        return;
+    }
     eng::ByteReader reader{event.data};
     const auto type = read_message_type(reader);
     if (type == MessageType::ClientHello) {
@@ -382,6 +424,13 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             reject(peer, reason, net);
             return;
         }
+        if (draining()) {
+            // Keep the existing wire format. The reliable system line distinguishes
+            // an update from an ordinary capacity rejection on the same channel.
+            announce({peer}, net, kUpdateReject);
+            reject(peer, RejectReason::ServerFull, net);
+            return;
+        }
         const auto address = net.remote_address(peer);
         // A socket can close in the same poll that queued its hello.
         if (address.empty()) {
@@ -389,7 +438,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             return;
         }
         const auto profile = hello->secret.empty() ? std::string{} : eng::sha1_hex(hello->secret);
-        if (bans_.banned(address, wall_seconds(), profile)) {
+        if (const auto ban = bans_.ban_reason(address, wall_seconds(), profile)) {
+            notice(peer, ModerationKind::Banned, net, *ban);
             reject(peer, RejectReason::Banned, net);
             return;
         }
@@ -407,7 +457,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         }
         if (!room)
             room = select_room(*hello, peer);
-        if (!room) {
+        if (!room || (room->retired && !room->code.empty() && !room->game->reserved(profile))) {
             reject(peer,
                    hello->spectator || !hello->room.empty() ? RejectReason::RoomNotFound
                                                             : RejectReason::ServerFull,
@@ -433,8 +483,9 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         if (hello->spectator) {
             room->spectators.insert(peer);
             room->spectator_names.emplace(peer, hello->name);
-            room->send_map(peer, net);
             room->stream.join(peer);
+            if (reports_.admin(profile))
+                notice(peer, ModerationKind::AdminGranted, net);
             return;
         }
         if (room->owner == peer)
@@ -451,6 +502,8 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         write(writer, *hello);
         room->game->handle_event(
             {event.type, peer, event.channel, {writer.data().begin(), writer.data().end()}}, view);
+        if (reports_.admin(profile))
+            notice(peer, ModerationKind::AdminGranted, net);
         if (hello->name != requested_name)
             room->game->send_identity(peer, view);
         if (!room->code.empty()) {
@@ -464,6 +517,26 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
     }
 
     for (auto& room : rooms_) {
+        // Only admitted connections can ask. Use the process transport for
+        // authorized cross-room actions, never a room's restricted view.
+        if (type == MessageType::AdminRequest || type == MessageType::ReportPlayer ||
+            type == MessageType::LibraryRequest) {
+            if (!room.spectators.contains(peer) && !room.peers.contains(peer))
+                continue;
+            if (event.channel != eng::NetChannel::Reliable || room.closed)
+                return;
+            if (type == MessageType::LibraryRequest) {
+                if (const auto msg = read_library_request(reader))
+                    handle_library(room, peer, *msg, net);
+            } else if (type == MessageType::AdminRequest) {
+                if (const auto msg = read_admin_request(reader))
+                    handle_admin(room, peer, *msg, net);
+            } else if (room.peers.contains(peer)) {
+                if (const auto msg = read_report_player(reader))
+                    handle_report(room, peer, *msg, net);
+            }
+            return;
+        }
         if (room.spectators.contains(peer)) {
             if (event.type == eng::NetEvent::Type::Disconnected)
                 room.leave_spectator(peer);
@@ -479,6 +552,9 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             if (!room.code.empty())
                 room.drop_competitor(peer, view);
             room.names.erase(peer);
+            room.recent_chat.erase(peer);
+            room.library_views.erase(peer);
+            room.eligible_votes.erase(peer);
             room.profiles.erase(peer);
             room.last_command.erase(peer);
             room.muted.erase(peer);
@@ -489,15 +565,29 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                 room.upload = {};
             }
         }
-        if ((type == MessageType::VoiceFrame || type == MessageType::PingRequest) &&
+        if ((type == MessageType::VoiceFrame || type == MessageType::PingRequest ||
+             type == MessageType::SprayRequest) &&
             room.muted.contains(peer))
             return;
         if (type == MessageType::ChatSend && handle_chat(room, event, view))
             return;
         if (type == MessageType::MapChunk) {
             if (room.owner == peer && event.channel == eng::NetChannel::Reliable &&
-                room.game->phase() != MatchPhase::Playing)
-                room.upload.receive(reader);
+                room.game->phase() != MatchPhase::Playing) {
+                // Two full transfers per second. MapTransfer also enforces
+                // offsets, byte caps and the final content hash.
+                if (moderation_tick_ >= room.upload_window) {
+                    room.upload_window = moderation_tick_ + kSettingsCooldown;
+                    room.chunks_received = 0;
+                }
+                if (room.chunks_received < 2 * kBoxMapBytes / kMapChunkBytes) {
+                    ++room.chunks_received;
+                    room.upload_expires = moderation_tick_ + 10 * kSettingsCooldown;
+                    room.upload.receive(reader);
+                } else {
+                    room.upload = {};
+                }
+            }
             return;
         }
         if (type == MessageType::CompetitionAction) {
@@ -521,15 +611,89 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             return;
         }
         room.game->handle_event(event, view);
+        if (draining() && room.peers.empty())
+            close_for_update(room, net);
         return;
     }
 }
 
+void RoomRouter::warn_update(const Room& room, eng::IServerTransport& net) {
+    const auto text = room.code.empty() ? kUpdateNotice : kPrivateUpdateNotice;
+    announce(room.peers, net, text);
+    announce(room.spectators, net, text);
+}
+
+void RoomRouter::close_for_update(Room& room, eng::IServerTransport& net) {
+    if (room.closed)
+        return;
+    eng::log::info("Room {} closed for update", room.number);
+    room.closed = true;
+    finish_reports(room);
+    // Ended matches already saved their results. An interrupted match keeps
+    // earned stats, without manufacturing a winner or a forfeit on shutdown.
+    if (room.game->phase() == MatchPhase::Playing)
+        room.game->save_stats();
+    for (auto* audience : {&room.peers, &room.spectators}) {
+        announce(*audience, net, kUpdateReject);
+        for (const auto peer : *audience)
+            net.disconnect_after_send(peer);
+        audience->clear();
+    }
+}
+
+void RoomRouter::begin_drain(eng::IServerTransport& net) {
+    if (draining())
+        return;
+    drain_ticks_ = 0;
+    eng::log::info("Draining server for update, waiting up to {} seconds", kDrainSeconds);
+    for (auto& room : rooms_) {
+        if (room.peers.empty() || room.game->phase() != MatchPhase::Playing)
+            close_for_update(room, net);
+        else
+            warn_update(room, net);
+    }
+}
+
+bool RoomRouter::drained() const {
+    return draining() &&
+           std::all_of(rooms_.begin(), rooms_.end(), [](const Room& room) { return room.closed; });
+}
+
+void RoomRouter::force_drain(eng::IServerTransport& net) {
+    if (drained())
+        return;
+    eng::log::info("Forcing remaining rooms to close for update");
+    drain_ticks_ = kDrainTicks;
+    for (auto& room : rooms_)
+        close_for_update(room, net);
+}
+
 void RoomRouter::tick(eng::IServerTransport& net) {
+    if (drained())
+        return;
+    if (draining())
+        ++*drain_ticks_;
+    ++moderation_tick_;
+    if (moderation_tick_ % 60 == 0) {
+        const auto expired = [&](const auto& entry) { return entry.second <= moderation_tick_; };
+        std::erase_if(report_limits_, expired);
+        std::erase_if(browse_limits_, expired);
+        std::erase_if(download_limits_, expired);
+        std::erase_if(publish_limits_, expired);
+        std::erase_if(vote_limits_, expired);
+        std::erase_if(page_limits_, expired);
+        std::erase_if(action_limits_, expired);
+        std::erase_if(feedback_limits_, expired);
+    }
     const auto today = ServerGame::utc_day();
     for (auto it = rooms_.begin(); it != rooms_.end();) {
+        if (it->closed) {
+            ++it;
+            continue;
+        }
         if (it != rooms_.begin() && it->peers.empty() && ++it->empty_ticks >= kEmptyTicks) {
             eng::log::info("Room {} closed after 60 seconds without human players", it->number);
+            finish_reports(*it);
             it->game->forfeit_absentees();
             it->game->flush_review();
             it->game->flush_balance();
@@ -537,6 +701,14 @@ void RoomRouter::tick(eng::IServerTransport& net) {
             it = rooms_.erase(it);
             continue;
         }
+        if (it->upload_expires && moderation_tick_ >= it->upload_expires) {
+            it->upload = {};
+            it->upload_expires = 0;
+        }
+        if (it->retired && !it->code.empty() &&
+            (it->game->phase() == MatchPhase::Warmup ||
+             (it->game->phase() == MatchPhase::Ended && it->game->intermission_ticks() <= 1)))
+            retire_map(*it, net);
         RoomTransport view{net, it->peers};
         if (!it->code.empty())
             prepare_competition(*it, net);
@@ -544,19 +716,43 @@ void RoomRouter::tick(eng::IServerTransport& net) {
             it->game->refresh_challenges(today, view);
         const auto before = it->game->phase();
         it->game->tick(view);
+        if (before != it->game->phase()) {
+            it->upload = {};
+            if (it->game->phase() == MatchPhase::Ended) {
+                finish_reports(*it);
+                finish_shared_match(*it);
+            }
+            if (before == MatchPhase::Ended) {
+                it->retired = false;
+                it->recent_chat.clear();
+                if (it->archived_replay)
+                    it->archived_replay->clear();
+            }
+        }
         if (!it->code.empty())
             it->update_competition(before, view);
-        it->stream.tick(it->spectators, *it->game, net);
+        it->stream.tick(it->spectators, *it->game, net, it->custom_json);
         if (it->vote.expire(it->game->current_tick()))
             announce(it->peers, view, "Vote expired.");
+        if (draining()) {
+            // Freeze after the final simulation tick, including its summary,
+            // replay and series result, before intermission can load a map.
+            if (it->game->phase() != MatchPhase::Playing)
+                close_for_update(*it, net);
+            else if (*drain_ticks_ < kDrainTicks && *drain_ticks_ % kReminderTicks == 0)
+                warn_update(*it, net);
+        }
         ++it;
     }
+    if (drain_ticks_ == kDrainTicks)
+        force_drain(net);
 }
 
 std::size_t RoomRouter::player_count() const {
     std::size_t count = 0;
     for (const auto& room : rooms_)
-        count += room.game->player_count();
+        if (!room.closed)
+            count += room.game->player_count();
     return count;
 }
 
@@ -566,11 +762,13 @@ std::string RoomRouter::status_json() const {
     const auto primary = rooms_.front().game->status_json();
     std::string result = primary;
     result.pop_back();
+    if (draining())
+        result += R"(,"draining":true)";
     result += R"(,"rooms":[)";
     for (const auto& room : rooms_) {
-        if (!room.code.empty())
+        if (room.closed || !room.code.empty())
             continue;
-        if (&room != &rooms_.front())
+        if (result.back() != '[')
             result += ',';
         result += &room == &rooms_.front() ? primary : room.game->status_json();
         result.pop_back();

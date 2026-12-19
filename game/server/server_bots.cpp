@@ -38,8 +38,8 @@ void ServerGame::bot_step(std::uint8_t source, glm::vec3 from) {
     if (player.stride >= kFootsteps.stride_meters) {
         player.stride -= kFootsteps.stride_meters;
         const float speed = glm::length(glm::vec2{state.velocity.x, state.velocity.z});
-        bot_noise(source,
-                  footstep_hearing_range(speed, state.crouching, player.perk == Perk::LightStep));
+        bot_noise(source, footstep_hearing_range(speed, state.crouching,
+                                                 player.perk == Perk::LightStep, move_));
     }
 }
 
@@ -97,13 +97,15 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     senses.sliding = bot.state.tech.slide_ticks > 0;
     senses.ready_to_slide =
         bot.state.sprinting && bot.state.tech.slide_cooldown == 0 &&
-        glm::length(glm::vec2{bot.state.velocity.x, bot.state.velocity.z}) >= kMove.max_speed;
+        glm::length(glm::vec2{bot.state.velocity.x, bot.state.velocity.z}) >= move_.max_speed;
     // Without this a bot pulls a pin it does not have: decide() would commit
     // to a throw, hold the button, and wait forever for a grenade the server
     // already refused to give it.
     senses.has_grenade = bot.grenades > 0 && !bot.cooking;
 
-    const glm::vec3 eye = bot.state.position + glm::vec3{0.0f, 1.6f, 0.0f};
+    if (rules_.headshots_only)
+        senses.eye_height = eye_height_for(bot.state, move_);
+    const glm::vec3 eye = bot.state.position + glm::vec3{0.0f, senses.eye_height, 0.0f};
 
     const auto forward = view_direction(bot.view_yaw, 0.0f);
     const auto probe = bot.state.position + glm::vec3{0.0f, 0.6f, 0.0f};
@@ -150,8 +152,10 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         if (distance > config.sight_range ||
             (distance > 2.0f && glm::dot(position - senses.position, forward) < -0.2f * distance))
             continue;
-        const auto chest = position + glm::vec3{0, 1.1f, 0};
-        if (smoke_blocks(smoke_, eye, chest, tick_) || blocked(eye, chest))
+        const float height =
+            rules_.headshots_only ? bot_head_height(other.state.crouching, move_) : 1.1f;
+        const auto aim_point = position + glm::vec3{0, height, 0};
+        if (smoke_blocks(smoke_, eye, aim_point, tick_) || blocked(eye, aim_point))
             continue;
         // Remember a sighting of the bomb, never its unseen movement.
         if (search && round_.phase == RoundPhase::Live && round_.carrier == id) {
@@ -169,6 +173,8 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         senses.target_visible = true;
         senses.target_id = static_cast<std::uint8_t>(*target);
         senses.target_position = candidates[*target].position;
+        if (rules_.headshots_only)
+            senses.target_head_height = bot_head_height(players_[*target]->state.crouching, move_);
         memory.last_seen = senses.target_position;
         memory.seen_at = tick_;
         memory.noise.reset();
@@ -229,20 +235,24 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         if (round_.phase == RoundPhase::Buy) {
             senses.equipped = bot.loadout.slot;
             if ((bot.wallet.owned & 0x6fu) == 0) {
-                if (bot.wallet.money >= price(BuyItem::Rifle))
-                    senses.purchase = BuyItem::Rifle;
-                else if (bot.wallet.money >= price(BuyItem::Smg))
-                    senses.purchase = BuyItem::Smg;
-                else if (bot.wallet.money >= price(BuyItem::Pistol))
-                    senses.purchase = BuyItem::Pistol;
+                for (const auto item : {BuyItem::Rifle, BuyItem::Smg, BuyItem::Pistol,
+                                        BuyItem::Shotgun, BuyItem::Sniper, BuyItem::Lmg}) {
+                    if (allowed_purchase(item, rules_) && bot.wallet.money >= price(item)) {
+                        senses.purchase = item;
+                        break;
+                    }
+                }
             } else if (bot.health.armor < 100 && bot.wallet.money >= price(BuyItem::Armor)) {
                 senses.purchase = BuyItem::Armor;
-            } else if (bot.grenades == 0 && bot.wallet.money >= price(BuyItem::Grenade)) {
+            } else if (rules_.grenades && !rules_.headshots_only && bot.grenades == 0 &&
+                       bot.wallet.money >= price(BuyItem::Grenade)) {
                 senses.purchase = BuyItem::Grenade;
-            } else if (!owns_weapon(senses.owned, kSniperSlot) &&
+            } else if (allowed_purchase(BuyItem::Sniper, rules_) &&
+                       !owns_weapon(senses.owned, kSniperSlot) &&
                        bot.wallet.money >= price(BuyItem::Sniper)) {
                 senses.purchase = BuyItem::Sniper;
-            } else if (!owns_weapon(senses.owned, kShotgunSlot) &&
+            } else if (allowed_purchase(BuyItem::Shotgun, rules_) &&
+                       !owns_weapon(senses.owned, kShotgunSlot) &&
                        bot.wallet.money >= price(BuyItem::Shotgun)) {
                 senses.purchase = BuyItem::Shotgun;
             }

@@ -5,11 +5,18 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <fstream>
+#include <istream>
 #include <limits>
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
+#include "game/shared/protocol.h"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -161,13 +168,22 @@ std::optional<AdminCommand> parse_admin(std::string_view line) {
     const auto verb = take_word(line);
     if (verb == "status") {
         command.action = AdminAction::Status;
+    } else if (verb == "drain") {
+        command.action = AdminAction::Drain;
     } else if (verb == "suspects") {
         command.action = AdminAction::Suspects;
-    } else if (verb == "kick" || verb == "mute" || verb == "ban") {
+    } else if (verb == "reports") {
+        command.action = AdminAction::Reports;
+    } else if (verb == "admin") {
+        const auto subcommand = take_word(line);
+        if ((subcommand != "add" && subcommand != "remove") || !number(take_word(line), command.id))
+            return std::nullopt;
+        command.action = subcommand == "add" ? AdminAction::AdminAdd : AdminAction::AdminRemove;
+    } else if (verb == "kick" || verb == "mute" || verb == "ban" || verb == "banprofile") {
         if (!number(take_word(line), command.id))
             return std::nullopt;
-        if (verb == "ban") {
-            command.action = AdminAction::Ban;
+        if (verb == "ban" || verb == "banprofile") {
+            command.action = verb == "ban" ? AdminAction::Ban : AdminAction::BanProfile;
             if (!line.empty()) {
                 std::uint32_t minutes = 0;
                 if (!number(take_word(line), minutes) || minutes == 0)
@@ -179,7 +195,8 @@ std::optional<AdminCommand> parse_admin(std::string_view line) {
         }
     } else if (verb == "unban") {
         command.action = AdminAction::Unban;
-        command.text = eng::normalize_address(take_word(line));
+        const auto key = take_word(line);
+        command.text = valid_hash(key) ? std::string(key) : eng::normalize_address(key);
         if (command.text.empty())
             return std::nullopt;
     } else if (verb == "say") {
@@ -244,17 +261,37 @@ BanStore::BanStore(std::filesystem::path path) : path_(std::move(path)) {
     if (!std::filesystem::exists(path_, ec) && !ec)
         return;
     std::ifstream file(path_);
+    if (!read_records(file)) {
+        // Preserve valid rows in memory and leave the original for recovery.
+        eng::log::error("Cannot read all bans from '{}', saving disabled", path_.string());
+        path_.clear();
+    }
+}
+
+bool BanStore::read_records(std::istream& file) {
     bool valid = file.good();
     std::string line;
     while (std::getline(file, line)) {
         if (line.ends_with('\r'))
             line.pop_back();
         auto rest = trim(line);
-        const auto address = eng::normalize_address(take_word(rest));
+        const auto key = take_word(rest);
+        const auto address = valid_hash(key) ? std::string(key) : eng::normalize_address(key);
         Ban entry;
+        entry.id = next_id_++;
         if (address.empty() || !number(take_word(rest), entry.expiry)) {
             valid = false;
             continue;
+        }
+        // Legacy files have no reason token after the expiry.
+        if (rest.starts_with("reason=")) {
+            unsigned int reason = 0;
+            if (!number(take_word(rest).substr(7), reason) ||
+                reason > static_cast<unsigned int>(ReportReason::Other)) {
+                valid = false;
+                continue;
+            }
+            entry.reason = static_cast<ReportReason>(reason);
         }
         while (!rest.empty()) {
             const auto hash = take_word(rest);
@@ -266,11 +303,7 @@ BanStore::BanStore(std::filesystem::path path) : path_(std::move(path)) {
         if (!entries_.emplace(address, std::move(entry)).second)
             valid = false;
     }
-    if (!valid || file.bad()) {
-        // Preserve valid rows in memory and leave the original for recovery.
-        eng::log::error("Cannot read all bans from '{}', saving disabled", path_.string());
-        path_.clear();
-    }
+    return valid && !file.bad();
 }
 
 void BanStore::save() const {
@@ -280,7 +313,8 @@ void BanStore::save() const {
     temporary += ".tmp";
     std::ofstream file(temporary);
     for (const auto& [address, entry] : entries_) {
-        file << address << ' ' << entry.expiry;
+        file << address << ' ' << entry.expiry
+             << " reason=" << static_cast<unsigned int>(entry.reason);
         for (const auto& hash : entry.profiles)
             file << ' ' << hash;
         file << '\n';
@@ -297,10 +331,19 @@ void BanStore::save() const {
 }
 
 bool BanStore::ban(std::string_view address, std::int64_t seconds, std::int64_t now,
-                   std::string_view profile) {
-    const auto key = eng::normalize_address(address);
-    if (key.empty() || (!profile.empty() && !valid_hash(profile)) || seconds < 0 || now < 0 ||
-        seconds > std::numeric_limits<std::int64_t>::max() - now)
+                   std::string_view profile, ReportReason reason) {
+    return add(eng::normalize_address(address), seconds, now, profile, reason);
+}
+
+bool BanStore::ban_profile(std::string_view profile, std::int64_t seconds, std::int64_t now,
+                           ReportReason reason) {
+    return valid_hash(profile) && add(std::string(profile), seconds, now, {}, reason);
+}
+
+bool BanStore::add(std::string key, std::int64_t seconds, std::int64_t now,
+                   std::string_view profile, ReportReason reason) {
+    if (key.empty() || reason > ReportReason::Other || (!profile.empty() && !valid_hash(profile)) ||
+        seconds < 0 || now < 0 || seconds > std::numeric_limits<std::int64_t>::max() - now)
         return false;
     std::erase_if(entries_, [now](const auto& entry) {
         return entry.second.expiry != 0 && entry.second.expiry <= now;
@@ -309,8 +352,12 @@ bool BanStore::ban(std::string_view address, std::int64_t seconds, std::int64_t 
     const auto expiry = seconds == 0 ? 0 : now + seconds;
     auto [it, inserted] = entries_.try_emplace(key);
     auto& ban = it->second;
-    if (inserted || expiry == 0 || (ban.expiry != 0 && expiry > ban.expiry))
+    if (inserted)
+        ban.id = next_id_++;
+    if (inserted || expiry == 0 || (ban.expiry != 0 && expiry > ban.expiry)) {
         ban.expiry = expiry;
+        ban.reason = reason;
+    }
     if (!profile.empty())
         ban.profiles.emplace(profile);
     save();
@@ -318,21 +365,70 @@ bool BanStore::ban(std::string_view address, std::int64_t seconds, std::int64_t 
 }
 
 bool BanStore::unban(std::string_view address) {
-    if (!entries_.erase(eng::normalize_address(address)))
+    const bool profile = valid_hash(address);
+    const auto key = profile ? std::string(address) : eng::normalize_address(address);
+    bool removed = entries_.erase(key) != 0;
+    if (profile) {
+        for (auto& entry : entries_)
+            removed |= entry.second.profiles.erase(key) != 0;
+    }
+    if (!removed)
         return false;
     save();
     return true;
 }
 
+bool BanStore::unban_id(std::uint32_t id) {
+    if (!std::erase_if(entries_, [id](const auto& entry) { return entry.second.id == id; }))
+        return false;
+    save();
+    return true;
+}
+
+AdminPageMsg BanStore::list(std::int64_t now, std::uint32_t index) const {
+    AdminPageMsg page{RemoteAction::Bans, index, false, {}};
+    if (index > kLastAdminPage)
+        return page;
+    auto skip = static_cast<std::size_t>(index) * kAdminPageSize;
+    for (const auto& [key, ban] : entries_) {
+        if (ban.expiry && ban.expiry <= now)
+            continue;
+        if (skip != 0) {
+            --skip;
+            continue;
+        }
+        if (page.items.size() == kAdminPageSize) {
+            page.more = index < kLastAdminPage;
+            break;
+        }
+        // IDs identify this specific entry for the lifetime of the process.
+        // Expose neither network addresses nor full profile identifiers.
+        const auto subject = valid_hash(key) ? "Profile " + key.substr(0, 8)
+                                             : std::format("Address ban #{}", ban.id);
+        const auto remaining = ban.expiry ? std::format("{} seconds left", ban.expiry - now)
+                                          : std::string("permanent");
+        page.items.push_back(
+            {ban.id, subject,
+             std::format("{} / {} / {} associated profiles", report_reason_name(ban.reason),
+                         remaining, ban.profiles.size())});
+    }
+    return page;
+}
+
 bool BanStore::banned(std::string_view address, std::int64_t now, std::string_view profile) const {
+    return ban_reason(address, now, profile).has_value();
+}
+
+std::optional<ReportReason> BanStore::ban_reason(std::string_view address, std::int64_t now,
+                                                 std::string_view profile) const {
     const auto key = eng::normalize_address(address);
     const std::string hash(profile);
     for (const auto& [ip, ban] : entries_) {
-        if ((ip == key || (!hash.empty() && ban.profiles.contains(hash))) &&
+        if ((ip == key || (!hash.empty() && (ip == hash || ban.profiles.contains(hash)))) &&
             (ban.expiry == 0 || now < ban.expiry))
-            return true;
+            return ban.reason;
     }
-    return false;
+    return std::nullopt;
 }
 
 WordFilter::WordFilter(const std::filesystem::path& path) {
@@ -341,6 +437,11 @@ WordFilter::WordFilter(const std::filesystem::path& path) {
         eng::log::warn("Cannot open word list '{}'", path.string());
         return;
     }
+    read_words(file, &path);
+}
+
+bool WordFilter::read_words(std::istream& file, const std::filesystem::path* source) {
+    bool valid = file.good();
     std::string line;
     while (std::getline(file, line)) {
         if (line.ends_with('\r'))
@@ -349,11 +450,14 @@ WordFilter::WordFilter(const std::filesystem::path& path) {
         if (word.empty() || word.starts_with('#'))
             continue;
         if (word.find_first_not_of(kWordChars) != std::string::npos) {
-            eng::log::warn("Expected a single word per line in '{}'", path.string());
+            valid = false;
+            if (source)
+                eng::log::warn("Expected a single word per line in '{}'", source->string());
             continue;
         }
         words_.insert(word);
     }
+    return valid && !file.bad();
 }
 
 bool WordFilter::matches(std::string_view text) const {

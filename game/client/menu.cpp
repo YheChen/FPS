@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -24,10 +25,17 @@
 #include "game/client/competition_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
+#include "game/client/server_address.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/shared/cosmetics.h"
+#include "game/shared/house_presets.h"
+#include "game/shared/house_rules.h"
+#include "game/shared/objectives.h"
+#include "game/shared/player_class.h"
 #include "game/shared/series.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 namespace {
@@ -45,7 +53,7 @@ enum class Icon { Player, Server, Practice, Play, Power, Back };
 bool same_settings(const RoomSettingsMsg& a, const RoomSettingsMsg& b) {
     return a.map == b.map && a.mode == b.mode && a.bots == b.bots && a.skill == b.skill &&
            a.spectators == b.spectators && a.ready_up == b.ready_up && a.best_of == b.best_of &&
-           a.overtime == b.overtime && a.pauses == b.pauses;
+           a.overtime == b.overtime && a.pauses == b.pauses && a.rules == b.rules;
 }
 
 // Positions inside the menu column are in 720p units. The column stays vertically
@@ -269,7 +277,11 @@ struct Column {
             ImGui::SetCursorScreenPos(pos);
             if (ImGui::InvisibleButton(sign < 0 ? "prev" : "next", {44 * s, 44 * s},
                                        ImGuiButtonFlags_EnableNav)) {
-                index = (index + (sign < 0 ? count - 1 : 1)) % count;
+                // A custom value has no entry in the preset list.
+                if (index >= count)
+                    index = sign < 0 ? count - 1 : 0;
+                else
+                    index = (index + (sign < 0 ? count - 1 : 1)) % count;
             }
             if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) {
                 draw->AddRectFilled(pos, at(dx + 22, dy + 22), kHover, 2 * s);
@@ -282,6 +294,144 @@ struct Column {
         }
         ImGui::PopID();
         return index;
+    }
+
+    // The arrows step by one unit. Drag the centre strip to cross a large
+    // range quickly, then use the arrows to fine tune it on any input device.
+    int rule_value(float dy, const char* label, int current, int lo, int hi,
+                   std::string_view display) const {
+        int value =
+            lo + static_cast<int>(choice(dy, label, display, static_cast<std::size_t>(current - lo),
+                                         static_cast<std::size_t>(hi - lo + 1)));
+        ImGui::PushID(label);
+        const auto start = at(150, dy - 22);
+        ImGui::SetCursorScreenPos(start);
+        ImGui::InvisibleButton("range", {208 * s, 44 * s});
+        if (ImGui::IsItemHovered())
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (ImGui::IsItemActive()) {
+            const float fraction =
+                std::clamp((ImGui::GetMousePos().x - start.x) / (208 * s), 0.0f, 1.0f);
+            value = lo + static_cast<int>(std::round(fraction * static_cast<float>(hi - lo)));
+        }
+        ImGui::PopID();
+        const float fraction = static_cast<float>(value - lo) / static_cast<float>(hi - lo);
+        draw->AddRectFilled(at(150, dy + 18), at(358, dy + 21), line);
+        draw->AddRectFilled(at(150, dy + 18), at(150 + 208 * fraction, dy + 21), accent);
+        return value;
+    }
+
+    void weapon_rules(float top, RoomSettingsMsg& setup) const {
+        if (fixed_weapons(setup.mode)) {
+            text(draw, at(0, top), 18 * s, muted, "This mode sets its own weapons.", kMiddle);
+            return;
+        }
+        auto& mask = setup.rules.weapons;
+        constexpr std::size_t count = kMaxWeapons + 1;
+        const auto current = mask == HouseRules{}.weapons ? std::size_t{0}
+                             : std::has_single_bit(mask)
+                                 ? static_cast<std::size_t>(std::countr_zero(mask)) + 1
+                                 : count;
+        const auto label =
+            current == 0 ? std::string("All weapons")
+            : current == count
+                ? std::format("{} allowed", std::popcount(mask))
+                : std::format("{} only", current - 1 == kRocketSlot
+                                             ? "Rocket"
+                                             : action_name(kWeaponActions[current - 1]));
+        const auto selected = choice(top, "Loadout", label, current, count);
+        if (selected != current)
+            mask = selected == 0 ? HouseRules{}.weapons
+                                 : static_cast<std::uint8_t>(1u << (selected - 1));
+
+        for (std::size_t i = 0; i < kWeaponActions.size(); ++i) {
+            const auto bit = static_cast<std::uint8_t>(1u << i);
+            const float dx = 102 * static_cast<float>(i % 4);
+            const float dy = top + 48 * static_cast<float>(1 + i / 4);
+            const auto corner = at(dx, dy - 20);
+            ImGui::SetCursorScreenPos(corner);
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::InvisibleButton("weapon", {98 * s, 40 * s}, ImGuiButtonFlags_EnableNav) &&
+                mask != bit)
+                mask ^= bit;
+            const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+            if (ImGui::IsItemHovered())
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            const bool enabled = (mask & bit) != 0;
+            draw->AddRectFilled(corner, at(dx + 98, dy + 20),
+                                enabled ? accent
+                                : hot   ? kHover
+                                        : kField,
+                                2 * s);
+            if (hot)
+                draw->AddRect(corner, at(dx + 98, dy + 20), white, 2 * s);
+            text(draw, at(dx + 49, dy), 18 * s, enabled ? ink : white,
+                 i == kRocketSlot ? "Rocket" : action_name(kWeaponActions[i]), kCenter, true);
+            ImGui::PopID();
+        }
+        adapt_house_rules(setup.rules, setup.mode);
+    }
+
+    void house_rules(RoomSettingsMsg& setup, std::size_t& page, float top) const {
+        ImGui::PushID("house");
+        segments(top, nullptr, page, std::array{"LIMITS", "MOVE", "DAMAGE", "GUNS", "EXTRAS"});
+        auto& rules = setup.rules;
+        const float a = top + 48;
+        const float b = top + 96;
+        const float c = top + 144;
+        const auto multiplier = [&](float dy, const char* label, float& factor, int lo, int hi) {
+            const int pct = static_cast<int>(std::round(factor * 100.0f));
+            const int next = rule_value(dy, label, pct, lo, hi, std::format("{}%", pct));
+            if (pct != next)
+                factor = static_cast<float>(next) / 100.0f;
+        };
+        if (page == 0) {
+            constexpr std::array names{"Standard",           "Low gravity",  "Hardcore",
+                                       "One shot, one kill", "Snipers only", "Custom"};
+            const auto current = static_cast<std::size_t>(selected_preset(rules));
+            const auto count = names.size() - (fixed_weapons(setup.mode) ? 2u : 1u);
+            const auto next = choice(a, "Preset", names[current], current, count);
+            if (next != current)
+                rules = house_preset(static_cast<HousePreset>(next));
+            if (timed_rules(setup.mode))
+                rules.time_limit = static_cast<std::uint16_t>(rule_value(
+                    b, "Time", rules.time_limit, 10, 1800,
+                    std::format("{}:{:02}", rules.time_limit / 60, rules.time_limit % 60)));
+            else
+                text(draw, at(0, b), 18 * s, muted, "This mode sets its own clock.", kMiddle);
+            if (const auto limit = max_score_limit(setup.mode))
+                rules.score_limit = static_cast<std::uint16_t>(rule_value(
+                    c, round_mode(setup.mode) ? "Rounds" : "Score", rules.score_limit, 0, limit,
+                    rules.score_limit ? std::format("First to {}", rules.score_limit)
+                                      : "Mode default"));
+            else
+                text(draw, at(0, c), 18 * s, muted, "This mode sets its own win condition.",
+                     kMiddle);
+        } else if (page == 1) {
+            multiplier(a, "Gravity", rules.gravity_scale, 50, 200);
+            multiplier(b, "Speed", rules.speed_scale, 50, 200);
+            multiplier(c, "Jump", rules.jump_scale, 50, 200);
+        } else if (page == 2) {
+            multiplier(a, "Health", rules.health_scale, 10, 150);
+            multiplier(b, "Damage", rules.damage_scale, 25, 1000);
+            if (offer_headshots(setup.mode, rules.weapons))
+                toggle(c, "Headshots only", rules.headshots_only);
+            else
+                text(draw, at(0, c), 18 * s, muted,
+                     setup.mode == MatchMode::Zombies ? "Zombie attacks require body damage."
+                                                      : "Launcher kills require body damage.",
+                     kMiddle);
+        } else if (page == 3) {
+            weapon_rules(a, setup);
+        } else {
+            toggle(a, "Grenades", rules.grenades);
+            if (setup.mode == MatchMode::Zombies)
+                text(draw, at(0, b), 18 * s, muted, "No killstreak rewards in Zombies.", kMiddle);
+            else
+                toggle(b, "Killstreak rewards", rules.killstreaks);
+            toggle(c, "Hardcore HUD", rules.hardcore);
+        }
+        ImGui::PopID();
     }
 
     // Local matches need an opponent. A private host can leave every
@@ -302,6 +452,8 @@ struct Column {
         const auto mode = static_cast<std::size_t>(setup.mode);
         setup.mode = static_cast<MatchMode>(
             choice(top + step, "Mode", kModes[mode].menu, mode, kModes.size()));
+        if (mode != static_cast<std::size_t>(setup.mode))
+            adapt_house_rules(setup.rules, setup.mode);
         if (!series_mode(setup.mode) || setup.map.starts_with(kCustomMapPrefix))
             setup.best_of = 0;
         if (setup.mode != MatchMode::Search)
@@ -335,9 +487,9 @@ struct Column {
                           : "Up to eight players against the horde.",
                  kMiddle, true);
             text(draw, at(0, info + 31), 17 * s, muted,
-                 "Each round sends more of them, faster and tougher.", kMiddle);
-            text(draw, at(0, info + 57), 17 * s, muted,
-                 "Revive the fallen. The run ends when everyone is down.", kMiddle);
+                 "Each round brings a faster, tougher horde.", kMiddle);
+            text(draw, at(0, info + 57), 17 * s, muted, "Revive teammates. Stay alive together.",
+                 kMiddle);
             return;
         }
         if (setup.mode == MatchMode::Duel) {
@@ -352,7 +504,10 @@ struct Column {
                  min_bots ? "You against one bot." : "You against whoever opens your invite.",
                  kMiddle, true);
             text(draw, at(0, info + 31), 17 * s, muted,
-                 "One life a round. Same gun for both. First to 7.", kMiddle);
+                 std::format("One life. Same gun for both. First to {}.",
+                             setup.rules.score_limit ? setup.rules.score_limit
+                                                     : default_score_limit(setup.mode)),
+                 kMiddle);
             return;
         }
         const int seats = kMaxPlayers - setup.bots;
@@ -441,8 +596,9 @@ struct Column {
             return MenuAction::None;
         }
 
-        const auto map = rules.map.starts_with(kCustomMapPrefix) ? "Editor map"
-                                                                 : competition_ui::arena(rules.map);
+        const auto custom = net.custom_map(rules.map);
+        const std::string_view map =
+            custom ? std::string_view(custom->name) : competition_ui::arena(rules.map);
         line_text(289, 25, white, std::format("{}   /   {}", map, mode_display(rules.mode).menu));
         if (state.stage == SeriesStage::Playing)
             line_text(323, 18, muted,
@@ -487,7 +643,7 @@ struct Column {
         return MenuAction::None;
     }
 
-    void classes(Settings& prefs) const {
+    void classes(Settings& prefs, const NetClient* net) const {
         title("CLASSES", 143, 67);
         segments(205, nullptr, prefs.selected_class, std::array{"CLASS 1", "CLASS 2", "CLASS 3"});
         auto& preset = prefs.classes[prefs.selected_class];
@@ -503,16 +659,23 @@ struct Column {
         const bool smoke = preset.tactical == GrenadeKind::Smoke;
         preset.tactical = tacticals[choice(387, "Tactical", smoke ? "Smoke" : "Flash",
                                            smoke ? 0u : 1u, tacticals.size())];
-        text(draw, at(0, 431), 17 * s, muted, "Every class includes a knife and a frag.", kMiddle);
+        const bool restricted =
+            net && (net->rules().weapons != HouseRules{}.weapons || !net->rules().grenades);
+        text(draw, at(0, 431), 17 * s, muted,
+             restricted ? "House rules limit weapons or grenades this match."
+                        : "Every class includes a knife and a frag.",
+             kMiddle);
         draw->AddLine(at(0, 454), at(kWidth, 454), line);
         preset.perk = static_cast<Perk>(choice(495, "Perk", perk_name(preset.perk),
                                                static_cast<std::size_t>(preset.perk),
                                                static_cast<std::size_t>(Perk::Hardline) + 1));
         text(draw, at(0, 539), 17 * s, white, perk_description(preset.perk), kMiddle);
         draw->AddLine(at(0, 564), at(kWidth, 564), line);
-        text(draw, at(0, 592), 20 * s, accent,
-             std::format("CLASS {} SELECTED FOR NEXT SPAWN", prefs.selected_class + 1), kMiddle,
-             true);
+        const bool blocked = net && !allowed_primary(preset, net->rules());
+        text(draw, at(0, 592), 20 * s, blocked ? danger : accent,
+             blocked ? "PRIMARY NOT ALLOWED THIS MATCH"
+                     : std::format("CLASS {} SELECTED FOR NEXT SPAWN", prefs.selected_class + 1),
+             kMiddle, true);
         text(draw, at(0, 621), 17 * s, muted, "Search uses perks only. Fixed kits skip classes.",
              kMiddle);
     }
@@ -678,9 +841,10 @@ struct Column {
         constexpr Action player[]{
             Action::Forward, Action::Back,   Action::Left,       Action::Right, Action::Jump,
             Action::Sprint,  Action::Crouch, Action::Scoreboard, Action::Chat,  Action::NextClass};
-        constexpr Action combat[]{
-            Action::Fire, Action::Aim,    Action::Reload,     Action::Grenade, Action::Tactical,
-            Action::Use,  Action::Streak, Action::PushToTalk, Action::Ping,    Action::PingAlt};
+        constexpr Action combat[]{Action::Fire,    Action::Aim,        Action::Reload,
+                                  Action::Grenade, Action::Tactical,   Action::Use,
+                                  Action::Streak,  Action::PushToTalk, Action::Ping,
+                                  Action::PingAlt, Action::Spray};
         constexpr Action weapons[]{
             Action::Weapon1, Action::Weapon2, Action::Weapon3, Action::Weapon4, Action::Weapon5,
             Action::Weapon6, Action::Weapon7, Action::Weapon8, Action::Smoke,   Action::Flash};
@@ -691,12 +855,13 @@ struct Column {
              capture ? "Press a key or mouse button. Escape cancels."
                      : "Select an action to change its binding.",
              kMiddle);
+        const float step = rows.size() > 10 ? 28.0f : 31.0f;
         float dy = 276;
         for (const Action action : rows) {
             const auto index = static_cast<std::size_t>(action);
-            binding_row(dy, 30, action, capture, prefs.conflict(action),
+            binding_row(dy, step - 1, action, capture, prefs.conflict(action),
                         binding_name(prefs.bindings[index]), "PRESS KEY");
-            dy += 31;
+            dy += step;
         }
         if (button(608, "RESET BINDINGS", Icon::Back))
             prefs.bindings = Settings{}.bindings;
@@ -742,11 +907,13 @@ void background(ImDrawList* draw, const eng::Texture2D* art, ImVec2 size, bool d
     draw->AddRectFilledMultiColor({0, size.y * 0.77f}, size, 0, 0, dark, dark);
 }
 
-void logo(const Column& bar) {
+void logo(const Column& bar, bool compact) {
     for (float x : {0.0f, 10.0f, 20.0f}) {
         bar.draw->AddQuadFilled(bar.at(x + 9, 25), bar.at(x + 16, 25), bar.at(x + 7, 55),
                                 bar.at(x, 55), accent);
     }
+    if (compact)
+        return;
     // Shear just the three glyphs to align them with the three painted strokes.
     const int start = bar.draw->VtxBuffer.Size;
     text(bar.draw, bar.at(38, 39), 49 * bar.s, white, "FPS", kMiddle, true);
@@ -804,6 +971,7 @@ void Menu::update_room(const RoomInfoMsg& info, std::string invite) {
         std::copy(info.code.begin(), info.code.end(), code_.begin());
     }
     draft_ = info.settings;
+    house_tab_ = 0;
     invite_ = std::move(invite);
 }
 
@@ -837,6 +1005,12 @@ const char* Menu::page_name(bool paused) const {
             return "controls";
         case Page::Classes:
             return "classes";
+        case Page::Cosmetics:
+            return "cosmetics";
+        case Page::Library:
+            return "library";
+        case Page::Players:
+            return players_.admin_open() ? "admin" : "report";
         case Page::Confirm:
             return "confirm";
         case Page::Bots:
@@ -924,15 +1098,23 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
     }
     ImGui::BeginDisabled(was_capturing);
-    logo(bar);
+    const bool players_tab = status.context == MenuContext::Match && status.net &&
+                             (!status.net->spectator() || status.net->moderation().admin());
+    if (page_ == Page::Players && !players_tab)
+        reset();
+    const bool narrow = display.x < (players_tab ? 1040.0f : 990.0f) * s;
+    logo(bar, narrow);
     draw->AddLine(bar.at(0, 80), {display.x - margin, 80 * s}, line);
     if (page_ != Page::Confirm && !joining && !tutorial) {
-        const bool narrow = display.x < 840 * s;
         const auto tab = [&](float center, float width, const char* label, Page page) {
             ImGui::SetCursorScreenPos(bar.at(center - width * 0.5f, 6));
             if (ImGui::InvisibleButton(label, {width * s, 74 * s}, ImGuiButtonFlags_EnableNav)) {
                 if (page_ == Page::Recent)
                     theater.cancel();
+                if (page == Page::Players && page_ != page)
+                    players_ = {};
+                if (page == Page::Cosmetics && page_ != page)
+                    cosmetics_ = {};
                 page_ = page;
             }
             const bool hot = ImGui::IsItemHovered();
@@ -950,17 +1132,31 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                                               IM_COL32(255, 207, 69, 38));
                 draw->AddRectFilled(bar.at(center - half, 77), bar.at(center + half, 81), accent);
             }
-            text(draw, bar.at(center, 40), (narrow ? 17 : 23) * s,
+            text(draw, bar.at(center, 40), (narrow ? (players_tab ? 15 : 16) : 23) * s,
                  selected ? accent
                  : hot    ? white
                           : muted,
                  label, kCenter, true);
         };
-        tab(narrow ? 130.0f : 176.0f, narrow ? 68.0f : 102.0f, lobby ? "PLAY" : "SESSION",
-            Page::Play);
-        tab(narrow ? 205.0f : 299.0f, narrow ? 78.0f : 128.0f, "SETTINGS", Page::Settings);
-        tab(narrow ? 286.0f : 435.0f, narrow ? 82.0f : 132.0f, "CONTROLS", Page::Controls);
-        tab(narrow ? 367.0f : 563.0f, narrow ? 76.0f : 116.0f, "CLASSES", Page::Classes);
+        // A live session can use the space normally reserved for Quit.
+        if (narrow && players_tab) {
+            tab(70, 60, "SESSION", Page::Play);
+            tab(135, 70, "SETTINGS", Page::Settings);
+            tab(207, 74, "CONTROLS", Page::Controls);
+            tab(275, 62, "CLASSES", Page::Classes);
+            tab(345, 78, "COSMETICS", Page::Cosmetics);
+            tab(419, 68, "PLAYERS", Page::Players);
+        } else {
+            // At 520 logical pixels the compact logo and tabs leave room for Quit.
+            tab(narrow ? 71.0f : 176.0f, narrow ? 60.0f : 102.0f, lobby ? "PLAY" : "SESSION",
+                Page::Play);
+            tab(narrow ? 138.0f : 299.0f, narrow ? 72.0f : 128.0f, "SETTINGS", Page::Settings);
+            tab(narrow ? 214.0f : 435.0f, narrow ? 78.0f : 132.0f, "CONTROLS", Page::Controls);
+            tab(narrow ? 289.0f : 563.0f, narrow ? 68.0f : 116.0f, "CLASSES", Page::Classes);
+            tab(narrow ? 367.0f : 700.0f, narrow ? 84.0f : 144.0f, "COSMETICS", Page::Cosmetics);
+            if (players_tab)
+                tab(840, 120, "PLAYERS", Page::Players);
+        }
 #if !defined(__EMSCRIPTEN__)
         if (lobby) {
             const float right = (display.x - 2 * margin) / s;
@@ -1057,7 +1253,32 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (profile_.restored)
             last_tier_.reset();
     } else if (page_ == Page::Classes) {
-        body.classes(settings);
+        body.classes(settings, status.net);
+    } else if (page_ == Page::Library && status.context == MenuContext::Match && status.net) {
+        switch (library_.draw(body.at(0, 0), s, *status.net)) {
+            case LibraryChoice::Back:
+                reset();
+                break;
+            case LibraryChoice::Bots:
+                action = MenuAction::LibraryBots;
+                break;
+            case LibraryChoice::Private:
+                draft_ = library_.setup();
+                feedback_ = Feedback::Pending;
+                reset();
+                action = MenuAction::ApplySettings;
+                break;
+            case LibraryChoice::None:
+                break;
+        }
+    } else if (page_ == Page::Players && players_tab) {
+        players_.draw(body.at(0, 0), s, *status.net);
+    } else if (page_ == Page::Cosmetics) {
+        body.title("COSMETICS", 143, 62);
+        auto kind = cosmetics_.picker.kind();
+        body.segments(205, nullptr, kind, std::array{"WEAPON SKINS", "EMBLEMS", "SPRAYS"});
+        cosmetics_.picker.select(kind);
+        cosmetics_.draw(body.at(0, 0), s, status.net, settings);
     } else if (page_ == Page::Recent && lobby) {
         body.title("RECENT MATCHES", 133, 56);
         if (theater.library(body.x, body.y, s)) {
@@ -1071,12 +1292,17 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
     } else if (page_ == Page::Bots && lobby) {
         body.title("PLAY VS BOTS", 143, 67);
-        text(draw, body.at(0, 191), 18 * s, muted, "Offline match   /   No leaderboard stats",
-             kMiddle);
+        body.segments(191, nullptr, bots_tab_, std::array{"MATCH", "HOUSE RULES"});
         if (maps_.empty()) {
             text(draw, body.at(0, 300), 20 * s, danger, "No maps found in assets/maps.", kMiddle);
         } else {
-            body.match_setup(bots_, maps_, 1);
+            if (bots_tab_ == 0)
+                body.match_setup(bots_, maps_, 1);
+            else
+                body.house_rules(bots_, house_tab_, 238);
+            if (bots_tab_ != 0 || (!party_mode(bots_.mode) && bots_.mode != MatchMode::Duel))
+                text(draw, body.at(0, 453), 17 * s, muted,
+                     "Offline match   /   No leaderboard stats", kMiddle);
             if (body.button(510, "START MATCH", Icon::Play, true)) {
                 reset();
                 action = MenuAction::Bots;
@@ -1106,11 +1332,24 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
         body.field(173, "PLAYER NAME", "player", Icon::Player, name);
         body.field(255, "SERVER ADDRESS", "Enter a server address", Icon::Server, address);
+#if !defined(__EMSCRIPTEN__)
+        const auto endpoint = desktop_endpoint(address.data());
+        const bool encrypted = endpoint && endpoint->transport == DesktopTransport::SecureWebSocket;
+        const char* route = !endpoint   ? "CHECK ADDRESS"
+                            : encrypted ? "WSS   /   ENCRYPTED"
+                            : endpoint->transport == DesktopTransport::Enet
+                                ? "LAN ENET   /   UNENCRYPTED"
+                                : "WS   /   UNENCRYPTED";
+        text(draw, body.at(kWidth, 238), 16 * s, encrypted ? accent : danger, route, {1, 0.5f},
+             true);
+#endif
         if (body.button(349, "QUICK PLAY", Icon::Play, true))
             action = MenuAction::Join;
         if (body.button(415, "CREATE PRIVATE MATCH", Icon::Server, false, 48))
             action = MenuAction::CreateRoom;
-        if (body.button(471, "JOIN WITH CODE", Icon::Server, false, 48)) {
+        if (body.half_button(471, true, "MAP LIBRARY"))
+            action = MenuAction::Library;
+        if (body.half_button(471, false, "JOIN WITH CODE")) {
             page_ = Page::JoinRoom;
             action = MenuAction::CancelRetry;
         }
@@ -1175,11 +1414,12 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (editing) {
             if (status.phase == MatchPhase::Warmup &&
                 (room_.settings.ready_up || veto_in_progress(state.stage))) {
-                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES", "TEAM"});
+                body.segments(241, nullptr, room_tab_,
+                              std::array{"SETUP", "RULES", "HOUSE", "TEAM"});
             } else {
                 if (room_tab_ == RoomTab::Team)
                     room_tab_ = RoomTab::Setup;
-                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES"});
+                body.segments(241, nullptr, room_tab_, std::array{"SETUP", "RULES", "HOUSE"});
             }
         }
         if (editing && room_tab_ != RoomTab::Team) {
@@ -1187,6 +1427,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             ImGui::BeginDisabled(pending);
             if (room_tab_ == RoomTab::Setup)
                 body.match_setup(draft_, maps_, 0);
+            else if (room_tab_ == RoomTab::House)
+                body.house_rules(draft_, house_tab_, 288);
             else
                 body.room_rules(draft_);
             if (feedback_ == Feedback::Applied && !same_settings(draft_, room_.settings))
@@ -1211,7 +1453,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                  : feedback_ == Feedback::Applied         ? "Settings applied."
                  : pending                                ? "Waiting for the server..."
                  : !same_settings(draft_, room_.settings) ? "Apply changes before resuming."
-                 : restart        ? "Start a new series or turn off Best of in Rules."
+                 : restart                     ? "Start a new series or turn off Best of in Rules."
+                 : room_tab_ == RoomTab::House ? "Drag a value or use the arrows to adjust it."
                  : draft_.best_of ? "Only the warmup map is set by the host."
                                   : "Send the current editor draft or choose an arena.",
                  kMiddle);
@@ -1223,7 +1466,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const char* resume = status.phase == MatchPhase::Ended ? "VIEW RESULTS"
                              : status.net->paused()            ? "BACK TO MATCH"
                                                                : "RESUME";
-        if (body.button(565, resume, Icon::Play, true))
+        if (body.half_button(565, true, "MAP LIBRARY"))
+            open_library(*status.net);
+        if (body.half_button(565, false, resume))
             action = MenuAction::Resume;
         if (body.button(628, "RETURN TO LOBBY", Icon::Back, false, 44))
             page_ = Page::Confirm;
@@ -1246,6 +1491,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             challenges_ = {};
             page_ = Page::Challenges;
         }
+        if (live && status.net &&
+            body.button(has_challenges ? 588.0f : 519.0f, "MAP LIBRARY", Icon::Server))
+            open_library(*status.net);
         if (body.button(has_challenges ? 519.0f : 450.0f,
                         status.testing ? "RETURN TO EDITOR" : "RETURN TO LOBBY", Icon::Back)) {
             page_ = Page::Confirm;
@@ -1285,8 +1533,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const bool gamepad = input.gamepad_connected();
         if (status.touch) {
             text(draw, footer.at(0, 31), 19 * s, muted,
-                 page_ == Page::Challenges ? "Tap Session to go back"
-                                           : "Left side to move    /    Right side to look",
+                 (page_ == Page::Challenges || page_ == Page::Players || page_ == Page::Library)
+                     ? "Tap Session to go back"
+                     : "Left side to move    /    Right side to look",
                  kMiddle);
         } else if (tutorial) {
             hint(0, gamepad ? "B" : "ESC", lobby ? "Skip" : "Lobby");
@@ -1302,8 +1551,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
         if (!status.touch && !capturing())
             hint(145, gamepad ? "A" : "ENTER", "Select");
-        text(draw, {display.x - margin, footer.at(0, 31).y}, 15 * s, muted,
-             std::format("V {}", eng::version_string()), {1, 0.5f}, true);
+        text(draw, {display.x - margin, footer.at(0, 31).y}, 15 * s, muted, eng::version_string(),
+             {1, 0.5f}, true);
     }
     ImGui::EndDisabled();
     ImGui::End();

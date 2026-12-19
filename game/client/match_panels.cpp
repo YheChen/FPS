@@ -16,11 +16,13 @@
 #include "game/client/challenge_feed.h"
 #include "game/client/challenge_ui.h"
 #include "game/client/competition_hud.h"
+#include "game/client/cosmetic_art.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/scoreboard.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/objectives.h"
 #include "game/shared/party.h"
 #include "game/shared/player_color.h"
@@ -94,6 +96,12 @@ void draw_name_card(ImDrawList* draw, ImVec2 pos, float width, float s, NameCard
              kTitleColor, badge_name(card.badge), false, true);
         pos.x += 58 * s;
         width -= 58 * s;
+    }
+    if (card.emblem) {
+        ui::draw_cosmetic_art(draw, {pos.x + 9 * s, pos.y}, 18 * s, CosmeticKind::Emblem,
+                              card.emblem, mine ? ui::accent : ui::white);
+        pos.x += 23 * s;
+        width -= 23 * s;
     }
     cell(draw, pos, width, 18 * s, mine ? ui::accent : ui::white, name, false, level != 0);
 }
@@ -325,6 +333,7 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
     }
     const auto hint = touch_scores ? (rated ? "Drag back to return" : "Drag from Scores for rating")
                       : !rated     ? "[L] Show rating"
+                      : rounds     ? "[L] Show rounds"
                       : survival   ? "[L] Show waves"
                                    : "[L] Show kills";
     cell(draw, {x + 12 * s, y + 19 * s}, width - 164 * s, 15 * s, ui::accent, hint, false, true);
@@ -514,7 +523,11 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         return;
     const auto& choices = net.vote_choices();
     label(22, vote, 380, 19, ui::accent, "VOTE FOR THE NEXT MATCH");
-    label(938, vote, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
+    if (net.library().can_vote(net.server_map()))
+        label(938, vote, 490, 16, ui::accent,
+              "U to upvote this map if published   /   Menu > Map Library", true);
+    else
+        label(938, vote, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
     for (std::size_t i = 0; i < choices.size(); ++i) {
         const auto& choice = choices[i];
         const float u = 22 + static_cast<float>(i) * 308;
@@ -522,7 +535,11 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         rect(u + 12, vote + 38, 34, 34, ui::accent);
         ui::text(draw, at(u + 29, vote + 55), 24 * s, ui::ink, std::to_string(i + 1), {0.5f, 0.5f},
                  true);
-        label(u + 60, vote + 43, 165, 23, ui::white, competition_ui::arena(choice.map));
+        if (choice.map.starts_with(kCustomMapPrefix))
+            label(u + 60, vote + 43, 165, 23, ui::accent,
+                  "FEATURED " + choice.map.substr(kCustomMapPrefix.size(), 6));
+        else
+            label(u + 60, vote + 43, 165, 23, ui::white, competition_ui::arena(choice.map));
         label(u + 60, vote + 68, 165, 16, ui::muted, mode_display(choice.mode).heading);
         label(u + 286, vote + 43, 52, 24, ui::accent, std::to_string(choice.votes), true);
         label(u + 286, vote + 68, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);
@@ -539,8 +556,12 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
                     [](const auto& entry) { return entry.second.tier != RankTier::Unranked; });
     const bool titles = std::any_of(net.players().begin(), net.players().end(),
                                     [](const auto& entry) { return entry.second.badge != 0; });
+    const bool emblems =
+        std::any_of(net.players().begin(), net.players().end(),
+                    [](const auto& entry) { return entry.second.equipped.emblem != 0; });
     const float roster_width = (mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f) +
-                               (ranks ? 58.0f : 0.0f) + (titles ? 58.0f : 0.0f);
+                               (ranks ? 58.0f : 0.0f) + (titles ? 58.0f : 0.0f) +
+                               (emblems ? 23.0f : 0.0f);
     const bool survival = coop_mode(net.match_mode());
     const float career_width = survival || rated ? 487.0f : 420.0f;
     const float both_width = roster_width + 60 + career_width;
@@ -596,10 +617,10 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
              net.match_phase() == MatchPhase::Warmup ? "WARMUP"
              : ended                                 ? "NEXT MATCH"
              : ladder                                ? (net.spectator() ? "TOP RUNG" : "YOUR RUNG")
-             : wave                                  ? "WAVE"
-             : chamber                               ? "PLAYERS LEFT"
-             : round_clock                           ? "ROUND TIME"
-                                                     : "TIME LEFT",
+             : wave        ? (net.match_mode() == MatchMode::Zombies ? "ROUND" : "WAVE")
+             : chamber     ? "PLAYERS LEFT"
+             : round_clock ? "ROUND TIME"
+                           : "TIME LEFT",
              {1, 0.5f}, true);
     ui::text(draw, {right - 22 * s, y + 61 * s}, 36 * s, ended ? ui::accent : ui::white,
              chamber  ? std::to_string(net.chamber_contenders())
@@ -627,13 +648,15 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
         } else if (net.match_phase() == MatchPhase::Playing && net.room_settings().pauses) {
             const auto& pauses = net.competition().pauses;
             cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
-                 std::format("Esc / Session for pauses   /   Team A has {}   /   Team B has {}",
+                 std::format("{}   /   Pauses  A {}   /   B {}",
+                             touch_scores ? "Report via Menu / Players" : "R to report   /   Esc",
                              pauses[0], pauses[1]));
         } else if (std::any_of(net.players().begin(), net.players().end(), [&](const auto& entry) {
                        return entry.first != net.my_id() && !entry.second.bot;
                    })) {
             cell(draw, {origin.x, footer}, (w - 160) * s, 16 * s, ui::muted,
-                 "Mute chat, voice and pings with 1-8 or Shift+1-8.");
+                 touch_scores ? "Report via Menu / Players."
+                              : "R to report   /   Mute with 1-8 or Shift+1-8.");
         }
         ui::text(draw, {right - 20 * s, footer}, 16 * s, ui::muted,
                  std::format("{} / {} PLAYERS", rows.size(), kMaxPlayers), {1, 0.5f}, true);
@@ -666,24 +689,33 @@ void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeed
         } else {
             const auto tag = entry.headshot ? "HEADSHOT" : "killed";
             const float gap = ui::measure(14 * s, tag, true).x + 20 * s;
-            const float space = (max_width - gap - 48 * s) * 0.5f;
+            const float first_icon = entry.killer_emblem ? 20 * s : 0.0f;
+            const float second_icon = entry.victim_emblem ? 20 * s : 0.0f;
+            const float fixed = gap + 48 * s + first_icon + second_icon;
+            const float space = (max_width - fixed) * 0.5f;
             const float killer = std::min(space, ui::measure(size, entry.killer_name).x);
             const float victim = std::min(space, ui::measure(size, entry.victim_name).x);
-            const float left = right - killer - victim - gap - 48 * s;
-            const float second = left + 24 * s + killer + gap;
+            const float left = right - killer - victim - fixed;
+            const float second = left + 24 * s + first_icon + killer + gap;
             draw->AddRectFilled({left, y}, {right, y + 30 * s}, fade(ui::panel, alpha));
-            const auto name = [&](float x, std::uint8_t id, const std::string& text, float width) {
+            const auto name = [&](float x, std::uint8_t id, const std::string& text, float width,
+                                  std::uint8_t emblem) {
                 chip(draw, {x + 4 * s, cy}, s, match_player_color(net, id), alpha);
-                cell(draw, {x + 14 * s, cy}, width, size,
-                     fade(id == net.my_id() ? ui::accent : ui::white, alpha), text);
+                const auto color = fade(id == net.my_id() ? ui::accent : ui::white, alpha);
+                if (emblem) {
+                    ui::draw_cosmetic_art(draw, {x + 22 * s, cy}, 16 * s, CosmeticKind::Emblem,
+                                          emblem, color);
+                    x += 20 * s;
+                }
+                cell(draw, {x + 14 * s, cy}, width, size, color, text);
             };
-            name(left + 10 * s, entry.killer, entry.killer_name, killer);
+            name(left + 10 * s, entry.killer, entry.killer_name, killer, entry.killer_emblem);
             if (!draw_kill_source(entry.source, alpha, draw, {second - gap * 0.5f, cy}, 18 * s)) {
                 ui::text(draw, {second - gap * 0.5f, cy}, 14 * s,
                          fade(entry.headshot ? ui::accent : ui::muted, alpha), tag, {0.5f, 0.5f},
                          true);
             }
-            name(second, entry.victim, entry.victim_name, victim);
+            name(second, entry.victim, entry.victim_name, victim, entry.victim_emblem);
         }
         y += 34 * s;
     }
@@ -754,7 +786,8 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
     } else if (scores_open) {
         draw_scores(draw, net, rating_order, touch_scores);
     } else {
-        draw_feed(draw, net, feed, notice ? &*notice : nullptr);
+        if (net.spectator() || !net.rules().hardcore)
+            draw_feed(draw, net, feed, notice ? &*notice : nullptr);
         if (!net.spectator() && !net.self_alive() && !net.uses_team_camera()) {
             draw_death(draw, net);
         }

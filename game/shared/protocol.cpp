@@ -21,6 +21,7 @@
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/party.h"
 #include "game/shared/series.h"
 #include "game/shared/survival.h"
@@ -72,7 +73,10 @@ std::optional<PlayerClass> read_class(eng::ByteReader& r) {
 
 // WeaponStatus has no mode and must accept every valid inventory. Survival
 // starts with a class and may add purchases, even to a launcher loadout.
-bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
+bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode, const HouseRules& rules) {
+    // A private loadout can omit the knife. Every owned slot still has to be allowed.
+    if (rules.weapons != 0xff)
+        return mask != 0 && (mask & rules.weapons) == mask;
     if (mode == MatchMode::GunGame) {
         return std::has_single_bit(mask);
     }
@@ -89,13 +93,14 @@ bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode) {
 
 // A delta can change a team flag while inheriting health or the private
 // inventory. Check them together after reconstructing every player row.
-bool valid_player_state(const Snapshot& m, std::uint8_t owner) {
+bool valid_player_state(const Snapshot& m, std::uint8_t owner, const HouseRules& rules) {
     const auto mode = m.objectives.mode;
     const bool no_classes = mode == MatchMode::GunGame || mode == MatchMode::Oitc;
     bool infected_owner = false;
     for (const auto& player : m.players) {
         const bool infected = mode == MatchMode::Infected && (player.flags & kFlagTeamB);
-        if (player.health > (infected ? kInfectedHealth : 100) ||
+        if (player.health > std::ceil((infected ? static_cast<float>(kInfectedHealth) : 100.0f) *
+                                      rules.health_scale) ||
             (player.light_step && (infected || no_classes))) {
             return false;
         }
@@ -115,7 +120,7 @@ bool valid_player_state(const Snapshot& m, std::uint8_t owner) {
                m.uav_ticks <= infection_reveal(0);
     if (mode == MatchMode::Oitc)
         return m.owned == kChamberWeapons && m.perk == Perk::None && m.rockets.empty();
-    return valid_ownership(m.owned, mode) &&
+    return valid_ownership(m.owned, mode, rules) &&
            (mode == MatchMode::GunGame || mode == MatchMode::Duel ? m.perk == Perk::None
                                                                   : valid_perk(m.perk));
 }
@@ -125,6 +130,7 @@ void write_room_settings_body(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.u8(static_cast<std::uint8_t>(m.mode));
     w.u8(m.bots);
     w.u8(m.skill);
+    write_house_rules(w, m.rules);
     w.u8(m.spectators ? 1u : 0u);
     w.u8(m.ready_up ? 1u : 0u);
     w.u8(m.best_of);
@@ -453,7 +459,7 @@ void write_round(eng::ByteWriter& w, const Snapshot& m) {
     w.u16(m.money);
 }
 
-bool read_round(eng::ByteReader& r, Snapshot& m) {
+bool read_round(eng::ByteReader& r, Snapshot& m, const HouseRules& rules) {
     constexpr std::array<std::uint16_t, 4> max_ticks{600, 6900, 2400, 180};
     const auto phase = r.u8();
     const auto reason = r.u8();
@@ -467,8 +473,10 @@ bool read_round(eng::ByteReader& r, Snapshot& m) {
     if (!phase || *phase >= max_ticks.size() || !reason ||
         *reason > static_cast<std::uint8_t>(last_reason) || !attackers || !winner || *winner > 1 ||
         !number || *number == 0 ||
-        *attackers != static_cast<std::uint8_t>(round_attackers(*number)) || !ticks ||
-        *ticks > max_ticks[*phase]) {
+        *attackers != static_cast<std::uint8_t>(round_attackers(
+                          *number, m.objectives.mode == MatchMode::Search ? rules.score_limit
+                                                                          : std::uint16_t{0})) ||
+        !ticks || *ticks > max_ticks[*phase]) {
         return false;
     }
     const auto carrier = r.u8();
@@ -570,7 +578,8 @@ bool valid_survival_masks(const Snapshot& m, std::uint16_t present) {
         if (player.flags & kFlagTeamB)
             enemies |= bit(player.player_id);
     }
-    if (m.objectives.mode == MatchMode::Zombies && enemies)
+    if (m.objectives.mode == MatchMode::Zombies &&
+        (enemies || m.players.size() > kMaxZombiePlayers))
         return false;
     return !(m.survival.down_mask & (~present | enemies)) && !(m.survival.boss_mask & ~enemies);
 }
@@ -623,7 +632,8 @@ bool read_zombies(eng::ByteReader& r, std::vector<ZombieView>& zombies,
     for (std::uint8_t i = 0; i < *count; ++i) {
         const auto head = r.u8();
         const auto serial = r.u16();
-        if (!head || !serial || (*head & 7u) > static_cast<unsigned>(kLastZombieState) ||
+        if (!head || !serial || !*serial ||
+            (*head & 7u) > static_cast<unsigned>(kLastZombieState) ||
             ((*head >> 3) & 7u) > static_cast<unsigned>(kLastZombieKind) ||
             (!zombies.empty() && *serial <= zombies.back().serial)) {
             return false;
@@ -639,7 +649,7 @@ bool read_zombies(eng::ByteReader& r, std::vector<ZombieView>& zombies,
         for (std::size_t axis = 0; axis < 3; ++axis) {
             if (old) {
                 const auto step = r.u8();
-                if (!step)
+                if (!step || *step == 128)
                     return false;
                 const int moved = old->position[axis] + static_cast<std::int8_t>(*step);
                 if (moved < std::numeric_limits<std::int16_t>::min() ||
@@ -1020,6 +1030,45 @@ void write(eng::ByteWriter& w, const ClassChoiceMsg& m) {
     write_class(w, m.choice);
 }
 
+void write_house_rules(eng::ByteWriter& w, const HouseRules& rules) {
+    w.u16(rules.time_limit);
+    w.u16(rules.score_limit);
+    w.f32(rules.gravity_scale);
+    w.f32(rules.speed_scale);
+    w.f32(rules.jump_scale);
+    w.f32(rules.health_scale);
+    w.f32(rules.damage_scale);
+    w.u8(rules.weapons);
+    w.u8(rules.headshots_only);
+    w.u8(rules.grenades);
+    w.u8(rules.killstreaks);
+    w.u8(rules.hardcore);
+}
+
+std::optional<HouseRules> read_house_rules(eng::ByteReader& r, MatchMode mode) {
+    const auto time = r.u16();
+    const auto score = r.u16();
+    const auto gravity = r.f32();
+    const auto speed = r.f32();
+    const auto jump = r.f32();
+    const auto health = r.f32();
+    const auto damage = r.f32();
+    const auto weapons = r.u8();
+    const auto heads = r.u8();
+    const auto grenades = r.u8();
+    const auto streaks = r.u8();
+    const auto hardcore = r.u8();
+    if (!time || !score || !gravity || !speed || !jump || !health || !damage || !weapons ||
+        !heads || *heads > 1 || !grenades || *grenades > 1 || !streaks || *streaks > 1 ||
+        !hardcore || *hardcore > 1)
+        return std::nullopt;
+    HouseRules rules{*time,   *score,   *gravity,    *speed,         *jump,         *health,
+                     *damage, *weapons, *heads != 0, *grenades != 0, *streaks != 0, *hardcore != 0};
+    if (!valid_rules(rules, mode))
+        return std::nullopt;
+    return rules;
+}
+
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::RoomSettings));
     write_room_settings_body(w, m);
@@ -1080,6 +1129,8 @@ void write(eng::ByteWriter& w, const ServerWelcome& m) {
     w.u32(m.server_tick);
     w.str(m.map);
     w.u8(static_cast<std::uint8_t>(m.team));
+    w.u8(static_cast<std::uint8_t>(m.mode));
+    write_house_rules(w, m.rules);
 }
 
 void write(eng::ByteWriter& w, const ServerReject& m) {
@@ -1093,6 +1144,7 @@ void write(eng::ByteWriter& w, const PlayerJoined& m) {
     w.str(m.name);
     w.u8(static_cast<std::uint8_t>(m.team));
     w.u8(m.bot ? 1u : 0u);
+    w.u32(m.peer);
 }
 
 void write(eng::ByteWriter& w, const PlayerLeft& m) {
@@ -1292,6 +1344,26 @@ void write(eng::ByteWriter& w, const LeaderboardMsg& m) {
     write_board(m.rated);
 }
 
+namespace {
+void write_cosmetics(eng::ByteWriter& w, Cosmetics equipped) {
+    w.u8(equipped.skin);
+    w.u8(equipped.emblem);
+    w.u8(equipped.spray);
+}
+
+std::optional<Cosmetics> read_cosmetics(eng::ByteReader& r) {
+    const auto skin = r.u8();
+    const auto emblem = r.u8();
+    const auto spray = r.u8();
+    if (!skin || !emblem || !spray)
+        return std::nullopt;
+    const Cosmetics choice{*skin, *emblem, *spray};
+    if (!valid_cosmetics(choice))
+        return std::nullopt;
+    return choice;
+}
+}  // namespace
+
 void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::ProfileProgress));
     w.u8(m.player_id);
@@ -1300,7 +1372,108 @@ void write(eng::ByteWriter& w, const ProfileProgressMsg& m) {
     w.u16(m.best_wave);
     w.u8(static_cast<std::uint8_t>(m.tier));
     w.u8(m.badge);
+    write_cosmetics(w, m.equipped);
+    w.u16(m.owned);
     w.u16(m.best_round);
+}
+
+void write(eng::ByteWriter& w, const EquipCosmeticsMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::EquipCosmetics));
+    write_cosmetics(w, m.equipped);
+}
+
+void write(eng::ByteWriter& w, const SprayRequestMsg&) {
+    w.u8(static_cast<std::uint8_t>(MessageType::SprayRequest));
+}
+
+void write(eng::ByteWriter& w, const SprayPlacedMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::SprayPlaced));
+    w.u8(m.spray);
+    write_position(w, m.position);
+    write_position(w, m.normal);
+}
+
+std::string_view report_reason_name(ReportReason reason) {
+    switch (reason) {
+        case ReportReason::Cheating:
+            return "Cheating";
+        case ReportReason::Abuse:
+            return "Abuse";
+        case ReportReason::OffensiveName:
+            return "Offensive name";
+        case ReportReason::Other:
+            return "Other";
+    }
+    return "Unknown";
+}
+
+void write(eng::ByteWriter& w, const ReportPlayerMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ReportPlayer));
+    w.u8(m.player_id);
+    w.u8(static_cast<std::uint8_t>(m.reason));
+    w.u32(m.peer);
+}
+
+void write(eng::ByteWriter& w, const AdminRequestMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::AdminRequest));
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.u32(m.target);
+    w.u8(static_cast<std::uint8_t>(m.reason));
+    w.u16(m.minutes);
+}
+
+void write(eng::ByteWriter& w, const AdminPageMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::AdminPage));
+    w.u8(static_cast<std::uint8_t>(m.page));
+    w.u32(m.index);
+    w.u8(m.more ? 1u : 0u);
+    w.u8(static_cast<std::uint8_t>(m.items.size()));
+    for (const auto& item : m.items) {
+        w.u32(item.id);
+        w.str(item.title);
+        w.long_str(item.detail);
+    }
+}
+
+void write(eng::ByteWriter& w, const ModerationNoticeMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::ModerationNotice));
+    w.u8(static_cast<std::uint8_t>(m.kind));
+    w.u8(static_cast<std::uint8_t>(m.reason));
+}
+
+void write(eng::ByteWriter& w, const LibraryRequestMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::LibraryRequest));
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.str(m.map);
+    w.u16(m.page);
+    w.u8(static_cast<std::uint8_t>(m.reason));
+}
+
+void write(eng::ByteWriter& w, const LibraryPageMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::LibraryPage));
+    w.u8(static_cast<std::uint8_t>(m.order));
+    w.u16(m.page);
+    w.u8(m.more ? 1u : 0u);
+    w.u8(static_cast<std::uint8_t>(m.items.size()));
+    for (const auto& item : m.items) {
+        w.str(item.map);
+        w.str(item.name);
+        w.str(item.author);
+        w.u8(static_cast<std::uint8_t>(item.modes.size()));
+        for (auto mode : item.modes)
+            w.u8(static_cast<std::uint8_t>(mode));
+        w.u32(item.plays);
+        w.u32(item.votes);
+        w.u8(item.featured ? 1u : 0u);
+        w.u8(item.voted ? 1u : 0u);
+    }
+}
+
+void write(eng::ByteWriter& w, const LibraryResultMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::LibraryResult));
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.u8(static_cast<std::uint8_t>(m.status));
+    w.str(m.map);
 }
 
 void write_challenge_state(eng::ByteWriter& w, const ChallengeProgress& state) {
@@ -1637,20 +1810,23 @@ std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r) {
     const auto mode = read_mode(r);
     const auto bots = r.u8();
     const auto skill = r.u8();
+    if (!mode)
+        return std::nullopt;
+    const auto rules = read_house_rules(r, *mode);
     const auto spectators = r.u8();
     const auto ready_up = r.u8();
     const auto best_of = r.u8();
     const auto overtime = r.u8();
     const auto pauses = r.u8();
-    if (!map || !mode || !bots || *bots >= kMaxPlayers || !skill ||
+    if (!map || !rules || !bots || *bots >= kMaxPlayers || !skill ||
         *skill > static_cast<std::uint8_t>(BotSkill::Deadly) || !spectators || *spectators > 1 ||
         !ready_up || *ready_up > 1 || !best_of ||
         (*best_of != 0 && !valid_series_length(*best_of)) || !overtime || *overtime > 1 ||
         !pauses || *pauses > 1 || !r.finished()) {
         return std::nullopt;
     }
-    return RoomSettingsMsg{*map,           *mode,    *bots,          *skill,      *spectators != 0,
-                           *ready_up != 0, *best_of, *overtime != 0, *pauses != 0};
+    return RoomSettingsMsg{*map,           *mode,    *bots,          *skill,       *spectators != 0,
+                           *ready_up != 0, *best_of, *overtime != 0, *pauses != 0, *rules};
 }
 
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
@@ -1797,8 +1973,13 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
     const auto tick = r.u32();
     const auto map = r.str(64);
     const auto team = r.u8();
-    if (!id || !valid_player_or_none(*id) || !tick_rate || *tick_rate == 0 || !snapshot_rate ||
-        *snapshot_rate == 0 || !tick || !map || !team || *team > 1 || !r.finished()) {
+    const auto mode = read_mode(r);
+    if (!mode)
+        return std::nullopt;
+    const auto rules = read_house_rules(r, *mode);
+    if (!rules || !id || !valid_player_or_none(*id) || !tick_rate || *tick_rate == 0 ||
+        !snapshot_rate || *snapshot_rate == 0 || !tick || !map || !team || *team > 1 ||
+        !r.finished()) {
         return std::nullopt;
     }
     m.player_id = *id;
@@ -1807,6 +1988,8 @@ std::optional<ServerWelcome> read_server_welcome(eng::ByteReader& r) {
     m.server_tick = *tick;
     m.map = *map;
     m.team = static_cast<Team>(*team);
+    m.mode = *mode;
+    m.rules = *rules;
     return m;
 }
 
@@ -1824,11 +2007,12 @@ std::optional<PlayerJoined> read_player_joined(eng::ByteReader& r) {
     const auto name = r.str(kMaxNameLength);
     const auto team = r.u8();
     const auto bot = r.u8();
-    if (!id || *id >= kMaxPlayers || !name || !team || *team > 1 || !bot || *bot > 1 ||
-        !r.finished()) {
+    const auto peer = r.u32();
+    if (!id || *id >= kMaxPlayers || !name || !team || *team > 1 || !bot || *bot > 1 || !peer ||
+        ((*bot != 0) != (*peer == 0)) || !r.finished()) {
         return std::nullopt;
     }
-    return PlayerJoined{*id, *name, static_cast<Team>(*team), *bot != 0};
+    return PlayerJoined{*id, *name, static_cast<Team>(*team), *bot != 0, *peer};
 }
 
 std::optional<PlayerLeft> read_player_left(eng::ByteReader& r) {
@@ -1877,7 +2061,7 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
 }
 
 std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
-                                            std::uint8_t recipient) {
+                                            std::uint8_t recipient, const HouseRules& rules) {
     const auto tick = r.u32();
     const auto last_input = r.u32();
     const auto base_tick = r.u32();
@@ -2003,11 +2187,12 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
             return std::nullopt;
         }
     }
-    if (!valid_player_state(m, *owner)) {
+    if (!valid_player_state(m, *owner, rules)) {
         return std::nullopt;
     }
     if (sections & kRound) {
-        if ((round_mode(mode) && !read_round(r, m)) || (coop_mode(mode) && !read_survival(r, m))) {
+        if ((round_mode(mode) && !read_round(r, m, rules)) ||
+            (coop_mode(mode) && !read_survival(r, m))) {
             return std::nullopt;
         }
     }
@@ -2096,15 +2281,20 @@ std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r) {
 }
 
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r) {
+    return read_player_damaged_for_rules(r, {});
+}
+
+std::optional<PlayerDamagedMsg> read_player_damaged_for_rules(eng::ByteReader& r,
+                                                              const HouseRules& rules) {
     const auto victim = r.u8();
     const auto attacker = r.u8();
     const auto health = r.f32();
     const auto amount = r.f32();
     const auto zone = r.u8();
     if (!victim || *victim >= kMaxPlayers || !attacker || !valid_player_or_none(*attacker) ||
-        !health || *health < 0.0f || *health > kInfectedHealth || !amount || *amount < 0.0f ||
-        *amount > 1000.0f || !zone || *zone > static_cast<std::uint8_t>(HitZone::Leg) ||
-        !r.finished()) {
+        !health || *health < 0.0f || *health > kInfectedHealth * rules.health_scale || !amount ||
+        *amount < 0.0f || *amount > 1000.0f || !zone ||
+        *zone > static_cast<std::uint8_t>(HitZone::Leg) || !r.finished()) {
         return std::nullopt;
     }
     return PlayerDamagedMsg{*victim, *attacker, *health, *amount, static_cast<HitZone>(*zone)};
@@ -2125,7 +2315,9 @@ std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r) {
     const auto killer = r.u8();
     const auto source = r.u8();
     if (!victim || *victim >= kMaxPlayers || !killer || !valid_player_or_none(*killer) || !source ||
-        *source > static_cast<std::uint8_t>(KillSource::Zombie) || !r.finished()) {
+        *source > static_cast<std::uint8_t>(KillSource::Zombie) ||
+        (*source == static_cast<std::uint8_t>(KillSource::Zombie) && *killer != kNoPlayer) ||
+        !r.finished()) {
         return std::nullopt;
     }
     return PlayerDiedMsg{*victim, *killer, static_cast<KillSource>(*source)};
@@ -2188,13 +2380,250 @@ std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r) {
     const auto best_wave = r.u16();
     const auto tier = read_tier(r);
     const auto badge = r.u8();
+    const auto equipped = read_cosmetics(r);
+    const auto owned = r.u16();
     const auto best_round = r.u16();
-    if (!id || *id >= kMaxPlayers || !xp || !level_up || *level_up > 1 || !best_wave ||
-        *best_wave > kMaxSurvivalWave || !tier || !badge || *badge > kMaxChallengeBadge ||
-        !best_round || *best_round > kMaxZombieRound || !r.finished()) {
+    if (!equipped || !owned || !owns_cosmetics(*owned, *equipped) || !id || *id >= kMaxPlayers ||
+        !xp || !level_up || *level_up > 1 || !best_wave || *best_wave > kMaxSurvivalWave || !tier ||
+        !badge || *badge > kMaxChallengeBadge || !best_round || *best_round > kMaxZombieRound ||
+        !r.finished()) {
         return std::nullopt;
     }
-    return ProfileProgressMsg{*id, *xp, *level_up != 0, *best_wave, *tier, *badge, *best_round};
+    return ProfileProgressMsg{*id,    *xp,       *level_up != 0, *best_wave, *tier,
+                              *badge, *equipped, *owned,         *best_round};
+}
+
+std::optional<EquipCosmeticsMsg> read_equip_cosmetics(eng::ByteReader& r) {
+    const auto equipped = read_cosmetics(r);
+    if (!equipped || !r.finished())
+        return std::nullopt;
+    return EquipCosmeticsMsg{*equipped};
+}
+
+std::optional<SprayRequestMsg> read_spray_request(eng::ByteReader& r) {
+    if (!r.finished())
+        return std::nullopt;
+    return SprayRequestMsg{};
+}
+
+std::optional<SprayPlacedMsg> read_spray_placed(eng::ByteReader& r) {
+    const auto spray = r.u8();
+    const auto position = read_position(r);
+    const auto normal = read_position(r);
+    if (!spray || *spray == 0 || *spray > kCosmeticCount || !position || !normal ||
+        std::abs(glm::dot(*normal, *normal) - 1.0f) > 0.001f || std::abs(normal->y) > 0.5f ||
+        !r.finished())
+        return std::nullopt;
+    return SprayPlacedMsg{*spray, *position, *normal};
+}
+
+namespace {
+
+std::optional<ReportReason> read_report_reason(eng::ByteReader& r) {
+    const auto value = r.u8();
+    if (!value || *value > static_cast<std::uint8_t>(ReportReason::Other))
+        return std::nullopt;
+    return static_cast<ReportReason>(*value);
+}
+
+bool printable_text(std::string_view text) {
+    return std::ranges::none_of(text, [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte < 0x20 || byte == 0x7f;
+    });
+}
+
+// The same length prefix as long_str, but this field may be empty.
+std::optional<std::string> read_admin_detail(eng::ByteReader& r) {
+    const auto length = r.u16();
+    if (!length || *length > 600 || *length > r.remaining())
+        return std::nullopt;
+    std::string text(*length, ' ');
+    for (char& c : text) {
+        const auto byte = r.u8();
+        if (!byte)
+            return std::nullopt;
+        c = static_cast<char>(*byte);
+    }
+    return text;
+}
+}  // namespace
+
+std::optional<ReportPlayerMsg> read_report_player(eng::ByteReader& r) {
+    const auto id = r.u8();
+    const auto reason = read_report_reason(r);
+    const auto peer = r.u32();
+    if (!id || *id >= kMaxPlayers || !reason || !peer || *peer == 0 || !r.finished())
+        return std::nullopt;
+    return ReportPlayerMsg{*id, *reason, *peer};
+}
+
+std::optional<AdminRequestMsg> read_admin_request(eng::ByteReader& r) {
+    const auto value = r.u8();
+    const auto target = r.u32();
+    const auto reason = read_report_reason(r);
+    const auto minutes = r.u16();
+    if (!value || *value > static_cast<std::uint8_t>(RemoteAction::Resolve) || !target || !reason ||
+        !minutes || !r.finished())
+        return std::nullopt;
+    const auto action = static_cast<RemoteAction>(*value);
+    const bool ban = action == RemoteAction::Ban || action == RemoteAction::BanProfile;
+    const bool explained = ban || action == RemoteAction::Warn || action == RemoteAction::Kick;
+    if ((!explained && *reason != ReportReason::Other) ||
+        (ban ? (*minutes == 0 || *minutes > 10080) : *minutes != 0) ||
+        (action <= RemoteAction::Maps && *target > kLastAdminPage) ||
+        ((action == RemoteAction::Resolve || action == RemoteAction::Unban) && *target == 0))
+        return std::nullopt;
+    return AdminRequestMsg{action, *target, *reason, *minutes};
+}
+
+std::optional<AdminPageMsg> read_admin_page(eng::ByteReader& r) {
+    const auto value = r.u8();
+    const auto index = r.u32();
+    const auto more = r.u8();
+    const auto count = r.u8();
+    if (!value || *value > static_cast<std::uint8_t>(RemoteAction::Maps) || !index ||
+        *index > kLastAdminPage || !more || *more > 1 || !count || *count > kAdminPageSize ||
+        (*more && (*index == kLastAdminPage || *count == 0)))
+        return std::nullopt;
+    AdminPageMsg result{static_cast<RemoteAction>(*value), *index, *more != 0, {}};
+    for (std::size_t i = 0; i < *count; ++i) {
+        const auto id = r.u32();
+        auto title = r.str(64);
+        auto detail = read_admin_detail(r);
+        if (!id ||
+            ((*id == 0) &&
+             (result.page == RemoteAction::Reports || result.page == RemoteAction::Bans)) ||
+            !title || !printable_text(*title) || !detail || !printable_text(*detail) ||
+            std::ranges::any_of(result.items,
+                                [&](const AdminItem& item) { return item.id == *id; }))
+            return std::nullopt;
+        result.items.push_back({*id, std::move(*title), std::move(*detail)});
+    }
+    if (!r.finished())
+        return std::nullopt;
+    return result;
+}
+
+std::optional<ModerationNoticeMsg> read_moderation_notice(eng::ByteReader& r) {
+    const auto value = r.u8();
+    const auto reason = read_report_reason(r);
+    if (!value || *value > static_cast<std::uint8_t>(ModerationKind::SlowDown) || !reason ||
+        !r.finished())
+        return std::nullopt;
+    const auto kind = static_cast<ModerationKind>(*value);
+    if ((kind < ModerationKind::Reported || kind > ModerationKind::Banned) &&
+        *reason != ReportReason::Other)
+        return std::nullopt;
+    return ModerationNoticeMsg{kind, *reason};
+}
+
+namespace {
+constexpr std::uint16_t kLastLibraryPage = 31;
+
+std::optional<LibraryAction> read_library_action(eng::ByteReader& r) {
+    const auto value = r.u8();
+    if (!value || *value > static_cast<std::uint8_t>(LibraryAction::Unfeature))
+        return std::nullopt;
+    return static_cast<LibraryAction>(*value);
+}
+
+std::optional<std::string> read_library_path(eng::ByteReader& r, bool listing) {
+    if (listing) {
+        // Listings have a zero-length string. ByteReader::str requires a nonempty value.
+        if (r.u8() != 0)
+            return std::nullopt;
+        return std::string{};
+    }
+    constexpr auto length = kCustomMapPrefix.size() + 40 + 5;
+    auto path = r.str(length);
+    if (!path || path->size() != length || !path->starts_with(kCustomMapPrefix) ||
+        !path->ends_with(".json") ||
+        std::string_view(*path).substr(kCustomMapPrefix.size(), 40).find_first_not_of(kHexDigits) !=
+            std::string_view::npos)
+        return std::nullopt;
+    return path;
+}
+
+std::optional<std::string> read_library_label(eng::ByteReader& r) {
+    auto label = r.str(kBoxNameBytes);
+    if (!label || label->find_first_not_of(' ') == std::string::npos || !printable_text(*label))
+        return std::nullopt;
+    return label;
+}
+}  // namespace
+
+std::optional<LibraryRequestMsg> read_library_request(eng::ByteReader& r) {
+    const auto action = read_library_action(r);
+    if (!action)
+        return std::nullopt;
+    const bool listing = *action <= LibraryAction::Popular;
+    auto path = read_library_path(r, listing);
+    const auto page = r.u16();
+    const auto reason = read_report_reason(r);
+    if (!path || !page || (listing ? *page > kLastLibraryPage : *page != 0) || !reason ||
+        (*action != LibraryAction::Report && *reason != ReportReason::Other) || !r.finished())
+        return std::nullopt;
+    return LibraryRequestMsg{*action, std::move(*path), *page, *reason};
+}
+
+std::optional<LibraryPageMsg> read_library_page(eng::ByteReader& r) {
+    const auto order = read_library_action(r);
+    const auto page = r.u16();
+    const auto more = r.u8();
+    const auto count = r.u8();
+    if (!order || *order > LibraryAction::Popular || !page || *page > kLastLibraryPage || !more ||
+        *more > 1 || !count || *count > kLibraryPageSize ||
+        (*more && (*page == kLastLibraryPage || *count != kLibraryPageSize)))
+        return std::nullopt;
+    LibraryPageMsg result{*order, *page, *more != 0, {}};
+    for (std::size_t i = 0; i < *count; ++i) {
+        auto path = read_library_path(r, false);
+        auto name = read_library_label(r);
+        auto author = read_library_label(r);
+        const auto modes = r.u8();
+        if (!path || !name || !author || !modes || *modes == 0 ||
+            *modes > static_cast<unsigned>(kLastMatchMode) + 1 ||
+            std::ranges::any_of(result.items, [&](const auto& item) { return item.map == *path; }))
+            return std::nullopt;
+        auto& entry = result.items.emplace_back();
+        entry.map = std::move(*path);
+        entry.name = std::move(*name);
+        entry.author = std::move(*author);
+        for (std::size_t j = 0; j < *modes; ++j) {
+            const auto mode = read_mode(r);
+            if (!mode || std::ranges::find(entry.modes, *mode) != entry.modes.end())
+                return std::nullopt;
+            entry.modes.push_back(*mode);
+        }
+        const auto plays = r.u32();
+        const auto votes = r.u32();
+        const auto featured = r.u8();
+        const auto voted = r.u8();
+        if (!plays || !votes || !featured || *featured > 1 || !voted || *voted > 1 ||
+            (*voted && !*votes))
+            return std::nullopt;
+        entry.plays = *plays;
+        entry.votes = *votes;
+        entry.featured = *featured != 0;
+        entry.voted = *voted != 0;
+    }
+    if (!r.finished())
+        return std::nullopt;
+    return result;
+}
+
+std::optional<LibraryResultMsg> read_library_result(eng::ByteReader& r) {
+    const auto action = read_library_action(r);
+    const auto value = r.u8();
+    if (!action || !value || *value > static_cast<std::uint8_t>(LibraryStatus::StorageError))
+        return std::nullopt;
+    const auto status = static_cast<LibraryStatus>(*value);
+    const bool listing = *action <= LibraryAction::Popular;
+    auto path = read_library_path(r, listing);
+    if (!path || (listing && status == LibraryStatus::Ok) || !r.finished())
+        return std::nullopt;
+    return LibraryResultMsg{*action, status, std::move(*path)};
 }
 
 std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r) {
@@ -2443,6 +2872,11 @@ std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r) {
 }
 
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
+    return read_weapon_status_for_rules(r, {});
+}
+
+std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
+                                                            const HouseRules& rules) {
     const auto ammo = r.u8();
     const auto reloading = r.u8();
     const auto slot = r.u8();
@@ -2499,12 +2933,13 @@ std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r) {
     const auto owned = r.u8();
     if (!tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
         *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !quickdraw ||
-        *quickdraw > 1 || !owned || !valid_ownership(*owned, std::nullopt) ||
+        *quickdraw > 1 || !owned || !valid_ownership(*owned, std::nullopt, rules) ||
+        (!rules.grenades && (*grenades || *cooking || *tactical != GrenadeKind::Frag)) ||
         !owns_weapon(*owned, *slot) || !r.finished()) {
         return std::nullopt;
     }
-    // Only Gun Game can omit the knife. A knife alone could also be a Search wallet.
-    if (!owns_weapon(*owned, kKnifeSlot) &&
+    // Without a restricted list only Gun Game can omit the knife.
+    if (rules.weapons == 0xff && !owns_weapon(*owned, kKnifeSlot) &&
         (*quickdraw || *grenades || *cooking || *tactical != GrenadeKind::Frag)) {
         return std::nullopt;
     }

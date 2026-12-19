@@ -6,6 +6,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
+#define STBI_MAX_DIMENSIONS 4096
 #define STBI_NO_STDIO_WRITE
 #include <stb_image.h>
 
@@ -15,14 +16,19 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "engine/core/log.h"
 
@@ -32,6 +38,185 @@ namespace {
 
 std::string path_string(const std::filesystem::path& path) {
     return path.string();
+}
+
+// Bound work before allocating from file-supplied lengths. The largest shipped
+// arena is about 1 MiB with under 90,000 JSON values and 11,000 vertices.
+constexpr std::size_t kMaxAssetBytes = 16 * 1024 * 1024;
+constexpr std::size_t kMaxJsonBytes = 4 * 1024 * 1024;
+constexpr std::size_t kMaxImagePixels = 16 * 1024 * 1024;
+
+std::optional<std::vector<std::uint8_t>> read_asset_bytes(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    const std::streamoff length = stream.tellg();
+    if (length <= 0 || length > static_cast<std::streamoff>(kMaxAssetBytes))
+        return std::nullopt;
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
+    stream.seekg(0);
+    if (!stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(length)))
+        return std::nullopt;
+    return bytes;
+}
+
+bool valid_structure(yyjson_val* value, unsigned depth, bool in_extras = false) {
+    if (depth > 64)
+        return false;
+    if (yyjson_is_obj(value)) {
+        // Reject duplicate fields before cgltf fills the same object twice.
+        if (yyjson_obj_size(value) > 256)
+            return false;
+        std::vector<std::string_view> keys;
+        auto iter = yyjson_obj_iter_with(value);
+        while (auto* key = yyjson_obj_iter_next(&iter)) {
+            const std::string_view name{yyjson_get_str(key), yyjson_get_len(key)};
+            auto* child = yyjson_obj_iter_get_val(key);
+            // Application metadata can reuse layout names for unrelated values.
+            if (!in_extras &&
+                (name == "byteLength" || name == "byteOffset" || name == "byteStride" ||
+                 name == "count") &&
+                (!yyjson_is_uint(child) || yyjson_get_uint(child) > kMaxAssetBytes))
+                return false;
+            if (std::ranges::find(keys, name) != keys.end() ||
+                !valid_structure(child, depth + 1, in_extras || name == "extras"))
+                return false;
+            keys.push_back(name);
+        }
+    } else if (yyjson_is_arr(value)) {
+        if (yyjson_arr_size(value) > 16384)
+            return false;
+        auto iter = yyjson_arr_iter_with(value);
+        while (auto* item = yyjson_arr_iter_next(&iter))
+            if (!valid_structure(item, depth + 1, in_extras))
+                return false;
+    } else if (yyjson_is_num(value)) {
+        const auto number = yyjson_get_num(value);
+        if (!std::isfinite(number) || std::abs(number) > std::numeric_limits<float>::max() ||
+            (yyjson_is_int(value) && std::abs(number) > std::numeric_limits<int>::max()))
+            return false;
+    }
+    return true;
+}
+
+// Check the GLB envelope and strict JSON syntax before handing the document
+// to cgltf's token reader. No allocation depends on a claimed chunk length.
+bool valid_document(std::span<const std::uint8_t> bytes) {
+    if (bytes.size() < 12 || bytes.size() > kMaxAssetBytes)
+        return false;
+    if (std::memcmp(bytes.data(), "glTF", 4) == 0) {
+        const auto field = [&](std::size_t offset) {
+            std::uint32_t result;
+            std::memcpy(&result, bytes.data() + offset, sizeof(result));
+            return result;
+        };
+        if (bytes.size() < 20 || field(4) != 2 || field(8) != bytes.size())
+            return false;
+        const auto length = field(12);
+        if (length % 4 || length > bytes.size() - 20 ||
+            std::memcmp(bytes.data() + 16, "JSON", 4) != 0)
+            return false;
+        const auto end = 20 + length;
+        if (end != bytes.size() &&
+            (bytes.size() - end < 8 || field(end) % 4 || field(end) != bytes.size() - end - 8 ||
+             std::memcmp(bytes.data() + end + 4, "BIN\0", 4) != 0))
+            return false;
+        bytes = bytes.subspan(20, length);
+    }
+    if (bytes.empty() || bytes.size() > kMaxJsonBytes)
+        return false;
+    const std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+        yyjson_read(reinterpret_cast<const char*>(bytes.data()), bytes.size(), YYJSON_READ_NOFLAG),
+        yyjson_doc_free);
+    if (!doc || yyjson_doc_get_val_count(doc.get()) > 262144)
+        return false;
+    auto* root = yyjson_doc_get_root(doc.get());
+    return yyjson_equals_str(yyjson_obj_get(yyjson_obj_get(root, "asset"), "version"), "2.0") &&
+           valid_structure(root, 0);
+}
+
+bool consume(std::size_t& remaining, std::size_t amount) {
+    if (amount > remaining)
+        return false;
+    remaining -= amount;
+    return true;
+}
+
+bool valid_layout(const cgltf_data& data, bool from_memory) {
+    std::size_t remaining = kMaxAssetBytes;
+    for (std::size_t i = 0; i < data.buffers_count; ++i) {
+        const auto& buffer = data.buffers[i];
+        if (!buffer.size || !consume(remaining, buffer.size))
+            return false;
+        if (!buffer.uri) {
+            if (i != 0 || !data.bin || buffer.size > data.bin_size)
+                return false;
+        } else if (std::string_view uri{buffer.uri}; uri.starts_with("data:")) {
+            const auto comma = uri.find(',');
+            if (comma == uri.npos || uri.size() - comma - 1 < (buffer.size * 8 + 5) / 6)
+                return false;
+        } else if (from_memory) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < data.images_count; ++i)
+        if (from_memory && data.images[i].uri)
+            return false;
+    for (std::size_t i = 0; i < data.buffer_views_count; ++i) {
+        const auto& view = data.buffer_views[i];
+        if (!view.buffer || !view.size || view.offset > view.buffer->size ||
+            view.size > view.buffer->size - view.offset || view.has_meshopt_compression)
+            return false;
+    }
+    // cgltf_validate itself reads indices. Validate physical alignment and
+    // ranges first, using subtraction/division so large counts cannot wrap.
+    for (std::size_t i = 0; i < data.accessors_count; ++i) {
+        const auto& a = data.accessors[i];
+        const auto* view = a.buffer_view;
+        const auto unit = cgltf_component_size(a.component_type);
+        const auto element = cgltf_calc_size(a.type, a.component_type);
+        if (!view || a.is_sparse || !unit || !element || !a.count || a.offset > view->size ||
+            element > view->size - a.offset || (view->offset + a.offset) % unit ||
+            a.stride < element || a.stride > 252 || a.stride % unit ||
+            a.count - 1 > (view->size - a.offset - element) / a.stride)
+            return false;
+    }
+    // A single small buffer can be referenced repeatedly. Bound the expanded
+    // model, including index scans in cgltf_validate, not just the source file.
+    std::size_t vertices = 262144, indices = 786432, samples = 524288;
+    for (std::size_t i = 0; i < data.meshes_count; ++i) {
+        const auto& mesh = data.meshes[i];
+        for (std::size_t p = 0; p < mesh.primitives_count; ++p) {
+            const auto& primitive = mesh.primitives[p];
+            if (!primitive.attributes_count || !primitive.indices ||
+                !consume(vertices, primitive.attributes[0].data->count) ||
+                !consume(indices, primitive.indices->count) || primitive.indices->count % 3)
+                return false;
+        }
+    }
+    for (std::size_t i = 0; i < data.skins_count; ++i) {
+        const auto& skin = data.skins[i];
+        if (skin.inverse_bind_matrices && (skin.inverse_bind_matrices->type != cgltf_type_mat4 ||
+                                           skin.inverse_bind_matrices->count != skin.joints_count))
+            return false;
+    }
+    for (std::size_t i = 0; i < data.animations_count; ++i) {
+        const auto& animation = data.animations[i];
+        for (std::size_t j = 0; j < animation.channels_count; ++j)
+            if (!consume(samples, animation.channels[j].sampler->input->count))
+                return false;
+    }
+    // Keep parent walks bounded even before the validator checks cycles.
+    for (std::size_t i = 0; i < data.nodes_count; ++i) {
+        unsigned depth = 0;
+        for (auto* node = data.nodes[i].parent; node; node = node->parent)
+            if (++depth > 128)
+                return false;
+    }
+    return true;
+}
+
+bool unpack(const cgltf_accessor* source, std::span<float> values) {
+    return cgltf_accessor_unpack_floats(source, values.data(), values.size()) == values.size() &&
+           std::ranges::all_of(values, [](float v) { return std::isfinite(v); });
 }
 
 // glTF permits arbitrary extras. Only a top-level member of an object
@@ -197,12 +382,16 @@ std::optional<MeshData> read_primitive(const cgltf_primitive& primitive,
         return std::nullopt;
     }
 
+    if (positions->type != cgltf_type_vec3 || (normals && normals->type != cgltf_type_vec3) ||
+        (uvs && uvs->type != cgltf_type_vec2) || (joints && joints->type != cgltf_type_vec4) ||
+        (weights && weights->type != cgltf_type_vec4))
+        return std::nullopt;
     const cgltf_size vertex_count = positions->count;
     MeshData mesh;
     mesh.vertices.resize(vertex_count);
 
     std::vector<float> scratch(vertex_count * 3);
-    if (cgltf_accessor_unpack_floats(positions, scratch.data(), vertex_count * 3) == 0) {
+    if (!unpack(positions, scratch)) {
         log::error("glTF '{}': failed to unpack POSITION", path.string());
         return std::nullopt;
     }
@@ -210,8 +399,9 @@ std::optional<MeshData> read_primitive(const cgltf_primitive& primitive,
         mesh.vertices[v].position = {scratch[v * 3 + 0], scratch[v * 3 + 1], scratch[v * 3 + 2]};
     }
 
-    if (normals != nullptr && normals->count == vertex_count &&
-        cgltf_accessor_unpack_floats(normals, scratch.data(), vertex_count * 3) != 0) {
+    if (normals != nullptr && normals->count == vertex_count) {
+        if (!unpack(normals, scratch))
+            return std::nullopt;
         for (cgltf_size v = 0; v < vertex_count; ++v) {
             mesh.vertices[v].normal = {scratch[v * 3 + 0], scratch[v * 3 + 1], scratch[v * 3 + 2]};
         }
@@ -219,10 +409,10 @@ std::optional<MeshData> read_primitive(const cgltf_primitive& primitive,
 
     if (uvs != nullptr && uvs->count == vertex_count) {
         std::vector<float> uv_scratch(vertex_count * 2);
-        if (cgltf_accessor_unpack_floats(uvs, uv_scratch.data(), vertex_count * 2) != 0) {
-            for (cgltf_size v = 0; v < vertex_count; ++v) {
-                mesh.vertices[v].uv = {uv_scratch[v * 2 + 0], uv_scratch[v * 2 + 1]};
-            }
+        if (!unpack(uvs, uv_scratch))
+            return std::nullopt;
+        for (cgltf_size v = 0; v < vertex_count; ++v) {
+            mesh.vertices[v].uv = {uv_scratch[v * 2 + 0], uv_scratch[v * 2 + 1]};
         }
     }
 
@@ -232,17 +422,15 @@ std::optional<MeshData> read_primitive(const cgltf_primitive& primitive,
         // through read_uint rather than the float unpacker.
         std::array<cgltf_uint, 4> joint_scratch{};
         std::vector<float> weight_scratch(vertex_count * 4);
-        const bool weights_ok =
-            cgltf_accessor_unpack_floats(weights, weight_scratch.data(), vertex_count * 4) != 0;
+        if (!unpack(weights, weight_scratch))
+            return std::nullopt;
         for (cgltf_size v = 0; v < vertex_count; ++v) {
             if (cgltf_accessor_read_uint(joints, v, joint_scratch.data(), 4)) {
                 mesh.vertices[v].joints = {joint_scratch[0], joint_scratch[1], joint_scratch[2],
                                            joint_scratch[3]};
             }
-            if (weights_ok) {
-                mesh.vertices[v].weights = {weight_scratch[v * 4 + 0], weight_scratch[v * 4 + 1],
-                                            weight_scratch[v * 4 + 2], weight_scratch[v * 4 + 3]};
-            }
+            mesh.vertices[v].weights = {weight_scratch[v * 4 + 0], weight_scratch[v * 4 + 1],
+                                        weight_scratch[v * 4 + 2], weight_scratch[v * 4 + 3]};
         }
     }
 
@@ -265,7 +453,9 @@ std::optional<MeshData> read_primitive(const cgltf_primitive& primitive,
 
 // Decodes one glTF image to RGBA8. Images live either inside the file
 // (a buffer view, which is what .glb uses) or beside it as a URI.
-GltfImage decode_image(const cgltf_image& image, const std::filesystem::path& gltf_path) {
+std::optional<GltfImage> decode_image(const cgltf_image& image,
+                                      const std::filesystem::path& gltf_path,
+                                      std::size_t& pixels_left) {
     GltfImage out;
     out.name = image.name != nullptr ? image.name : "";
 
@@ -284,12 +474,12 @@ GltfImage decode_image(const cgltf_image& image, const std::filesystem::path& gl
             return out;
         }
         const std::filesystem::path file = gltf_path.parent_path() / image.uri;
-        std::ifstream stream(file, std::ios::binary);
-        if (!stream) {
+        auto contents = read_asset_bytes(file);
+        if (!contents) {
             log::warn("glTF '{}': missing texture file '{}'", path_string(gltf_path), image.uri);
             return out;
         }
-        file_bytes.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+        file_bytes = std::move(*contents);
         encoded = file_bytes.data();
         encoded_size = static_cast<int>(file_bytes.size());
     } else {
@@ -297,6 +487,15 @@ GltfImage decode_image(const cgltf_image& image, const std::filesystem::path& gl
     }
 
     int channels = 0;
+    int width = 0, height = 0;
+    if (!stbi_info_from_memory(encoded, encoded_size, &width, &height, &channels)) {
+        // Keep the image slot so the renderer can use its missing-texture checkerboard.
+        log::warn("glTF '{}': unreadable image '{}'", path_string(gltf_path), out.name);
+        return out;
+    }
+    if (width <= 0 || height <= 0 || width > STBI_MAX_DIMENSIONS || height > STBI_MAX_DIMENSIONS ||
+        !consume(pixels_left, static_cast<std::size_t>(width) * static_cast<std::size_t>(height)))
+        return std::nullopt;
     stbi_uc* pixels =
         stbi_load_from_memory(encoded, encoded_size, &out.width, &out.height, &channels, 4);
     if (pixels == nullptr) {
@@ -338,10 +537,23 @@ std::vector<GltfLamp> nearest_lamps(std::span<const GltfLamp> lamps, glm::vec3 c
     return result;
 }
 
-std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decode_images) {
+namespace {
+std::optional<GltfModel> import_gltf(std::span<const std::uint8_t> bytes,
+                                     const std::filesystem::path& path, bool decode_images) {
+    if (!valid_document(bytes)) {
+        log::error("glTF '{}': malformed or oversized document", path.string());
+        return std::nullopt;
+    }
+    // A caller can pass a subspan at any address. cgltf reads typed indices
+    // directly from a GLB's binary chunk, which needs four-byte alignment.
+    std::vector<std::uint8_t> aligned;
+    if (reinterpret_cast<std::uintptr_t>(bytes.data()) % alignof(std::uint32_t)) {
+        aligned.assign(bytes.begin(), bytes.end());
+        bytes = aligned;
+    }
     cgltf_options options{};
     cgltf_data* data = nullptr;
-    cgltf_result result = cgltf_parse_file(&options, path.string().c_str(), &data);
+    cgltf_result result = cgltf_parse(&options, bytes.data(), bytes.size(), &data);
     if (result != cgltf_result_success) {
         log::error("glTF '{}': parse failed (cgltf result {})", path.string(),
                    static_cast<int>(result));
@@ -353,7 +565,12 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
         ~DataGuard() { cgltf_free(data); }
     } guard{data};
 
-    result = cgltf_load_buffers(&options, data, path.string().c_str());
+    if (!valid_layout(*data, path.empty())) {
+        log::error("glTF '{}': unsupported or unsafe buffer layout", path.string());
+        return std::nullopt;
+    }
+    // A null base path also disables cgltf's filesystem fallback.
+    result = cgltf_load_buffers(&options, data, path.empty() ? nullptr : path.string().c_str());
     if (result != cgltf_result_success) {
         log::error("glTF '{}': buffer load failed (cgltf result {})", path.string(),
                    static_cast<int>(result));
@@ -375,9 +592,13 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
     }
 
     if (decode_images) {
+        std::size_t pixels_left = kMaxImagePixels;
         model.images.reserve(data->images_count);
         for (cgltf_size i = 0; i < data->images_count; ++i) {
-            model.images.push_back(decode_image(data->images[i], path));
+            auto image = decode_image(data->images[i], path, pixels_left);
+            if (!image)
+                return std::nullopt;
+            model.images.push_back(std::move(*image));
         }
     } else {
         // Keep indices valid for code that inspects materials without pixels.
@@ -527,8 +748,7 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
         if (skin.inverse_bind_matrices != nullptr) {
             const cgltf_size count = skin.inverse_bind_matrices->count;
             std::vector<float> scratch(count * 16);
-            if (cgltf_accessor_unpack_floats(skin.inverse_bind_matrices, scratch.data(),
-                                             count * 16) != 0) {
+            if (unpack(skin.inverse_bind_matrices, scratch)) {
                 out.inverse_bind_matrices.resize(count);
                 for (cgltf_size m = 0; m < count; ++m) {
                     // glTF matrices are column-major, same as glm.
@@ -584,13 +804,13 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
             const cgltf_size components = out_channel.path == GltfAnimationPath::Rotation ? 4u : 3u;
 
             out_channel.times.resize(times->count);
-            if (cgltf_accessor_unpack_floats(times, out_channel.times.data(), times->count) == 0) {
-                continue;
-            }
+            if (times->type != cgltf_type_scalar ||
+                values->type != (components == 4 ? cgltf_type_vec4 : cgltf_type_vec3) ||
+                !unpack(times, out_channel.times))
+                return std::nullopt;
             std::vector<float> scratch(values->count * components);
-            if (cgltf_accessor_unpack_floats(values, scratch.data(), scratch.size()) == 0) {
-                continue;
-            }
+            if (!unpack(values, scratch))
+                return std::nullopt;
             out_channel.values.resize(values->count);
             for (cgltf_size k = 0; k < values->count; ++k) {
                 out_channel.values[k] = {scratch[k * components + 0], scratch[k * components + 1],
@@ -615,6 +835,21 @@ std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decod
         path.string(), model.nodes.size(), model.meshes.size(), model.materials.size(), decoded,
         model.images.size(), model.skins.size(), model.animations.size());
     return model;
+}
+
+}  // namespace
+
+std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decode_images) {
+    const auto bytes = read_asset_bytes(path);
+    if (!bytes) {
+        log::error("glTF '{}': unreadable or oversized file", path.string());
+        return std::nullopt;
+    }
+    return import_gltf(*bytes, path, decode_images);
+}
+
+std::optional<GltfModel> load_gltf(std::span<const std::uint8_t> bytes, bool decode_images) {
+    return import_gltf(bytes, {}, decode_images);
 }
 
 }  // namespace eng

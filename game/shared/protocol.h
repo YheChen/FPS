@@ -13,7 +13,9 @@
 
 #include "engine/net/byte_buffer.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
 #include "game/shared/player_class.h"
@@ -27,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 44;
+inline constexpr std::uint16_t kProtocolVersion = 48;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -110,10 +112,20 @@ enum class MessageType : std::uint8_t {
     ClassChoice = 38,        // client -> server, reliable for the next spawn
     PingRequest = 39,        // client -> server, reliable
     Ping = 40,               // server -> sender's team, reliable
-    MapChunk = 41,           // private creator -> server -> room, reliable
+    MapChunk = 41,           // custom map upload or download, reliable
     CompetitionAction = 42,  // private room player -> server, reliable
     CompetitionState = 43,   // server -> private room members, reliable
     ChallengeProgress = 44,  // server -> profile owner, reliable
+    EquipCosmetics = 45,     // player -> server, reliable
+    SprayRequest = 46,       // player -> server, reliable, uses last authoritative aim
+    SprayPlaced = 47,        // server -> nearby clients, reliable
+    ReportPlayer = 48,       // player -> server, reliable
+    AdminRequest = 49,       // admin -> server, reliable
+    AdminPage = 50,          // server -> requesting admin, reliable
+    ModerationNotice = 51,   // server -> affected player, reliable
+    LibraryRequest = 52,     // player -> server, reliable
+    LibraryPage = 53,        // server -> requesting player, reliable
+    LibraryResult = 54,      // server -> requesting player, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -128,7 +140,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::ChallengeProgress;
+inline constexpr MessageType kLastMessageType = MessageType::LibraryResult;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -438,6 +450,7 @@ struct RoomSettingsMsg {
     std::uint8_t best_of = 0;  // 0 disables series play, otherwise 1, 3 or 5.
     bool overtime = false;
     bool pauses = false;
+    HouseRules rules{};
 };
 
 struct RoomInfoMsg {
@@ -477,7 +490,7 @@ struct CompetitionStateMsg {
 };
 
 // Keep the largest map below per-message transport limits, including
-// framing. RoomSettings or ServerWelcome commits the ordered chunks.
+// framing. The next room or library message identifies the completed file.
 inline constexpr std::size_t kMapChunkBytes = 8192;
 inline constexpr std::string_view kCustomMapPrefix = "maps/custom-";
 struct MapChunkMsg {
@@ -507,6 +520,8 @@ struct ServerWelcome {
     std::uint32_t server_tick = 0;
     std::string map;  // e.g. "maps/arena02.glb"
     Team team = Team::A;
+    MatchMode mode = MatchMode::Tdm;
+    HouseRules rules{};
 };
 
 // The name is for display only. Multiple profiles and a legacy career
@@ -534,7 +549,143 @@ struct ProfileProgressMsg {
     std::uint16_t best_wave = 0;
     RankTier tier = RankTier::Unranked;
     std::uint8_t badge = 0;
+    Cosmetics equipped{};
+    std::uint16_t owned = 0;
     std::uint16_t best_round = 0;  // Zombies (M126)
+};
+
+struct EquipCosmeticsMsg {
+    Cosmetics equipped{};
+};
+
+struct SprayRequestMsg {};
+
+struct SprayPlacedMsg {
+    std::uint8_t spray = 0;
+    glm::vec3 position{0.0f};
+    glm::vec3 normal{0.0f};
+};
+
+enum class ReportReason : std::uint8_t { Cheating, Abuse, OffensiveName, Other };
+std::string_view report_reason_name(ReportReason reason);
+
+struct ReportPlayerMsg {
+    std::uint8_t player_id = 0;
+    ReportReason reason = ReportReason::Other;
+    std::uint32_t peer = 0;  // Identity from PlayerJoined. Room slots can be reused.
+};
+
+enum class RemoteAction : std::uint8_t {
+    Players,
+    Reports,
+    Bans,
+    Maps,
+    Warn,
+    Kick,
+    Mute,
+    Ban,
+    BanProfile,
+    Unban,
+    Map,
+    Resolve
+};
+
+struct AdminRequestMsg {
+    RemoteAction action = RemoteAction::Players;
+    // Lists use a page index. Commands use a peer, ban, map or report ID from that list.
+    std::uint32_t target = 0;
+    ReportReason reason = ReportReason::Other;
+    std::uint16_t minutes = 0;
+};
+
+inline constexpr std::size_t kAdminPageSize = 4;
+inline constexpr std::uint32_t kLastAdminPage = 65535;
+
+struct AdminItem {
+    std::uint32_t id = 0;
+    std::string title{};
+    std::string detail{};
+
+    bool operator==(const AdminItem&) const = default;
+};
+
+struct AdminPageMsg {
+    RemoteAction page = RemoteAction::Players;
+    std::uint32_t index = 0;
+    bool more = false;
+    std::vector<AdminItem> items{};
+};
+
+enum class ModerationKind : std::uint8_t {
+    AdminGranted,
+    AdminRevoked,
+    Reported,
+    Warned,
+    Kicked,
+    Banned,
+    Done,
+    Denied,
+    SlowDown
+};
+
+struct ModerationNoticeMsg {
+    ModerationKind kind = ModerationKind::Denied;
+    ReportReason reason = ReportReason::Other;
+};
+
+enum class LibraryAction : std::uint8_t {
+    Newest,
+    Popular,
+    Publish,
+    Download,
+    Vote,
+    Report,
+    Remove,
+    Feature,
+    Unfeature
+};
+enum class LibraryStatus : std::uint8_t {
+    Ok,
+    Missing,
+    Invalid,
+    Filtered,
+    Full,
+    Limit,
+    Duplicate,
+    Denied,
+    SlowDown,
+    StorageError
+};
+
+struct LibraryRequestMsg {
+    LibraryAction action = LibraryAction::Newest;
+    std::string map{};  // Exact custom map path for all actions except listings.
+    std::uint16_t page = 0;
+    ReportReason reason = ReportReason::Other;
+};
+
+struct LibraryEntry {
+    std::string map{}, name{}, author{};
+    std::vector<MatchMode> modes{};
+    std::uint32_t plays = 0, votes = 0;
+    bool featured = false, voted = false;
+
+    bool operator==(const LibraryEntry&) const = default;
+};
+
+inline constexpr std::size_t kLibraryPageSize = 4;
+
+struct LibraryPageMsg {
+    LibraryAction order = LibraryAction::Newest;
+    std::uint16_t page = 0;
+    bool more = false;
+    std::vector<LibraryEntry> items{};
+};
+
+struct LibraryResultMsg {
+    LibraryAction action = LibraryAction::Newest;
+    LibraryStatus status = LibraryStatus::Denied;
+    std::string map{};
 };
 
 struct ChallengeProgressMsg {
@@ -606,6 +757,7 @@ struct PlayerJoined {
     std::string name;
     Team team = Team::A;
     bool bot = false;
+    std::uint32_t peer = 0;  // Zero only for bots.
 };
 
 struct PlayerLeft {
@@ -681,8 +833,11 @@ enum class RoundPhase : std::uint8_t { Buy, Live, Planted, Result };
 enum class RoundReason : std::uint8_t { None, Elimination, Timeout, Detonated, Defused, Draw };
 
 // Team B attacks first in each overtime pair and in the ordinary round 13.
-constexpr Team round_attackers(std::uint8_t number) {
-    return number <= 6 || (number > 12 && number % 2 == 0) ? Team::A : Team::B;
+constexpr Team round_attackers(std::uint8_t number, std::uint16_t score_limit = 0) {
+    if (score_limit == 1)
+        return Team::A;
+    const int half = score_limit == 0 ? 6 : score_limit - 1;
+    return number <= half || (number > 2 * half && number % 2 == 0) ? Team::A : Team::B;
 }
 
 struct RoundView {
@@ -716,7 +871,7 @@ struct SurvivalView {
 };
 
 // Zombies (M126) are not players: they live in their own pool on the server
-// and cross the wire in their own snapshot section, nearest first, at most
+// and cross the wire in serial order after selecting the nearest, at most
 // kMaxZombieViews to each recipient.
 enum class ZombieState : std::uint8_t { Rising, Chasing, WindUp, Recover, Dying };
 inline constexpr ZombieState kLastZombieState = ZombieState::Dying;
@@ -758,7 +913,7 @@ struct Snapshot {
     std::vector<StrikeView> strikes;
     std::vector<SentryView> sentries;
     std::vector<RocketView> rockets;
-    // Search & Destroy and Survival share a section with the recipient's funds.
+    // Search, Duel, Survival and Zombies share a section with the recipient's funds.
     RoundView round{};
     SurvivalView survival{};
     std::uint16_t money = 0;
@@ -965,6 +1120,9 @@ struct FlashedMsg {
 // --- encode ---------------------------------------------------------------
 void write(eng::ByteWriter& w, const ClientHello& m);
 void write(eng::ByteWriter& w, const ClassChoiceMsg& m);
+// Shared by the room request, authoritative welcome and replay header.
+void write_house_rules(eng::ByteWriter& w, const HouseRules& rules);
+std::optional<HouseRules> read_house_rules(eng::ByteReader& r, MatchMode mode);
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m);
 void write(eng::ByteWriter& w, const RoomInfoMsg& m);
 void write(eng::ByteWriter& w, const CompetitionActionMsg& m);
@@ -992,6 +1150,16 @@ void write(eng::ByteWriter& w, const VoteCastMsg& m);
 void write(eng::ByteWriter& w, const VoteTallyMsg& m);
 void write(eng::ByteWriter& w, const LeaderboardMsg& m);
 void write(eng::ByteWriter& w, const ProfileProgressMsg& m);
+void write(eng::ByteWriter& w, const EquipCosmeticsMsg& m);
+void write(eng::ByteWriter& w, const SprayRequestMsg& m);
+void write(eng::ByteWriter& w, const SprayPlacedMsg& m);
+void write(eng::ByteWriter& w, const ReportPlayerMsg& m);
+void write(eng::ByteWriter& w, const AdminRequestMsg& m);
+void write(eng::ByteWriter& w, const AdminPageMsg& m);
+void write(eng::ByteWriter& w, const ModerationNoticeMsg& m);
+void write(eng::ByteWriter& w, const LibraryRequestMsg& m);
+void write(eng::ByteWriter& w, const LibraryPageMsg& m);
+void write(eng::ByteWriter& w, const LibraryResultMsg& m);
 void write(eng::ByteWriter& w, const ChallengeProgressMsg& m);
 void write(eng::ByteWriter& w, const KillCamMsg& m);
 void write(eng::ByteWriter& w, const HighlightMsg& m);
@@ -1028,10 +1196,12 @@ std::optional<InputPacket> read_input_packet(eng::ByteReader& r);
 std::optional<Snapshot> read_snapshot(eng::ByteReader& r);
 // History contains only successfully reconstructed snapshots for this recipient.
 std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
-                                            std::uint8_t recipient);
+                                            std::uint8_t recipient, const HouseRules& rules = {});
 std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r);
 std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r);
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r);
+std::optional<PlayerDamagedMsg> read_player_damaged_for_rules(eng::ByteReader& r,
+                                                              const HouseRules& rules);
 std::optional<HitConfirmMsg> read_hit_confirm(eng::ByteReader& r);
 std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r);
 std::optional<PlayerRespawnedMsg> read_player_respawned(eng::ByteReader& r);
@@ -1042,10 +1212,22 @@ std::optional<VoteCastMsg> read_vote_cast(eng::ByteReader& r);
 std::optional<VoteTallyMsg> read_vote_tally(eng::ByteReader& r);
 std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r);
 std::optional<ProfileProgressMsg> read_profile_progress(eng::ByteReader& r);
+std::optional<EquipCosmeticsMsg> read_equip_cosmetics(eng::ByteReader& r);
+std::optional<SprayRequestMsg> read_spray_request(eng::ByteReader& r);
+std::optional<SprayPlacedMsg> read_spray_placed(eng::ByteReader& r);
+std::optional<ReportPlayerMsg> read_report_player(eng::ByteReader& r);
+std::optional<AdminRequestMsg> read_admin_request(eng::ByteReader& r);
+std::optional<AdminPageMsg> read_admin_page(eng::ByteReader& r);
+std::optional<ModerationNoticeMsg> read_moderation_notice(eng::ByteReader& r);
+std::optional<LibraryRequestMsg> read_library_request(eng::ByteReader& r);
+std::optional<LibraryPageMsg> read_library_page(eng::ByteReader& r);
+std::optional<LibraryResultMsg> read_library_result(eng::ByteReader& r);
 std::optional<ChallengeProgressMsg> read_challenge_progress(eng::ByteReader& r);
 std::optional<KillCamMsg> read_kill_cam(eng::ByteReader& r);
 std::optional<HighlightMsg> read_highlight(eng::ByteReader& r);
 std::optional<WeaponStatusMsg> read_weapon_status(eng::ByteReader& r);
+std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
+                                                            const HouseRules& rules);
 std::optional<GrenadeStateMsg> read_grenade_state(eng::ByteReader& r);
 std::optional<GrenadeExplodedMsg> read_grenade_exploded(eng::ByteReader& r);
 std::optional<RocketExplodedMsg> read_rocket_exploded(eng::ByteReader& r);
@@ -1060,6 +1242,11 @@ std::optional<PingMsg> read_ping(eng::ByteReader& r);
 std::optional<VoiceFrameMsg> read_voice_frame(eng::ByteReader& r);
 std::optional<VoiceMuteMsg> read_voice_mute(eng::ByteReader& r);
 std::optional<MapChangeMsg> read_map_change(eng::ByteReader& r);
+
+// Validate one complete, standalone wire message in either direction.
+// Uses default house rules and no snapshot history. Stateful callers still
+// supply their own rules and baseline to the corresponding readers.
+bool decode_message(std::span<const std::uint8_t> bytes);
 
 // Reads and validates the leading type byte.
 std::optional<MessageType> read_message_type(eng::ByteReader& r);

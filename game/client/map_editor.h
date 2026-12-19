@@ -12,7 +12,7 @@
 
 namespace game {
 
-enum class EditorAction { None, Back, Play };
+enum class EditorAction { None, Back, Play, Publish };
 
 class MapEditor {
 public:
@@ -23,6 +23,7 @@ public:
     MatchMode play_mode() const { return mode_; }
     const eng::Camera& update(const eng::InputState& input, float dt, float aspect);
     EditorAction draw();
+    const BoxMap& publication() const { return *publication_; }
 
 private:
     enum class Tool { Select, Box, Marker };
@@ -39,13 +40,14 @@ private:
     unsigned field_ = 0;
     glm::vec3 field_value_{};
     std::string status_;
+    std::optional<BoxMap> publication_;
     std::vector<std::string> problems_;
 
     void viewport();
     void vector_field(const char* label, glm::vec3& value, float step, float low, float high);
     void inspector();
     void properties();
-    void files();
+    bool files();
     void check_mode();
     void home();
 };

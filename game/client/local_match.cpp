@@ -13,6 +13,7 @@
 #include "engine/net/transport.h"
 #include "game/server/server_game.h"
 #include "game/shared/box_map.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
@@ -23,9 +24,9 @@ namespace game {
 
 struct LocalMatch::State {
     State(const MapGeometry& map, const Arsenal& arsenal,
-          std::unique_ptr<eng::IServerTransport> host)
+          std::unique_ptr<eng::IServerTransport> host, HouseRules rules)
         // Public warmup waits for humans on both teams. Only one can join here.
-        : server(map, arsenal, false), net(std::move(host)) {}
+        : server(map, arsenal, false, rules), net(std::move(host)) {}
 
     ServerGame server;
     std::unique_ptr<eng::IServerTransport> net;
@@ -40,12 +41,16 @@ LocalMatch::~LocalMatch() = default;
 std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     const std::string& path, const eng::GltfModel& arena, const MapMarkers& markers,
     const Arsenal& arsenal, MatchMode mode, int bots, BotSkill skill, std::string& error,
-    std::shared_ptr<const BoxMap> custom) {
+    std::shared_ptr<const BoxMap> custom, HouseRules rules) {
     stop();
     error.clear();
-    // Co-op modes bring their own enemies: Survival's bots, Zombies' horde.
-    const bool survival = coop_mode(mode);
-    if (!survival && (bots < 1 || bots >= kMaxPlayers)) {
+    if (!valid_rules(rules, mode)) {
+        error = "Check the house rules for this mode.";
+        return nullptr;
+    }
+    // Co-op enemies join the local player under server control.
+    const bool coop = coop_mode(mode);
+    if (!coop && (bots < 1 || bots >= kMaxPlayers)) {
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
         return nullptr;
     }
@@ -57,7 +62,7 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
         error = path + ": " + *issue;
         return nullptr;
     }
-    if ((round_mode(mode) || mode == MatchMode::GunGame || survival || party_mode(mode)) &&
+    if ((round_mode(mode) || mode == MatchMode::GunGame || coop || party_mode(mode)) &&
         (arsenal.size() != kMaxWeapons || !arsenal.at(kKnifeSlot).melee)) {
         error = "This mode requires the full arsenal, including the knife";
         return nullptr;
@@ -73,8 +78,8 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     map.meshes = map.custom ? box_meshes(*map.custom) : map_meshes(arena);
 
     auto pair = eng::make_loopback();
-    auto state = std::make_unique<State>(map, arsenal, std::move(pair.server));
-    if (survival) {
+    auto state = std::make_unique<State>(map, arsenal, std::move(pair.server), rules);
+    if (coop) {
         // Wave enemies join after the local player, under server control.
         eng::log::info("Local {} on '{}'", match_mode_name(mode), path);
     } else {

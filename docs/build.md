@@ -7,6 +7,10 @@
 - Git (dependencies are fetched at configure time via `FetchContent`)
 - Internet access on first configure (Catch2 download)
 
+- Native client builds use OpenSSL 3 on Linux (`libssl-dev` on Ubuntu)
+  and macOS (`brew install openssl@3`), or Windows Schannel. CMake
+  verifies a pinned libcurl download. Browser and server-only builds skip it.
+
 ## Standard workflow (presets)
 
 ```sh
@@ -23,6 +27,93 @@ Other presets:
 | `release` | Optimized build, assertions disabled |
 | `asan`    | Debug + AddressSanitizer + UBSan     |
 | `web`     | WebAssembly client (Emscripten)      |
+
+## Desktop packages
+
+Run `scripts/package.sh` locally to build the Release preset with
+`FPS_PACKAGE_CLIENT=ON` and write an archive under `dist/`. Leave this
+option off for the usual debug executable. The desktop build embeds
+a version tag or Git description at configure time. Reconfigure when
+changing revisions. Source archives without Git use the project version.
+
+For a clean checkout of a release tag use
+`-DFPS_RELEASE_VERSION=vX.Y.Z -DFPS_PACKAGE_CLIENT=ON`. Build
+`fps_client` and `fps_server` in Release mode and run
+`python3 scripts/package.py --build build/release --out dist`.
+Verify with `python3 scripts/check_package.py --out dist --version vX.Y.Z`
+using Python 3.13. On headless Linux prefix that command with
+`xvfb-run -a`. The check uses an isolated profile and an unrelated working
+directory. It extracts to a path containing spaces and non-ASCII characters,
+checks both executables, verifies where settings were saved and captures
+an offline bot match.
+
+A version tag `vX.Y.Z` or a test tag `vX.Y.Z-test.N` builds all three
+platforms on GitHub Actions. An ordinary packaging PR runs the same
+checks without creating a release. The tag workflow collects the
+archives, verifies SHA-256 sums and attaches both to a draft release with
+the wire protocol in its notes. The maintainer reviews and publishes a
+real release once the matching server is available. The workflow neither
+deploys the game nor moves the live client tag.
+
+The desktop icons come from `python3 tools/gen_desktop_icons.py`. They
+reuse the installed web app drawing. The macOS app contains a private
+asset copy so it can be moved independently. Windows uses a GUI launcher.
+The server stays a console program on all platforms.
+
+## Parser regression tests
+
+Install LLVM Clang with compiler-rt including libFuzzer. The standard
+macOS command line tools can lack this runtime. On Ubuntu install
+`clang libclang-rt-dev`. Use a separate build folder and run from the
+repository root.
+
+```sh
+CC=clang CXX=clang++ cmake -S . -B build/fuzz -DCMAKE_BUILD_TYPE=Release \
+  -DFPS_BUILD_CLIENT=OFF -DFPS_BUILD_TESTS=OFF -DFPS_BUILD_FUZZERS=ON
+cmake --build build/fuzz --parallel 4 --target fuzzers
+python3 tools/run_fuzzers.py build/fuzz --seconds 600 --jobs 2
+```
+
+The option enables AddressSanitizer, UndefinedBehaviorSanitizer and
+coverage for first-party parsers. The ten executables share the same
+entry points as the native corpus test. Each receives bytes in memory.
+The WebSocket reader needs no sockets. The glTF reader accepts embedded
+resources only in memory. The path overload can still open adjacent
+assets. Both enforce bounded buffer layouts and image dimensions.
+Headless parser builds include Opus but skip graphics and desktop TLS.
+
+The seed generator uses the current writers for all 54 wire types, a
+replay, an editor layout, its share code, settings, stats and an encoded
+voice frame. It adds a match listing and checked-in WebSocket, server
+volume and triangle fixtures. The runner mutates only copies inside
+`build/fuzz/corpus`. CI uses two workers and 15 seconds per family.
+
+For every failure, keep the smallest reproducible input under
+`tests/fuzz/regressions/<family>/` alongside the fix. Preserve its bytes
+exactly. The CI failure artifact includes the sample and log. Reproduce
+locally with `build/fuzz/tests/fuzz/fps_fuzz_<family> <sample>` and run
+`ctest --preset debug -R 'Saved parser inputs'` after rebuilding. That
+ordinary Catch2 test needs no LLVM runtime. Update the dispatch and
+message seed test together whenever the protocol gains a wire type.
+
+## Desktop transport checks
+
+On macOS and Linux install Python 3 and the OpenSSL command line tool for
+the local certificate test. Run `ctest --preset debug -R 'WebSocket|tls_loopback'`.
+For an end-to-end test install Caddy and run
+`python3 tests/net/caddy_smoke.py --build build/debug`. The fixture
+uses temporary keys and a synthetic profile. It checks both sides of
+the proxy in memory. No system trust settings change. On Linux use
+`xvfb-run -a python3 tests/net/caddy_smoke.py --build build/debug --desktop`
+to launch the game too. On macOS the dedicated smoke workflow sets
+`-DCURL_CA_FALLBACK=ON` in a separate build so that OpenSSL can read a
+temporary `SSL_CERT_FILE` for this test. The packaged Mac client uses
+SecTrust. All tests require valid hostnames and certificate chains.
+The separate `--live` option sends a guest
+spectator hello to the public service. An explicit version rejection
+proves reachability only. A welcome requires a matching server protocol.
+With `--live --desktop`, a successful guest handshake also launches the
+desktop client as an anonymous spectator in public room 1.
 
 ## Web (WebAssembly) client
 
@@ -267,6 +358,7 @@ bots still replays exactly.
 | `FPS_ENABLE_SANITIZERS`   | OFF     | ASan + UBSan on all project targets     |
 | `FPS_WARNINGS_AS_ERRORS`  | OFF     | `-Werror` / `/WX` (always ON in CI)     |
 | `FPS_ENABLE_WEBRTC`       | OFF     | Native WebRTC DataChannel transport     |
+| `FPS_BUILD_FUZZERS` | OFF | Clang parser checks with ASan and UBSan |
 | `FPS_BUILD_CLIENT`        | ON      | Client + SDL/GL/audio deps (OFF = server only) |
 
 ## Running

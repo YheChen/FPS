@@ -30,11 +30,12 @@ float hash_signed(std::uint32_t seed) {
 
 // Piecewise-linear against speed normalised to the walking top speed, so the
 // curve follows the movement config rather than a number typed next to it.
-float gait_gain(float speed, bool crouching, const FootstepConfig& config) {
+float gait_gain(float speed, bool crouching, const FootstepConfig& config,
+                const MoveConfig& movement) {
     if (crouching) {
         return config.crouch_gain;
     }
-    const float relative = speed / kMove.max_speed;
+    const float relative = speed / movement.max_speed;
     if (relative <= config.creep_fraction) {
         return config.creep_gain;
     }
@@ -44,16 +45,17 @@ float gait_gain(float speed, bool crouching, const FootstepConfig& config) {
     }
     // Sprint is a real multiplier on top speed, so the loud end of the ramp
     // sits exactly where sprinting actually gets you and not a metre further.
-    const float t = glm::clamp((relative - 1.0f) / (kMove.sprint_multiplier - 1.0f), 0.0f, 1.0f);
+    const float t = glm::clamp((relative - 1.0f) / (movement.sprint_multiplier - 1.0f), 0.0f, 1.0f);
     return glm::mix(config.run_gain, config.sprint_gain, t);
 }
 
 }  // namespace
 
-float footstep_hearing_range(float speed, bool crouching, bool light_step) {
+float footstep_hearing_range(float speed, bool crouching, bool light_step,
+                             const MoveConfig& movement) {
     if (speed < 0.01f)
         return 0.0f;
-    return landing_hearing_range(gait_gain(speed, crouching, kFootsteps), light_step);
+    return landing_hearing_range(gait_gain(speed, crouching, kFootsteps, movement), light_step);
 }
 
 float landing_hearing_range(float gain, bool light_step) {
@@ -67,7 +69,7 @@ float landing_hearing_range(float gain, bool light_step) {
 
 FootstepEvent update_footsteps(FootstepState& state, const glm::vec3& position,
                                const glm::vec3& velocity, bool on_ground, bool crouching,
-                               const FootstepConfig& config) {
+                               const FootstepConfig& config, const MoveConfig& movement) {
     FootstepEvent event;
 
     const glm::vec3 delta = position - state.last_position;
@@ -134,8 +136,9 @@ FootstepEvent update_footsteps(FootstepState& state, const glm::vec3& position,
 
     event.stepped = true;
     event.variant = state.variant;
-    event.gain = gait_gain(glm::length(glm::vec2{velocity.x, velocity.z}), crouching, config) *
-                 (1.0f + config.gain_jitter * hash_signed(roll ^ 0x9e3779b9u));
+    event.gain =
+        gait_gain(glm::length(glm::vec2{velocity.x, velocity.z}), crouching, config, movement) *
+        (1.0f + config.gain_jitter * hash_signed(roll ^ 0x9e3779b9u));
     event.pitch = 1.0f + config.pitch_jitter * hash_signed(roll ^ 0x85ebca6bu);
     return event;
 }

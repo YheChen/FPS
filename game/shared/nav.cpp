@@ -554,7 +554,7 @@ void NavGrid::rebuild_links() {
     };
     // Same precedence as advance_player for overlapping triggers.
     for (const JumpPad& pad : traversal_.pads) {
-        add(pad.position, pad.target, true, pad.flight_seconds * kMove.max_speed);
+        add(pad.position, pad.target, true, pad.flight_seconds * params_.walk_speed);
     }
     for (const Teleporter& gate : traversal_.teleporters) {
         add(gate.entry, gate.exit, false, 0.0f);

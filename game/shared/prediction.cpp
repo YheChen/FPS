@@ -6,8 +6,10 @@
 
 namespace game {
 
-Prediction::Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const Traversal& traversal)
-    : world_(&world), controller_(world, spawn), traversal_(traversal) {
+Prediction::Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const Traversal& traversal,
+                       const MoveConfig& movement)
+    : world_(&world), controller_(world, spawn), traversal_(traversal), movement_(movement) {
+    configure_jump_pads(traversal_, movement_);
     state_.position = spawn;
     previous_state_ = state_;
 }
@@ -15,7 +17,7 @@ Prediction::Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const T
 TraversalEvent Prediction::tick(const InputCommand& command) {
     previous_state_ = state_;
     const auto event =
-        advance_player(state_, command, kTickSeconds, controller_, *world_, kMove, traversal_);
+        advance_player(state_, command, kTickSeconds, controller_, *world_, movement_, traversal_);
     if (event.exit_yaw) {
         // Never interpolate a camera path through the walls between gates.
         previous_state_ = state_;
@@ -53,8 +55,8 @@ Prediction::ReconcileResult Prediction::reconcile(const PlayerState& authoritati
     // exact shared movement code.
     state_ = authoritative;
     for (const InputCommand& command : pending_) {
-        const auto event =
-            advance_player(state_, command, kTickSeconds, controller_, *world_, kMove, traversal_);
+        const auto event = advance_player(state_, command, kTickSeconds, controller_, *world_,
+                                          movement_, traversal_);
         if (event.exit_yaw) {
             authoritative_yaw = event.exit_yaw;
         }

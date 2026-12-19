@@ -14,11 +14,13 @@
 #include <string_view>
 
 #include "game/client/competition_hud.h"
+#include "game/client/cosmetic_art.h"
 #include "game/client/duel_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/mode_display.h"
 #include "game/client/ping.h"
 #include "game/client/ui.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
@@ -92,15 +94,16 @@ NetClient::Scores local_scores(const NetClient& net) {
 
 void draw_health(const Block& b, const NetClient* net) {
     const float health = net ? net->self_health() : 100.0f;
-    const ImU32 color = health <= 25.0f ? ui::danger : ui::accent;
+    const float base = net && net->infected() ? static_cast<float>(kInfectedHealth) : 100.0f;
+    const float maximum = net ? base * net->rules().health_scale : base;
+    const bool low = health <= maximum * 0.25f;
+    const ImU32 color = low ? ui::danger : ui::accent;
     const float w = net ? 216.0f : 126.0f;
     b.rect(0, 0, w, 68, ui::panel);
     b.rect(14, 23, 22, 7, color);
     b.rect(21.5f, 15.5f, 7, 22, color);
-    b.label(77, 25, 42, health <= 25.0f ? color : ui::white,
-            std::format("{:.0f}", std::ceil(health)), 0.5f, 68);
-    const bool infected = net && net->infected();
-    const float maximum = infected ? static_cast<float>(kInfectedHealth) : 100.0f;
+    b.label(77, 25, 42, low ? color : ui::white, std::format("{:.0f}", std::ceil(health)), 0.5f,
+            68);
     b.meter(w, health / maximum, color, static_cast<int>(maximum / 10.0f));
     if (net) {
         const auto score = local_scores(*net);
@@ -133,7 +136,7 @@ void draw_inventory(const Block& b, const WeaponConfig& config, const Loadout& l
         b.meter(216, loaded ? 1.0f : 0.0f, ui::accent, 1);
         return;
     }
-    const bool grenades = net && !net->fixed_loadout();
+    const bool grenades = net && net->rules().grenades && !net->fixed_loadout();
     b.label(14, grenades ? 17.0f : 26.0f, 19, reloading ? color : ui::white,
             reloading ? "RELOADING" : uppercase(config.name), 0.0f, 92);
     if (grenades) {
@@ -231,12 +234,22 @@ void draw_practice(const Block& b, int targets, int falls) {
     b.label(103, 19, 17, ui::muted, std::format("{} FALLS", falls), 0.5f, 72);
 }
 
-std::string_view mode_label(MatchMode mode) {
-    if (mode == MatchMode::Ctf)
-        return "CTF  /  FIRST TO 3";
-    if (mode == MatchMode::Domination)
-        return "DOM  /  FIRST TO 200";
-    return mode_display(mode).heading;
+std::uint16_t score_target(const NetClient& net) {
+    return net.rules().score_limit ? net.rules().score_limit
+                                   : default_score_limit(net.match_mode());
+}
+
+std::string mode_label(const NetClient& net) {
+    const auto mode = net.match_mode();
+    if (mode == MatchMode::Ctf || mode == MatchMode::Domination ||
+        ((mode == MatchMode::Tdm || mode == MatchMode::Ffa) && net.rules().score_limit)) {
+        const auto name = mode == MatchMode::Ctf          ? "CTF"
+                          : mode == MatchMode::Domination ? "DOM"
+                          : mode == MatchMode::Tdm        ? "TDM"
+                                                          : "FFA";
+        return std::format("{}  /  FIRST TO {}", name, score_target(net));
+    }
+    return std::string(mode_display(mode).heading);
 }
 
 // The other seat in a duel. Empty until somebody has taken it.
@@ -248,7 +261,8 @@ std::optional<std::string> duel_opponent(const NetClient& net) {
 }
 
 void draw_duel_banner(const NetClient& net, float s) {
-    const auto banner = duel_ui::banner(net.round(), net.my_team(), duel_opponent(net).has_value());
+    const auto banner =
+        duel_ui::banner(net.round(), net.my_team(), duel_opponent(net).has_value(), net.rules());
     if (banner.title.empty())
         return;
     const auto screen = ImGui::GetIO().DisplaySize;
@@ -267,12 +281,12 @@ void draw_score(const Block& b, const NetClient& net) {
         b.label(0, 16, 21, ui::white, "ONE IN THE", 0.5f, 112);
         b.label(0, 36, 21, ui::white, "CHAMBER", 0.5f, 112);
     } else if (ladder) {
-        b.label(0, 16, 22, ui::white, mode_label(net.match_mode()), 0.5f, 112);
+        b.label(0, 16, 22, ui::white, mode_label(net), 0.5f, 112);
         b.label(0, 38, 14, ui::muted, std::format("RUNG  /  {}", kGunLadder.size()));
     } else {
         b.label(0, 16, 29, seconds <= 10 ? ui::danger : ui::white,
                 std::format("{:02}:{:02}", seconds / 60, seconds % 60), 0.5f, 112);
-        b.label(0, 38, 14, ui::muted, mode_label(net.match_mode()), 0.5f, 112);
+        b.label(0, 38, 14, ui::muted, mode_label(net), 0.5f, 112);
     }
 
     const auto side = [&](float direction, std::string_view name, std::uint16_t score,
@@ -293,7 +307,7 @@ void draw_score(const Block& b, const NetClient& net) {
         side(1, duel_opponent(net).value_or("OPPONENT"), net.team_score(other_team(mine)),
              ui::white);
         b.rect(-174, 52, 348, 25, ui::panel);
-        b.label(0, 64, 15, ui::muted, duel_ui::round_line(net.round()), 0.5f, 328);
+        b.label(0, 64, 15, ui::muted, duel_ui::round_line(net.round(), net.rules()), 0.5f, 328);
     } else if (net.match_mode() == MatchMode::Oitc) {
         const auto lives = net.chamber_lives(net.my_id());
         side(-1, "YOUR LIVES", lives, lives <= 1 ? ui::danger : ui::accent);
@@ -340,11 +354,11 @@ struct Markers {
     std::size_t count = 0;
 
     void add(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
-             const glm::vec3& color, ImU32 text_color = 0);
+             const glm::vec3& color, ImU32 text_color = 0, std::uint8_t emblem = 0);
 };
 
 void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::string_view label,
-                  const glm::vec3& color, ImU32 text_color) {
+                  const glm::vec3& color, ImU32 text_color, std::uint8_t emblem) {
     const glm::vec4 clip = camera.view_projection() * glm::vec4(anchor, 1.0f);
     if (clip.w <= 0.0f || std::abs(clip.x) > clip.w || std::abs(clip.y) > clip.w) {
         return;
@@ -356,8 +370,9 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
     }
     const float x = display.x * 0.5f * (1.0f + clip.x / clip.w);
     const float y = display.y * 0.5f * (1.0f - clip.y / clip.w);
+    const float inset = emblem ? 10 * s : 0.0f;
     const float half =
-        std::min(ui::measure(15 * s, label, true).x * 0.5f + 10 * s, display.x * 0.5f);
+        std::min(ui::measure(15 * s, label, true).x * 0.5f + 10 * s + inset, display.x * 0.5f);
     const float cx = std::clamp(x, half, display.x - half);
     // A view down a lane can put all three markers in the same spot. Find
     // the nearest free row without moving the arrow away from its bearing.
@@ -396,8 +411,11 @@ void Markers::add(const eng::Camera& camera, const glm::vec3& anchor, std::strin
     draw->AddRectFilled({cx - half, cy - 12 * s}, {cx + half, cy + 12 * s}, ui::panel);
     draw->AddTriangleFilled({x - 5 * s, cy + 12 * s}, {x + 5 * s, cy + 12 * s}, {x, cy + 18 * s},
                             tint(color));
-    ui::text(draw, {cx, cy}, 15 * s, text_color ? text_color : tint(color), label, {0.5f, 0.5f},
-             true);
+    if (emblem)
+        ui::draw_cosmetic_art(draw, {cx - half + 18 * s, cy}, 16 * s, CosmeticKind::Emblem, emblem,
+                              text_color);
+    ui::text(draw, {cx + inset, cy}, 15 * s, text_color ? text_color : tint(color), label,
+             {0.5f, 0.5f}, true);
 }
 
 void draw_flags(const Block& b, const NetClient& net, const eng::Camera& camera, double render_tick,
@@ -520,7 +538,7 @@ void draw_tags(const Block& b, const NetClient& net, const eng::Camera& camera) 
     b.rect(-174, 52, 348, 26, ui::panel);
     b.label(-115, 65, 15, tint(accent(other_team(net.my_team()))),
             std::format("CONFIRM   {}", confirms));
-    b.label(0, 65, 14, ui::white, std::format("FIRST TO {}", kConfirmGoal));
+    b.label(0, 65, 14, ui::white, std::format("FIRST TO {}", score_target(net)));
     b.label(115, 65, 15, tint(accent(net.my_team())), std::format("DENY   {}", denials));
 }
 
@@ -539,7 +557,7 @@ void draw_hardpoint(const Block& b, const NetClient& net, const eng::Camera& cam
     b.label(-116, 66, 15, warning ? ui::accent : ui::white,
             std::format("HILL {}   {}s", state.hill_index + 1, seconds));
     b.label(0, 66, 15, tint(color), status, 0.5f, 112);
-    b.label(116, 66, 14, ui::white, std::format("FIRST TO {}", kHardpointGoal));
+    b.label(116, 66, 14, ui::white, std::format("FIRST TO {}", score_target(net)));
     b.rect(-174, 80, 348 * (static_cast<float>(state.hill_ticks) / kHillTicks), 3,
            warning ? ui::accent : tint(color));
     Markers markers;
@@ -650,7 +668,8 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
         const auto label =
             player.xp ? std::format("LV {}   {}", player.level(), player.name) : player.name;
         markers.add(camera, head + glm::vec3{0, 0.4f, 0}, talking ? "TALKING   " + label : label,
-                    match_player_color(net, id), ui::name_card_color(player.level()));
+                    match_player_color(net, id), ui::name_card_color(player.level()),
+                    player.equipped.emblem);
     }
 }
 

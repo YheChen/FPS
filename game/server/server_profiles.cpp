@@ -8,7 +8,6 @@
 
 #include "engine/net/byte_buffer.h"
 #include "game/shared/challenges.h"
-#include "game/shared/duel.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/profile.h"
 
@@ -33,6 +32,39 @@ std::size_t ServerGame::reservation_count() const {
                       [](const Reservation& entry) { return entry.saved != nullptr; }));
 }
 
+// Apply the same capacity to incoming players and operator-added bots.
+// A vote already shown to the room must still be playable at handover.
+std::size_t ServerGame::roster_limit() const {
+    const auto offered = [&](MatchMode candidate) {
+        return phase_ == MatchPhase::Ended &&
+               std::ranges::any_of(tally_.choices,
+                                   [&](const auto& choice) { return choice.mode == candidate; });
+    };
+    if (mode() == MatchMode::Duel || offered(MatchMode::Duel))
+        return 2;
+    if (mode() == MatchMode::Zombies || offered(MatchMode::Zombies))
+        return kMaxZombiePlayers;
+    // A featured map can disappear at any tick. Retain enough seats for
+    // at least one permanent map even when its co-op roster is capped.
+    std::size_t limit = offered(MatchMode::Survival) ? kMaxPlayers - 1 : kMaxPlayers;
+    if (shared_json_ && operator_maps_ != 0) {
+        std::size_t fallback = 0;
+        for (std::size_t i = 0; i < operator_maps_; ++i) {
+            const auto candidate = rotation_[i].mode;
+            std::size_t seats = kMaxPlayers;
+            if (candidate == MatchMode::Duel)
+                seats = 2;
+            else if (candidate == MatchMode::Zombies)
+                seats = kMaxZombiePlayers;
+            else if (candidate == MatchMode::Survival)
+                seats = kMaxPlayers - 1;
+            fallback = std::max(fallback, seats);
+        }
+        limit = std::min(limit, fallback);
+    }
+    return limit;
+}
+
 std::uint8_t ServerGame::next_slot(std::string_view profile) const {
     if (!profile.empty()) {
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
@@ -47,16 +79,7 @@ std::uint8_t ServerGame::next_slot(std::string_view profile) const {
         if (static_cast<std::size_t>(allies) + reservation_count() >= kMaxPlayers - 1)
             return kNoPlayer;
     }
-    // A duel seats exactly two. Anyone else who follows the link can watch.
-    if (mode() == MatchMode::Duel && player_count() + reservation_count() >= 2)
-        return kNoPlayer;
-    // A zombies team is at most eight.
-    if (mode() == MatchMode::Zombies && player_count() + reservation_count() >= kMaxZombiePlayers)
-        return kNoPlayer;
-    // An already advertised Survival option still needs a seat for enemies.
-    if (phase_ == MatchPhase::Ended && player_count() >= kMaxPlayers - 1 &&
-        std::any_of(tally_.choices.begin(), tally_.choices.end(),
-                    [](const auto& choice) { return choice.mode == MatchMode::Survival; }))
+    if (player_count() + reservation_count() >= roster_limit())
         return kNoPlayer;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
         if (!players_[id] && !held_[id].saved)
@@ -80,7 +103,7 @@ void ServerGame::expire_reservations() {
     }
 }
 
-void ServerGame::restore_player(Player& player, Reservation& entry) {
+void ServerGame::restore_player(Player& player, Reservation& entry, std::uint8_t id) {
     // Restore gameplay state only. The connection starts with a fresh input
     // sequence, voice budget, visibility history and prediction baseline.
     const auto& saved = *entry.saved;
@@ -97,8 +120,12 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
     player.perk = saved.perk;
     player.last_class_choice = saved.last_class_choice;
     player.ping_budget = saved.ping_budget;
+    player.last_equip = saved.last_equip;
+    player.last_spray_attempt = saved.last_spray_attempt;
+    player.last_spray = saved.last_spray;
     player.loadout = saved.loadout;
     player.health = saved.health;
+    player.hurt_tick = saved.hurt_tick;
     player.alive = saved.alive;
     player.observing = saved.observing;
     player.respawn_remaining = saved.respawn_remaining;
@@ -116,36 +143,42 @@ void ServerGame::restore_player(Player& player, Reservation& entry) {
         player.state.position = pick_spawn(player.team);
         player.cooking = false;
         player.health = {};
+        player.health.max = player.health.current = 100.0f * rules_.health_scale;
+        // A duel's weapon belongs to this round, not to the saved life.
+        if (mode() == MatchMode::Duel)
+            set_spawn_loadout(player, id);
         player.alive = round_.phase == RoundPhase::Buy;
         player.observing = !player.alive;
         if (!player.alive)
             player.health.current = 0;
-        // A duel's weapon belongs to the round, not to the saved life.
-        if (mode() == MatchMode::Duel) {
-            const auto weapon = arsenal_.clamp_slot(duel_weapon(round_.number));
-            reset_loadout(player.loadout, arsenal_);
-            player.loadout.owned = player.wallet.owned = duel_owned(weapon);
-            player.loadout.slot = weapon;
-        }
     }
     entry = {};
 }
 
+ProfileProgressMsg ServerGame::profile_progress(std::uint8_t id, bool level_up) const {
+    const auto* record = cosmetic_store_->find_profile(players_[id]->profile);
+    if (!record)
+        return ProfileProgressMsg{id};
+    return {id,
+            record->xp,
+            level_up,
+            record->best_wave,
+            rank_tier(record->rating),
+            challenge_badge(record->challenges),
+            record->equipped,
+            record->owned,
+            record->best_round};
+}
+
 void ServerGame::send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const {
-    if (!stats_)
+    if (!cosmetic_store_)
         return;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         const auto& player = players_[id];
         if (!player || player->profile.empty())
             continue;
-        const auto* record = stats_->find_profile(player->profile);
         eng::ByteWriter writer;
-        write(writer,
-              ProfileProgressMsg{id, record ? record->xp : 0u, false,
-                                 record ? record->best_wave : std::uint16_t{0},
-                                 record ? rank_tier(record->rating) : RankTier::Unranked,
-                                 record ? challenge_badge(record->challenges) : std::uint8_t{0},
-                                 record ? record->best_round : std::uint16_t{0}});
+        write(writer, profile_progress(id));
         for (std::uint8_t recipient = 0; recipient < kMaxPlayers; ++recipient) {
             if ((id == newcomer || recipient == newcomer) && players_[recipient] &&
                 !players_[recipient]->is_bot)
@@ -187,10 +220,7 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
         stats_->record_match(player.name, player.profile, award, wave, round);
         if (const auto* updated = stats_->find_profile(player.profile)) {
             eng::ByteWriter writer;
-            write(writer,
-                  ProfileProgressMsg{row.id, updated->xp, profile_level(updated->xp) > level,
-                                     updated->best_wave, rank_tier(updated->rating),
-                                     challenge_badge(updated->challenges), updated->best_round});
+            write(writer, profile_progress(row.id, profile_level(updated->xp) > level));
             broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
         }
     }

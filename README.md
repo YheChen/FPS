@@ -10,8 +10,29 @@ WebAssembly.
 
 Everything below is implemented in this repository. Third-party code is
 limited to libraries (SDL3, Jolt, ENet, GLM, cgltf, stb, miniaudio, Opus, ImGui,
-libdatachannel); the engine, the netcode, the wire protocol, the WebSocket
+libcurl, OpenSSL and libdatachannel). The engine, the netcode, the wire protocol, the WebSocket
 server, the build and the deployment pipeline are the project.
+
+## Download and play
+
+Choose your operating system and CPU on [GitHub Releases](https://github.com/YheChen/FPS/releases)
+when a maintainer has published a version. Download the archive and
+`SHA256SUMS.txt`. Check the SHA-256 digest, then extract the whole archive.
+Keep the assets folder next to the server.
+
+- **Windows** — open `fps_client.exe`.
+- **macOS** — open `FPS.app` or copy it to Applications. The app is
+  unsigned. If macOS blocks it, verify the source and checksum first.
+  For a trusted download use **System Settings → Privacy & Security →
+  Open Anyway** for FPS.
+- **Linux** — extract the tarball and run `./fps_client` from a desktop
+  session with OpenSSL 3 installed.
+
+Choose **Play vs Bots** to start offline or **Quick Play** for a verified
+WSS connection. For a trusted LAN, run `fps_server --port 7777` and join
+`HOST:7777`. Both binaries print the build identifier and protocol with
+`--version`. The lobby shows the build. Online play requires a server
+speaking the same protocol.
 
 **What is here**
 
@@ -51,9 +72,14 @@ server, the build and the deployment pipeline are the project.
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
   share its four-letter code or send friends an invite link.
+- **House rules** — customize private games and Play vs Bots. Try low gravity,
+  hardcore, snipers only or one shot, one kill, then fine-tune the settings.
+- **Server updates** — finish the current match, then return to Quick Play
+  automatically. A server message warns everyone before the restart.
 - **Moderation** — mute another player's chat, voice and pings, start a kick vote
   or remove a guest from your own private room. Operators have a local
-  console, persistent bans and a configurable word filter.
+  console, persistent bans and a configurable word filter. Report a player
+  from the scoreboard. Trusted admins can review reports in the game.
 - **Profiles** — take your recovery code to another device, earn XP in
   public matches and unlock name-card colours up to level 50. Rejoin a
   running match within 60 seconds to reclaim your slot, team and equipment.
@@ -63,6 +89,8 @@ server, the build and the deployment pipeline are the project.
 - **Quickscopes and knife stabs** — shoot through the crosshair as soon as
   you start zooming. Choose a quick slash or a slower, double-damage thrust.
   Both knife attacks leave the view clear of bullet tracers.
+- **Cosmetics** — earn three weapon finishes, three emblems and three wall
+  sprays at levels 2, 5 and 10. Preview every item beside Classes.
 - **Classes** — save three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
   class in the menu, during warmup or while waiting to respawn.
@@ -98,11 +126,12 @@ server, the build and the deployment pipeline are the project.
   rocket boss every fifth wave. Public profiles rank by best wave.
 - **Zombies** — hold out with up to eight players against a horde that
   grows every round. Headshots do double damage. Step back when a zombie
-  raises its arm and the swing misses. Revive teammates; anyone who bleeds
+  raises its arm and the swing misses. Revive teammates. Anyone who bleeds
   out returns next round. Public profiles rank by best round.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
-  Share a compressed code or send the map to a private room.
+  Share a compressed code, send the map to a private room or publish
+  a slot to the server's map library. Browse previews and play with bots.
 - **Live spectating** — choose WATCH on a room. See every player,
   switch cameras or fly around, and chat with other viewers. The
   broadcast runs 30 seconds behind the match.
@@ -203,20 +232,23 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/lag_comp.h`](game/shared/lag_comp.h): per-player position
   history, hitscan resolved against victims where the *shooter* saw them, with
   the client-declared view tick clamped to a 15-tick (~250 ms) rewind window.
+- **Parser regression tests** — ten Clang targets exercise game messages,
+  WebSocket input, voice, maps, replays, settings, stats, listings, glTF
+  and server records. Native unit tests replay saved inputs on every OS.
 - **Custom binary protocol** —
-  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
+  [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 44.
-- **Three network transports** — ENet/UDP for native clients, a
-  hand-written RFC 6455 WebSocket server for browsers
+  Currently protocol 48.
+- **Three network transports** — ENet/UDP for trusted LANs, a
+  hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
   WebRTC DataChannels configured unordered with no retransmits
   ([`engine/net/webrtc_host.cpp`](engine/net/webrtc_host.cpp), with a
   hand-written browser half behind a C boundary), multiplexed by a
   `CompositeTransport` the game logic cannot tell apart. WebRTC is a build-time
   opt-in (`FPS_ENABLE_WEBRTC`) because libdatachannel needs a TLS backend, so
-  the live deployment currently serves browsers over `wss://`.
+  the default online connection for both clients is `wss://`.
 - **Latency, jitter and packet-loss simulation** — built into the transport
   layer, driven either by CLI flags or by live ImGui sliders, alongside a
   prediction-error plot.
@@ -237,8 +269,8 @@ server, the build and the deployment pipeline are the project.
   published to a CDN by CI only after a headless-Chrome smoke test loads it;
   the server ships as a Docker image behind a TLS reverse proxy and redeploys
   itself. [Protocol releases](docs/deploy.md#a-protocol-bump-releases-itself-server-first)
-  stage the client, restart the server first and verify both sides before
-  recording a successful deployment.
+  stage the client, let the server finish matches, then verify the new
+  server and public client before recording a successful deployment.
 
 The server filters each view before encoding changes to it. Visibility
 filtering limits what a modified client can see through walls.
@@ -470,9 +502,10 @@ builds the WebRTC path under ASan/UBSan and repeats the live loopback test
 the same protocol. CI stages the tested client without moving the public
 domain. The home server checks the exact main commit and the active deployment
 before switching images. CI waits for repeated WebSocket handshakes, promotes
-the client and verifies the live build before moving `client-live`. The host
-keeps the previous image and a recovery record across restarts. A protocol
-upgrade ends active matches and briefly interrupts joins.
+the client and checks that the Vercel project and public domain agree.
+It verifies the live build before moving `client-live`. The host keeps
+the previous image and a recovery record across restarts. New joins pause
+during a protocol upgrade.
 
 ## Project structure
 
@@ -500,7 +533,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,056 Catch2 test cases (1,053 with client off) + a shell test suite
+tests/            1,173 Catch2 test cases (1,160 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -543,7 +576,10 @@ The editor uses yyjson 0.12.0, pinned in the dependency build.
 
 Requires CMake ≥ 3.25 and a C++23 compiler (AppleClang 15+, Clang 17+,
 GCC 13+, MSVC 2022 17.8+). Dependencies are fetched at configure time by
-`FetchContent` at pinned tags, so the first configure needs network access.
+`FetchContent` at pinned revisions, so the first configure needs network access.
+For the desktop client install OpenSSL development files on Linux
+(`libssl-dev` on Ubuntu) or `brew install openssl@3` on macOS. Windows
+uses Schannel. A dedicated server needs none of these for WebSockets.
 
 ```sh
 cmake --preset debug
@@ -557,7 +593,8 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ```sh
 ./build/debug/game/fps_server --port 7777 --ws-port 7778 --bots 3
 ./build/debug/game/fps_client                    # Lobby, local matches and the practice range
-./build/debug/game/fps_client --connect 127.0.0.1
+./build/debug/game/fps_client --connect 127.0.0.1:7777
+./build/debug/game/fps_client --connect wss://fps-server.yanzhenchen.ca
 ```
 
 Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|zombies|infected|oitc|duel`. A rotation entry can
@@ -597,7 +634,7 @@ controls or map metadata are required.
 To play Dust II locally with five bots, run
 `./build/debug/game/fps_client --map maps/dust2.glb --mode search --bots 5`.
 A dedicated server takes the same map and mode flags. Hold Use (`E`)
-at the site to plant or defuse. The map uses the existing controls and protocol 42.
+at the site to plant or defuse. The map uses the existing Search controls.
 
 To play Pool, select **Play vs Bots → pool** or run
 `./build/debug/game/fps_client --map maps/pool.glb --mode domination --bots 7`.
@@ -619,6 +656,13 @@ For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
 to the web address. Use `Escape` to pause the whole local match.
 
 Use **Quick Play**, **Create Private Match** or **Join With Code**.
+On desktop a new profile defaults to `wss://fps-server.yanzhenchen.ca`.
+Set `-DFPS_WEB_SERVER_URL=wss://your-server.example` at configure time
+to choose a different secure default. Previously saved custom addresses
+are preserved. The old bare `127.0.0.1` default moves to WSS. Use
+`127.0.0.1:7777` to keep a local ENet server. A URL carries its own
+port. With a plain hostname, use `HOST:PORT` or `HOST --port PORT`.
+
 With `--connect HOST`, add `--create-private` or `--room CODE`.
 A browser link ending in `?room=CODE` joins that room. For a self-hosted
 native build, set `-DFPS_CLIENT_URL=https://your-client.example/`.
@@ -631,14 +675,31 @@ and needs three humans and a majority of the other players. The caller
 votes yes and must wait five minutes to start another vote. A private
 room creator can remove a guest immediately. Both block rejoining for
 ten minutes. Use the [server console](docs/deploy.md#server-console) for
-`status`, `kick`, `ban`, `unban`, `mute`, `say`, `map` and `bots`.
+`status`, `kick`, `ban`, `unban`, `mute`, `say`, `map`, `bots` and `drain`.
 Edit `assets/moderation.txt` and restart to change the filtered words.
+
+Hold the scoreboard open and press `R`, or open **Esc → Players**.
+Pick another human and a reason, then select **Send Report**. Reports
+are limited to one every 30 seconds. Up to three recent filtered chat
+lines from the reported player and a public replay reference, when
+available, accompany the report. An operator can see open reports with
+`reports` and grant or revoke access with `admin add <id>` or
+`admin remove <id>`. Use the server-wide ID from `status`.
+
+Admins can open **Players → Admin** to review and resolve reports, warn,
+kick, mute, issue timed bans, lift a ban or change the first public room's
+map. A profile-only ban leaves other players at the same address alone.
+Kicked and banned players see a reason. Use a trusted WSS server for
+remote administration on desktop or in the browser.
 
 **Settings → Profile** lets you reveal or copy your private 32-digit hex
 recovery code. In the lobby, enter that code on another device to replace
 the current profile. Back up the current code first. If the settings file
 or browser storage is unavailable, the code may only last for the session.
-After a drop, choose Quick Play again or enter the same private room code.
+After an ordinary drop, choose Quick Play again or enter the same private
+room code. During a planned update, stay in the game. The client retries
+Quick Play for about 14 minutes. Private rooms close when the server exits,
+so the host needs to create a new room and share the new code.
 A second active sign-in is rejected.
 
 Public matches award 100 XP per kill, 50 per assist, 150 per objective
@@ -650,6 +711,12 @@ Use `6` for the 12-round pistol, `7` for the LMG and `8` for the rocket
 launcher. Scroll through weapons with the mouse wheel. Carrying the LMG
 reduces movement speed by 10%. Search sells the pistol for $200 and the
 LMG for $2,800. The launcher stays out of Search.
+
+Open **Cosmetics** beside Classes to preview gear. While connected with
+a profile, select an unlocked item and choose **Equip**. Choose Stock or
+None to reset that category. Press `X` while looking at a wall within
+four metres to use a spray. The default key can be changed in Controls.
+Sprays last 30 seconds and have a five-second cooldown.
 
 Open **Classes** to edit any of the three presets. Press `C`, D-pad Right
 or the touch lightning button in warmup or after death to cycle through
@@ -712,9 +779,20 @@ Undo with Ctrl/Cmd+Z and redo with Ctrl/Cmd+Shift+Z. Choose VALIDATE
 or PLAY. The match menu returns to the same draft.
 
 FILES & SHARE has eight slots in `fps_map_1.json` through `fps_map_8.json`
-in the working directory, or browser localStorage. Copy a code to share
+in the desktop user data folder, or browser localStorage. Copy a code to share
 a draft. In a private match, the host can choose SEND EDITOR MAP during
 warmup or between matches. Choose a mode enabled on that draft.
+
+To publish, save a slot, choose **Files & Share → Publish Slot**, and
+confirm **Publish** on the selected server. Choose **Map Library** from
+the lobby to open a private room and browse by **Newest** or **Most Votes**.
+Select a map for an overhead preview, pick a supported mode and choose
+**Leave & Play Offline** or **Play in This Room**. In a private room
+choose **Ready** on the team screen. Share the room code to invite friends.
+
+Press `U` on the results screen or choose **Upvote** on the map after
+finishing an online match. A profile can vote once per map. Use **Report**
+to flag a map. Admins can feature, unfeature and remove maps.
 
 Choose RECENT MATCHES in the lobby. The browser loads the selected
 server's archive. Native clients look in `./replays` or open a file
@@ -741,6 +819,14 @@ Type `suspects` in the server console for the current and previous
 match in each room. Check `evidence.txt` and `match.replay` under
 `<replay-dir>/reviews/<id>/`. Keep the directory private. See the
 [console guide](docs/deploy.md#server-console) for playback.
+
+As host, open **Session → HOUSE** during warmup or between games. In
+**Play vs Bots**, choose **HOUSE** before starting. Set the clock and goal,
+adjust gravity, speed, jump height, health and damage, or choose the allowed
+weapons. A single weapon gives everyone the same gun. Headshots only,
+grenades, killstreaks and a reduced hardcore HUD have separate switches.
+Zombies disables headshots only so the horde can still hurt you in melee.
+Applying new rules rebuilds the private game for everyone.
 
 In a private match, open Session with Esc. On the host's RULES tab,
 choose ready-up, series length, Search overtime and team pauses, then
@@ -836,7 +922,13 @@ Press `Space` during Play of the Game to go straight to the summary.
 Use **Settings** for aim, display, audio and graphics. In **Controls**, pick
 an action and press a key or mouse button. `Esc` cancels and duplicate
 bindings show the other action. The controls listed here are defaults.
-Native builds save to `fps_settings.cfg`. The browser uses `fps.settings.v1`
+Desktop settings and editor slots live in the per-user folder returned by
+`SDL_GetPrefPath("FPS", "FPS")`. On first launch, start in the old game
+directory to migrate an existing `fps_settings.cfg`. An existing user
+profile wins. If another session updates the profile, reopen the client
+to load the newer settings before saving. Legacy map slots are copied on first access and the
+originals remain. For an isolated profile, set `FPS_USER_DATA_DIR` to
+a directory. This bypasses migration. The browser uses `fps.settings.v1`
 in local storage when available.
 
 **Gamepad defaults** use the left stick to move and its click to sprint.
@@ -852,9 +944,9 @@ the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Without a file, public profiles
 last until the server stops. Names are display labels. Old records remain
-on the leaderboard, and a new profile never inherits one. Back up v1–v4
-files before upgrading. The next save writes v5 with ratings, challenge
-progress and achievement dates.
+on the leaderboard, and a new profile never inherits one. Back up v1–v5
+files before upgrading. The next save writes v6 with ratings, challenge
+progress, achievement dates, cosmetic unlocks and equipment.
 The browser polls every ten seconds while the lobby is visible.
 
 **Touch** turns on automatically with a coarse primary pointer. Append
@@ -905,8 +997,14 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,056 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,053, omitting just the three Opus codec tests. Coverage includes
+For [in-process parser tests](docs/build.md#parser-regression-tests)
+configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
+`fuzzers` target. The **Parser checks** workflow saves failing samples
+and logs for conversion into permanent regression tests.
+
+**1,173 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,160, omitting the Opus and desktop transport tests.
+On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -981,7 +1079,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 9 includes party modes, cover changes, teams, pauses and overtime.** A fresh server consumes the
+- **Replay version 10 includes house rules, party modes, cover changes, teams, pauses and overtime.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -1011,12 +1109,41 @@ generated in this repository.
 
 ## Scope
 
+Desktop packages are distributed manually through GitHub Releases.
+There is no automatic updater. Builds are unsigned and the release
+workflow leaves publication to a maintainer. See [packaging](docs/build.md#desktop-packages).
+
+Parser checks exercise byte and file readers in memory. They do not
+simulate gameplay or contact running servers. Normal builds replay
+the saved corpus without libFuzzer. The headless build checks voice
+framing and the codec-enabled build also checks Opus decoding.
+
+Reports and admin roles stay on this server. Reports never trigger an
+automatic penalty. The operator is responsible for reviewing the evidence.
+
+Cosmetic items belong to the server profile. They change no attributes
+and never replace team colours. Replays omit cosmetics. Offline players
+can preview items. Unlocks come from public XP, with no payments or uploads.
+
+Public games always use the original rules. Private and offline games award
+no ratings or challenge progress. Gun Game, Infected and One in the Chamber
+keep the weapons that define those modes. Search and Duel use round targets.
+Only modes with a standard five-minute clock offer a different match length.
+
 Sniper zoom still takes 0.35 seconds. An aimed shot hits before recoil
 moves the camera. Switching, sprinting, reloading and the bolt cycle
 keep their usual restrictions. Both knife attacks reach 2.2 m and work
 from any angle. The hit resolves immediately. Recovery takes 0.4 seconds
 after a slash and 0.8 seconds after a stab, even if you alternate buttons.
 Hit zones and armor still affect damage.
+
+The server console command `drain`, SIGTERM or SIGINT stops new joins. Empty
+rooms, warmups and intermissions close immediately. Players in a live match
+finish the current map, including in a series. After ten minutes or a second
+signal the server saves and exits even if a match is still running.
+[Deployment instructions](docs/deploy.md) cover the stop timeout and the
+first upgrade from a server without drain support. Only the deployment
+that authorized a drain can complete that protocol switch.
 
 Balance reporting is an operator tool. Only public matches on an enabled
 server contribute. Raw logs contain profile hashes and stay on disk.
@@ -1069,7 +1196,12 @@ of the recording. Reconnects use aliases local to that match.
 
 Editor maps can contain up to 400 boxes and 128 markers within a
 200 × 200 m footprint and 64 KiB file. Validation checks enclosure and
-reachability on every layer of the bot grid. Public rooms use built-in maps.
+reachability on every layer of the bot grid. Each server stores at most
+128 published maps, eight per profile, with up to 4,096 voters per map.
+Admins can add up to three featured entries to public rotation and the
+map vote. Removal stops new selections. Matches already in play can
+finish. Public replay downloads exclude library games because a removed
+layout would leave the recording unplayable.
 
 Survival supports 1–15 allies. A room keeps at least one enemy slot.
 Regroup on small maps if enemies cannot spawn unseen at least 15 m away.
@@ -1077,7 +1209,7 @@ Local play and private rooms do not update the public leaderboard.
 
 Zombies seats one team of up to eight humans, with no bots yet. The horde
 has 64 slots, and up to 20 zombies are up at once for one player, plus six
-per extra player. Each client is sent at most 48: everything within 30 m,
+per extra player. Each client receives up to 48, prioritising zombies within 30 m,
 then the nearest within 90 m in front. Zombies has no pickups, killstreaks
 or rating. The run ends at round 999 or when nobody is standing.
 
@@ -1120,8 +1252,10 @@ Movement after a blast arrives with the authoritative update.
 
 Career records belong to a profile on one server. The recovery code is a
 **bearer token**. Anyone who reads it can use your profile. ENet sends it
-unencrypted, as does plain WebSocket. Use a trusted server over WSS when
-possible. The server stores a hash. Local games and bots earn nothing.
+unencrypted, as does plain WebSocket. The desktop menu labels both as
+unencrypted. WSS verifies the certificate and hostname before the profile,
+room code or any administrative command is sent. The encrypted connection
+ends at Caddy. Failed verification never falls back to a plaintext address. The server stores a hash. Local games and bots earn nothing.
 
 The dedicated server uses addresses for bans. Players behind the same NAT
 can share a ban. Only loopback proxies can forward an address. Protect the

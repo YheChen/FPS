@@ -9,9 +9,8 @@
 #include "engine/net/transport.h"
 
 // Client-side transport seam. The game client talks to exactly one server,
-// so there is no peer id in the API. Two implementations select at build
-// time: ENet/UDP on native, WebSocket on Emscripten (browsers cannot open
-// UDP). See make_client_transport(). Main thread only.
+// so there is no peer id in the API. Desktop supports WebSocket or ENet/UDP.
+// Browsers use WebSocket (they cannot open UDP). See make_client_transport(). Main thread only.
 namespace eng {
 
 class IClientTransport {
@@ -36,7 +35,7 @@ public:
 };
 
 // Creates the platform's client transport and begins connecting.
-//   Native:     ENet to `host`:`port`.
+//   Desktop:    WebSocket for ws:// or wss:// URLs, otherwise ENet to `host`:`port`.
 //   Emscripten: WebSocket. If `host` already carries a scheme
 //               (ws:// or wss://) it is used verbatim; otherwise the URL is
 //               built as ws://`host`:`port`.

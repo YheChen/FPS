@@ -8,11 +8,19 @@
 #include "engine/assets/surface.h"
 #include "engine/physics/physics_world.h"
 #include "game/shared/break_collision.h"
+#include "game/shared/cosmetics.h"
 
 namespace game {
 void ImpactDecals::update(float dt) {
     pool_.update(dt);
+    sprays_.update(dt);
     random_.discard(1);  // advance with the render clock, independent of shot prediction
+}
+
+// Upright, in its own atlas. Rapid gunfire cannot evict a painted mark.
+void ImpactDecals::spray(std::uint8_t id, glm::vec3 position, glm::vec3 normal) {
+    if (id != 0 && id <= kCosmeticCount)
+        sprays_.add_tile(static_cast<std::uint8_t>(id - 1u), position, normal, kSprayDiameter);
 }
 
 void ImpactDecals::stamp(eng::DecalKind kind, glm::vec3 position, glm::vec3 normal,

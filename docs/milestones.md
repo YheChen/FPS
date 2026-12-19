@@ -3015,6 +3015,42 @@ the game server. The live handshake accepted protocol 42.
 - A protocol change still interrupts matches. Rollback waits for evidence of
   the previous public client when the deployment outcome is uncertain.
 
+## M32e — Verify promotion and drain the game server safely ✅
+
+**What went wrong.** During the first 42 → 43 release, CI staged the
+client and the T14 switched first. The server accepted the required probes.
+The Vercel CLI exited unsuccessfully on promotion and suppressed its
+diagnostic. The public client stayed on 42. The T14 restored the previous
+image automatically on both attempts. Later, the server's new shutdown
+grace period triggered the configuration guard before the next restart.
+
+**Design.** CI checks that the Vercel project target and public domain agree
+before and after staging. It submits a single project-scoped promotion
+request and verifies both destinations before recording success. Recovery
+uses Vercel's separate rollback endpoint. Transient reads can retry. Writes
+are never repeated on timeout. Error logs report HTTP status without
+printing response bodies or credentials.
+
+The T14 compares the two resolved Compose configurations. Only the addition
+of the server's eleven-minute stop allowance can accompany a protocol
+change. It checks the same waiting job after draining and starts the
+approved manifest with the original project paths. A cancelled release
+restores the previous image and configuration when the old client is proven.
+
+**Measured results.** The T14's two methods of loading its existing Compose
+file produced identical service hashes. The old and new configurations
+passed the migration check without changing the running container. All
+1,032 headless tests passed on the branch along with 64 updater assertions,
+120 publication assertions, 76 Vercel checks, 34 Python tests and the
+isolated installer suite.
+
+**Not done, deliberately**
+
+- No forced protocol upgrade or production alias change to test the patch.
+  A successful live promotion still needs the merged main workflow.
+- No general migration of proxy settings, privileges, mounts or networks.
+  Those changes still hold the release for separate review.
+
 ## M134 — Nuketown ✅
 
 Players can cross a moving truck, fight from either upstairs window or
@@ -3201,6 +3237,336 @@ separate Pool package and measured 215 draw calls per frame at the first spawn.
 - The source image's numbers and caption are annotations. They do not appear in the arena.
 - No changes to the default server rotation or protocol 43.
 
+## M118 — Updates that don't end matches ✅
+
+**Shipped.** Players see a server message at the start of an update and
+every 30 seconds during play. A public client returns to Quick Play on its
+own. A private client sees why the room closed. A host can use `drain` in
+the console, SIGTERM or SIGINT. The deploy script builds first, waits for
+the old process to stop, then starts the new image and checks its health.
+
+**Design.** The signal handler only increments a lock-free counter. The
+simulation thread closes idle rooms immediately and freezes each active
+room after its final tick. A series stops at the end of the current map.
+The router refuses new joins, including spectators, and reports draining
+in `/status.json`. A 36,000-tick limit and an independent ten-minute clock
+bound the wait even if simulation falls behind. A second signal ends it
+early. Interrupted games save earned stats without declaring a winner.
+The existing shutdown path writes reviews, balance logs and recordings.
+Compose and systemd allow eleven minutes for the drain and final writes.
+
+**What went wrong.** Immediately disconnecting an ENet peer can discard a
+queued reliable message. The server now asks ENet to finish sending first.
+DataChannels get a bounded send window, and the browser reads queued data
+even when the channels close in the same frame. Only exact system notices
+start automatic retries. A player typing the same words has no effect.
+Reusing system chat and the existing reject leaves protocol 43 unchanged.
+
+**Measured results.** With six bots and two clients, SIGTERM arrived two
+seconds into a CTF match. The server kept playing for 168.25 seconds, wrote
+the 3–2 result and stats, then exited 0. The archive and `--record` file
+both replayed to checksum `9ec77ee0`. Idle stops took 29–45 ms. A second
+signal closed an active match in 60 ms including the first signal.
+The deployment suite passed 64 assertions in 16 cases.
+
+In Chrome a late join during a live Infected game received an update
+notice and rejection. The connected browser received 781 snapshots and
+the seven-player summary before the old server exited. The first retry
+hit a closed port. The second rejoined automatically after 5.62 seconds
+total. The new server loaded the stats, and both recordings matched
+byte for byte and replayed to checksum `22008792`.
+
+**Not done, deliberately**
+
+- Active matches never migrate to a second server. The next game starts
+  fresh and private codes expire.
+- The protocol deployment guard stays in place. The first upgrade from an
+  old server still needs scheduling because that binary cannot drain.
+
+## M119 — Custom games with house rules ✅
+
+**Shipped.** Hosts can change private matches during warmup or between
+games. Play vs Bots has the same controls. Start with standard, low
+gravity, hardcore, one shot one kill or snipers only, then adjust
+individual limits, movement, damage, equipment and HUD settings.
+
+**Design.** Protocol 44 carries a validated 29-byte rule set in settings,
+room info and each welcome. Rebuilding the same map still sends a fresh
+welcome. The server, client predictor, bots, visibility and traversal use
+the same movement configuration. Jump speed scales with the square root
+of the height setting. Jump pads recalculate the arc to hit their original
+target. Replay version 10 stores the rules before simulation begins.
+
+The server applies weapon restrictions to spawns, class changes and
+purchases. Headshots only checks each pellet before accumulating damage.
+Public rooms keep their original rules. A delayed spectator receives the
+mode from the same frame as the map, even if the live room has rotated.
+
+**What went wrong.** A pad test first checked the landing after the player
+had slid along the floor. It now measures first contact. A splash hit
+could also raise accuracy while dealing zero damage in headshots only.
+Rockets still propel players, but only scoring hits affect accuracy.
+
+**Measured results.** Two native players joined a private room with a separate host for
+eight 21-second runs, alternating settings in both orders. Each setting
+had 1,120 samples per player during steady movement, excluding initial
+spawn and the warmup reset. The local player had zero corrections. At
+150 ms artificial latency, 13 low-gravity samples and 3 standard samples
+needed correction. Each coincided with an uneven input acknowledgement.
+At a regular three inputs per snapshot both had zero error. A controlled
+server test delayed real snapshots by nine ticks through a jump. Both
+the standard run and the half-gravity, 1.5× speed run reconciled all
+57 snapshots without correction.
+
+The server-only suite passed 1,058 cases and the client build passed
+1,061. Chrome sent the low-gravity preset and a custom configuration.
+The resulting room info and new welcome both matched every requested
+field. The web smoke test and native screenshot passed.
+
+**Not done, deliberately**
+
+- No public overrides, scripts, shared presets or house-rules ratings.
+- Modes with their own clocks keep them. Party modes and Gun Game
+  retain their required weapons. Headshots only excludes unwinnable
+  launcher rounds.
+
+## M120 — Weapon skins, emblems and sprays ✅
+
+**Shipped.** Open Cosmetics beside Classes to preview and equip weapon
+finishes, emblems and sprays. The server unlocks one of each at levels
+2, 5 and 10. Emblems appear on name cards, the scoreboard and kill feed.
+Both the local gun and remote guns use the selected palette.
+
+**Design.** Protocol 45 carries the approved selection and nine ownership
+bits with profile progress. Stats version 6 migrates old profiles from XP.
+A spray request contains no client coordinates. The server checks the
+first wall hit and all four corners of a 1.15 m square before sending
+nearby players a placement. Spectators follow the delayed stream.
+
+**What went wrong.** A single centre ray can leave artwork hanging over
+a doorway. The corner tests catch that case. The web packager also omits
+most texture files. The new generated atlas uses the decal prefix and
+is an explicit link dependency.
+
+**Measured results.** 1,072 server-only and 1,075 client-enabled tests passed.
+A 1,043-byte v5 fixture migrated three profiles. Two clients saw each
+other's selections before and after restart. A level-one profile could
+not equip locked items. An upward aim and a second immediate spray were
+refused. Both observers saw the same wall point at (10, 1.62, −20).
+Screenshots captured both gun finishes, the spray, scoreboard and feed.
+Generating twice reproduced the same 6,275-byte PNG and palette table.
+
+**Not done, deliberately**
+
+- No uploads, purchases, trading or character skins.
+- Saved input replays keep stock appearances. Cosmetics never affect
+  movement, damage, collision or team colours.
+
+## M121 — Reports and remote admin ✅
+
+**Shipped.** Open Players from the scoreboard or pause menu to report a
+human, review pending evidence or administer the server with an authorized
+profile. A kicked or banned player sees a reason. Operators can also use
+`reports`, `admin add`, `admin remove`, `banprofile` and `unban`.
+
+**Design.** Protocol 46 adds four reliable messages. PlayerJoined and
+ReportPlayer bind a room slot to its connection ID. The server supplies
+both profile hashes, room, map, time, the target's last three filtered
+lines and the available public replay reference. The newest 128 unresolved
+reports and up to 256 explicit grants persist alongside bans. Only the
+console changes roles. The server checks each request against the current
+grant, limits its rate and logs actions. Four-row pages omit addresses and
+truncate hashes. A profile ban can leave other players behind the same
+router connected.
+
+**What went wrong.** A slot alone could identify a replacement player
+after a disconnect. A regression sends the previous occupant's report
+after reuse and verifies its rejection. Ban browsing originally formatted
+the entire store for each request. The server now formats just the page
+of active bans. Public games can also finish after the report arrives, so
+the archive replaces a pending reference when it closes.
+
+**Measured results.** 1,090 server-only and 1,093 client-enabled tests passed
+with warnings as errors. GCC checked 196 and 242 translation units.
+Header and clang-format 22.1.8 checks passed. The browser smoke test
+averaged 13.3 FPS. Native capture produced a 2560 × 1440 frame and
+six-bot CTF sustained 60 ticks per second over a minute. Three local
+WebSocket clients verified denied access, console grant, evidence, repeat
+throttling, ban reason, persistence after restart, unban, rejoin and
+resolution.
+
+**Not done, deliberately**
+
+- No automatic penalties, appeals, external dashboard or cross-server bans.
+- Private games and warmups have no public replay. Expired recordings stay
+  subject to normal retention. Chat capture is limited to reported evidence.
+- Desktop ENet is still unencrypted at this milestone.
+
+## M122 — Share maps with everyone ✅
+
+**Shipped.** Publish a saved editor slot, browse the server library by
+date or votes and inspect a top-down preview. Pick a supported mode and
+play with friends or offline bots. Online players can upvote after a match
+and report inappropriate maps. Admins can remove or feature entries.
+
+**Design.** Protocol 47 reuses the ordered map chunks and adds requests,
+four-entry pages and results. The server validates enclosure, routes,
+modes, name and author before storing an immutable layout under its digest
+on the stats volume. Limits are 128 maps, eight per publishing profile,
+three featured and 4,096 voters per map. Clients check the hash and
+validate geometry again. Only a server-observed finish qualifies a human
+to vote. Featured layouts enter eligible public rotations and ballots.
+Removal refreshes open pages and retires active layouts after play.
+
+**What went wrong.** Sending private spectator chunks a tick before the
+welcome let another download consume the same buffer. The chunks now
+travel with their welcome. Alternating layouts can change the number of
+available seats. The rotation now protects Duel and the Survival enemy
+slot, including during bot-count changes.
+
+**Measured results.** 1,111 server-only and 1,114 client-enabled tests passed.
+GCC checked 201 and 248 translation units. Header, format, native
+screenshot and browser checks passed. Chrome measured 24.2 FPS.
+Six-bot CTF held 60 ticks per second. Three WebSocket players exercised
+a 9,560-byte upload, identical download, reports, early vote denial,
+private play with three bots, one accepted vote, duplicate refusal,
+an admin feature in the public ballot and removal from the open page.
+
+**Not done, deliberately**
+
+- No external meshes, textures, comments, inter-server sync or service
+  worker changes. Offline play cannot establish voting eligibility.
+- No public replay download for a featured game whose layout could be
+  removed. The server can retain geometry for private aim reviews.
+
+## M123 — Encrypted connections for the desktop game ✅
+
+**Shipped.** The native lobby uses the same WSS service as the browser.
+Explicit WSS URLs preserve their path, query and port. Custom saved
+addresses survive the update. The old bare loopback default migrates to
+the public URL. LAN users can enter a hostname with an explicit port,
+or use the existing `--port` flag. Both ENet and WS are labelled
+unencrypted. Failed TLS connections never downgrade.
+
+**Design.** The desktop-only transport builds pinned libcurl and uses
+its multi interface for connection setup and bounded, nonblocking binary
+I/O. Windows uses Schannel. macOS uses Apple SecTrust with OpenSSL.
+Linux uses OpenSSL's runtime verification paths. The
+[decision record](decisions/0006-desktop-websocket.md) explains how host
+and certificate verification precede any profile or room data.
+
+**What went wrong.** A test server sent a 101 response with the wrong
+accept value. The first implementation reported Connected. The client
+now generates a fresh key using the operating system and checks the
+accept value, upgrade headers and absence of unsolicited extensions or
+subprotocols before the game can send its hello. The local TLS test
+covers that case along with an untrusted certificate and a wrong host.
+The Linux Release smoke build also exposed an unchecked audio graph
+during filter attachment. Rejecting a missing engine or graph before
+node allocation keeps the desktop build clean under GCC optimization.
+A hosted Mac passed the TLS probe but missed the in-game welcome on a
+later run. The desktop smoke now allows 30 seconds for startup, uses
+the lowest graphics setting and reports connection diagnostics on failure.
+
+**Measured results.** 1,115 headless tests and 1,122 client-enabled checks
+passed, including the separate local TLS fixture. GCC checked 203 and
+253 translation units. Formatting, headers, a native screenshot, Chrome
+at 29.0 FPS and a minute of six-bot CTF passed. The macOS Caddy test
+captured 1,843 TLS bytes from the probe and 58,960 from the full desktop
+client. Only the proxy's internal stream contained the test profile.
+The first guest check reached the public service over TLS and received
+a protocol mismatch while the previous server was live.
+
+**Not done, deliberately**
+
+- No encryption for ENet or the proxy's private upstream hop.
+- No credentials in the live probe and no global test trust changes.
+- No accounts, passwords, new listeners or wire format changes.
+
+## M124 — Fuzz testing every parser in CI ✅
+
+**Shipped.** The optional Clang build exercises ten parser families with
+AddressSanitizer, UndefinedBehaviorSanitizer and libFuzzer. Native
+Catch2 tests replay checked-in inputs without the fuzzing runtime.
+An independent CI workflow runs each family for 15 seconds and retains
+failure inputs and logs.
+
+**Design.** One type dispatcher covers all 54 current messages. The host
+and corpus runner share the same socket-free WebSocket parsers. The glTF
+loader can read bounded memory with no external resources. The other
+targets cover voice and Opus, replays, editor JSON and share codes,
+settings, stats, listings and server records. Seeds use the game writers
+and small checked-in fixtures. Only copies under the build directory
+are mutated.
+
+**What went wrong.** The local Apple toolchain lacked a libFuzzer runtime.
+A separately built LLVM 21 runtime initially mixed incompatible sanitizer
+annotations in its own vector bookkeeping. Rebuilding that runtime with
+ASan fixed its startup failure. The driver now disables game log output
+while preserving sanitizer diagnostics, since ordinary rejected records
+otherwise generated gigabytes of warnings. Review also caught two glTF
+compatibility issues. Unreadable images now keep a checkerboard slot,
+and application metadata inside extras can use keys such as count
+without triggering accessor rules. Both have regression tests.
+The Linux Clang build with libstdc++ rejected no-argument optional
+construction of the nested spectator frame and replay player. Explicit
+default values preserve both initial states across toolchains.
+
+**Measured results.** All ten targets completed 601 seconds each on
+AppleClang with 57,548,488 inputs total and no reproducible sanitizer
+failure. The headless suite passed 1,126 tests. The client build passed
+1,132 Catch2 cases plus the TLS loopback test. Both GCC checks, native
+screenshot and Chrome smoke passed. Chrome measured 27.2 FPS in isolation.
+A six-bot CTF server held 60 ticks per second for a minute. Protocol 47
+is unchanged.
+
+**Not done, deliberately**
+
+- No changes to gameplay or network behavior. No external targets or
+  third-party testing in isolation. The in-memory model reader excludes
+  file references, sparse accessors and meshopt-compressed views.
+- No new corpus crash case without a reproducible parser failure.
+
+## M125 — Downloadable releases ✅
+
+**Shipped.** A version tag builds three desktop archives. The workflow
+unpacks each one, checks the client and server versions and captures a
+two-bot match from a separate working directory. It verifies the archive
+checksums and creates a draft with protocol notes for the maintainer.
+
+**Design.** Binaries look beside the executable and in the app bundle
+before consulting the working directory. A macOS app carries its own
+assets, Windows uses a GUI entry point, and Linux ships a tarball. The
+desktop menu and both `--version` commands use the release tag or Git
+description. Native settings and slots move into the SDL preferences
+folder. A path override keeps package tests separate from real profiles.
+
+**What went wrong.** A first launch from outside the source directory
+cannot depend on finding a working-directory asset tree. The package
+test now extracts each archive before launch. Existing destination
+profiles must win on migration. The importer verifies the stored copy
+before removing an unchanged legacy settings file, and failed imports
+preserve the original. Editor slots are copied on demand. A stale session also checks
+the last settings it read before saving, so exiting an older client
+preserves a profile restored by another client. Packaged Windows
+binaries request UTF-8 for libraries that use narrow asset paths.
+The package test extracts to a path containing spaces and non-ASCII
+characters and checks where the game saved its settings.
+
+**Measured results.** The 17,273,322-byte local ARM64 Mac archive passed
+the two-bot launch from an unrelated directory. Both executables reported
+v0.1.0-test.125 and protocol 47. The screenshot was 2560 × 1440. Both
+desktop icons regenerated byte-for-byte. The headless suite passed 1,129
+tests. The client passed 1,142 Catch2 cases and the TLS loopback check.
+Both GCC passes, includes, formatting, the native screenshot and browser
+smoke passed. A six-bot CTF server ran at 60 ticks per second for a minute.
+
+**Not done, deliberately**
+
+- No signing, notarisation, automatic updater, package manager or store.
+- No automatic publication of a real release. Packaging leaves the running
+  server, web deployment and live client tag alone.
+
 ## M126 — hold off a zombie horde with your squad ✅
 
 Zombies is a new co-op mode. Up to eight players share team A against a
@@ -3213,11 +3579,11 @@ next round, and the run ends when nobody is standing. Profiles keep their
 best round, which has its own `top_rounds` leaderboard and earns XP with
 every kill and round.
 
-**Design.** Zombies are not player slots. `game/shared/zombies.h` holds a
+**Design.** Zombies use a separate pool. `game/shared/zombies.h` holds a
 fixed pool of 64 small structs. Each has a state machine (rising, chasing,
 winding up, recovering, dying), health, a speed rolled from `hash_float01`
 of its serial, and its own 32-entry position history for lag
-compensation. Each tick `step_horde` runs the pool in order:
+compensation. Each tick `step_horde` runs the pool in order.
 
 - A flow field over the navigation grid points every cell toward the
   nearest standing player. It is rebuilt every 15 ticks with Dial's
@@ -3238,16 +3604,15 @@ Shots rewind a zombie's capsule to the shooter's view tick, like players,
 using the same head, body and limb zones. Grenades, rockets and the knife
 hurt zombies too. A zombie's swing never hurts another zombie.
 
-Snapshot section 8 carries the zombies near or in front of the recipient:
-everything within 30 m, then the nearest within 90 m inside a 150° cone,
-at most 48. Each row is 7 bytes as a delta from the acknowledged baseline,
+Snapshot section 8 carries up to 48 zombies. The server prioritises those
+within 30 m, then the nearest within 90 m inside a 150° cone. Each row is 7 bytes as a delta from the acknowledged baseline,
 or 10 bytes absolute. The section mask grew to 16 bits for it, which is
-the protocol 44 change. The leaderboard and profile progress messages
+the protocol 48 change. The leaderboard and profile progress messages
 also gained the best round.
 
-The look is a placeholder: the generated character, hunched and tinted
-green, leaning into its wind-up. Zombies is registered everywhere a mode
-is listed: the menu, the vote, room settings, the admin map change, the
+The generated character hunches, takes on a green tint and leans into
+its wind-up. Zombies is registered everywhere a mode
+is listed, including the menu, voting, room settings, admin map changes, the
 status JSON and the web shell's server panel and leaderboard. It refuses
 bots and has no pickups, killstreaks or rating.
 
@@ -3261,25 +3626,25 @@ bots and has no pickups, killstreaks or rating.
 - The first rebuild of each run still cost 33–58 ms on arena01. Ending
   warmup restarts the match, and the restart dropped the cached links.
   They are now built at map load and dropped only when the grid really
-  changes: a new map in the rotation, or broken cover.
+  changes after a map rotation or broken cover.
 - A solo run outlived its last player by a tick, because the swing that
   downs them lands after the check for anyone standing. The check now runs
   again after swings.
 - Widening the section mask moved every later byte of a delta snapshot,
   and the malformed-snapshot tests caught each shifted offset.
 - `--zombie-round` changed the horde but was not in the replay, so a
-  replay of such a run would have diverged. Replay version 10 records the
+  replay of such a run would have diverged. Replay version 11 records the
   start round and the measurement crowd.
 - The 48-zombie browser measurement found the client dropping every
-  snapshot: a crowd round reported 48 zombies left in round 1, more than
+  snapshot. A crowd round reported 48 zombies left in round 1, more than
   the client's bound for that round. The bound now allows 64.
-- Two local test clients started from one folder share
-  `fps_settings.cfg`, so the second was refused as a profile already in
-  use. That is correct behaviour; each test client needs its own folder.
+- Two local clients shared a profile and the server rejected the second
+  connection. Each test client now uses a separate `FPS_USER_DATA_DIR`.
   The browser client asks before joining a custom server, which stalled
   headless Chrome until the smoke tool learned to accept that prompt.
 
-**Measured results.** All on a Debug build on an M-series Mac.
+**Measured results.** The original M126 branch recorded the following
+Debug results on an M-series Mac.
 
 | Setup | Zombies | Mean tick | Peak or p95 | Bytes/s per client |
 |---|---:|---:|---:|---:|
@@ -3301,7 +3666,22 @@ bots and has no pickups, killstreaks or rating.
 - Screenshots show the hunched, tinted horde crossing arena01 on the
   desktop and in the browser, the round bar, and the run-over summary
   with the best round and XP.
-- All 1021 client-enabled tests pass (1018 headless), 29 of them new.
+- The first branch passed 1,021 client-enabled and 1,018 headless tests.
+
+**Integration with M118–M125.** The current main already used the branch's
+original wire and replay numbers. Protocol 48 appends the best round after
+cosmetics and keeps the house rules and shared map changes. Replay 11
+retains the house rules too. Stats version 7 reads the previous inventory
+and adds the best round. Headshots only is disabled for Zombies so melee
+still hurts. A featured map cannot raise the eight-seat fallback limit.
+
+On the merged branch the two-client bench measured 0.196 and 0.258 ms
+per tick with 24 and 48 zombies at 3,780 and 7,140 bytes/s per client.
+Two desktop players on arena01, one at 150 ms simulated latency, saw 48
+zombies at 60 ticks/s. Low-quality Chrome with the same crowd measured
+51.12 ms per frame. Both screenshots showed the round counter and horde.
+All 1,160 server-only tests and 1,174 client-enabled checks passed. GCC,
+header checks, formatting, the browser smoke and a six-bot CTF run passed.
 
 **Not done, deliberately**
 

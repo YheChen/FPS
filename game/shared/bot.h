@@ -11,6 +11,7 @@
 #include <glm/glm.hpp>
 
 #include "game/shared/input_command.h"
+#include "game/shared/move_config.h"
 #include "game/shared/nav.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
@@ -160,6 +161,9 @@ BotConfig bot_personality(const BotConfig& config, std::uint8_t id);
 const char* bot_skill_name(BotSkill skill);
 std::optional<BotSkill> bot_skill_from_name(std::string_view name);
 
+// Centre of the head zone for both visibility and weapon aim.
+float bot_head_height(bool crouching, const MoveConfig& movement);
+
 // Everything a bot can perceive this tick. Explicit rather than a pointer to
 // the world, so `decide` stays pure and a test can hand it any situation.
 struct BotSenses {
@@ -171,6 +175,10 @@ struct BotSenses {
     bool has_target = false;
     std::uint8_t target_id = kNoPlayer;
     glm::vec3 target_position{0.0f};
+    // Keep the feet for pursuit. Only a visible target in a headshots-only
+    // game supplies a head height, measured from those feet.
+    float eye_height = 1.6f;
+    std::optional<float> target_head_height;
     // False when the target is known but behind cover: the bot keeps moving
     // toward its last seen position without shooting a wall.
     bool target_visible = false;
@@ -282,7 +290,8 @@ std::optional<glm::vec3> pursuit_goal(BotState& state, const BotSenses& senses,
 std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const glm::vec3& position,
                                   const std::optional<glm::vec3>& chase, const BotConfig& config,
                                   float dt, std::uint32_t seed,
-                                  std::span<const glm::vec3> teammates = {});
+                                  std::span<const glm::vec3> teammates = {},
+                                  const MoveConfig& movement = kMove);
 
 // Yaw that points from `from` toward `to`, in the project's convention
 // (yaw 0 looks down -Z, positive yaw turns toward +X).
@@ -296,6 +305,6 @@ float shortest_angle_delta(float current, float target);
 // hashed internally: the randomness is deterministic, so a recorded match
 // containing bots replays exactly like any other.
 InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& config, float dt,
-                    std::uint32_t seed);
+                    std::uint32_t seed, const MoveConfig& movement = kMove);
 
 }  // namespace game

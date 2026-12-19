@@ -16,9 +16,12 @@
 
 #include "engine/net/client_transport.h"
 #include "game/client/challenge_feed.h"
+#include "game/client/library_state.h"
+#include "game/client/moderation_state.h"
 #include "game/client/rocket_view.h"
 #include "game/client/voice_chat.h"
 #include "game/client/zombie_tracks.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
@@ -48,12 +51,15 @@ struct DeathEvent {
     PlayerDiedMsg message;
     std::string killer;
     std::string victim;
+    std::uint8_t killer_emblem = 0;
+    std::uint8_t victim_emblem = 0;
 };
 
 struct NameCard {
     std::uint8_t level = 0;
     RankTier tier = RankTier::Unranked;
     std::uint8_t badge = 0;
+    std::uint8_t emblem = 0;
 };
 
 struct NetPlayer {
@@ -61,13 +67,16 @@ struct NetPlayer {
     std::optional<DeathImpact> death_impact;
     std::string name;
     bool bot = false;
+    std::uint32_t peer = 0;
     std::optional<std::uint32_t> xp;
     std::uint16_t best_wave = 0;
     std::uint16_t best_round = 0;
     RankTier tier = RankTier::Unranked;
     std::uint8_t badge = 0;
+    Cosmetics equipped{};
+    std::uint16_t owned = 0;
     std::uint8_t level() const { return xp ? profile_level(*xp) : 0; }
-    NameCard name_card() const { return {level(), tier, badge}; }
+    NameCard name_card() const { return {level(), tier, badge, equipped.emblem}; }
     glm::vec3 position{0.0f};  // newest raw snapshot state
     glm::vec3 velocity{0.0f};
     float yaw = 0.0f;
@@ -121,9 +130,9 @@ public:
 
     State state() const { return state_; }
     const char* state_name() const;
-    // Why the server said no. Only meaningful in State::Rejected, and the
-    // caller needs it: VersionMismatch is a client that will work again once
-    // one side of the deploy catches up, and the other reasons are not.
+    // The notice can arrive in the same poll as a rejection or disconnect.
+    bool updating() const { return updating_; }
+    // Only meaningful in State::Rejected.
     RejectReason reject_reason() const { return reject_reason_; }
     std::string rejection_message() const;
     std::optional<RoomInfoMsg> take_room_info() {
@@ -131,6 +140,7 @@ public:
     }
     bool take_room_reset() { return std::exchange(room_reset_, false); }
     void apply_room_settings(const RoomSettingsMsg& settings);
+    const HouseRules& rules() const { return rules_; }
     const RoomSettingsMsg& room_settings() const { return room_settings_; }
     bool room_owner() const { return room_owner_; }
     const CompetitionStateMsg& competition() const { return competition_; }
@@ -139,11 +149,24 @@ public:
     // Latch both edges, even if a short pause and resume arrive in one poll.
     bool take_pause_reset() { return std::exchange(pause_reset_, false); }
     // The map identifier is derived from the upload, never from settings.map.
+    const LibraryState& library() const { return library_; }
+    bool request_library(const LibraryRequestMsg& request);
+    bool publish_map(const BoxMap& map);
     bool upload_map(const BoxMap& map, const RoomSettingsMsg& settings);
     std::shared_ptr<const BoxMap> custom_map(std::string_view path) const {
         return path == server_map_ ? custom_map_ : nullptr;
     }
     void choose_class(PlayerClass choice);
+    const ModerationState& moderation() const { return moderation_; }
+    bool report_player(std::uint8_t id, ReportReason reason);
+    bool request_admin(const AdminRequestMsg& request);
+    bool equip_cosmetics(Cosmetics choice);
+    Cosmetics cosmetics(std::uint8_t id) const {
+        const auto it = players_.find(id);
+        return it == players_.end() ? Cosmetics{} : it->second.equipped;
+    }
+    void send_spray();
+    std::vector<SprayPlacedMsg> take_sprays() { return std::exchange(sprays_, {}); }
 
     bool spectator() const { return hello_.spectator; }
     bool has_snapshot() const { return !snapshots_.frames().empty(); }
@@ -347,6 +370,9 @@ private:
     explicit NetClient(std::unique_ptr<eng::IClientTransport> transport)
         : transport_(std::move(transport)) {}
 
+    void send_map_chunks(std::string_view json);
+    void send_library_request(const LibraryRequestMsg& request);
+    bool install_map(std::string_view path);
     void handle_message(const std::vector<std::uint8_t>& data);
 
     std::unique_ptr<eng::IClientTransport> transport_;
@@ -356,12 +382,14 @@ private:
     std::optional<PlayerClass> pending_class_;
     std::optional<std::uint32_t> last_class_tick_;
     bool room_owner_ = false;
+    HouseRules rules_{};
     RoomSettingsMsg room_settings_;
     CompetitionStateMsg competition_;
     bool pause_reset_ = false;
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;
     State state_ = State::Connecting;
+    bool updating_ = false;
     RejectReason reject_reason_ = RejectReason::VersionMismatch;
     std::uint8_t my_id_ = 0;
     std::uint32_t latest_server_tick_ = 0;
@@ -369,9 +397,11 @@ private:
     std::optional<std::uint64_t> broken_;
     std::string server_map_;
     MapTransfer download_;
+    LibraryState library_;
     std::shared_ptr<const BoxMap> custom_map_;
     LeaderboardMsg leaderboard_;
     ChallengeFeed challenges_;
+    ModerationState moderation_;
     std::vector<ViewSample> kill_cam_;
     std::uint8_t kill_cam_killer_ = kNoPlayer;
     std::uint32_t last_processed_input_ = 0;
@@ -430,6 +460,7 @@ private:
     bool self_cooking_ = false;
     std::vector<ChatLine> chat_lines_;
     std::vector<PingMsg> pings_;
+    std::vector<SprayPlacedMsg> sprays_;
     std::optional<std::string> pending_map_change_;
     std::vector<FireEventMsg> fire_events_;
     std::vector<HitConfirmMsg> hit_confirms_;

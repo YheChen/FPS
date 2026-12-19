@@ -289,6 +289,12 @@ void NetHost::disconnect(std::uint32_t peer) {
     }
 }
 
+void NetHost::disconnect_after_send(std::uint32_t peer) {
+    const auto it = impl_->peers.find(peer);
+    if (it != impl_->peers.end())
+        enet_peer_disconnect_later(it->second, 0);
+}
+
 std::string NetHost::remote_address(std::uint32_t peer) const {
     const auto it = impl_->peers.find(peer);
     char address[INET_ADDRSTRLEN]{};

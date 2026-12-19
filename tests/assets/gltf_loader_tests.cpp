@@ -3,17 +3,24 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <glm/glm.hpp>
 
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
+#include "tests/server/temp_dir.h"
 
 namespace {
 
@@ -21,6 +28,121 @@ const eng::GltfModel* load_arena() {
     static eng::AssetCache cache{*eng::find_assets_root()};
     return cache.model("maps/arena01.glb");
 }
+
+std::span<const std::uint8_t> gltf_bytes(std::string_view text) {
+    return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+TEST_CASE("glTF reads the same binary arena from a file and an unaligned span", "[gltf][memory]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    const auto arena = eng::read_text_file(*root / "maps/arena01.glb");
+    REQUIRE(arena);
+    const auto* file = load_arena();
+    REQUIRE(file);
+    // Use a nonzero offset. The caller still owns the backing allocation.
+    const std::string storage = "!" + *arena;
+    const auto bytes = gltf_bytes(storage).subspan(1);
+    for (bool decode : {false, true}) {
+        const auto model = eng::load_gltf(bytes, decode);
+        REQUIRE(model);
+        CHECK(model->nodes.size() == file->nodes.size());
+        REQUIRE(model->meshes.size() == file->meshes.size());
+        REQUIRE_FALSE(model->meshes.empty());
+        REQUIRE_FALSE(model->meshes.front().primitives.empty());
+        REQUIRE_FALSE(file->meshes.front().primitives.empty());
+        CHECK(model->meshes.front().primitives.front().mesh.indices ==
+              file->meshes.front().primitives.front().mesh.indices);
+        REQUIRE(model->images.size() == file->images.size());
+        REQUIRE_FALSE(model->images.empty());
+        CHECK(model->images.front().valid() == decode);
+        if (decode)
+            CHECK(model->images.front().pixels == file->images.front().pixels);
+    }
+    for (std::size_t i = 0; i < 20; ++i)
+        CHECK_FALSE(eng::load_gltf(bytes.first(i)));
+    CHECK_FALSE(eng::load_gltf(bytes.first(bytes.size() - 1)));
+    auto invalid = *arena;
+    invalid[12] = '\x01';  // GLB JSON length must be a multiple of four.
+    CHECK_FALSE(eng::load_gltf(gltf_bytes(invalid)));
+}
+
+TEST_CASE("glTF memory loads reject file references even in headless mode", "[gltf][memory]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    const test::TempDir directory;
+    const auto path = directory.file("scene.gltf");
+    std::filesystem::copy_file(*root / "textures/metal.png", directory.file("texture.png"));
+    std::ofstream(directory.file("data.bin"), std::ios::binary) << "abcd";
+    for (const auto* text :
+         {R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"data.bin"}]})",
+          R"({"asset":{"version":"2.0"},"images":[{"uri":"texture.png"}]})"}) {
+        std::ofstream(path) << text;
+        const auto file = eng::load_gltf(path);
+        REQUIRE(file);
+        if (!file->images.empty())
+            CHECK(file->images.front().valid());
+        CHECK_FALSE(eng::load_gltf(gltf_bytes(text)));
+        CHECK_FALSE(eng::load_gltf(gltf_bytes(text), false));
+    }
+}
+
+TEST_CASE("glTF retains a placeholder for an unreadable texture", "[gltf]") {
+    const test::TempDir directory;
+    const auto path = directory.file("scene.gltf");
+    std::ofstream(path) << R"({"asset":{"version":"2.0"},"images":[{"uri":"texture.png"}]})";
+    std::ofstream(directory.file("texture.png"), std::ios::binary) << "unreadable";
+    const auto file = eng::load_gltf(path);
+    REQUIRE(file);
+    REQUIRE(file->images.size() == 1);
+    CHECK_FALSE(file->images.front().valid());
+    CHECK(file->images.front().pixels.empty());
+}
+
+TEST_CASE("glTF layout rules do not apply to arbitrary extras", "[gltf][memory]") {
+    constexpr auto text =
+        R"({"asset":{"version":"2.0"},"nodes":[{"extras":{"count":"lots","data":[{"byteLength":"short"}]}}]})";
+    REQUIRE(eng::load_gltf(gltf_bytes(text)));
+}
+
+#if defined(FPS_CORPUS_ROOT)
+TEST_CASE("glTF triangle seed is an indexed model with an embedded buffer", "[gltf][memory]") {
+    const auto path = std::filesystem::path{FPS_CORPUS_ROOT} / "seeds/gltf/triangle.gltf";
+    const auto seed = eng::read_text_file(path);
+    REQUIRE(seed);
+    const auto model = eng::load_gltf(gltf_bytes(*seed));
+    REQUIRE(model);
+    REQUIRE(model->meshes.size() == 1);
+    REQUIRE(model->meshes.front().primitives.size() == 1);
+    const auto& mesh = model->meshes.front().primitives.front().mesh;
+    REQUIRE(mesh.vertices.size() == 3);
+    CHECK(mesh.vertices[1].position == glm::vec3(1, 0, 0));
+    CHECK(mesh.vertices[2].position == glm::vec3(0, 1, 0));
+    CHECK(mesh.indices == std::vector<std::uint32_t>{0, 1, 2});
+
+    const auto reject = [&](std::string_view before, std::string_view after) {
+        auto text = *seed;
+        const auto at = text.find(before);
+        REQUIRE(at != text.npos);
+        text.replace(at, before.size(), after);
+        CHECK_FALSE(eng::load_gltf(gltf_bytes(text)));
+    };
+    reject(R"("byteLength":42)", R"("byteLength":16777217)");
+    reject(R"("byteLength":42)", R"("byteLength":43)");
+    reject(R"("byteLength":36)", R"("byteLength":35)");
+    reject(R"("byteOffset":36)", R"("byteOffset":35)");
+    reject(R"("byteOffset":36)", R"("byteOffset":-1)");
+    reject(R"("count":3)", R"("count":0)");
+    reject(R"("count":3)", R"("count":3.5)");
+    reject(R"("count":3)", R"("count":2147483647)");
+    reject(R"("count":3)", R"("count":3,"count":3)");
+    reject(R"("bufferView":0,)", "");
+    reject(R"("VEC3")", R"("VEC2")");
+    reject(R"("byteLength":36)", R"("byteLength":36,"byteStride":3)");
+    reject(R"("byteLength":36)", R"("byteLength":36,"byteStride":4294967295)");
+    reject(R"("nodes":[{"mesh":0}])", R"("nodes":[{"children":[0]}])");
+}
+#endif
 
 TEST_CASE("arena01.glb loads with expected structure", "[gltf]") {
     const eng::GltfModel* model = load_arena();

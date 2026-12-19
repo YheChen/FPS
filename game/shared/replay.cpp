@@ -313,9 +313,10 @@ bool valid_mark(const ReplayMark& mark) {
 
 bool valid_header(const Replay& replay, std::size_t weapons) {
     return valid_replay_map(replay.map_path) && replay.mode <= kLastMatchMode && weapons > 0 &&
-           weapons <= kMaxWeapons &&
+           weapons <= kMaxWeapons && (replay.rules.weapons & ((1u << weapons) - 1u)) != 0 &&
            (weapons == kMaxWeapons ||
-            (replay.mode != MatchMode::GunGame && !party_mode(replay.mode))) &&
+            (replay.mode != MatchMode::GunGame && replay.mode != MatchMode::Duel &&
+             !party_mode(replay.mode))) &&
            replay.end_tick >= replay.start_tick &&
            replay.end_tick - replay.start_tick <= kMaxReplayTicks &&
            std::in_range<std::uint32_t>(replay.next_spawn) && replay.zombie_round >= 1 &&
@@ -357,9 +358,9 @@ bool valid_replay_message(std::span<const std::uint8_t> data) {
 
 std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     if (!valid_header(replay, replay.arsenal.size()) || !valid_bots(replay.bots) ||
-        replay.players.size() > kMaxPlayers || !valid_players(replay.players) ||
-        replay.events.size() > kMaxReplayEvents || replay.marks.size() > kMaxReplayMarks ||
-        !valid_controls(replay))
+        !valid_rules(replay.rules, replay.mode) || replay.players.size() > kMaxPlayers ||
+        !valid_players(replay.players) || replay.events.size() > kMaxReplayEvents ||
+        replay.marks.size() > kMaxReplayMarks || !valid_controls(replay))
         return {};
     eng::ByteWriter w;
     for (auto byte : kMagic)
@@ -385,6 +386,7 @@ std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     for (auto field : kBotFields)
         w.f32(replay.bots.*field);
     w.u8(replay.bots.weapon_slot.value_or(kNoPlayer));
+    write_house_rules(w, replay.rules);
     w.u8(static_cast<std::uint8_t>(replay.players.size()));
     for (const auto& player : replay.players)
         write_player(w, player);
@@ -452,6 +454,12 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
         return std::nullopt;
     if (*slot != kNoPlayer)
         replay.bots.weapon_slot = *slot;
+    const auto rules = read_house_rules(r, replay.mode);
+    if (!rules)
+        return std::nullopt;
+    replay.rules = *rules;
+    if (!valid_header(replay, *weapons))
+        return std::nullopt;
     const auto players = r.u8();
     if (!valid_bots(replay.bots) || !players || *players > kMaxPlayers)
         return std::nullopt;

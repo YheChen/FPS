@@ -42,9 +42,8 @@ EM_JS(int, fps_read_map, (int slot, char* out, int capacity), {
 });
 // clang-format on
 #else
-#include <filesystem>
-#include <fstream>
-#include <system_error>
+#include "game/client/settings_store.h"
+#include "game/client/user_data.h"
 #endif
 
 namespace game {
@@ -73,16 +72,7 @@ bool store_map(int slot, const std::string& json) {
 #if defined(__EMSCRIPTEN__)
     return fps_store_map(slot, json.c_str()) != 0;
 #else
-    const auto file = std::format("fps_map_{}.json", slot);
-    const auto temp = file + ".tmp";
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    out << json;
-    out.close();
-    if (!out)
-        return false;
-    std::error_code ec;
-    std::filesystem::rename(temp, file, ec);
-    return !ec;
+    return user_data().write_map(slot, json);
 #endif
 }
 
@@ -102,13 +92,7 @@ std::optional<std::string> load_map(int slot) {
             return decode_map_code(code);
         return {};
     }
-    std::ifstream in(std::format("fps_map_{}.json", slot), std::ios::binary);
-    std::string data(kBoxMapBytes + 1, '\0');
-    in.read(data.data(), static_cast<std::streamsize>(data.size()));
-    if (!in.eof() || in.bad())
-        return {};
-    data.resize(static_cast<std::size_t>(in.gcount()));
-    return data;
+    return user_data().read_map(slot);
 #endif
 }
 
@@ -515,12 +499,12 @@ void MapEditor::properties() {
     }
 }
 
-void MapEditor::files() {
+bool MapEditor::files() {
     ImGui::SliderInt("Slot", &slot_, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp);
 #if defined(__EMSCRIPTEN__)
     ImGui::TextDisabled("Browser storage   /   fps.map.%d", slot_);
 #else
-    ImGui::TextDisabled("Working folder   /   fps_map_%d.json", slot_);
+    ImGui::TextDisabled("User data   /   fps_map_%d.json", slot_);
 #endif
     const auto save = [&](bool share) {
         const auto json = write_box_map(map());
@@ -563,12 +547,43 @@ void MapEditor::files() {
     }
     ImGui::TextWrapped(
         "Save replaces this slot. Undo restores the previous draft after Load, New or Paste.");
+    ImGui::SeparatorText("Map library");
+    if (ImGui::Button("PUBLISH SLOT")) {
+        const auto data = load_map(slot_);
+        if (!data) {
+            status_ = "Save a map to this slot first.";
+        } else if (auto saved = read_box_map(*data, status_)) {
+            problems_ = validate_box_map(*saved);
+            if (problems_.empty()) {
+                publication_ = std::move(saved);
+                ImGui::OpenPopup("Publish saved map?");
+            } else {
+                status_ = "Fix the saved slot before publishing.";
+            }
+        }
+    }
+    ImGui::TextWrapped("Publish the saved slot to the lobby server. Unsaved edits stay here.");
+    bool publish = false;
+    if (ImGui::BeginPopupModal("Publish saved map?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Slot %d   /   %s", slot_, publication_->name.c_str());
+        ImGui::Text("By %s", publication_->author.c_str());
+        ImGui::TextUnformatted("Everyone on this server can play it.");
+        if (ImGui::Button("PUBLISH")) {
+            publish = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("CANCEL"))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     ImGui::SeparatorText("Share code");
     if (ImGui::Button("COPY CODE"))
         save(true);
     ImGui::SameLine();
     if (ImGui::Button("PASTE CODE"))
         load(0);
+    return publish;
 }
 
 EditorAction MapEditor::draw() {
@@ -654,7 +669,8 @@ EditorAction MapEditor::draw() {
         }
         if (ImGui::BeginTabItem("FILES & SHARE")) {
             const auto prior = revision();
-            files();
+            if (files())
+                action = EditorAction::Publish;
             file_action = revision() != prior;
             ImGui::EndTabItem();
         }

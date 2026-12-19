@@ -143,10 +143,10 @@ handshake() { bounded python3 tools/ws_smoke.py "$host" "$port" "$tls" --protoco
 
 if [[ $stage == wait ]]; then
     [[ $upgrade == true ]] || fail "no protocol upgrade to wait for"
-    window=${FPS_RELEASE_WINDOW_SECONDS:-1200}
+    window=${FPS_RELEASE_WINDOW_SECONDS:-1560}
     poll=${FPS_POLL_SECONDS:-20}
     [[ $window =~ ^[1-9][0-9]{0,3}$ && $poll =~ ^[1-9][0-9]{0,3}$ ]] || fail "invalid wait settings"
-    (( window <= 1200 && poll < window )) || fail "invalid wait settings"
+    (( window <= 1560 && poll < window )) || fail "invalid wait settings"
     deadline=$((SECONDS + window))
     stable=0
     while (( SECONDS < deadline )); do

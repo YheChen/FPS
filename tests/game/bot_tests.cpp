@@ -613,6 +613,34 @@ TEST_CASE("bots choose by range and finish raising the chosen weapon", "[bot][we
     CHECK(run(state, senses, config, 1).weapon_slot == game::kSmgSlot);
 }
 
+TEST_CASE("headshots-only bots hit standing and crouching heads instead of firing explosives",
+          "[bot][rules]") {
+    auto config = game::bot_config_for(game::BotSkill::Deadly);
+    config.grenade_min_range = 1.0f;
+    config.grenade_chance_per_second = 120.0f;
+    const eng::CharacterConfig capsule;
+    for (const bool crouching : {false, true}) {
+        const float height = crouching ? capsule.crouch_height : capsule.height;
+        game::BotState state;
+        auto senses = looking_at_enemy(8.0f);  // normally launcher range
+        senses.eye_height = game::kMove.eye_height;
+        senses.target_head_height = game::bot_head_height(crouching, game::kMove);
+        senses.has_grenade = true;
+        senses.held_slot = game::kRocketSlot;
+        const auto command = run(state, senses, config, 20);
+        CHECK(command.weapon_slot == game::kRifleSlot);
+        CHECK(game::has_button(command, game::Button::Fire));
+        CHECK_FALSE(game::has_button(command, game::Button::Grenade));
+        const auto eye = senses.position + glm::vec3{0, senses.eye_height, 0};
+        const auto ray = game::view_direction(command.yaw, command.pitch);
+        const auto hit =
+            game::ray_vertical_capsule(eye, ray, senses.target_position, capsule.radius, height);
+        REQUIRE(hit);
+        CHECK(game::classify_hit_zone(eye + ray * *hit, eye, ray, senses.target_position,
+                                      capsule.radius, height) == game::HitZone::Head);
+    }
+}
+
 TEST_CASE("bots rank owned guns by range and fight at the chosen gun's distance", "[bot][weapon]") {
     const auto config = game::bot_config_for(game::BotSkill::Deadly);
     game::BotState state;

@@ -42,7 +42,7 @@ TEST_CASE("zombies are drawn between snapshots at the render tick", "[zombies][c
     // 0.3 m over three ticks is 6 m/s.
     CHECK(std::abs(poses[0].velocity.x - 6.0f) < 0.1f);
     // Past the newest snapshot it holds the last pose.
-    const auto held = tracks.sample(103.0);
+    const auto held = tracks.sample(114.0);
     REQUIRE(held.size() == 2);
     CHECK(std::abs(held[0].feet.x - 0.3f) < 0.01f);
     // A stale or repeated snapshot changes nothing.
@@ -90,6 +90,14 @@ TEST_CASE("the heading turns the short way and a swing is announced once", "[zom
     CHECK(swinging[0].state == game::ZombieState::WindUp);
     CHECK(swinging[0].state_age == 3.0);
     CHECK(game::zombie_lean(swinging[0]) < game::zombie_lean(mid[0]));
+
+    // The render tick still shows the swing after the server has sent its recovery.
+    tracks.push(69, std::array{view_at(4, 0.0f, 0.0f, 6, game::ZombieState::Recover)});
+    const auto late = tracks.sample(66.0);
+    REQUIRE(late.size() == 1);
+    CHECK(late[0].state == game::ZombieState::WindUp);
+    CHECK(late[0].state_age == 33.0);
+    CHECK(game::zombie_lean(late[0]) < game::zombie_lean(swinging[0]));
 }
 
 TEST_CASE("the Zombies bar counts down the break and the zombies left", "[zombies][client]") {

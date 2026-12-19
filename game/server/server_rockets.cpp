@@ -91,7 +91,8 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
             if (blast.damage <= 0.0f)
                 continue;
             impulses[id] += blast.impulse;
-            hit = hit || id != shooter;
+            // A no-damage blast can still propel players in a headshots-only game.
+            hit = hit || (!rules_.headshots_only && id != shooter);
             damage_player(id, shooter, blast.damage, HitZone::Torso, net, KillSource::Rocket);
         }
         for (std::size_t z = 0; z < zombies_.size(); ++z) {

@@ -28,6 +28,9 @@ public:
 
     void add(DecalKind kind, glm::vec3 position, glm::vec3 normal, float size_metres,
              float rotation_radians = 0.0f);
+    // Arbitrary artwork uses the same 2x2 layout in a separate atlas.
+    void add_tile(std::uint8_t tile, glm::vec3 position, glm::vec3 normal, float size_metres,
+                  float rotation_radians = 0.0f);
     void update(float dt_seconds);
     void clear() { first_ = count_ = 0; }
     std::size_t alive() const { return count_; }

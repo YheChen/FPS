@@ -1,0 +1,40 @@
+name: Parser checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install LLVM with compiler-rt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-rt-dev ninja-build
+      - name: Build the instrumented parsers
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build/fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O1 -gline-tables-only -DNDEBUG" \
+            -DFPS_BUILD_CLIENT=OFF -DFPS_BUILD_TESTS=OFF -DFPS_BUILD_FUZZERS=ON -DFPS_WARNINGS_AS_ERRORS=ON
+          cmake --build build/fuzz --target fuzzers --parallel 4
+      - name: Run all parser families under ASan and UBSan
+        run: python3 tools/run_fuzzers.py build/fuzz --seconds 15 --jobs 2
+      - name: Save failing samples and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parser-samples
+          path: |
+            build/fuzz/artifacts
+            build/fuzz/fuzz-*.log
+          if-no-files-found: ignore

@@ -9,6 +9,7 @@
 
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
+#include "game/shared/move_config.h"
 #include "game/shared/nav.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
@@ -37,14 +38,15 @@ constexpr std::uint16_t survival_wave_size(std::uint16_t wave) {
 SurvivalEnemy survival_enemy(std::uint16_t wave, std::uint16_t index);
 
 bool safe_survival_spawn(const eng::PhysicsWorld& world, glm::vec3 position,
-                         std::span<const glm::vec3> humans);
+                         std::span<const glm::vec3> humans, const MoveConfig& movement = kMove);
 
 // All positions are feet. Try the map's spawns first, then sample reachable
 // floor. If none pass, keep the enemy queued and retry with a fresh seed.
 std::optional<glm::vec3> survival_spawn(const eng::PhysicsWorld& world, const NavGrid& nav,
                                         std::span<const glm::vec3> markers,
                                         std::span<const glm::vec3> humans,
-                                        std::span<const glm::vec3> enemies, std::uint32_t seed);
+                                        std::span<const glm::vec3> enemies, std::uint32_t seed,
+                                        const MoveConfig& movement = kMove);
 
 struct Downed {
     std::uint16_t bleed_ticks = 0;

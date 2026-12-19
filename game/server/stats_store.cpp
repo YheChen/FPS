@@ -17,6 +17,7 @@
 #include "engine/core/log.h"
 #include "engine/net/byte_buffer.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/protocol.h"
 #include "game/shared/rating.h"
 
@@ -27,7 +28,7 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 6;
+constexpr std::uint16_t kStatsVersion = 7;
 
 // Keep both doubles bit-exact across restarts. The network buffer only has
 // f32, so use two little-endian words per value on disk.
@@ -53,6 +54,7 @@ bool valid_profile(std::string_view profile) {
 
 void award_xp(PlayerRecord& record, std::uint32_t amount) {
     record.xp += std::min(amount, std::numeric_limits<std::uint32_t>::max() - record.xp);
+    record.owned = earned_cosmetics(record.xp);
 }
 
 std::uint64_t activity(const PlayerRecord& record) {
@@ -70,8 +72,9 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
     }
     writer.u16(kStatsVersion);
     // Keep the v1 name table intact. V2 appended a separate profile table
-    // with digests and XP. V3 adds best wave, v4 rating, v5 challenge
-    // progress and v6 the best Zombies round to profiles only.
+    // with digests and XP. V3 adds best wave, v4 rating and v5 challenge
+    // progress. V6 appends the earned inventory and equipment.
+    // V7 appends the best Zombies round. These additions affect profiles only.
     const auto write_rows = [&](const Records& rows) {
         writer.u32(static_cast<std::uint32_t>(rows.size()));
         for (const auto& [key, record] : rows) {
@@ -87,6 +90,10 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
                 write_f64(writer, record.rating.deviation);
                 writer.u32(record.rating.matches);
                 write_challenge_state(writer, record.challenges);
+                writer.u16(record.owned);
+                writer.u8(record.equipped.skin);
+                writer.u8(record.equipped.emblem);
+                writer.u8(record.equipped.spray);
                 writer.u16(record.best_round);
             }
         }
@@ -155,7 +162,21 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                         return false;
                     record.challenges = *state;
                 }
+                // Old profiles get credit for all past XP. A newer file must
+                // agree with the level curve and may only equip earned art.
+                record.owned = earned_cosmetics(record.xp);
                 if (*version >= 6) {
+                    const auto owned = reader.u16();
+                    const auto skin = reader.u8();
+                    const auto emblem = reader.u8();
+                    const auto spray = reader.u8();
+                    if (!owned || *owned != record.owned || !skin || !emblem || !spray)
+                        return false;
+                    record.equipped = {*skin, *emblem, *spray};
+                    if (!owns_cosmetics(*owned, record.equipped))
+                        return false;
+                }
+                if (*version >= 7) {
                     const auto round = reader.u16();
                     if (!round || *round > kMaxZombieRound)
                         return false;
@@ -322,6 +343,14 @@ void StatsStore::apply_challenges(std::string_view name, std::string_view profil
         return;
     record->challenges = updated;
     award_xp(*record, xp_award);
+}
+
+bool StatsStore::equip_cosmetics(std::string_view profile, Cosmetics choice) {
+    const auto it = profiles_.find(profile);
+    if (it == profiles_.end() || !owns_cosmetics(it->second.owned, choice))
+        return false;
+    it->second.equipped = choice;
+    return true;
 }
 
 const PlayerRecord* StatsStore::find_profile(std::string_view profile) const {

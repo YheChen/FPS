@@ -4,7 +4,10 @@
 #include <utility>
 
 #include "engine/core/log.h"
+#include "game/client/library_state.h"
+#include "game/client/update_retry.h"
 #include "game/shared/box_map.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/party.h"
 #if defined(__EMSCRIPTEN__)
 #include "game/client/rtc_transport.h"
@@ -72,6 +75,8 @@ const char* NetClient::state_name() const {
 }
 
 std::string NetClient::rejection_message() const {
+    if (!moderation_.removal().empty())
+        return moderation_.removal();
     if (reject_reason_ == RejectReason::Banned)
         return "You are banned from this server.";
     if (reject_reason_ == RejectReason::ProfileInUse)
@@ -125,15 +130,63 @@ bool NetClient::upload_map(const BoxMap& map, const RoomSettingsMsg& settings) {
     const auto json = write_box_map(map);
     if (json.empty() || json.size() > kBoxMapBytes)
         return false;
+    send_map_chunks(json);
+    auto request = settings;
+    request.map = custom_map_path(json);
+    apply_room_settings(request);
+    return true;
+}
+
+void NetClient::send_map_chunks(std::string_view json) {
     for (const auto& chunk : map_chunks(json)) {
         eng::ByteWriter writer;
         write(writer, chunk);
         transport_->send(writer.data(), eng::NetChannel::Reliable, true);
     }
-    auto request = settings;
-    request.map = custom_map_path(json);
-    apply_room_settings(request);
+}
+
+void NetClient::send_library_request(const LibraryRequestMsg& request) {
+    eng::ByteWriter writer;
+    write(writer, request);
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+bool NetClient::request_library(const LibraryRequestMsg& request) {
+    if (state_ != State::InGame || request.action == LibraryAction::Publish ||
+        !library_.begin(request, moderation_.admin()))
+        return false;
+    send_library_request(request);
     return true;
+}
+
+bool NetClient::publish_map(const BoxMap& map) {
+    if (state_ != State::InGame || !room_owner_ || match_phase_ == MatchPhase::Playing ||
+        !validate_box_map(map).empty())
+        return false;
+    const auto json = write_box_map(map);
+    if (json.empty() || json.size() > kBoxMapBytes)
+        return false;
+    const LibraryRequestMsg request{LibraryAction::Publish, custom_map_path(json)};
+    if (!library_.begin(request, moderation_.admin()))
+        return false;
+    send_map_chunks(json);
+    send_library_request(request);
+    return true;
+}
+
+bool NetClient::install_map(std::string_view path) {
+    custom_map_.reset();
+    if (!path.starts_with(kCustomMapPrefix)) {
+        download_ = {};
+        return true;
+    }
+    custom_map_ = take_checked_map(download_, path);
+    if (custom_map_)
+        return true;
+    eng::log::warn("Missing or invalid custom map");
+    state_ = State::Disconnected;
+    pending_map_change_.reset();
+    return false;
 }
 
 void NetClient::choose_class(PlayerClass choice) {
@@ -186,6 +239,8 @@ void NetClient::poll() {
 }
 
 void NetClient::advance_effects(float dt) {
+    moderation_.advance(dt);
+    library_.advance(dt);
     if (paused())
         return;
     flash_left_ = std::max(0.0f, flash_left_ - dt);
@@ -205,9 +260,30 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         return;
     }
     switch (*type) {
+        case MessageType::AdminPage:
+            if (auto page = read_admin_page(reader))
+                moderation_.receive(std::move(*page));
+            break;
+        case MessageType::ModerationNotice:
+            if (const auto notice = read_moderation_notice(reader)) {
+                moderation_.receive(*notice);
+                if (!moderation_.removal().empty()) {
+                    eng::log::info("{}", moderation_.removal());
+                    state_ = State::Disconnected;
+                }
+            }
+            break;
+        case MessageType::LibraryPage:
+            if (auto page = read_library_page(reader))
+                library_.receive(std::move(*page));
+            break;
+        case MessageType::LibraryResult:
+            if (const auto result = read_library_result(reader))
+                library_.receive(*result, download_);
+            break;
         case MessageType::MapChunk:
-            if (hello_.create_private || !hello_.room.empty())
-                download_.receive(reader);
+            // A reliable welcome, rotation or download result commits these.
+            download_.receive(reader);
             break;
         case MessageType::RoomInfo: {
             if (auto info = read_room_info(reader)) {
@@ -234,13 +310,16 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     state_ = State::Disconnected;
                     return;
                 }
-                const auto json = download_.take(welcome->map);
                 if (state_ == State::InGame) {
                     // resume_players assigns new IDs after any bots. Other
                     // humans' reliable PlayerJoined messages arrive in old
                     // slot order, even if two people have the same name.
                     auto next = attach(std::move(transport_), std::move(hello_));
                     next.pending_class_ = pending_class_;
+                    next.library_ = std::move(library_);
+                    next.download_ = std::move(download_);
+                    next.moderation_ = std::move(moderation_);
+                    next.moderation_.reset_room();
                     for (const auto& [id, player] : players_) {
                         if (id != my_id_ && !player.bot && !player.name.empty())
                             next.resumed_mutes_.push_back(muted(id));
@@ -248,26 +327,23 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     *this = std::move(next);
                     room_reset_ = true;
                 }
-                if (welcome->map.starts_with(kCustomMapPrefix)) {
-                    std::string error;
-                    auto map = read_box_map(json, error);
-                    if (!map || !validate_box_map(*map).empty()) {
-                        eng::log::warn("Missing or invalid private map");
-                        state_ = State::Disconnected;
-                        return;
-                    }
-                    custom_map_ = std::make_shared<BoxMap>(std::move(*map));
-                }
+                if (!install_map(welcome->map))
+                    return;
                 my_id_ = welcome->player_id;
                 loadout_reset_pending_ = true;
-                owned_ = class_weapons(hello_.player_class);
+                const auto spawn = restricted_weapons(class_weapons(hello_.player_class),
+                                                      hello_.player_class.primary, welcome->rules);
+                owned_ = spawn.owned;
                 perk_ = hello_.player_class.perk;
                 quickdraw_ = perk_ == Perk::Quickdraw;
-                self_slot_ = hello_.player_class.primary;
+                self_slot_ = spawn.slot;
                 snapshots_ = {};
                 latest_server_tick_ = welcome->server_tick;
                 server_map_ = welcome->map;
                 my_team_ = welcome->team;
+                match_mode_ = welcome->mode;
+                rules_ = welcome->rules;
+                self_health_ = 100.0f * rules_.health_scale;
                 state_ = State::InGame;
                 if (!spectator()) {
                     players_[my_id_].name = hello_.name;
@@ -288,6 +364,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::VoiceMute:
             break;  // only clients send these
+        case MessageType::SprayPlaced: {
+            if (const auto spray = read_spray_placed(reader); spray && sprays_.size() < kMaxPlayers)
+                sprays_.push_back(*spray);
+            break;
+        }
         case MessageType::Ping: {
             if (const auto ping = read_ping(reader); ping && !muted(ping->player)) {
                 pings_.push_back(*ping);
@@ -297,6 +378,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::ChatMessage: {
             if (const auto chat = read_chat_message(reader)) {
                 if (chat->sender == kNoPlayer) {
+                    if (is_update_notice(*chat)) {
+                        updating_ = true;
+                        eng::log::info("{}", chat->text);
+                    }
                     chat_lines_.push_back({kNoPlayer, spectator() ? "" : "Server", chat->text});
                 } else if (!muted(chat->sender)) {
                     const auto it = players_.find(chat->sender);
@@ -313,8 +398,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // server_map_ moves with it, or the client's own
                 // "am I on the right map?" check would fire on the next
                 // frame using the map named in a welcome from ago.
+                if (!install_map(change->map))
+                    return;
                 server_map_ = change->map;
-                custom_map_.reset();
                 pending_map_change_ = change->map;
                 snapshots_ = {};
                 broken_.reset();
@@ -336,6 +422,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 owned_ = 0;
                 objective_events_.clear();
                 pings_.clear();
+                sprays_.clear();
                 pickup_ticks_.clear();
                 streak_ = 0;
                 rewards_ = 0;
@@ -400,6 +487,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     it->second.best_round = progress->best_round;
                     it->second.tier = progress->tier;
                     it->second.badge = progress->badge;
+                    it->second.equipped = progress->equipped;
+                    it->second.owned = progress->owned;
                     // Challenge XP may cross a level before the match payout.
                     if (progress->player_id == my_id_ && progress->level_up)
                         level_up_ = true;
@@ -430,8 +519,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::ServerReject: {
             if (const auto reject = read_server_reject(reader)) {
-                eng::log::error("Server rejected connection: {}",
-                                reject_reason_name(reject->reason));
+                if (!updating_ || reject->reason != RejectReason::ServerFull)
+                    eng::log::error("Server rejected connection: {}",
+                                    reject_reason_name(reject->reason));
                 reject_reason_ = reject->reason;
                 state_ = State::Rejected;
             }
@@ -443,9 +533,13 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     hello_.name = joined->name;
                     my_team_ = joined->team;
                 }
-                players_[joined->player_id].name = joined->name;
-                players_[joined->player_id].team = joined->team;
-                players_[joined->player_id].bot = joined->bot;
+                auto& player = players_[joined->player_id];
+                if (player.peer != joined->peer)
+                    moderation_.roster_changed();
+                player.peer = joined->peer;
+                player.name = joined->name;
+                player.team = joined->team;
+                player.bot = joined->bot;
                 scores_.try_emplace(joined->player_id);
                 if (!joined->bot && joined->player_id != my_id_ && !resumed_mutes_.empty()) {
                     if (resumed_mutes_.front() && !muted(joined->player_id))
@@ -459,6 +553,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::PlayerLeft: {
             if (const auto left = read_player_left(reader)) {
                 voice_->forget(left->player_id);
+                moderation_.roster_changed();
                 scores_.erase(left->player_id);
                 if (const auto it = players_.find(left->player_id); it != players_.end()) {
                     eng::log::info("Player {} '{}' left", left->player_id, it->second.name);
@@ -470,7 +565,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::Snapshot: {
             if (state_ != State::InGame)
                 return;
-            auto snapshot = read_snapshot_delta(reader, snapshots_.frames(), my_id_);
+            auto snapshot = read_snapshot_delta(reader, snapshots_.frames(), my_id_, rules_);
             // A pause freezes the tick. Allow repeated frames for players
             // joining or leaving, including our first pose after a reconnect.
             if (!snapshot || snapshot->server_tick < latest_server_tick_ ||
@@ -599,7 +694,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::PlayerDamaged: {
-            if (const auto m = read_player_damaged(reader)) {
+            if (const auto m = read_player_damaged_for_rules(reader, rules_)) {
                 if (m->victim == my_id_) {
                     self_health_ = m->health;
                 }
@@ -628,7 +723,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         hit.origin = last_blast_;
                     }
                 }
-                death_events_.push_back({*m, player_name(m->killer), player_name(m->victim)});
+                death_events_.push_back({*m, player_name(m->killer), player_name(m->victim),
+                                         cosmetics(m->killer).emblem, cosmetics(m->victim).emblem});
             }
             break;
         }
@@ -639,7 +735,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     pending_self_ack_.reset();
                     self_alive_ = true;
                     flash_left_ = 0;
-                    self_health_ = infected() ? static_cast<float>(kInfectedHealth) : 100.0f;
+                    self_health_ = (infected() ? static_cast<float>(kInfectedHealth) : 100.0f) *
+                                   rules_.health_scale;
                     self_armor_ = 0;
                     kill_cam_.clear();
                     kill_cam_killer_ = kNoPlayer;
@@ -672,12 +769,16 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     if (match_phase_ == MatchPhase::Ended)
                         level_up_ = false;
                     pings_.clear();
+                    sprays_.clear();
                     // A reset discards projectiles without a blast event.
                     grenades_.clear();
                     rockets_ = {};
                     smoke_clouds_.clear();
                     flash_left_ = 0;
                 }
+                if (!spectator() && match_phase_ != MatchPhase::Ended &&
+                    m->phase == MatchPhase::Ended)
+                    library_.finished(server_map_);
                 match_phase_ = m->phase;
                 if (match_phase_ != MatchPhase::Ended) {
                     summary_.reset();
@@ -720,7 +821,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::WeaponStatus: {
-            if (const auto m = read_weapon_status(reader)) {
+            if (const auto m = read_weapon_status_for_rules(reader, rules_)) {
                 owned_ = m->owned;
                 quickdraw_ = m->quickdraw;
                 weapon_sequence_ = m->input_sequence;
@@ -736,6 +837,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::LibraryRequest:
+        case MessageType::AdminRequest:
+        case MessageType::ReportPlayer:
+        case MessageType::EquipCosmetics:
+        case MessageType::SprayRequest:
         case MessageType::PingRequest:
         case MessageType::ClassChoice:
         case MessageType::RoomSettings:
@@ -762,6 +868,48 @@ void NetClient::cast_vote(std::uint8_t index) {
     }
     eng::ByteWriter writer;
     write(writer, VoteCastMsg{index});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+bool NetClient::report_player(std::uint8_t id, ReportReason reason) {
+    const auto target = players_.find(id);
+    if (state_ != State::InGame || spectator() || id == my_id_ || id >= kMaxPlayers ||
+        target == players_.end() || target->second.bot || target->second.peer == 0 ||
+        !moderation_.start_report())
+        return false;
+    eng::ByteWriter writer;
+    write(writer, ReportPlayerMsg{id, reason, target->second.peer});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    return true;
+}
+
+bool NetClient::request_admin(const AdminRequestMsg& request) {
+    if (state_ != State::InGame || !moderation_.start_request(request))
+        return false;
+    eng::ByteWriter writer;
+    write(writer, request);
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    return true;
+}
+
+bool NetClient::equip_cosmetics(Cosmetics choice) {
+    const auto me = players_.find(my_id_);
+    if (state_ != State::InGame || spectator() || me == players_.end() || !me->second.xp ||
+        me->second.equipped == choice || !owns_cosmetics(me->second.owned, choice))
+        return false;
+    // Only an authoritative ProfileProgress changes the render state.
+    eng::ByteWriter writer;
+    write(writer, EquipCosmeticsMsg{choice});
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+    return true;
+}
+
+void NetClient::send_spray() {
+    if (state_ != State::InGame || spectator() || paused() || match_phase_ == MatchPhase::Ended ||
+        !self_alive_ || !cosmetics(my_id_).spray)
+        return;
+    eng::ByteWriter writer;
+    write(writer, SprayRequestMsg{});
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 

@@ -21,8 +21,11 @@ std::uint32_t ServerGame::utc_day() {
 }
 
 void ServerGame::set_stats(StatsStore* store) {
-    stats_ = store;
-    challenge_day_ = store ? utc_day() : 0;
+    // Practice matches can never earn career progress, ratings or challenges,
+    // even if a caller accidentally supplies a public store.
+    stats_ = rules_ == HouseRules{} ? store : nullptr;
+    set_cosmetic_store(store);
+    challenge_day_ = stats_ ? utc_day() : 0;
 }
 
 void ServerGame::send_challenges(std::uint8_t id, eng::IServerTransport& net,
@@ -87,9 +90,7 @@ void ServerGame::challenge_event(std::uint8_t id, eng::IServerTransport& net,
     send_challenges(id, net, reward.completed);
     if (reward.completed) {
         eng::ByteWriter writer;
-        write(writer, ProfileProgressMsg{id, updated->xp, profile_level(updated->xp) > level,
-                                         updated->best_wave, rank_tier(updated->rating),
-                                         challenge_badge(progress), updated->best_round});
+        write(writer, profile_progress(id, profile_level(updated->xp) > level));
         broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
     }
 }

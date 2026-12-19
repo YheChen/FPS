@@ -64,7 +64,10 @@ add_library(game_shared STATIC
     shared/challenge_catalog.inc
     shared/profile.cpp
     shared/profile.h
+    shared/cosmetics.h
     shared/secure_random.h
+    shared/house_rules.cpp
+    shared/decode_message.cpp
     shared/protocol.cpp
     shared/protocol.h
     shared/rating.cpp
@@ -106,6 +109,7 @@ add_library(game_server STATIC
     server/server_bots.cpp
     server/server_pings.cpp
     server/server_challenges.cpp
+    server/server_cosmetics.cpp
     server/server_profiles.cpp
     server/server_ratings.cpp
     server/server_rockets.cpp
@@ -125,9 +129,15 @@ if(NOT EMSCRIPTEN)
     target_sources(game_server PRIVATE
         server/balance_archive.cpp server/balance_archive.h
         server/room_router.cpp server/room_router.h
-        server/moderation.cpp server/moderation.h
+        server/moderation.cpp
+        server/report_store.cpp
+        server/map_library.cpp
+        server/map_library.h
+        server/report_store.h server/moderation.h
         server/vote_kick.cpp server/vote_kick.h
-        server/room_admin.cpp)
+        server/room_admin.cpp
+        server/room_reports.cpp
+        server/room_library.cpp)
     if(WIN32)
         target_link_libraries(game_server PRIVATE bcrypt)
     endif()
@@ -141,7 +151,7 @@ fps_set_warnings(game_server)
 fps_enable_sanitizers(game_server)
 
 # Client rules tested headlessly. Keep platform backends out of this target.
-if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
+if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
     add_library(game_client_core STATIC
         client/spectator_view.cpp
         client/spectator_view.h
@@ -159,10 +169,17 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/weapon_controls.h
         client/settings.cpp
         client/settings.h
+        client/server_address.cpp
+        client/server_address.h
         client/stick.h
         client/tutorial.cpp
         client/tutorial.h
         client/challenge_feed.h
+        client/cosmetic_picker.h
+        client/moderation_state.cpp
+        client/moderation_state.h
+        client/library_state.cpp
+        client/library_state.h
         client/challenge_feed.cpp
         client/touch.cpp
         client/touch.h
@@ -170,6 +187,9 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS)
         client/voice_jitter.h
     )
     add_library(fps::game_client_core ALIAS game_client_core)
+    if(NOT EMSCRIPTEN AND FPS_WEB_SERVER_URL MATCHES "^wss://")
+        target_compile_definitions(game_client_core PRIVATE FPS_WEB_SERVER_URL="${FPS_WEB_SERVER_URL}")
+    endif()
     target_link_libraries(game_client_core PUBLIC fps::game_shared PRIVATE fps_json)
     if(WIN32)
         target_link_libraries(game_client_core PRIVATE bcrypt)
@@ -180,11 +200,14 @@ endif()
 
 # The graphical client. Skipped for a dedicated-server build, which does not
 # have engine_platform at all (see engine/CMakeLists.txt).
-if(FPS_BUILD_CLIENT)
+if(FPS_BUILD_CLIENT OR FPS_BUILD_FUZZERS)
 add_library(game_voice_codec STATIC client/voice_codec.cpp client/voice_codec.h)
 target_link_libraries(game_voice_codec PRIVATE fps::game_shared opus)
 fps_set_warnings(game_voice_codec)
 fps_enable_sanitizers(game_voice_codec)
+endif()
+
+if(FPS_BUILD_CLIENT)
 
 add_executable(fps_client
     client/box_scene.h
@@ -218,6 +241,16 @@ add_executable(fps_client
     client/tutorial_capture.h
     client/tutorial_range.h
     client/challenge_ui.cpp
+    client/cosmetic_ui.cpp
+    client/moderation_ui.cpp
+    client/moderation_ui.h
+    client/library_ui.cpp
+    client/library_ui.h
+    client/menu_panel.h
+    client/cosmetic_ui.h
+    client/cosmetic_art.cpp
+    client/cosmetic_art.h
+    client/cosmetic_art.inc
     client/challenge_ui.h
     client/match_hud.cpp
     client/match_hud.h
@@ -255,6 +288,42 @@ add_executable(fps_client
 )
 target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core
     fps::game_server stb game_voice_codec)
+if(NOT EMSCRIPTEN)
+    target_sources(game_client_core PRIVATE client/user_data.cpp client/user_data.h)
+    target_link_libraries(fps_client PRIVATE desktop_transport)
+    # engine_platform already links SDL. The native preference store also
+    # needs SDL's headers, without another copy of its archive.
+    target_include_directories(fps_client SYSTEM PRIVATE
+        "$<TARGET_PROPERTY:SDL3::SDL3,INTERFACE_INCLUDE_DIRECTORIES>")
+    if(FPS_PACKAGE_CLIENT AND APPLE)
+        set(bundle_version "${PROJECT_VERSION}")
+        if(FPS_RELEASE_VERSION MATCHES "^v([0-9]+[.][0-9]+[.][0-9]+)")
+            set(bundle_version "${CMAKE_MATCH_1}")
+        endif()
+        set(icon "${CMAKE_CURRENT_SOURCE_DIR}/desktop/FPS.icns")
+        target_sources(fps_client PRIVATE "${icon}")
+        set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+        set_target_properties(fps_client PROPERTIES
+            OUTPUT_NAME FPS
+            MACOSX_BUNDLE TRUE
+            MACOSX_BUNDLE_BUNDLE_NAME FPS
+            MACOSX_BUNDLE_GUI_IDENTIFIER "ca.yanzhenchen.fps"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${bundle_version}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${bundle_version}"
+            MACOSX_BUNDLE_ICON_FILE FPS.icns)
+    elseif(FPS_PACKAGE_CLIENT AND WIN32)
+        enable_language(RC)
+        target_sources(fps_client PRIVATE desktop/icon.rc)
+        target_include_directories(fps_client PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/desktop")
+        set_target_properties(fps_client PROPERTIES WIN32_EXECUTABLE TRUE)
+        if(MSVC)
+            # Match the runtime code page to UTF-8 paths used by asset libraries.
+            target_sources(fps_client PRIVATE desktop/utf8.manifest)
+            # Use the CRT's normal argv and retain redirected stdout for --version.
+            target_link_options(fps_client PRIVATE /ENTRY:mainCRTStartup)
+        endif()
+    endif()
+endif()
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
 if(FPS_CLIENT_URL AND NOT EMSCRIPTEN)
@@ -309,7 +378,7 @@ if(EMSCRIPTEN)
         "SHELL:-l websocket.js"
         --preload-file "${CMAKE_SOURCE_DIR}/assets@/assets"
         # Arena GLBs are independent packages. Their original source
-        # textures are already embedded in the GLBs. Keep decals.png.
+        # textures are already embedded in the GLBs. Keep both decal atlases.
         --exclude-file "*/maps/*"
         "SHELL:--exclude-file '*/textures/[!d]*.png'"
         --shell-file "${fps_shell}"
@@ -358,6 +427,7 @@ if(EMSCRIPTEN)
         ${weapon_files}
         "${CMAKE_SOURCE_DIR}/assets/name_cards.txt"
         "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
+        "${CMAKE_SOURCE_DIR}/assets/textures/decals_sprays.png"
         "${fps_shell}"
         "${CMAKE_SOURCE_DIR}/assets/ui/lobby.jpg"
         "${CMAKE_SOURCE_DIR}/assets/ui/Barlow-SemiBold.ttf"
@@ -384,6 +454,9 @@ if(NOT EMSCRIPTEN)
         server/main.cpp
     )
     target_link_libraries(fps_server PRIVATE fps::game_server)
+    if(FPS_PACKAGE_CLIENT AND MSVC)
+        target_sources(fps_server PRIVATE desktop/utf8.manifest)
+    endif()
     fps_set_warnings(fps_server)
     fps_enable_sanitizers(fps_server)
 

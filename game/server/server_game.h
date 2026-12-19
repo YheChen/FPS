@@ -28,9 +28,11 @@
 #include "game/shared/break_collision.h"
 #include "game/shared/breakables.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
 #include "game/shared/highlight.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/kill_cam.h"
 #include "game/shared/lag_comp.h"
@@ -64,7 +66,7 @@
 namespace game {
 
 inline constexpr std::uint32_t kChatCooldownTicks = 45;  // 0.75 s for chat and commands
-inline constexpr float kMatchSeconds = 300.0f;
+inline constexpr float kMatchSeconds = static_cast<float>(HouseRules{}.time_limit);
 inline constexpr float kRespawnSeconds = 3.0f;
 inline constexpr float kMatchRestartSeconds = 20.0f;
 
@@ -83,13 +85,16 @@ struct MapGeometry {
     MapMarkers markers;
     MatchMode mode = MatchMode::Tdm;
     std::shared_ptr<const BoxMap> custom = {};
+    std::shared_ptr<const std::string> shared_json = {};
 };
 
 class ServerGame {
 public:
     // Reject invalid mode/marker combinations before a player can join.
     // Both construction and set_map_rotation throw std::invalid_argument.
-    ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup = true);
+    ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup = true, HouseRules rules = {});
+    static bool supports_rules(const HouseRules& rules, MatchMode mode, std::size_t weapon_count);
+    const HouseRules& rules() const { return rules_; }
     std::uint64_t broken() const { return cover_.broken; }
     MatchMode mode() const { return objectives_.state.mode; }
 
@@ -99,6 +104,9 @@ public:
     // Fewer than two entries means no rotation, which is the default and what
     // every existing deployment does.
     void set_map_rotation(std::vector<MapGeometry> rotation);
+    // Replace only the library entries. Keep the active world loaded until handover.
+    void set_featured_maps(std::vector<MapGeometry> featured, eng::IServerTransport* net = nullptr);
+    const std::string& shared_json() const;
     const std::string& map_name() const { return map_name_; }
 
     // The room router has checked that the new roster fits. Keep the
@@ -166,6 +174,8 @@ public:
     // feature from being a new way for the server to fail to start.
     // The process owns a single store for all public rooms.
     void set_stats(StatsStore* store);
+    // Private rooms may show and equip existing rewards but cannot award XP.
+    void set_cosmetic_store(StatsStore* store) { cosmetic_store_ = store; }
     // Calendar time is supplied outside the simulation. Only the public
     // stats store sees it. Playback and prediction never use it.
     static std::uint32_t utc_day();
@@ -322,6 +332,10 @@ private:
         bool has_chatted = false;
         VoiceState voice;
         PingBudget ping_budget;
+        bool cosmetic_dirty = false;
+        std::optional<std::uint32_t> last_equip;
+        std::optional<std::uint32_t> last_spray_attempt;
+        std::optional<std::uint32_t> last_spray;
         SnapshotHistory snapshots;
     };
 
@@ -351,7 +365,10 @@ private:
     void rate_entrant(const Entrant& entrant, bool left);
     void forfeit(std::uint8_t id);
     void expire_reservations();
-    void restore_player(Player& player, Reservation& reservation);
+    void restore_player(Player& player, Reservation& reservation, std::uint8_t id);
+    ProfileProgressMsg profile_progress(std::uint8_t id, bool level_up = false) const;
+    void handle_equip(std::uint8_t id, Cosmetics choice, eng::IServerTransport& net);
+    void handle_spray(std::uint8_t id, eng::IServerTransport& net);
     void send_profiles(std::uint8_t newcomer, eng::IServerTransport& net) const;
     void credit_profiles(eng::IServerTransport& net);
     std::uint32_t challenge_day_ = 0;
@@ -370,6 +387,7 @@ private:
                      eng::IServerTransport& net, const std::string& profile,
                      const PlayerClass& choice, std::optional<Team> preserved_team = {});
     void set_spawn_loadout(Player& player, std::uint8_t id);
+    void restrict_loadout(Player& player) const;
     void step_objectives(eng::IServerTransport& net);
     void ladder_kill(std::uint8_t killer, std::uint8_t victim, std::uint8_t weapon,
                      eng::IServerTransport& net);
@@ -379,6 +397,7 @@ private:
     // player's controller in it, and tells the clients. Returns false when
     // there is no rotation to advance.
     bool advance_map(eng::IServerTransport& net);
+    std::size_t roster_limit() const;
     void open_vote();
     void handle_vote(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
     void handle_chat(std::uint8_t sender, eng::ByteReader& reader, eng::IServerTransport& net);
@@ -482,6 +501,8 @@ private:
     LeaderboardMsg leaderboard() const;
     void send_leaderboard(std::uint32_t peer, eng::IServerTransport& net) const;
 
+    HouseRules rules_;
+    MoveConfig move_ = move_config(rules_);
     eng::PhysicsWorld world_;
     // The bots' walkability grid for the current map (M58), built from the
     // same meshes as world_. One per rotation entry is built up front, like
@@ -496,7 +517,9 @@ private:
     void restore_cover();
     void explode_cover(glm::vec3 origin, float radius, float damage, float contact_radius = 0.0f);
     std::string map_name_;
+    std::shared_ptr<const std::string> shared_json_;
     std::vector<MapGeometry> rotation_;
+    std::size_t operator_maps_ = 0;  // Featured maps follow this permanent prefix.
     std::size_t rotation_index_ = 0;
     Arsenal arsenal_;
     std::array<std::optional<Player>, kMaxPlayers> players_;
@@ -507,6 +530,7 @@ private:
     };
     std::array<std::optional<RallyPoint>, 2> rally_{};
     StatsStore* stats_ = nullptr;
+    StatsStore* cosmetic_store_ = nullptr;
     friend class SpectatorStream;
     // Enabled only for routed rooms. The stream drains these after each
     // tick. It owns the delay queue so no live peer can select it as a baseline.
@@ -607,7 +631,8 @@ private:
     bool warmup_enabled_;
     Warmup warmup_{};
     MatchPhase phase_;
-    float match_remaining_ = kMatchSeconds;
+    float match_remaining_ = static_cast<float>(rules_.time_limit);
+    std::uint32_t match_ticks_ = 0;
     std::uint32_t restart_ticks_ = 0;
     MatchSummaryMsg summary_;
     VoteTallyMsg tally_;

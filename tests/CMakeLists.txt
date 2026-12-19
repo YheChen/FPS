@@ -28,7 +28,12 @@ add_executable(engine_tests
     client/zombie_tracks_tests.cpp
     client/settings_tests.cpp
     client/tutorial_tests.cpp
+    client/update_retry_tests.cpp
     client/challenge_feed_tests.cpp
+    client/cosmetic_picker_tests.cpp
+    client/moderation_state_tests.cpp
+    client/library_state_tests.cpp
+    client/server_address_tests.cpp
     client/touch_tests.cpp
     client/voice_jitter_tests.cpp
     core/input_tests.cpp
@@ -64,12 +69,15 @@ add_executable(engine_tests
     game/objectives_tests.cpp
     game/challenges_tests.cpp
     game/profile_tests.cpp
+    game/cosmetics_tests.cpp
     game/rating_tests.cpp
     game/player_class_tests.cpp
     game/player_color_tests.cpp
     game/player_movement_tests.cpp
     game/prediction_tests.cpp
     game/replay_tests.cpp
+    game/house_rules_tests.cpp
+    client/house_presets_tests.cpp
     game/spectator_view_tests.cpp
     game/theater_tests.cpp
     game/rocket_tests.cpp
@@ -97,6 +105,14 @@ add_executable(engine_tests
 # server tests still use native filesystem and signalling fixtures.
 target_link_libraries(engine_tests PRIVATE fps::game_server)
 if(NOT EMSCRIPTEN)
+    target_sources(engine_tests PRIVATE fuzz/cases.cpp fuzz/corpus_tests.cpp)
+    target_compile_definitions(engine_tests PRIVATE FPS_CORPUS_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/fuzz")
+endif()
+if(FPS_BUILD_CLIENT OR FPS_BUILD_FUZZERS)
+    target_compile_definitions(engine_tests PRIVATE FPS_TEST_VOICE)
+    target_link_libraries(engine_tests PRIVATE game_voice_codec)
+endif()
+if(NOT EMSCRIPTEN)
     # game_shared already links the JSON reader. Expose its headers to the
     # JSONL tests without putting the static archive on the link line twice.
     target_include_directories(engine_tests SYSTEM PRIVATE
@@ -106,6 +122,7 @@ if(NOT EMSCRIPTEN)
         server/room_router_tests.cpp
         server/spectator_stream_tests.cpp
         server/moderation_tests.cpp
+        server/map_library_tests.cpp
         server/vote_kick_tests.cpp
         server/server_game_tests.cpp
         server/balance_archive_tests.cpp
@@ -123,7 +140,24 @@ endif()
 
 if(FPS_BUILD_CLIENT)
     target_sources(engine_tests PRIVATE client/voice_codec_tests.cpp)
-    target_link_libraries(engine_tests PRIVATE game_voice_codec)
+    if(NOT EMSCRIPTEN)
+        target_sources(engine_tests PRIVATE net/native_websocket_tests.cpp client/user_data_tests.cpp)
+        target_link_libraries(engine_tests PRIVATE desktop_transport)
+        add_executable(tls_probe net/tls_probe.cpp)
+        target_link_libraries(tls_probe PRIVATE fps::game_shared desktop_transport)
+        fps_set_warnings(tls_probe)
+        fps_enable_sanitizers(tls_probe)
+        if(UNIX)
+            find_package(Python3 COMPONENTS Interpreter)
+            find_program(FPS_OPENSSL_TOOL openssl HINTS
+                /opt/homebrew/opt/openssl@3/bin /usr/local/opt/openssl@3/bin)
+            if(Python3_Interpreter_FOUND AND FPS_OPENSSL_TOOL)
+                add_test(NAME tls_loopback COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/net/tls_loopback.py"
+                    "$<TARGET_FILE:tls_probe>" "${FPS_OPENSSL_TOOL}")
+            endif()
+        endif()
+    endif()
 endif()
 target_link_libraries(engine_tests PRIVATE Catch2::Catch2WithMain fps::game_client_core)
 fps_set_warnings(engine_tests)

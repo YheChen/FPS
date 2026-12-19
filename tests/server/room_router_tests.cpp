@@ -15,14 +15,20 @@
 #include "engine/core/sha1.h"
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
+#include "game/server/map_library.h"
+#include "game/server/replay_archive.h"
+#include "game/server/report_store.h"
 #include "game/server/server_game.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
+#include "game/shared/cosmetics.h"
+#include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/protocol.h"
 #include "game/shared/replay.h"
 #include "game/shared/series.h"
+#include "game/shared/update_notice.h"
 #include "game/shared/weapon.h"
 #include "tests/game/boxes.h"
 #include "tests/server/fake_transport.h"
@@ -36,12 +42,18 @@ using Mode = game::MatchMode;
 using Action = game::CompetitionAction;
 using Stage = game::SeriesStage;
 using Phase = game::MatchPhase;
+using Remote = game::RemoteAction;
+using Notice = game::ModerationKind;
+using Why = game::ReportReason;
+using Library = game::LibraryAction;
+using Status = game::LibraryStatus;
 
 constexpr char kSecret[] = "0123456789abcdef0123456789abcdef";
 constexpr char kOtherSecret[] = "fedcba9876543210fedcba9876543210";
 
-std::vector<game::MapGeometry> maps() {
+std::vector<game::MapGeometry> maps(Mode mode = Mode::Tdm) {
     game::MapGeometry map;
+    map.mode = mode;
     map.name = "maps/main.glb";
     map.meshes = test::floor(12.0f);
     map.markers.spawns = {{0.0f, 1.0f, 4.0f}, {0.0f, 1.0f, -4.0f}};
@@ -61,7 +73,8 @@ struct Rooms {
                    std::function<void(const game::Replay&)> sink = {})
         : router(maps(), {}, cap, bots, {}, &stats, std::move(record), std::move(sink)) {}
 
-    explicit Rooms(game::Arsenal arsenal) : router(maps(), std::move(arsenal)) {}
+    explicit Rooms(game::Arsenal arsenal, Mode mode = Mode::Tdm)
+        : router(maps(mode), std::move(arsenal), 4, 0, {}, &stats) {}
 
     void pump() {
         std::vector<eng::NetEvent> events;
@@ -88,6 +101,20 @@ struct Rooms {
         return messages.back();
     }
 
+    auto notice(std::uint32_t peer) const {
+        return last(peer, Type::ModerationNotice, game::read_moderation_notice);
+    }
+
+    auto page(std::uint32_t peer, Remote action, std::uint32_t index = 0) {
+        const auto count = net.count_to(peer, Type::AdminPage);
+        send(peer, game::AdminRequestMsg{action, index});
+        REQUIRE(net.count_to(peer, Type::AdminPage) == count + 1);
+        const auto result = last(peer, Type::AdminPage, game::read_admin_page);
+        REQUIRE(result.page == action);
+        REQUIRE(result.index == index);
+        return result;
+    }
+
     void act(std::uint32_t peer, Action action, std::uint8_t map = 0) {
         send(peer, game::CompetitionActionMsg{action, map});
     }
@@ -100,13 +127,40 @@ struct Rooms {
         return last(peer, Type::MatchState, game::read_match_state).phase;
     }
 
+    Status request(std::uint32_t peer, Library action, const std::string& path,
+                   Why reason = Why::Other) {
+        const auto before = net.count_to(peer, Type::LibraryResult);
+        send(peer, game::LibraryRequestMsg{action, path, 0, reason});
+        REQUIRE(net.count_to(peer, Type::LibraryResult) == before + 1);
+        const auto result = last(peer, Type::LibraryResult, game::read_library_result);
+        REQUIRE(result.action == action);
+        REQUIRE(result.map == path);
+        return result.status;
+    }
+
+    Status publish(std::uint32_t peer, const std::string& json) {
+        for (const auto& chunk : game::map_chunks(json))
+            send(peer, chunk);
+        return request(peer, Library::Publish, game::custom_map_path(json));
+    }
+
+    auto browse(std::uint32_t peer, Library order = Library::Newest) {
+        const auto before = net.count_to(peer, Type::LibraryPage);
+        send(peer, game::LibraryRequestMsg{order});
+        REQUIRE(net.count_to(peer, Type::LibraryPage) == before + 1);
+        const auto result = last(peer, Type::LibraryPage, game::read_library_page);
+        REQUIRE(result.order == order);
+        return result;
+    }
+
     void upload(std::uint32_t peer, const std::string& json, Mode mode = Mode::Tdm) {
         for (const auto& chunk : game::map_chunks(json))
             send(peer, chunk);
         send(peer, game::RoomSettingsMsg{game::custom_map_path(json), mode});
     }
 
-    void check_download(std::uint32_t peer, const std::string& json) const {
+    void check_download(std::uint32_t peer, const std::string& json,
+                        bool public_map = false) const {
         game::MapTransfer transfer;
         for (const auto& packet : net.sent) {
             if (packet.peer != peer)
@@ -124,7 +178,7 @@ struct Rooms {
         const auto welcome = last(peer, Type::ServerWelcome, game::read_server_welcome);
         CHECK(welcome.map == game::custom_map_path(json));
         CHECK(transfer.take(welcome.map) == json);
-        if (welcome.player_id == game::kNoPlayer)
+        if (welcome.player_id == game::kNoPlayer || public_map)
             CHECK(net.count_to(peer, Type::RoomInfo) == 0);
         else
             CHECK(last(peer, Type::RoomInfo, game::read_room_info).settings.map == welcome.map);
@@ -161,6 +215,165 @@ struct Rooms {
 };
 
 }  // namespace
+
+TEST_CASE("An update closes idle rooms immediately and rejects every kind of hello",
+          "[server][rooms][drain]") {
+    Rooms h;
+    h.join(1, "warmup");
+    h.watch(2);
+    h.net.clear();
+    CHECK_FALSE(h.router.admin("drain extra", h.net));
+    CHECK_FALSE(h.router.draining());
+    CHECK_FALSE(h.router.drained());
+    REQUIRE(h.router.admin("drain", h.net));
+    CHECK(h.router.draining());
+    CHECK(h.router.drained());
+    CHECK(h.router.player_count() == 0);
+    CHECK(h.router.status_json().contains(R"("rooms":[])"));
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2});
+    for (const auto peer : {1u, 2u}) {
+        const auto notice = h.last(peer, Type::ChatMessage, game::read_chat_message);
+        CHECK(notice.sender == game::kNoPlayer);
+        CHECK(notice.text == game::kUpdateReject);
+    }
+    h.net.clear();
+    h.router.force_drain(h.net);
+    h.tick(1200);
+    CHECK(h.net.sent.empty());
+    CHECK(h.router.first().current_tick() == 0);
+
+    h.join(3, "quick");
+    h.join(4, "creator", {}, true);
+    h.watch(5);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{3, 4, 5});
+    REQUIRE(h.net.sent.size() == 6);
+    CHECK(h.net.sent[0].type() == Type::ChatMessage);
+    CHECK(h.net.sent[1].type() == Type::ServerReject);
+    for (const auto& packet : h.net.sent) {
+        CHECK(packet.channel == eng::NetChannel::Reliable);
+        CHECK(packet.reliable);
+    }
+    for (const auto peer : {3u, 4u, 5u}) {
+        CHECK(h.last(peer, Type::ChatMessage, game::read_chat_message).text == game::kUpdateReject);
+        CHECK(h.last(peer, Type::ServerReject, game::read_server_reject).reason ==
+              Reason::ServerFull);
+    }
+}
+
+TEST_CASE("A drain finishes each live map, including a series, without starting another",
+          "[server][rooms][drain]") {
+    int replays = 0;
+    Rooms h{3, 0, std::nullopt, [&](const game::Replay&) { ++replays; }};
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm};
+    settings.best_of = 3;
+    settings.ready_up = true;
+    h.send(1, settings);
+    h.act(1, Action::Map, 0);
+    h.act(2, Action::Map, 1);
+    h.act(1, Action::Map, 0);
+    h.act(1, Action::Ready);
+    h.act(2, Action::Ready);
+    // Ready-up starts the series ten seconds before the public match.
+    h.join(3, "public");
+    h.join(4, "public");
+    h.tick(600);
+    REQUIRE(h.phase(1) == Phase::Playing);
+    REQUIRE(h.phase(3) == Phase::Playing);
+    h.watch(5, {"watcher", code});
+    h.create_private(6);
+    h.net.clear();
+    h.router.begin_drain(h.net);
+    CHECK_FALSE(h.router.drained());
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{6});
+    CHECK(h.last(1, Type::ChatMessage, game::read_chat_message).text == game::kPrivateUpdateNotice);
+    CHECK(h.last(5, Type::ChatMessage, game::read_chat_message).text == game::kPrivateUpdateNotice);
+    CHECK(h.last(3, Type::ChatMessage, game::read_chat_message).text == game::kUpdateNotice);
+    CHECK_FALSE(h.router.admin("bots 2", h.net));
+    CHECK_FALSE(h.router.admin("map second", h.net));
+    h.join(7, "late", code);
+    CHECK(h.net.count_to(7, Type::ServerWelcome) == 0);
+    CHECK(h.last(7, Type::ChatMessage, game::read_chat_message).text == game::kUpdateReject);
+
+    // The update warning repeats during play, including the final half minute.
+    for (int i = 0; i < 9; ++i) {
+        h.net.clear();
+        h.tick(1800);
+    }
+    CHECK(h.last(1, Type::ChatMessage, game::read_chat_message).text == game::kPrivateUpdateNotice);
+    CHECK(h.last(3, Type::ChatMessage, game::read_chat_message).text == game::kUpdateNotice);
+    h.net.clear();
+    h.tick(1300);
+    CHECK(h.phase(1) == Phase::Ended);
+    CHECK(h.competition().index == 0);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2, 5});
+    CHECK_FALSE(h.router.drained());
+    CHECK(h.router.player_count() == 2);
+    h.tick(600);
+    CHECK(h.phase(3) == Phase::Ended);
+    CHECK(h.router.drained());
+    CHECK(replays == 1);
+    h.net.clear();
+    h.tick(2000);
+    CHECK(h.router.first().phase() == Phase::Ended);
+    CHECK(h.net.sent.empty());
+}
+
+TEST_CASE("A drain can stop early on a second signal or the last human leaving",
+          "[server][rooms][drain]") {
+    Rooms h;
+    h.join(1, "one");
+    h.join(2, "two");
+    h.watch(3);
+    h.tick(600);
+    h.net.clear();
+    h.router.begin_drain(h.net);
+    REQUIRE_FALSE(h.router.drained());
+    SECTION("second signal") {
+        h.router.force_drain(h.net);
+        CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2, 3});
+    }
+    SECTION("the audience cannot hold a room open") {
+        h.leave(1);
+        CHECK_FALSE(h.router.drained());
+        h.leave(2);
+        CHECK(h.net.disconnected == std::vector<std::uint32_t>{3});
+    }
+    CHECK(h.router.drained());
+    CHECK(h.last(3, Type::ChatMessage, game::read_chat_message).text == game::kUpdateReject);
+}
+
+TEST_CASE("The update deadline saves earned stats even for an unfinished Gun Game",
+          "[server][rooms][drain]") {
+    test::TempDir dir;
+    const auto path = dir.file("stats.bin");
+    game::Arsenal arsenal;
+    arsenal.weapons.resize(game::kMaxWeapons);
+    arsenal.weapons[game::kKnifeSlot].melee = true;
+    Rooms h{std::move(arsenal), Mode::GunGame};
+    h.stats = game::StatsStore::open(path);
+    h.join(1, "one");
+    h.join(2, "two");
+    h.tick(600);
+    REQUIRE(h.router.first().phase() == Phase::Playing);
+    h.stats.record_kill("one");
+    h.router.begin_drain(h.net);
+    for (int i = 1; i < game::RoomRouter::kDrainSeconds; ++i) {
+        h.net.clear();
+        h.tick(60);
+    }
+    h.tick(59);
+    CHECK_FALSE(h.router.drained());
+    REQUIRE(h.router.admin("drain", h.net));  // Never reset a running deadline.
+    h.tick(1);
+    CHECK(h.router.drained());
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{1, 2});
+    const auto saved = game::StatsStore::open(path);
+    REQUIRE(saved.find("one"));
+    CHECK(saved.find("one")->kills == 1);
+    CHECK(saved.find("one")->matches == 0);
+}
 
 TEST_CASE("Quick Play opens a public room on overflow and prefers the fullest with space",
           "[server][rooms]") {
@@ -242,6 +455,39 @@ TEST_CASE("Each room admits sixteen spectators independently of its player slots
         CHECK(h.last(peer, Type::ServerWelcome, game::read_server_welcome).player_id ==
               game::kNoPlayer);
     CHECK(h.router.player_count() == game::kMaxPlayers + 1);
+}
+
+TEST_CASE("A late spectator joins the delayed mode and map after a public rotation",
+          "[server][rooms][spectators][house]") {
+    game::Arsenal arsenal;
+    arsenal.weapons.resize(game::kMaxWeapons);
+    Rooms h{std::move(arsenal), Mode::Oitc};
+    auto rotation = maps(Mode::Oitc);
+    rotation.back().mode = Mode::Tdm;
+    auto& live = h.router.first();
+    live.set_map_rotation(std::move(rotation));
+    h.join(1, "one");
+    h.join(2, "two");
+    h.tick(1800);
+    REQUIRE(live.phase() == Phase::Playing);
+    h.leave(2);  // One contender remains, ending One in the Chamber.
+    h.tick(1);
+    REQUIRE(live.phase() == Phase::Ended);
+    h.tick(live.intermission_ticks());
+    REQUIRE(live.mode() == Mode::Tdm);
+    REQUIRE(live.map_name() == "maps/second.glb");
+
+    h.net.clear();
+    h.watch(3);
+    h.tick(1);
+    const auto welcome = h.last(3, Type::ServerWelcome, game::read_server_welcome);
+    CHECK(welcome.map == "maps/main.glb");
+    CHECK(welcome.mode == Mode::Oitc);
+    CHECK(h.last(3, Type::MatchState, game::read_match_state).mode == welcome.mode);
+    CHECK(h.net.count_to(3, Type::MapChange) == 0);
+    h.tick(1803);  // Broadcast delay plus one snapshot interval.
+    CHECK(h.last(3, Type::MapChange, game::read_map_change).map == live.map_name());
+    CHECK(h.last(3, Type::MatchState, game::read_match_state).mode == live.mode());
 }
 
 TEST_CASE("Watch links select a public room by stable id and never expose private rooms",
@@ -355,6 +601,31 @@ TEST_CASE("A private room holds its creator's slot and ownership for the same pr
           original.player_id);
     CHECK(h.router.first().player_count() == 0);
     CHECK(h.router.player_count() == game::kMaxPlayers);
+}
+
+TEST_CASE("Private rooms can equip existing rewards but never grant progress, even after a reset",
+          "[server][rooms][cosmetics]") {
+    Rooms h{2};
+    const auto profile = eng::sha1_hex(kSecret);
+    h.stats.record_match("artist", profile, 1000);
+    const auto code = h.create_private(1, kSecret);
+    h.join(2, "guest", code);
+    const game::Cosmetics choice{1, 0, 1};
+    h.send(1, game::EquipCosmeticsMsg{choice});
+    CHECK(h.last(2, Type::ProfileProgress, game::read_profile_progress).equipped == choice);
+    auto settings = h.last(1, Type::RoomInfo, game::read_room_info).settings;
+    settings.rules.time_limit = 10;
+    h.net.clear();
+    h.send(1, settings);
+    REQUIRE(h.last(2, Type::ServerWelcome, game::read_server_welcome).rules == settings.rules);
+    CHECK(h.last(2, Type::ProfileProgress, game::read_profile_progress).equipped == choice);
+    h.tick(1210);
+    CHECK(h.phase(1) == Phase::Ended);
+    CHECK(h.net.count(Type::ChallengeProgress) == 0);
+    REQUIRE(h.stats.find_profile(profile));
+    CHECK(h.stats.find_profile(profile)->xp == 1000);
+    CHECK(h.stats.find_profile(profile)->matches == 1);
+    CHECK(h.stats.find_profile(profile)->equipped == choice);
 }
 
 TEST_CASE("Only public players receive challenge history", "[server][rooms][challenges]") {
@@ -495,6 +766,34 @@ TEST_CASE("A private custom map reaches current and late spectators before their
               game::kNoPlayer);
         CHECK(h.net.count_to(peer, Type::PlayerJoined) == 0);
     }
+}
+
+TEST_CASE("A spectator preview in the host's map-change poll cannot consume the new layout",
+          "[server][rooms][spectators][library]") {
+    Rooms h;
+    const auto code = h.create_private(1, kSecret);
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    const auto preview = game::write_box_map(map);
+    REQUIRE(h.publish(1, preview) == Status::Ok);
+    h.watch(2, {"first", code});
+    h.tick(1);
+    h.net.clear();
+
+    map.name = "Private arena";
+    const auto layout = game::write_box_map(map) + std::string(game::kMapChunkBytes, ' ');
+    h.upload(1, layout);
+    h.watch(3, {"late", code});
+    for (const auto peer : {2u, 3u}) {
+        REQUIRE(h.request(peer, Library::Download, game::custom_map_path(preview)) == Status::Ok);
+        CHECK(h.net.count_to(peer, Type::MapChunk) == game::map_chunks(preview).size());
+        CHECK(h.net.count_to(peer, Type::ServerWelcome) == 0);
+    }
+    // Both clients consumed their only transfer buffer for the preview.
+    h.net.clear();
+    h.tick(1);
+    for (const auto peer : {2u, 3u})
+        h.check_download(peer, layout);
 }
 
 TEST_CASE("Only a private room's connected creator can change valid settings", "[server][rooms]") {
@@ -653,6 +952,55 @@ TEST_CASE("A settings change re-welcomes the room and preserves input and snapsh
     CHECK(snapshot.last_processed_input == 91);
     h.send(1, game::RoomSettingsMsg{"maps/main.glb", Mode::Tdm});  // rate limited
     CHECK(h.net.count(Type::ServerWelcome) == 0);
+}
+
+TEST_CASE("Private house rules reach players and spectators before play and stay out of Quick Play",
+          "[server][rooms][house]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.watch(3, {"watcher", code});
+    h.join(4, "public");
+    h.tick(3);
+    h.net.clear();
+    game::RoomSettingsMsg settings{"maps/main.glb", Mode::Tdm};
+    settings.rules.gravity_scale = 0.5f;
+    settings.rules.speed_scale = 1.5f;
+    settings.rules.time_limit = 12;
+    settings.rules.hardcore = true;
+    h.send(2, settings);
+    h.send(4, settings);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    h.send(1, settings);
+    h.tick(1);
+    for (const auto peer : {1u, 2u, 3u}) {
+        const auto welcome = h.last(peer, Type::ServerWelcome, game::read_server_welcome);
+        CHECK(welcome.rules == settings.rules);
+        CHECK(welcome.mode == settings.mode);
+    }
+    CHECK(h.net.count_to(4, Type::ServerWelcome) == 0);
+    CHECK(h.last(2, Type::RoomInfo, game::read_room_info).settings.rules == settings.rules);
+    CHECK(h.router.first().rules() == game::HouseRules{});
+    h.tick(600);
+    REQUIRE(h.phase(1) == Phase::Playing);
+    h.net.clear();
+    auto changed = settings;
+    changed.spectators = false;
+    changed.rules.time_limit = 10;
+    h.send(1, changed);
+    CHECK(h.net.disconnected.empty());
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.rules == settings.rules);
+    h.join(5, "late", code);
+    h.watch(6, {"late watcher", code});
+    h.join(7, "also public");
+    h.tick(1);
+    for (const auto peer : {5u, 6u})
+        CHECK(h.last(peer, Type::ServerWelcome, game::read_server_welcome).rules == settings.rules);
+    CHECK(h.last(7, Type::ServerWelcome, game::read_server_welcome).rules == game::HouseRules{});
+    h.tick(720);
+    CHECK(h.phase(1) == Phase::Ended);
+    CHECK(h.stats.size() == 0);
 }
 
 TEST_CASE("Settings freeze for a live match and reopen at the results screen", "[server][rooms]") {
@@ -1010,11 +1358,15 @@ TEST_CASE("Completed matches from both public rooms enter the archive, private m
           "[server][rooms][replay][balance]") {
     std::vector<std::string> logs;
     std::vector<std::string> names;
+    test::TempDir dir;
+    game::ReplayArchive archive(dir.file("replays"), game::ReplayArchive::Access::ReadWrite);
     Rooms h{3, 0, std::nullopt, [&](const game::Replay& replay) {
                 for (const auto& player : replay.players)
                     names.push_back(player.name);
             }};
     h.router.enable_balance([&](std::string_view match) { logs.emplace_back(match); });
+    h.router.enable_archive(archive);
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
     for (std::uint32_t peer = 1; peer <= game::kMaxPlayers; ++peer)
         h.join(peer, "first");
     h.join(20, "overflow");
@@ -1026,10 +1378,33 @@ TEST_CASE("Completed matches from both public rooms enter the archive, private m
     for (int i = 0; i < 31; ++i) {
         h.net.clear();
         h.tick(600);
+        if (i == 1) {
+            for (auto peer : {1u, 20u, 30u}) {
+                h.send(peer, game::ReportPlayerMsg{1, Why::Cheating, peer + 1});
+                REQUIRE(h.notice(peer).kind == Notice::Reported);
+            }
+            const game::ReportStore pending(dir.path());
+            REQUIRE(pending.reports().size() == 3);
+            CHECK(pending.reports().front().replay.empty());
+            CHECK(pending.reports()[1].replay.starts_with("pending-"));
+            CHECK(pending.reports()[1].replay != pending.reports()[2].replay);
+        }
     }
     h.tick(100);
     REQUIRE(h.last(30, Type::MatchState, game::read_match_state).phase == game::MatchPhase::Ended);
     CHECK(names == std::vector<std::string>{"first", "first", "overflow", "overflow"});
+    const game::ReportStore saved(dir.path());
+    REQUIRE(saved.reports().size() == 3);
+    CHECK(saved.reports().front().replay.empty());
+    for (const auto& report : saved.reports()) {
+        if (report.room == 3)
+            continue;
+        REQUIRE(report.replay.ends_with(".replay"));
+        const auto replay = game::read_replay_file(dir.file("replays") / report.replay);
+        REQUIRE(replay);
+        REQUIRE(replay->players.size() == 2);
+        CHECK(replay->players.front().name == report.name);
+    }
     h.router.flush_balance();
     REQUIRE(logs.size() == 2);
     for (const auto& log : logs) {
@@ -1199,4 +1574,459 @@ TEST_CASE("Console changes preserve humans and only use configured maps", "[serv
     CHECK(h.router.player_count() == 1);
     CHECK(h.router.admin("ban 1 5", h.net));
     CHECK(h.net.disconnected == std::vector<std::uint32_t>{1});
+}
+
+TEST_CASE("An in-flight report cannot target a new occupant of the same slot",
+          "[server][rooms][reports]") {
+    test::TempDir dir;
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(10, "reporter");
+    h.join(11, "same");
+    const auto previous = h.last(10, Type::PlayerJoined, game::read_player_joined);
+    REQUIRE(previous.peer == 11);
+    h.leave(11);
+    h.join(12, "same", {}, false, kOtherSecret);
+    const auto current = h.last(10, Type::PlayerJoined, game::read_player_joined);
+    REQUIRE(current.peer == 12);
+    REQUIRE(current.player_id == previous.player_id);
+    REQUIRE(current.name == previous.name);
+    h.send(10, game::ReportPlayerMsg{previous.player_id, Why::Abuse, previous.peer});
+    CHECK(h.notice(10).kind == Notice::Denied);
+    CHECK(game::ReportStore(dir.path()).reports().empty());
+
+    // Stale requests do not consume the reporter's cooldown.
+    h.send(10, game::ReportPlayerMsg{current.player_id, Why::Abuse, current.peer});
+    CHECK(h.notice(10).kind == Notice::Reported);
+    const game::ReportStore saved(dir.path());
+    REQUIRE(saved.reports().size() == 1);
+    CHECK(saved.reports().front().target == eng::sha1_hex(kOtherSecret));
+}
+
+TEST_CASE("Reports capture only the targeted player's filtered chat and throttle across reconnects",
+          "[server][rooms][reports]") {
+    test::TempDir dir;
+    std::ofstream(dir.file("words")) << "bad\n";
+    Rooms h{4, 1};
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(10, "reporter", {}, false, kSecret);
+    h.join(11, "target", {}, false, kOtherSecret);
+    h.watch(12);
+    h.create_private(13);
+    const auto reporter = h.last(10, Type::ServerWelcome, game::read_server_welcome).player_id;
+    const auto slot = h.last(11, Type::ServerWelcome, game::read_server_welcome).player_id;
+    const game::ReportPlayerMsg report{slot, Why::Abuse, 11};
+    h.send(10, game::ReportPlayerMsg{reporter, Why::Other, 10});
+    CHECK(h.notice(10).kind == Notice::Denied);
+    h.send(10, game::ReportPlayerMsg{0, Why::Other, 11});  // Bot
+    h.send(12, report);                                    // Spectator
+    h.send(13, report);                                    // Target does not belong to this room
+    CHECK(game::ReportStore(dir.path()).reports().empty());
+
+    for (const auto* text : {"expired", "first", "second", " B@D\n badge "}) {
+        h.send(11, game::ChatSendMsg{text});
+        h.send(11, game::ChatSendMsg{"spam"});
+        h.tick(game::kChatCooldownTicks);
+    }
+    h.send(10, game::ChatSendMsg{"elsewhere"});
+    REQUIRE(h.router.admin("mute 11", h.net));
+    h.send(11, game::ChatSendMsg{"muted"});
+    h.net.clear();
+    h.send(10, report);
+    CHECK(h.notice(10).kind == Notice::Reported);
+    CHECK(h.notice(10).reason == Why::Abuse);
+    CHECK_FALSE(h.net.anything_sent_to(11));
+    CHECK_FALSE(h.net.anything_sent_to(12));
+    h.send(10, report);
+    CHECK(h.notice(10).kind == Notice::SlowDown);
+    h.leave(10);
+    h.join(14, "renamed", {}, false, kSecret);
+    h.send(14, report);
+    CHECK(h.notice(14).kind == Notice::SlowDown);
+    const game::ReportStore saved(dir.path());
+    REQUIRE(saved.reports().size() == 1);
+    const auto& row = saved.reports().front();
+    CHECK(row.room == 1);
+    CHECK(row.time > 0);
+    CHECK(row.map == "maps/main.glb");
+    CHECK(row.reason == Why::Abuse);
+    CHECK(row.reporter == eng::sha1_hex(kSecret));
+    CHECK(row.target == eng::sha1_hex(kOtherSecret));
+    CHECK(row.name == "target");
+    CHECK(row.chat == "first | second | *** badge");
+    CHECK(h.router.admin("reports", h.net));
+    h.tick(1800);
+    h.send(14, report);
+    CHECK(h.notice(14).kind == Notice::Reported);
+    CHECK(game::ReportStore(dir.path()).reports().size() == 2);
+}
+
+TEST_CASE("The report queue drops the oldest evidence and only an admin can page or resolve it",
+          "[server][rooms][reports]") {
+    Rooms h;
+    h.join(1, "moderator", {}, false, kSecret);
+    h.join(2, "target");
+    REQUIRE_FALSE(h.router.admin("admin add 2", h.net));
+    for (std::uint32_t i = 0; i < game::ReportStore::kCap + 1; ++i) {
+        const auto peer = i + 10;
+        h.net.clear();
+        h.join(peer, "guest");
+        h.send(peer, game::ReportPlayerMsg{1, Why::OffensiveName, 2});
+        REQUIRE(h.notice(peer).kind == Notice::Reported);
+        h.leave(peer);
+    }
+    h.net.addresses[200] = h.net.addresses[10];
+    h.join(200, "guest again");
+    h.send(200, game::ReportPlayerMsg{1, Why::Other, 2});
+    CHECK(h.notice(200).kind == Notice::SlowDown);
+    h.send(2, game::AdminRequestMsg{Remote::Reports});
+    h.send(2, game::AdminRequestMsg{Remote::Resolve, 2});
+    CHECK(h.net.count(Type::AdminPage) == 0);
+    CHECK(h.notice(2).kind == Notice::Denied);
+    REQUIRE(h.router.admin("admin add 1", h.net));
+    CHECK(h.notice(1).kind == Notice::AdminGranted);
+    const auto latest = h.page(1, Remote::Reports);
+    REQUIRE(latest.items.size() == game::kAdminPageSize);
+    CHECK(latest.more);
+    CHECK(latest.items.front().id == game::ReportStore::kCap + 1);
+    CHECK(latest.items.front().title.contains("target"));
+    CHECK(latest.items.front().detail.contains("maps/main.glb"));
+    CHECK(h.net.count_to(2, Type::AdminPage) == 0);
+    h.send(1, game::AdminRequestMsg{Remote::Reports, 1});
+    CHECK(h.notice(1).kind == Notice::SlowDown);
+    CHECK(h.net.count_to(1, Type::AdminPage) == 1);
+    h.tick(6);
+    constexpr auto last =
+        static_cast<std::uint32_t>((game::ReportStore::kCap - 1) / game::kAdminPageSize);
+    const auto oldest = h.page(1, Remote::Reports, last);
+    REQUIRE(oldest.items.size() == game::kAdminPageSize);
+    CHECK_FALSE(oldest.more);
+    CHECK(oldest.items.back().id == 2);
+    h.send(1, game::AdminRequestMsg{Remote::Resolve, 2});
+    CHECK(h.notice(1).kind == Notice::Done);
+    h.tick(6);
+    CHECK(h.page(1, Remote::Reports, last).items.size() == game::kAdminPageSize - 1);
+}
+
+TEST_CASE("Remote actions require a currently trusted profile and use the process peer roster",
+          "[server][rooms][moderation]") {
+    Rooms h;
+    h.join(10, "operator", {}, false, kSecret);
+    h.create_private(20);
+    h.watch(30);
+    h.send(20, game::AdminRequestMsg{Remote::Kick, 10, Why::Cheating});
+    CHECK(h.notice(20).kind == Notice::Denied);
+    CHECK(h.net.disconnected.empty());
+    REQUIRE(h.router.admin("admin add 10", h.net));
+    eng::ByteWriter writer;
+    game::write(writer, game::AdminRequestMsg{Remote::Kick, 20, Why::Abuse});
+    h.net.queue_message(10, {writer.data().begin(), writer.data().end()},
+                        eng::NetChannel::Sequenced);
+    h.pump();
+    CHECK(h.net.disconnected.empty());
+    const auto online = h.page(10, Remote::Players);
+    REQUIRE(online.items.size() == 3);
+    CHECK(online.items[0].id == 10);
+    CHECK_FALSE(online.items[0].detail.contains(kSecret));
+    CHECK_FALSE(online.items[0].detail.contains(h.net.addresses[10]));
+    CHECK(online.items[1].detail.contains("spectator"));
+    CHECK(online.items[2].id == 20);
+    h.send(10, game::AdminRequestMsg{Remote::Warn, 20, Why::Abuse});
+    CHECK(h.notice(20).kind == Notice::Warned);
+    CHECK(h.notice(20).reason == Why::Abuse);
+    CHECK(h.notice(10).kind == Notice::Done);
+    h.send(10, game::AdminRequestMsg{Remote::Kick, 20, Why::Cheating});
+    CHECK(h.notice(10).kind == Notice::SlowDown);
+    h.leave(10);
+    h.watch(11, {"operator", {}, false, kSecret});
+    CHECK(h.notice(11).kind == Notice::AdminGranted);
+    h.send(11, game::AdminRequestMsg{Remote::Kick, 20, Why::Abuse});
+    CHECK(h.notice(11).kind == Notice::SlowDown);
+    CHECK(h.net.disconnected.empty());
+    h.tick(60);
+    h.send(11, game::AdminRequestMsg{Remote::Mute, 20});
+    CHECK(h.last(20, Type::ChatMessage, game::read_chat_message).text.contains("muted"));
+    h.tick(60);
+    h.send(11, game::AdminRequestMsg{Remote::Kick, 20, Why::OffensiveName});
+    CHECK(h.notice(20).kind == Notice::Kicked);
+    CHECK(h.notice(20).reason == Why::OffensiveName);
+    CHECK(h.net.disconnected == std::vector<std::uint32_t>{20});
+    h.tick(60);
+    const auto choices = h.page(11, Remote::Maps);
+    REQUIRE(choices.items.size() == 2);
+    h.send(11, game::AdminRequestMsg{Remote::Map, choices.items[1].id});
+    CHECK(h.router.first().map_name() == "maps/second.glb");
+    h.tick(60);
+    h.send(11, game::AdminRequestMsg{Remote::Map, 99});
+    CHECK(h.notice(11).kind == Notice::Denied);
+    h.tick(60);
+    REQUIRE(h.router.admin("admin remove 11", h.net));
+    CHECK(h.notice(11).kind == Notice::AdminRevoked);
+    h.net.clear();
+    h.send(11, game::AdminRequestMsg{Remote::Kick, 30, Why::Abuse});
+    h.send(11, game::AdminRequestMsg{Remote::Players});
+    CHECK(h.notice(11).kind == Notice::Denied);
+    CHECK(h.net.count(Type::AdminPage) == 0);
+    CHECK(h.net.disconnected.empty());
+}
+
+TEST_CASE("Remote profile bans carry the reason across restarts and can be lifted by opaque ID",
+          "[server][rooms][moderation][profile]") {
+    test::TempDir dir;
+    {
+        Rooms h;
+        h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+        h.join(1, "operator", {}, false, kSecret);
+        h.join(2, "target", {}, false, kOtherSecret);
+        REQUIRE(h.router.admin("admin add 1", h.net));
+        h.send(1, game::AdminRequestMsg{Remote::BanProfile, 2, Why::Cheating, 30});
+        CHECK(h.notice(1).kind == Notice::Done);
+        CHECK(h.notice(2).kind == Notice::Banned);
+        CHECK(h.notice(2).reason == Why::Cheating);
+        CHECK(h.net.disconnected == std::vector<std::uint32_t>{2});
+    }
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(2, "same address");
+    CHECK(h.net.count_to(2, Type::ServerWelcome) == 1);
+    h.join(3, "moved", {}, true, kOtherSecret);
+    CHECK(h.notice(3).kind == Notice::Banned);
+    CHECK(h.notice(3).reason == Why::Cheating);
+    CHECK(h.last(3, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
+    h.join(4, "operator", {}, false, kSecret);
+    CHECK(h.notice(4).kind == Notice::AdminGranted);
+    const auto bans = h.page(4, Remote::Bans);
+    REQUIRE(bans.items.size() == 1);
+    CHECK_FALSE(bans.items.front().title.contains(kOtherSecret));
+    CHECK_FALSE(bans.items.front().detail.contains(kOtherSecret));
+    h.send(4, game::AdminRequestMsg{Remote::Unban, bans.items.front().id});
+    REQUIRE(h.notice(4).kind == Notice::Done);
+    h.join(5, "back", {}, false, kOtherSecret);
+    REQUIRE(h.net.count_to(5, Type::ServerWelcome) == 1);
+    h.tick(60);
+    h.send(4, game::AdminRequestMsg{Remote::Ban, 5, Why::Abuse, 1});
+    CHECK(h.notice(5).kind == Notice::Banned);
+    h.net.addresses[6] = h.net.addresses[5];
+    h.join(6, "new profile");
+    CHECK(h.notice(6).reason == Why::Abuse);
+    CHECK(h.last(6, Type::ServerReject, game::read_server_reject).reason == Reason::Banned);
+}
+
+TEST_CASE("Shared maps travel from an editor to a second room and earn one vote per finisher",
+          "[server][rooms][library]") {
+    test::TempDir dir;
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.create_private(1, kSecret);
+    const auto code = h.create_private(2, kOtherSecret);
+    h.watch(3, {"viewer", code, false, "11111111111111111111111111111111"});
+    h.join(4, "guest");
+    auto map = game::starter_box_map();
+    map.name = "Pump house";
+    map.author = "Maker";
+    map.modes = {Mode::Tdm};
+    auto json = game::write_box_map(map);
+    json.resize(game::kBoxMapBytes, ' ');
+    const auto path = game::custom_map_path(json);
+    h.net.clear();
+    REQUIRE(h.publish(1, json) == Status::Ok);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    CHECK_FALSE(h.net.anything_sent_to(2));
+    const auto listing = h.browse(4);
+    REQUIRE(listing.items.size() == 1);
+    CHECK(listing.items[0].map == path);
+    CHECK(listing.items[0].name == map.name);
+    CHECK(listing.items[0].author == map.author);
+    CHECK(listing.items[0].modes == map.modes);
+    CHECK_FALSE(listing.items[0].voted);
+    CHECK_FALSE(listing.items[0].featured);
+    CHECK_FALSE(listing.more);
+    h.net.clear();
+    REQUIRE(h.request(4, Library::Download, path) == Status::Ok);
+    REQUIRE(h.net.sent.size() == game::kBoxMapBytes / game::kMapChunkBytes + 1);
+    game::MapTransfer transfer;
+    for (const auto& packet : h.net.sent) {
+        CHECK(packet.peer == 4);
+        CHECK(packet.reliable);
+        CHECK(packet.channel == eng::NetChannel::Reliable);
+        eng::ByteReader reader{packet.data};
+        const auto type = game::read_message_type(reader);
+        if (type == Type::LibraryResult)
+            break;
+        REQUIRE(type == Type::MapChunk);
+        transfer.receive(reader);
+    }
+    CHECK(transfer.take(path) == json);
+    CHECK(h.request(4, Library::Download, path) == Status::SlowDown);
+    CHECK(h.request(2, Library::Vote, path) == Status::Denied);
+    h.net.clear();
+    game::RoomSettingsMsg settings{path, Mode::Tdm, 1};
+    settings.ready_up = true;
+    settings.rules.time_limit = 10;
+    h.send(2, settings);  // No second upload
+    h.tick(1);
+    h.check_download(2, json);
+    h.check_download(3, json);
+    CHECK(h.net.count_to(4, Type::MapChunk) == 0);
+    h.act(2, Action::Ready);
+    h.tick(1);
+    REQUIRE(h.phase(2) == Phase::Playing);
+    h.tick(600);
+    REQUIRE(h.phase(2) == Phase::Ended);
+    h.join(5, "late", code, false, "22222222222222222222222222222222");
+    CHECK(h.request(5, Library::Vote, path) == Status::Denied);
+    CHECK(h.request(3, Library::Vote, path) == Status::Denied);
+    CHECK(h.request(1, Library::Vote, path) == Status::Denied);
+    REQUIRE(h.request(2, Library::Vote, path) == Status::Ok);
+    h.tick(60);
+    CHECK(h.request(2, Library::Vote, path) == Status::Duplicate);
+    const auto popular = h.browse(2, Library::Popular);
+    REQUIRE(popular.items.size() == 1);
+    CHECK(popular.items[0].plays == 1);
+    CHECK(popular.items[0].votes == 1);
+    CHECK(popular.items[0].voted);
+    CHECK_FALSE(h.browse(4).items.at(0).voted);
+    CHECK(h.stats.size() == 0);
+    {
+        const game::MapLibrary saved(dir.file("maps"));
+        const auto page = saved.list(Library::Popular, 0, eng::sha1_hex(kOtherSecret));
+        REQUIRE(page.items == popular.items);
+        CHECK(saved.json(path) == json);
+    }
+
+    REQUIRE(h.request(2, Library::Report, path, Why::OffensiveName) == Status::Ok);
+    CHECK(h.request(2, Library::Report, path, Why::Other) == Status::SlowDown);
+    const game::ReportStore reports(dir.path());
+    REQUIRE(reports.reports().size() == 1);
+    const auto& report = reports.reports().front();
+    CHECK(report.target == eng::sha1_hex(kSecret));
+    CHECK(report.reporter == eng::sha1_hex(kOtherSecret));
+    CHECK(report.reason == Why::OffensiveName);
+    CHECK(report.map == path);
+    CHECK(report.name.contains(map.name));
+
+    CHECK(h.request(1, Library::Remove, path) == Status::Denied);
+    REQUIRE(h.router.admin("admin add 3", h.net));
+    CHECK(h.page(3, Remote::Reports).items.at(0).detail.contains(path));
+    h.net.clear();
+    REQUIRE(h.request(3, Library::Remove, path) == Status::Ok);
+    for (auto peer : {2u, 4u})
+        CHECK(h.last(peer, Type::LibraryPage, game::read_library_page).items.empty());
+    CHECK(h.request(4, Library::Download, path) == Status::Missing);
+    CHECK(h.net.count_to(4, Type::MapChunk) == 0);
+    CHECK(game::MapLibrary(dir.file("maps")).json(path).empty());
+    h.send(1, settings);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).settings.map == "maps/main.glb");
+    h.tick(1200);
+    CHECK(h.last(2, Type::RoomInfo, game::read_room_info).settings.map == "maps/main.glb");
+}
+
+TEST_CASE("Publishing consumes only the active creator's bounded, verified transfer",
+          "[server][rooms][library]") {
+    test::TempDir dir;
+    std::ofstream(dir.file("words")) << "forbidden\n";
+    Rooms h;
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    const auto code = h.create_private(1, kSecret);
+    h.watch(2, {"watcher", code, false, kOtherSecret});
+    h.create_private(3);
+    h.join(4, "public", {}, false, "11111111111111111111111111111111");
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    const auto json = game::write_box_map(map);
+    const auto path = game::custom_map_path(json);
+    CHECK(h.publish(2, json) == Status::Denied);
+    CHECK(h.publish(3, json) == Status::Denied);
+    CHECK(h.publish(4, json) == Status::Denied);
+    for (const auto& chunk : game::map_chunks(json))
+        h.send(1, chunk);
+    CHECK(h.request(1, Library::Publish, game::custom_map_path("{}")) == Status::Invalid);
+    CHECK(h.publish(1, json) == Status::SlowDown);
+    h.tick(300);
+    CHECK(h.request(1, Library::Publish, path) == Status::Invalid);
+    h.tick(300);
+    const auto first = game::map_chunks(json).front();
+    for (int i = 0; i < 17; ++i)
+        h.send(1, first);
+    CHECK(h.request(1, Library::Publish, path) == Status::Invalid);
+    h.tick(300);
+    for (const auto& chunk : game::map_chunks(json))
+        h.send(1, chunk);
+    h.tick(600);
+    CHECK(h.request(1, Library::Publish, path) == Status::Invalid);
+    h.tick(300);
+    map.author = "forbidden";
+    CHECK(h.publish(1, game::write_box_map(map)) == Status::Filtered);
+    CHECK(h.browse(4).items.empty());
+    h.tick(300);
+    REQUIRE(h.publish(1, json) == Status::Ok);
+    h.join(5, "guest", code);
+    h.tick(600);
+    REQUIRE(h.phase(1) == Phase::Playing);
+    CHECK(h.publish(1, json) == Status::Denied);
+    CHECK(h.browse(2).items.size() == 1);
+}
+
+TEST_CASE("Featured maps enter public votes and reach late players and delayed viewers",
+          "[server][rooms][library][spectators]") {
+    Rooms h;
+    h.create_private(1, kSecret);
+    auto map = game::starter_box_map();
+    map.modes = {Mode::Tdm};
+    const auto json = game::write_box_map(map);
+    const auto path = game::custom_map_path(json);
+    REQUIRE(h.publish(1, json) == Status::Ok);
+    h.join(2, "moderator", {}, false, kOtherSecret);
+    h.join(3, "player");
+    CHECK(h.request(2, Library::Feature, path) == Status::Denied);
+    REQUIRE(h.router.admin("admin add 2", h.net));
+    for (int i = 0; i < 31; ++i) {
+        h.net.clear();
+        h.tick(600);
+    }
+    h.tick(100);
+    REQUIRE(h.phase(2) == Phase::Ended);
+    const auto option = [&]() -> std::optional<std::uint8_t> {
+        const auto tally = h.last(3, Type::VoteTally, game::read_vote_tally);
+        for (std::size_t i = 0; i < tally.choices.size(); ++i)
+            if (tally.choices[i].map == path)
+                return static_cast<std::uint8_t>(i);
+        return std::nullopt;
+    };
+    CHECK_FALSE(option());
+    REQUIRE(h.request(2, Library::Feature, path) == Status::Ok);
+    REQUIRE(option());
+    h.send(3, game::VoteCastMsg{*option()});
+    h.tick(60);
+    REQUIRE(h.request(2, Library::Unfeature, path) == Status::Ok);
+    CHECK_FALSE(option());
+    h.tick(60);
+    REQUIRE(h.request(2, Library::Feature, path) == Status::Ok);
+    REQUIRE(option());
+    h.send(3, game::VoteCastMsg{*option()});
+    h.net.clear();
+    h.tick(h.router.first().intermission_ticks());
+    REQUIRE(h.router.first().map_name() == path);
+    CHECK(h.router.first().shared_json() == json);
+    CHECK(h.net.count_to(1, Type::MapChunk) == 0);
+    CHECK(h.net.count_to(3, Type::MapChunk) > 0);
+    h.join(4, "late");
+    h.check_download(4, json, true);
+    h.watch(5);
+    h.tick(1);
+    CHECK(h.last(5, Type::ServerWelcome, game::read_server_welcome).map != path);
+    CHECK(h.net.count_to(5, Type::MapChunk) == 0);
+    h.tick(1803);
+    CHECK(h.net.count_to(5, Type::MapChunk) > 0);
+    h.watch(6);
+    h.tick(1);
+    h.check_download(6, json, true);
+    REQUIRE(h.router.admin("admin remove 2", h.net));
+    CHECK(h.request(2, Library::Remove, path) == Status::Denied);
+    h.tick(60);
+    REQUIRE(h.router.admin("admin add 2", h.net));
+    REQUIRE(h.request(2, Library::Remove, path) == Status::Ok);
+    CHECK(h.router.first().map_name() == path);
+    CHECK(h.router.first().shared_json() == json);
+    CHECK(h.request(3, Library::Download, path) == Status::Missing);
 }

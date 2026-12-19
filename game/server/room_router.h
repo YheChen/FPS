@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -13,7 +14,9 @@
 #include <vector>
 
 #include "engine/net/transport.h"
+#include "game/server/map_library.h"
 #include "game/server/moderation.h"
+#include "game/server/report_store.h"
 #include "game/server/server_game.h"
 #include "game/server/spectator_stream.h"
 #include "game/server/stats_store.h"
@@ -35,12 +38,22 @@ public:
                std::optional<std::filesystem::path> record = std::nullopt,
                std::function<void(const Replay&)> replay_sink = {});
 
+    void enable_archive(ReplayArchive& archive);
+    void flush_reports();
     void enable_reviews(ReplayArchive& archive);
     void flush_reviews();
     void enable_balance(ServerGame::BalanceSink sink);
     void flush_balance();
     void enable_moderation(const std::filesystem::path& bans, const std::filesystem::path& words);
     bool admin(std::string_view line, eng::IServerTransport& net);
+    // Stop accepting players immediately and let each active map finish.
+    // main also enforces this limit in real time if ticks fall behind.
+    static constexpr int kDrainSeconds = 600;
+    void begin_drain(eng::IServerTransport& net);
+    void force_drain(eng::IServerTransport& net);
+    bool draining() const { return drain_ticks_.has_value(); }
+    bool drained() const;
+
     void handle_event(const eng::NetEvent& event, eng::IServerTransport& net);
     void tick(eng::IServerTransport& net);
     std::string status_json() const;
@@ -63,9 +76,14 @@ private:
         std::map<std::uint32_t, std::uint32_t> last_command;
         std::set<std::uint32_t> muted;
         VoteKick vote;
+        std::map<std::uint32_t, std::deque<std::string>> recent_chat;
+        // A replay sink outlives vector reallocations and room erases.
+        std::shared_ptr<std::string> archived_replay;
+        std::string pending_replay;
         std::size_t number = 0;  // stable in logs, never the invite code
         std::uint32_t empty_ticks = 0;
-        std::string code;  // empty for a public match
+        bool closed = false;  // Keep the game for final recording and log flushes.
+        std::string code;     // empty for a public match
         std::optional<std::uint32_t> owner;
         RoomSettingsMsg settings;
         CompetitionStateMsg competition;
@@ -73,6 +91,14 @@ private:
         std::map<std::uint32_t, std::uint32_t> last_ready;
         std::optional<std::uint32_t> changed_at;
         MapTransfer upload;
+        std::uint64_t upload_window = 0;
+        std::uint64_t upload_expires = 0;
+        std::size_t chunks_received = 0;
+        // The library can change while this game uses an immutable copy.
+        bool from_library = false;
+        bool retired = false;
+        std::map<std::uint32_t, LibraryRequestMsg> library_views;
+        std::map<std::uint32_t, std::string> eligible_votes;
         std::optional<std::uint32_t> validated_at;
         std::string custom_json;  // Only the active map, including for late joiners.
 
@@ -86,10 +112,35 @@ private:
         void close_spectators(RejectReason reason, eng::IServerTransport& net);
     };
 
+    static void warn_update(const Room& room, eng::IServerTransport& net);
+    void close_for_update(Room& room, eng::IServerTransport& net);
     static std::int64_t wall_seconds();
     static void announce(const std::set<std::uint32_t>& audience, eng::IServerTransport& net,
                          std::string_view text,
                          std::optional<std::uint32_t> recipient = std::nullopt);
+    void bind_review(Room& room);
+    void bind_archive(Room& room);
+    void finish_reports(Room& room);
+    static void notice(std::uint32_t peer, ModerationKind kind, eng::IServerTransport& net,
+                       ReportReason reason = ReportReason::Other);
+    void grant_admins(const Room& room, eng::IServerTransport& net) const;
+    void remove_peer(Room& room, std::uint32_t peer, ModerationKind kind, ReportReason reason,
+                     eng::IServerTransport& net);
+    bool moderate(const AdminCommand& command, ReportReason reason, eng::IServerTransport& net);
+    void handle_report(Room& room, std::uint32_t peer, const ReportPlayerMsg& msg,
+                       eng::IServerTransport& net);
+    void handle_admin(Room& room, std::uint32_t peer, const AdminRequestMsg& msg,
+                      eng::IServerTransport& net);
+    AdminPageMsg admin_page(RemoteAction page, std::uint32_t index) const;
+    bool apply_admin(const AdminRequestMsg& msg, eng::IServerTransport& net);
+    void handle_library(Room& room, std::uint32_t peer, const LibraryRequestMsg& msg,
+                        eng::IServerTransport& net);
+    LibraryStatus update_library(Room& room, std::uint32_t peer, const LibraryRequestMsg& msg,
+                                 eng::IServerTransport& net);
+    void refresh_featured(eng::IServerTransport* net = nullptr);
+    void refresh_library(eng::IServerTransport& net);
+    void finish_shared_match(Room& room);
+    void retire_map(Room& room, eng::IServerTransport& net);
     bool handle_chat(Room& room, const eng::NetEvent& event, eng::IServerTransport& net);
     bool change_map(const AdminCommand& command, eng::IServerTransport& net);
     Room& open_public(const std::optional<std::filesystem::path>& record);
@@ -111,13 +162,26 @@ private:
     BotConfig config_;
     StatsStore* stats_;
     std::function<void(const Replay&)> replay_sink_;
-    ServerGame::ReviewSink review_sink_;
     ServerGame::BalanceSink balance_sink_;
     ReplayArchive* review_archive_ = nullptr;
     std::size_t next_number_ = 1;
     std::vector<Room> rooms_;
+    std::optional<std::uint32_t> drain_ticks_;
     std::set<std::uint32_t> awaiting_hello_;
     BanStore bans_;
+    ReportStore reports_;
+    MapLibrary library_;
+    std::vector<MapGeometry> featured_;
+    ReplayArchive* archive_ = nullptr;
+    // Room ticks may freeze or reset. This router clock advances independently.
+    std::uint64_t moderation_tick_ = 0;
+    using Cooldowns = std::map<std::string, std::uint64_t>;
+    Cooldowns report_limits_, page_limits_, action_limits_;
+    Cooldowns browse_limits_, download_limits_, publish_limits_, vote_limits_;
+    std::map<std::uint32_t, std::uint64_t> feedback_limits_;
+    std::set<std::uint32_t> removing_;
+    bool allowed(Cooldowns& limits, const std::string& key, std::uint64_t ticks);
+    void reject_action(std::uint32_t peer, ModerationKind kind, eng::IServerTransport& net);
     WordFilter filter_;
 };
 

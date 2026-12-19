@@ -29,7 +29,7 @@ Team ServerGame::split_teams(eng::IServerTransport& net, std::uint8_t joining,
             return;
         p.team = side;
         eng::ByteWriter writer;
-        write(writer, PlayerJoined{id, p.name, p.team, p.is_bot});
+        write(writer, PlayerJoined{id, p.name, p.team, p.is_bot, p.peer});
         for (const auto& peer : players_)
             if (peer && !peer->is_bot)
                 net.send(peer->peer, writer.data(), eng::NetChannel::Reliable, true);

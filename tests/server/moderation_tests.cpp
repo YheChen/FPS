@@ -8,7 +8,10 @@
 #include <limits>
 #include <string>
 
+#include <cstddef>
+#include <string_view>
 #include "engine/core/sha1.h"
+#include "game/server/report_store.h"
 #include "game/shared/protocol.h"
 #include "tests/server/temp_dir.h"
 
@@ -203,4 +206,133 @@ TEST_CASE("moderation folds ordinary substitutions and masks only whole words", 
     CHECK(words.mask("Hi, $@1L0R! bEE, beekeeper + B33") == "Hi, ******! ***, beekeeper + ***");
     CHECK(words.mask("Good game") == "Good game");
     CHECK_FALSE(game::WordFilter{}.matches("sailor"));
+}
+
+TEST_CASE("the console alone edits admin roles and accepts profile-only bans",
+          "[moderation][admin]") {
+    using game::AdminAction;
+    using game::parse_admin;
+    REQUIRE(parse_admin("reports"));
+    CHECK(parse_admin("reports")->action == AdminAction::Reports);
+    REQUIRE(parse_admin("admin add 17"));
+    CHECK(parse_admin("admin add 17")->action == AdminAction::AdminAdd);
+    REQUIRE(parse_admin("admin remove 0"));
+    CHECK(parse_admin("admin remove 0")->action == AdminAction::AdminRemove);
+    REQUIRE(parse_admin("banprofile 7 10"));
+    CHECK(parse_admin("banprofile 7 10")->seconds == 600);
+    const std::string hash(40, 'a');
+    REQUIRE(parse_admin("unban " + hash));
+    CHECK(parse_admin("unban " + hash)->text == hash);
+    for (const auto line : {"admin", "admin add", "admin remove -1", "admin add 1 2",
+                            "admin kick 1", "banprofile 1 0", "reports 1"})
+        CHECK_FALSE(parse_admin(line));
+}
+
+TEST_CASE("ban pages count active entries and stop at the final visible row",
+          "[moderation][admin]") {
+    game::BanStore bans;
+    for (int i = 11; i <= 20; ++i)
+        REQUIRE(bans.ban("192.0.2." + std::to_string(i), i == 13 ? 1 : 60, 100));
+    const auto first = bans.list(102, 0);
+    CHECK(first.page == game::RemoteAction::Bans);
+    CHECK(first.index == 0);
+    REQUIRE(first.items.size() == game::kAdminPageSize);
+    CHECK(first.items[2].id == 4);
+    CHECK(first.more);
+    const auto second = bans.list(102, 1);
+    REQUIRE(second.items.size() == game::kAdminPageSize);
+    CHECK(second.items.front().id == 6);
+    CHECK(second.more);
+    const auto last = bans.list(102, 2);
+    REQUIRE(last.items.size() == 1);
+    CHECK(last.items.front().id == 10);
+    CHECK_FALSE(last.more);
+    CHECK(bans.list(102, game::kLastAdminPage).items.empty());
+    REQUIRE(bans.unban_id(last.items.front().id));
+    CHECK_FALSE(bans.list(102, 1).more);
+    CHECK(bans.list(102, 2).items.empty());
+}
+
+TEST_CASE("an address-independent ban retains reason and an opaque admin ID",
+          "[moderation][admin]") {
+    test::TempDir dir;
+    const auto path = dir.file("bans.txt");
+    const std::string hash(40, 'a');
+    std::ofstream(path) << "192.0.2.9 0\n";
+    {
+        game::BanStore bans(path);
+        REQUIRE(bans.ban_profile(hash, 90, 10, game::ReportReason::Abuse));
+        CHECK_FALSE(bans.ban_profile("bad", 1, 1));
+    }
+    game::BanStore bans(path);
+    CHECK(bans.ban_reason("192.0.2.9", 20) == game::ReportReason::Other);
+    CHECK(bans.ban_reason("192.0.2.8", 99, hash) == game::ReportReason::Abuse);
+    CHECK_FALSE(bans.banned("192.0.2.8", 100, hash));
+    const auto entries = bans.list(10, 0).items;
+    REQUIRE(entries.size() == 2);
+    for (const auto& row : entries) {
+        CHECK_FALSE(row.title.contains("192.0."));
+        CHECK_FALSE(row.detail.contains(hash));
+        if (row.title.starts_with("Profile")) {
+            REQUIRE(bans.unban_id(row.id));
+            CHECK_FALSE(bans.unban_id(row.id));
+        }
+    }
+    CHECK_FALSE(game::BanStore(path).banned("192.0.2.8", 20, hash));
+    REQUIRE(bans.ban("192.0.2.8", 100, 20, hash));
+    CHECK(bans.unban(hash));
+    CHECK(bans.banned("192.0.2.8", 20));
+    CHECK_FALSE(bans.banned("192.0.2.10", 20, hash));
+}
+
+TEST_CASE("the evidence queue caps, links and resolves reports across restarts",
+          "[moderation][reports]") {
+    test::TempDir dir;
+    const auto root = dir.file("dummy").parent_path();
+    const std::string reporter(40, 'a'), target(40, 'b');
+    game::PlayerReport row{
+        0,        1000,   1,        game::ReportReason::Abuse, "maps/arena01.glb",
+        reporter, target, "Player", R"(said "hi" \ ok)",       "pending-123"};
+    {
+        game::ReportStore store(root);
+        REQUIRE(store.set_admin(reporter, true));
+        CHECK_FALSE(store.set_admin("bad", true));
+        for (std::size_t i = 0; i <= game::ReportStore::kCap; ++i)
+            REQUIRE(store.add(row) == i + 1);
+        store.link_replay(row.replay, "123.replay");
+    }
+    game::ReportStore restored(root);
+    CHECK(restored.admin(reporter));
+    REQUIRE(restored.reports().size() == 128);
+    CHECK(restored.reports().back().id == 2);
+    const auto& newest = restored.reports().front();
+    CHECK(newest.id == 129);
+    CHECK(newest.replay == "123.replay");
+    CHECK(newest.chat == row.chat);
+    CHECK(newest.target == row.target);
+    CHECK(newest.reporter == row.reporter);
+    CHECK_FALSE(game::report_item(newest).detail.contains(target));
+    REQUIRE(restored.set_admin(reporter, false));
+    REQUIRE(restored.resolve(129));
+    CHECK_FALSE(restored.resolve(129));
+    game::ReportStore again(root);
+    CHECK_FALSE(again.admin(reporter));
+    CHECK(again.add(row) == 130);
+    row.chat = std::string(361, 'a');
+    CHECK(again.add(row) == 0);
+    row.chat = "bad\nrow";
+    CHECK(again.add(row) == 0);
+}
+
+TEST_CASE("malformed role and evidence files fail closed without losing the originals",
+          "[moderation][reports]") {
+    test::TempDir dir;
+    const std::string key(40, 'a');
+    std::ofstream(dir.file("fps_admins.txt")) << key << "\nbad\n";
+    std::ofstream(dir.file("fps_reports.txt")) << "FPSREPORT1 4\n3 123 1 0";
+    game::ReportStore store(dir.file("dummy").parent_path());
+    CHECK_FALSE(store.admin(key));
+    CHECK_FALSE(store.set_admin(key, true));
+    CHECK(store.reports().empty());
+    CHECK(store.add({0, 1, 1, game::ReportReason::Abuse, "map", {}, {}, "target", {}, {}}) == 0);
 }

@@ -19,6 +19,7 @@
 #include "engine/core/sha1.h"
 #include "game/shared/box_map.h"
 #include "game/shared/challenges.h"
+#include "game/shared/cosmetics.h"
 #include "game/shared/duel.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_class.h"
@@ -26,6 +27,7 @@
 #include "game/shared/series.h"
 #include "game/shared/weapon.h"
 #include "game/shared/zombies.h"
+#include "tests/fuzz/message_seeds.h"
 
 namespace {
 
@@ -146,10 +148,21 @@ TEST_CASE("hello/welcome/joined/left round-trip", "[protocol]") {
         CHECK(m->name == "bob");
         CHECK(m->team == game::Team::B);
         CHECK(m->bot);
-        bytes.back() = 2;
-        CHECK_FALSE(decode(bytes, game::MessageType::PlayerJoined, game::read_player_joined));
-        bytes.pop_back();
-        CHECK_FALSE(decode(bytes, game::MessageType::PlayerJoined, game::read_player_joined));
+        CHECK(m->peer == 0);
+        constexpr auto type = game::MessageType::PlayerJoined;
+        constexpr auto read = game::read_player_joined;
+        bytes[bytes.size() - 5] = 2;
+        CHECK_FALSE(decode(bytes, type, read));
+        CHECK_FALSE(
+            decode(encode(game::PlayerJoined{5, "bob", game::Team::B, true, 1}), type, read));
+        CHECK_FALSE(
+            decode(encode(game::PlayerJoined{5, "bob", game::Team::B, false, 0}), type, read));
+        const game::PlayerJoined human{5, "bob", game::Team::B, false, 0x81000005u};
+        check_framing(human, type, read);
+        const auto joined = decode(encode(human), type, read);
+        REQUIRE(joined);
+        CHECK_FALSE(joined->bot);
+        CHECK(joined->peer == human.peer);
     }
     {
         const auto bytes = encode(game::PlayerLeft{2});
@@ -206,8 +219,9 @@ TEST_CASE("a spectator welcome is slotless and reserved player ids stay invalid"
     CHECK(packet->player_id == game::kNoPlayer);
     welcome.player_id = game::kMaxPlayers;
     CHECK_FALSE(decode(encode(welcome), type, game::read_server_welcome));
-    CHECK_FALSE(decode(encode(game::PlayerJoined{game::kNoPlayer, "alice"}),
-                       game::MessageType::PlayerJoined, game::read_player_joined));
+    CHECK_FALSE(
+        decode(encode(game::PlayerJoined{game::kNoPlayer, "alice", game::Team::A, false, 1}),
+               game::MessageType::PlayerJoined, game::read_player_joined));
 }
 
 TEST_CASE("a malformed hello never falls back to Quick Play", "[protocol][rooms]") {
@@ -353,10 +367,15 @@ TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
           "[protocol][profile]") {
     constexpr auto type = game::MessageType::ProfileProgress;
     constexpr auto read = game::read_profile_progress;
-    for (const auto& message :
-         {game::ProfileProgressMsg{0, 0, false},
-          game::ProfileProgressMsg{7, std::numeric_limits<std::uint32_t>::max(), true,
-                                   game::kMaxSurvivalWave, game::RankTier::Diamond, 4}}) {
+    for (const auto& message : {game::ProfileProgressMsg{0, 0, false},
+                                game::ProfileProgressMsg{7,
+                                                         std::numeric_limits<std::uint32_t>::max(),
+                                                         true,
+                                                         game::kMaxSurvivalWave,
+                                                         game::RankTier::Diamond,
+                                                         4,
+                                                         {3, 1, 2},
+                                                         game::kAllCosmetics}}) {
         check_framing(message, type, read);
         const auto decoded = decode(encode(message), type, read);
         REQUIRE(decoded);
@@ -366,9 +385,17 @@ TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
         CHECK(decoded->best_wave == message.best_wave);
         CHECK(decoded->tier == message.tier);
         CHECK(decoded->badge == message.badge);
+        CHECK(decoded->equipped == message.equipped);
+        CHECK(decoded->owned == message.owned);
     }
     auto bytes = encode(game::ProfileProgressMsg{1, 500, true});
-    REQUIRE(bytes.size() == 13);
+    REQUIRE(bytes.size() == 18);
+    bytes[11] = 1;
+    CHECK_FALSE(decode(bytes, type, read));  // locked choice
+    bytes[11] = 0;
+    bytes[15] = 2;
+    CHECK_FALSE(decode(bytes, type, read));  // unknown ownership bit
+    bytes[15] = 0;
     bytes[1] = game::kMaxPlayers;
     CHECK_FALSE(decode(bytes, type, read));
     bytes[1] = 1;
@@ -383,6 +410,323 @@ TEST_CASE("profile progress carries XP, level-up, best wave, rank and badge",
     bytes[9] = 0;
     bytes[10] = 5;
     CHECK_FALSE(decode(bytes, type, read));
+}
+
+TEST_CASE("cosmetic requests contain only a checked choice or a spray edge",
+          "[protocol][cosmetics]") {
+    constexpr auto equip = game::MessageType::EquipCosmetics;
+    const game::EquipCosmeticsMsg choice{{1, 2, 3}};
+    check_framing(choice, equip, game::read_equip_cosmetics);
+    auto bytes = encode(choice);
+    REQUIRE(bytes.size() == 4);
+    CHECK(bytes.front() == 45);
+    const auto decoded = decode(bytes, equip, game::read_equip_cosmetics);
+    REQUIRE(decoded);
+    CHECK(decoded->equipped == choice.equipped);
+    for (std::size_t i = 1; i < bytes.size(); ++i) {
+        auto bad = bytes;
+        bad[i] = 4;
+        CHECK_FALSE(decode(bad, equip, game::read_equip_cosmetics));
+    }
+    check_framing(game::SprayRequestMsg{}, game::MessageType::SprayRequest,
+                  game::read_spray_request);
+    CHECK(encode(game::SprayRequestMsg{}) == std::vector<std::uint8_t>{46});
+}
+
+TEST_CASE("spray events require known artwork, finite coordinates and a unit wall normal",
+          "[protocol][cosmetics]") {
+    constexpr auto type = game::MessageType::SprayPlaced;
+    constexpr auto read = game::read_spray_placed;
+    const game::SprayPlacedMsg spray{2, {1.25f, -4.0f, 8.0f}, {0.6f, 0.0f, 0.8f}};
+    check_framing(spray, type, read);
+    const auto bytes = encode(spray);
+    REQUIRE(bytes.size() == 26);
+    CHECK(bytes.front() == 47);
+    const auto decoded = decode(bytes, type, read);
+    REQUIRE(decoded);
+    CHECK(decoded->spray == spray.spray);
+    CHECK(decoded->position == spray.position);
+    CHECK(decoded->normal == spray.normal);
+    auto bad = spray;
+    bad.spray = 0;
+    CHECK_FALSE(decode(encode(bad), type, read));
+    bad.spray = 4;
+    CHECK_FALSE(decode(encode(bad), type, read));
+    bad = spray;
+    bad.position.z = std::numeric_limits<float>::infinity();
+    CHECK_FALSE(decode(encode(bad), type, read));
+    for (const auto normal : {glm::vec3{0, 0, 0}, glm::vec3{0, 1, 0}, glm::vec3{2, 0, 0},
+                              glm::vec3{std::numeric_limits<float>::quiet_NaN(), 0, 0}}) {
+        bad = spray;
+        bad.normal = normal;
+        CHECK_FALSE(decode(encode(bad), type, read));
+    }
+}
+
+TEST_CASE("ReportPlayer carries a room slot, a bounded reason and a nonzero connection ID",
+          "[protocol][moderation]") {
+    constexpr auto type = game::MessageType::ReportPlayer;
+    constexpr auto read = game::read_report_player;
+    using Reason = game::ReportReason;
+    for (const auto reason :
+         {Reason::Cheating, Reason::Abuse, Reason::OffensiveName, Reason::Other}) {
+        const game::ReportPlayerMsg msg{game::kMaxPlayers - 1, reason, 0x81000002u};
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        REQUIRE(bytes.size() == 7);
+        CHECK(bytes.front() == 48);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->player_id == msg.player_id);
+        CHECK(decoded->reason == msg.reason);
+        CHECK(decoded->peer == msg.peer);
+        CHECK(game::report_reason_name(reason) != "Unknown");
+    }
+    CHECK_FALSE(
+        decode(encode(game::ReportPlayerMsg{game::kMaxPlayers, Reason::Other, 1}), type, read));
+    CHECK_FALSE(decode(encode(game::ReportPlayerMsg{0, static_cast<Reason>(4), 1}), type, read));
+    CHECK_FALSE(decode(encode(game::ReportPlayerMsg{0, Reason::Other, 0}), type, read));
+}
+
+TEST_CASE("AdminRequest validates each action, target, reason and duration",
+          "[protocol][moderation]") {
+    constexpr auto type = game::MessageType::AdminRequest;
+    constexpr auto read = game::read_admin_request;
+    using Action = game::RemoteAction;
+    using Reason = game::ReportReason;
+    using Request = game::AdminRequestMsg;
+    for (const auto& msg :
+         {Request{Action::Players}, Request{Action::Reports, 65535}, Request{Action::Bans, 2},
+          Request{Action::Maps, 1}, Request{Action::Warn, 0, Reason::Abuse},
+          Request{Action::Kick, 72, Reason::OffensiveName}, Request{Action::Mute, 55},
+          Request{Action::Ban, 123, Reason::Other, 1},
+          Request{Action::BanProfile, 456, Reason::Cheating, 10080}, Request{Action::Unban, 54321},
+          Request{Action::Map, 0}, Request{Action::Resolve, 4}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        REQUIRE(bytes.size() == 9);
+        CHECK(bytes.front() == 49);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->action == msg.action);
+        CHECK(decoded->target == msg.target);
+        CHECK(decoded->reason == msg.reason);
+        CHECK(decoded->minutes == msg.minutes);
+    }
+    for (const auto& invalid :
+         {Request{static_cast<Action>(12)}, Request{Action::Players, 65536},
+          Request{Action::Ban, 1, static_cast<Reason>(4), 2}, Request{Action::Ban, 1},
+          Request{Action::BanProfile, 1, Reason::Other, 10081},
+          Request{Action::Warn, 1, Reason::Other, 1}, Request{Action::Mute, 2, Reason::Abuse},
+          Request{Action::Unban, 0}, Request{Action::Resolve, 0}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+}
+
+TEST_CASE("AdminPage bounds evidence text and rejects ambiguous rows", "[protocol][moderation]") {
+    using Action = game::RemoteAction;
+    using Page = game::AdminPageMsg;
+    constexpr auto type = game::MessageType::AdminPage;
+    constexpr auto read = game::read_admin_page;
+    const Page full{Action::Reports,
+                    42,
+                    true,
+                    {{1, "A", "one"},
+                     {2, "B", ""},
+                     {3, "C", "three"},
+                     {4, std::string(64, 'D'), std::string(600, 'x')}}};
+    for (const auto& msg : {full, Page{Action::Players, 0, false, {{0, "zero", ""}}},
+                            Page{Action::Bans}, Page{Action::Maps, 65535}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 50);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->page == msg.page);
+        CHECK(decoded->index == msg.index);
+        CHECK(decoded->more == msg.more);
+        CHECK(decoded->items == msg.items);
+    }
+    auto bytes = encode(full);
+    bytes[6] = 2;
+    CHECK_FALSE(decode(bytes, type, read));
+    auto oversized = full;
+    oversized.items.push_back({5, "extra", ""});
+    CHECK_FALSE(decode(encode(oversized), type, read));
+    for (const auto& invalid :
+         {Page{Action::Map}, Page{Action::Reports, 65536}, Page{Action::Players, 0, true},
+          Page{Action::Bans, 0, false, {{0, "invalid", ""}}},
+          Page{Action::Reports, 0, false, {{1, "A", ""}, {1, "B", ""}}},
+          Page{Action::Players, 0, false, {{9, "", "empty"}}},
+          Page{Action::Players, 0, false, {{9, "A\nB", "bad"}}},
+          Page{Action::Players, 0, false, {{9, "name", "bad\x7f"}}},
+          Page{Action::Maps, 0, false, {{0, std::string(65, 'x'), ""}}},
+          Page{Action::Reports, 0, false, {{2, "title", std::string(601, 'x')}}}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+}
+
+TEST_CASE("ModerationNotice keeps reasons only for reports, warnings and removals",
+          "[protocol][moderation]") {
+    using Kind = game::ModerationKind;
+    using Reason = game::ReportReason;
+    using Notice = game::ModerationNoticeMsg;
+    constexpr auto type = game::MessageType::ModerationNotice;
+    constexpr auto read = game::read_moderation_notice;
+    for (const auto msg :
+         {Notice{Kind::AdminGranted}, Notice{Kind::AdminRevoked},
+          Notice{Kind::Reported, Reason::Cheating}, Notice{Kind::Warned, Reason::Abuse},
+          Notice{Kind::Kicked, Reason::OffensiveName}, Notice{Kind::Banned, Reason::Abuse},
+          Notice{Kind::Done}, Notice{Kind::Denied}, Notice{Kind::SlowDown}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        REQUIRE(bytes.size() == 3);
+        CHECK(bytes.front() == 51);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->kind == msg.kind);
+        CHECK(decoded->reason == msg.reason);
+    }
+    CHECK_FALSE(decode(encode(Notice{static_cast<Kind>(9)}), type, read));
+    CHECK_FALSE(decode(encode(Notice{Kind::Banned, static_cast<Reason>(4)}), type, read));
+    CHECK_FALSE(decode(encode(Notice{Kind::AdminGranted, Reason::Cheating}), type, read));
+}
+
+TEST_CASE("LibraryRequest distinguishes browsing from actions on an exact JSON digest",
+          "[protocol][library]") {
+    using Action = game::LibraryAction;
+    using Reason = game::ReportReason;
+    using Request = game::LibraryRequestMsg;
+    constexpr auto type = game::MessageType::LibraryRequest;
+    constexpr auto read = game::read_library_request;
+    const auto path = game::custom_map_path("map");
+    for (const auto& msg :
+         {Request{Action::Newest}, Request{Action::Popular, {}, 31}, Request{Action::Publish, path},
+          Request{Action::Download, path}, Request{Action::Vote, path},
+          Request{Action::Report, path, 0, Reason::OffensiveName}, Request{Action::Remove, path},
+          Request{Action::Feature, path}, Request{Action::Unfeature, path}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 52);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->action == msg.action);
+        CHECK(decoded->map == msg.map);
+        CHECK(decoded->page == msg.page);
+        CHECK(decoded->reason == msg.reason);
+    }
+    for (const auto& invalid :
+         {Request{static_cast<Action>(9), path}, Request{Action::Newest, path},
+          Request{Action::Popular, {}, 32}, Request{Action::Publish},
+          Request{Action::Download, path, 1}, Request{Action::Vote, path, 0, Reason::Abuse},
+          Request{Action::Report, path, 0, static_cast<Reason>(4)},
+          Request{Action::Remove, "maps/arena01.glb"},
+          Request{Action::Feature, "maps/custom-" + std::string(40, 'A') + ".json"},
+          Request{Action::Download, "../" + path.substr(3)},
+          Request{Action::Download, path.substr(1)},
+          Request{Action::Download, path.substr(0, 52) + ".jsonx"},
+          Request{Action::Download, path.substr(0, 52) + ".jpeg"}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+}
+
+TEST_CASE("LibraryPage checks labels, unique paths and modes, counters and flags",
+          "[protocol][library]") {
+    using Action = game::LibraryAction;
+    using Mode = game::MatchMode;
+    using Page = game::LibraryPageMsg;
+    constexpr auto type = game::MessageType::LibraryPage;
+    constexpr auto read = game::read_library_page;
+    const game::LibraryEntry entry{game::custom_map_path("a"),
+                                   std::string(48, 'a'),
+                                   "Maker",
+                                   {Mode::Ctf, Mode::Tdm},
+                                   100000,
+                                   3,
+                                   true,
+                                   true};
+    const Page single{Action::Newest, 31, false, {entry}};
+    auto full = Page{Action::Popular, 2, true, {entry}};
+    for (const auto key : {"b", "c", "d"})
+        full.items.push_back({game::custom_map_path(key), "Map", "Author", {Mode::Ffa}});
+    for (const auto& msg : {Page{}, full, single}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 53);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->order == msg.order);
+        CHECK(decoded->page == msg.page);
+        CHECK(decoded->more == msg.more);
+        CHECK(decoded->items == msg.items);
+    }
+    const auto bytes = encode(single);
+    for (const std::size_t field :
+         std::array<std::size_t, 3>{4, bytes.size() - 2, bytes.size() - 1}) {
+        auto invalid = bytes;
+        invalid[field] = 2;
+        CHECK_FALSE(decode(invalid, type, read));
+    }
+    auto overflow = full;
+    overflow.items.push_back(entry);
+    auto last = full;
+    last.page = 31;
+    for (const auto& invalid :
+         {Page{Action::Publish}, Page{Action::Newest, 32}, Page{Action::Newest, 0, true},
+          Page{Action::Popular, 0, false, {entry, entry}}, overflow, last}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
+    const auto reject = [&](auto mutate) {
+        auto bad = single;
+        mutate(bad.items.front());
+        CHECK_FALSE(decode(encode(bad), type, read));
+    };
+    reject([](auto& row) { row.map = "maps/arena01.glb"; });
+    reject([](auto& row) { row.name.clear(); });
+    reject([](auto& row) { row.name += 'b'; });
+    reject([](auto& row) { row.author = "  "; });
+    reject([](auto& row) { row.author = "a\nb"; });
+    reject([](auto& row) { row.author.assign(49, 'x'); });
+    reject([](auto& row) { row.modes.clear(); });
+    reject([](auto& row) { row.modes.push_back(Mode::Ctf); });
+    reject([](auto& row) { row.modes.push_back(kUnknownMode); });
+    reject([](auto& row) { row.modes.resize(17); });
+    reject([](auto& row) { row.votes = 0; });
+}
+
+TEST_CASE("LibraryResult uses a map for actions and no map for listing errors",
+          "[protocol][library]") {
+    using Action = game::LibraryAction;
+    using Result = game::LibraryResultMsg;
+    using Status = game::LibraryStatus;
+    constexpr auto type = game::MessageType::LibraryResult;
+    constexpr auto read = game::read_library_result;
+    const auto path = game::custom_map_path("sample");
+    for (const auto& msg :
+         {Result{Action::Popular, Status::SlowDown}, Result{Action::Newest, Status::StorageError},
+          Result{Action::Download, Status::Ok, path}, Result{Action::Report, Status::Missing, path},
+          Result{Action::Publish, Status::Invalid, path},
+          Result{Action::Publish, Status::Filtered, path},
+          Result{Action::Publish, Status::Full, path}, Result{Action::Publish, Status::Limit, path},
+          Result{Action::Vote, Status::Duplicate, path},
+          Result{Action::Remove, Status::Denied, path}}) {
+        check_framing(msg, type, read);
+        const auto bytes = encode(msg);
+        CHECK(bytes.front() == 54);
+        const auto decoded = decode(bytes, type, read);
+        REQUIRE(decoded);
+        CHECK(decoded->action == msg.action);
+        CHECK(decoded->status == msg.status);
+        CHECK(decoded->map == msg.map);
+    }
+    for (const auto& invalid :
+         {Result{Action::Popular, Status::Ok}, Result{Action::Newest, Status::SlowDown, path},
+          Result{Action::Publish, Status::Invalid},
+          Result{Action::Vote, Status::Ok, "maps/test.glb"},
+          Result{Action::Remove, static_cast<Status>(10), path},
+          Result{static_cast<Action>(9), Status::Denied, path}}) {
+        CHECK_FALSE(decode(encode(invalid), type, read));
+    }
 }
 
 TEST_CASE("challenge progress separates saved completions from new notices",
@@ -501,6 +845,108 @@ TEST_CASE("private room settings and per-recipient room info round-trip", "[prot
     }
 }
 
+TEST_CASE("house rules arrive in room setup and the welcome for every player and spectator",
+          "[protocol][rooms][rules]") {
+    using Type = game::MessageType;
+    const game::HouseRules rules{90,   8, 0.5f, 1.5f,  1.25f, 0.75f,
+                                 2.0f, 8, true, false, false, true};
+    game::RoomSettingsMsg request{"maps/arena01.glb", game::MatchMode::Ffa};
+    request.rules = rules;
+    const game::RoomInfoMsg info{"ABCD", false, request};
+    check_framing(request, Type::RoomSettings, game::read_room_settings);
+    check_framing(info, Type::RoomInfo, game::read_room_info);
+    const auto settings = decode(encode(request), Type::RoomSettings, game::read_room_settings);
+    const auto reply = decode(encode(info), Type::RoomInfo, game::read_room_info);
+    REQUIRE(settings);
+    REQUIRE(reply);
+    CHECK(settings->rules == rules);
+    CHECK(reply->settings.rules == rules);
+
+    for (const auto id : {std::uint8_t{3}, game::kNoPlayer}) {
+        game::ServerWelcome welcome;
+        welcome.map = request.map;
+        welcome.mode = request.mode;
+        welcome.player_id = id;
+        welcome.rules = rules;
+        const auto joined = decode(encode(welcome), Type::ServerWelcome, game::read_server_welcome);
+        REQUIRE(joined);
+        CHECK(joined->rules == rules);
+        CHECK(joined->mode == request.mode);
+        for (std::size_t i = 1; i <= 4; ++i) {
+            auto bytes = encode(welcome);
+            bytes.at(bytes.size() - i) = 2;
+            CHECK_FALSE(decode(bytes, Type::ServerWelcome, game::read_server_welcome));
+        }
+    }
+}
+
+TEST_CASE("invalid house rules are refused both before and after setup",
+          "[protocol][rooms][rules]") {
+    using Type = game::MessageType;
+    const auto rejects = [](game::HouseRules rules, game::MatchMode mode = game::MatchMode::Tdm) {
+        game::RoomSettingsMsg request{"maps/arena01.glb", mode};
+        request.rules = rules;
+        game::ServerWelcome welcome;
+        welcome.map = request.map;
+        welcome.rules = rules;
+        welcome.mode = mode;
+        CHECK_FALSE(decode(encode(request), Type::RoomSettings, game::read_room_settings));
+        CHECK_FALSE(decode(encode(welcome), Type::ServerWelcome, game::read_server_welcome));
+        CHECK_FALSE(decode(encode(game::RoomInfoMsg{"ABCD", true, request}), Type::RoomInfo,
+                           game::read_room_info));
+    };
+    rejects({.time_limit = 9});
+    rejects({.time_limit = 1801});
+    rejects({.score_limit = 1001});
+    rejects({.score_limit = 16}, game::MatchMode::Duel);
+    rejects({.gravity_scale = std::numeric_limits<float>::quiet_NaN()});
+    rejects({.jump_scale = std::numeric_limits<float>::infinity()});
+    rejects({.speed_scale = 0.0f});
+    rejects({.health_scale = 1.6f});
+    rejects({.damage_scale = -1.0f});
+    rejects({.weapons = 0});
+    rejects({.weapons = 1}, game::MatchMode::Infected);
+}
+
+TEST_CASE("snapshot and weapon validation honor only the announced house rules",
+          "[protocol][rules]") {
+    using Type = game::MessageType;
+    const game::HouseRules rules{.health_scale = 1.5f, .weapons = 8, .grenades = false};
+    game::Snapshot snapshot;
+    snapshot.server_tick = 1;
+    snapshot.players.emplace_back().health = 150;
+    snapshot.owned = 8;
+    const auto read = [&](const game::HouseRules& config) {
+        eng::ByteWriter writer;
+        game::write_snapshot(writer, snapshot, 0, nullptr);
+        eng::ByteReader reader{writer.data()};
+        REQUIRE(game::read_message_type(reader) == Type::Snapshot);
+        return game::read_snapshot_delta(reader, {}, 0, config);
+    };
+    CHECK_FALSE(read({}));
+    REQUIRE(read(rules));
+    snapshot.players.front().health = 151;
+    CHECK_FALSE(read(rules));
+    snapshot.players.front().health = 100;
+    snapshot.owned = 9;
+    CHECK_FALSE(read(rules));
+
+    game::WeaponStatusMsg status;
+    status.slot = game::kSniperSlot;
+    status.owned = 8;
+    status.quickdraw = true;
+    const auto decode_status = [&](eng::ByteReader& r) {
+        return game::read_weapon_status_for_rules(r, rules);
+    };
+    CHECK_FALSE(decode(encode(status), Type::WeaponStatus, game::read_weapon_status));
+    CHECK(decode(encode(status), Type::WeaponStatus, decode_status));
+    status.grenades = 1;
+    CHECK_FALSE(decode(encode(status), Type::WeaponStatus, decode_status));
+    status.grenades = 0;
+    status.owned = 9;
+    CHECK_FALSE(decode(encode(status), Type::WeaponStatus, decode_status));
+}
+
 TEST_CASE("room requests and replies enforce the same settings bounds", "[protocol][rooms]") {
     constexpr auto settings_type = game::MessageType::RoomSettings;
     constexpr auto info_type = game::MessageType::RoomInfo;
@@ -513,7 +959,7 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
     CHECK(decoded->best_of == 0);
     CHECK_FALSE(decoded->overtime);
     CHECK_FALSE(decoded->pauses);
-    CHECK(settings_bytes.size() == 74);
+    CHECK(settings_bytes.size() == 103);
     for (const auto length : std::array<std::uint8_t, 3>{1, 3, 5}) {
         const game::RoomSettingsMsg series{valid.map, game::MatchMode::Tdm, 0, 1, true, false,
                                            length};
@@ -543,7 +989,7 @@ TEST_CASE("room requests and replies enforce the same settings bounds", "[protoc
             decode(encode(game::RoomInfoMsg{code, false, valid}), info_type, game::read_room_info));
     }
     const auto info_bytes = encode(game::RoomInfoMsg{"ABCD", false, valid});
-    CHECK(info_bytes.size() == 80);
+    CHECK(info_bytes.size() == 109);
     // All five trailing fields reject 2, including best_of between the flags.
     for (std::size_t offset = 1; offset <= 5; ++offset) {
         auto request = settings_bytes;
@@ -1137,12 +1583,13 @@ TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
     using Source = game::KillSource;
     for (const auto source : {Source::Weapon, Source::Grenade, Source::Airstrike, Source::Sentry,
                               Source::Rocket, Source::Zombie}) {
-        const game::PlayerDiedMsg event{2, 6, source};
+        const auto killer = source == Source::Zombie ? game::kNoPlayer : std::uint8_t{6};
+        const game::PlayerDiedMsg event{2, killer, source};
         const auto packet =
             decode(encode(event), game::MessageType::PlayerDied, game::read_player_died);
         REQUIRE(packet);
         CHECK(packet->source == source);
-        CHECK(packet->killer == 6);
+        CHECK(packet->killer == killer);
         CHECK(packet->victim == 2);
         check_framing(event, game::MessageType::PlayerDied, game::read_player_died);
     }
@@ -3506,6 +3953,33 @@ TEST_CASE("signalling messages reject trailing bytes", "[protocol]") {
     CHECK_FALSE(game::read_rtc_answer(r).has_value());
 }
 
+TEST_CASE("The standalone decoder covers and frames every message seed", "[protocol][fuzz]") {
+    constexpr auto last = static_cast<std::size_t>(game::kLastMessageType);
+    std::array<bool, last + 1> seen{};
+    CHECK_FALSE(game::decode_message({}));
+    CHECK_FALSE(game::decode_message(std::array<std::uint8_t, 1>{0}));
+    CHECK_FALSE(game::decode_message(std::array<std::uint8_t, 1>{last + 1}));
+    for (auto& bytes : game::message_seeds()) {
+        REQUIRE_FALSE(bytes.empty());
+        const auto type = bytes.front();
+        CAPTURE(type);
+        REQUIRE(type > 0);
+        REQUIRE(type <= last);
+        seen[type] = true;
+        REQUIRE(game::decode_message(bytes));
+        for (std::size_t cut = 1; cut < bytes.size(); ++cut) {
+            CAPTURE(cut);
+            CHECK_FALSE(game::decode_message(std::span{bytes}.first(cut)));
+        }
+        bytes.push_back(0xff);
+        CHECK_FALSE(game::decode_message(bytes));
+    }
+    for (std::size_t type = 1; type <= last; ++type) {
+        CAPTURE(type);
+        CHECK(seen[type]);
+    }
+}
+
 TEST_CASE("every message type is inside the accepted type range", "[protocol]") {
     // read_message_type bounds-checks against the LAST enumerator, so adding
     // a message without moving that bound silently makes it unreadable.
@@ -3853,6 +4327,10 @@ TEST_CASE("malformed zombie sections are rejected", "[protocol][zombies][snapsho
     CHECK_FALSE(tampered(count, static_cast<std::uint8_t>(game::kMaxZombieViews + 1)));
     CHECK(tampered(last, 1u << 6));  // a hit flash is fine
 
+    SECTION("serial zero is reserved") {
+        frame.zombies.front().serial = 0;
+        CHECK_FALSE(read());
+    }
     SECTION("serials out of order") {
         std::swap(frame.zombies[0], frame.zombies[1]);
         CHECK_FALSE(read());
@@ -3869,6 +4347,8 @@ TEST_CASE("malformed zombie sections are rejected", "[protocol][zombies][snapsho
         // Row 2 of 3 is a delta row: head, serial, dx, dy, dz, yaw.
         const auto dx = moved.size() - 7 - 4;
         REQUIRE(moved[dx] == 67);
+        moved[dx] = 128;  // -128 is outside the short-step range.
+        CHECK_FALSE(receive_snapshot(moved, 0, {&*base, 1}));
         moved[dx] = 127;
         CHECK_FALSE(receive_snapshot(moved, 0, {&*base, 1}));
     }
@@ -3929,21 +4409,42 @@ TEST_CASE("Zombies snapshots bound the round, the horde and the casualties",
     SECTION("a boss") {
         view.boss_mask = 1;
     }
+    SECTION("too many players in the co-op team") {
+        frame.players.resize(game::kMaxZombiePlayers + 1);
+        for (std::uint8_t id = 0; id <= game::kMaxZombiePlayers; ++id)
+            frame.players[id].player_id = id;
+    }
     SECTION("a player on the horde's side") {
         frame.players[1].flags = game::kFlagTeamB;
     }
     CHECK_FALSE(read());
 }
 
+TEST_CASE("a zombie death cannot credit a player slot", "[protocol][zombies]") {
+    game::PlayerDiedMsg death{1, game::kNoPlayer, game::KillSource::Zombie};
+    check_framing(death, game::MessageType::PlayerDied, game::read_player_died);
+    death.killer = 0;
+    CHECK_FALSE(decode(encode(death), game::MessageType::PlayerDied, game::read_player_died));
+}
+
 TEST_CASE("leaderboards and profile progress carry the best Zombies round",
           "[protocol][zombies][profile]") {
-    game::ProfileProgressMsg progress{
-        3, 900, false, 0, game::RankTier::Unranked, 0, game::kMaxZombieRound};
+    game::ProfileProgressMsg progress{3,
+                                      900,
+                                      false,
+                                      0,
+                                      game::RankTier::Unranked,
+                                      0,
+                                      {3, 1, 2},
+                                      game::kAllCosmetics,
+                                      game::kMaxZombieRound};
     check_framing(progress, game::MessageType::ProfileProgress, game::read_profile_progress);
     const auto got =
         decode(encode(progress), game::MessageType::ProfileProgress, game::read_profile_progress);
     REQUIRE(got);
     CHECK(got->best_round == game::kMaxZombieRound);
+    CHECK(got->equipped == progress.equipped);
+    CHECK(got->owned == progress.owned);
     ++progress.best_round;
     CHECK_FALSE(
         decode(encode(progress), game::MessageType::ProfileProgress, game::read_profile_progress));

@@ -20,7 +20,8 @@ public:
     enum class Access { ReadOnly, ReadWrite };
     explicit ReplayArchive(std::filesystem::path directory, Access access = Access::ReadOnly);
 
-    bool save(const Replay& replay);
+    // Return the filename only after the replay is durably in the index.
+    bool save(const Replay& replay, std::string* filename = nullptr);
     // Local operator evidence lives outside the public index and retention limit.
     bool save_review(const Replay& replay, std::string_view evidence,
                      std::string_view map_json = {});

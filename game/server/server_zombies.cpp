@@ -137,7 +137,7 @@ bool ServerGame::spawn_zombie() {
             horde.push_back(z->position);
     const auto spawn =
         survival_spawn(world_, nav_, markers_.spawns, humans, horde,
-                       hash_combine(hash_combine(survival_.wave, tick_), zombie_serial_));
+                       hash_combine(hash_combine(survival_.wave, tick_), zombie_serial_), move_);
     if (!spawn)
         return false;
     // Serials only need to be unique among the living. After 65535 zombies
@@ -165,6 +165,7 @@ void ServerGame::damage_zombie(std::size_t index, std::uint8_t attacker, float a
     if (!slot || slot->state == ZombieState::Dying || !(amount > 0.0f))
         return;
     auto& zombie = *slot;
+    amount *= rules_.damage_scale;
     const float before = zombie.health;
     zombie.health -= amount;
     zombie.flash = kZombieFlashTicks;

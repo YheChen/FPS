@@ -47,13 +47,11 @@ check_not_contains() {
 }
 
 # --- the docker stub ---------------------------------------------------------
-# Answers `compose ps -q`, `compose up`, `compose logs` and `inspect` from the
-# environment, and appends every invocation to $FAKE_DOCKER_LOG so a test can
-# assert that a deploy did or did not happen.
+# Answers from the environment. Log the commands that can change a running
+# stack in order, separate from the read-only health and log queries.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "${FAKE_DOCKER_LOG:-/dev/null}"
 
 container_state() {  # prints "<status> <health>"; empty when absent
     case "$1" in
@@ -71,6 +69,12 @@ if [ "${1:-}" = "compose" ]; then
         esac
     done
     case "${1:-}" in
+        ps|logs) ;;
+        *) printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG" ;;
+    esac
+    case "${1:-}" in
+        build) exit "${FAKE_BUILD_EXIT:-0}" ;;
+        stop) exit "${FAKE_STOP_EXIT:-0}" ;;
         ps)
             service="${!#}"
             state=$(container_state "$service")
@@ -159,13 +163,15 @@ new_host() {  # new_host [commit-to-check-out] -> sets HOST and FPS_STATE_DIR
     export FAKE_DOCKER_LOG="$WORK/docker$HOST_N.log"
     export FAKE_UP_COUNT="$WORK/upcount$HOST_N"
     rm -f "$FAKE_DOCKER_LOG" "$FAKE_UP_COUNT"
-    unset FAKE_SERVER_STATE FAKE_CADDY_STATE FAKE_UP_EXITS
+    unset FAKE_SERVER_STATE FAKE_CADDY_STATE FAKE_UP_EXITS FAKE_BUILD_EXIT FAKE_STOP_EXIT
 }
 
 stamp() { mkdir -p "$FPS_STATE_DIR"; printf '%s\n' "$1" > "$FPS_STATE_DIR/deployed-commit"; }
 read_stamp() { cat "$FPS_STATE_DIR/deployed-commit" 2>/dev/null; }
 run() { $AUTODEPLOY --repo "$HOST" "$@" 2>&1; }
-deployed_this_run() { grep -qE '(^| )up ' "$FAKE_DOCKER_LOG" 2>/dev/null; }
+deployed_this_run() { grep -q '^up ' "$FAKE_DOCKER_LOG" 2>/dev/null; }
+deploy_steps() { cat "$FAKE_DOCKER_LOG" 2>/dev/null; }
+REPLACE=$'build server\nstop server\nup -d --no-build --wait'
 
 # =============================================================================
 echo "1. a host with no stamp deploys once, because nothing knows what is running"
@@ -196,6 +202,7 @@ OUT=$(run); RC=$?
 check "exit code" 0 "$RC"
 check_contains "names the gap" "was never deployed" "$OUT"
 check "stamp advances" "$NEXT" "$(read_stamp)"
+check "build before draining, start without rebuilding" "$REPLACE" "$(deploy_steps)"
 if deployed_this_run; then pass; else fail "OUTAGE 1 REGRESSION: did not redeploy"; fi
 
 # =============================================================================
@@ -242,6 +249,7 @@ OUT=$(run); RC=$?
 check "exit code" 2 "$RC"
 check_contains "refuses" "REFUSING" "$OUT"
 check "stamp unchanged" "$NEXT" "$(read_stamp)"
+check "refusal must not build or stop" "" "$(deploy_steps)"
 if deployed_this_run; then fail "must not deploy past the published client"; else pass; fi
 
 # =============================================================================
@@ -284,6 +292,7 @@ check "exit code" 1 "$RC"
 check_contains "rolls back to the stamp" "rolling back to $(git -C "$HOST" rev-parse --short "$BASE")" "$OUT"
 check "stamp records the rollback" "$BASE" "$(read_stamp)"
 check "checkout is back at the stamp" "$BASE" "$(git -C "$HOST" rev-parse HEAD)"
+check "rollback also builds before stopping" "$REPLACE"$'\n'"$REPLACE" "$(deploy_steps)"
 
 # =============================================================================
 echo "11. repeated failed recoveries back off instead of rebuilding every ten minutes"
@@ -323,6 +332,7 @@ OUT=$(run --dry-run); RC=$?
 check "exit code" 0 "$RC"
 check_contains "says what it would do" "dry run: would deploy" "$OUT"
 check "stamp untouched" "$BASE" "$(read_stamp)"
+check "dry run must not build or stop" "" "$(deploy_steps)"
 if deployed_this_run; then fail "--dry-run deployed"; else pass; fi
 # ...including the recovery counter: a dry run reports the decision, so it
 # must not spend one of the five attempts that decision is counted against.
@@ -349,6 +359,28 @@ OUT=$(run); RC=$?
 check "exit code" 0 "$RC"
 check_contains "explains itself" "nothing is published to break" "$OUT"
 if deployed_this_run; then pass; else fail "a fresh deployment could not start its server"; fi
+
+# =============================================================================
+echo "15. a failed build leaves the current server serving"
+new_host "$BASE"
+stamp "$BASE"
+export FAKE_BUILD_EXIT=1
+OUT=$(run); RC=$?
+check "exit code" 1 "$RC"
+check_contains "explains build failure" "build failed before the drain" "$OUT"
+check "no stop or rollback" "build server" "$(deploy_steps)"
+check "stamp unchanged" "$BASE" "$(read_stamp)"
+
+# =============================================================================
+echo "16. a failed stop never starts a replacement over a live match"
+new_host "$BASE"
+stamp "$BASE"
+export FAKE_STOP_EXIT=1
+OUT=$(run); RC=$?
+check "exit code" 1 "$RC"
+check_contains "explains stop failure" "could not stop the server" "$OUT"
+check "no replacement" $'build server\nstop server' "$(deploy_steps)"
+check "stamp unchanged" "$BASE" "$(read_stamp)"
 
 echo
 echo "passed $PASSED, failed $FAILED"

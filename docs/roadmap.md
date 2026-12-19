@@ -21,6 +21,7 @@ checks CI runs, protocol and determinism rules, and the docs to update.
    skip or reorder.
 
 - [x] M32d — Automate server-first protocol releases with verified publication and recovery.
+- [x] M32e — Verify Vercel promotion and honor graceful shutdown during protocol upgrades.
 
 Sizes are relative. A task marked L or XL names a split point: if the agent
 runs out of room, it stops there and opens the first half as its own pull
@@ -100,14 +101,14 @@ built outside this list.
 | [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
 | [ ] | [M114 — Music and an announcer](#m114--music-and-an-announcer) | L | — |
 | [x] | [M115 — Dust II layout for Search & Destroy](#m115--dust-ii-layout-for-search--destroy) | L | Supplied layout, M112 helps |
-| [ ] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |
-| [ ] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
-| [ ] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
-| [ ] | [M121 — Reports and remote admin](#m121--reports-and-remote-admin) | L | — |
-| [ ] | [M122 — Share maps with everyone](#m122--share-maps-with-everyone) | L | M92, M121 |
-| [ ] | [M123 — Encrypted connections for the desktop game](#m123--encrypted-connections-for-the-desktop-game) | L | — |
-| [ ] | [M124 — Fuzz testing every parser in CI](#m124--fuzz-testing-every-parser-in-ci) | M | — |
-| [ ] | [M125 — Downloadable releases](#m125--downloadable-releases) | M | M123 helps |
+| [x] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |
+| [x] | [M119 — Custom games with house rules](#m119--custom-games-with-house-rules) | L | M96 |
+| [x] | [M120 — Weapon skins, emblems and sprays](#m120--weapon-skins-emblems-and-sprays) | L | M102 |
+| [x] | [M121 — Reports and remote admin](#m121--reports-and-remote-admin) | L | — |
+| [x] | [M122 — Share maps with everyone](#m122--share-maps-with-everyone) | L | M92, M121 |
+| [x] | [M123 — Encrypted connections for the desktop game](#m123--encrypted-connections-for-the-desktop-game) | L | — |
+| [x] | [M124 — Fuzz testing every parser in CI](#m124--fuzz-testing-every-parser-in-ci) | M | — |
+| [x] | [M125 — Downloadable releases](#m125--downloadable-releases) | M | M123 helps |
 | [x] | [M126 — Zombies: a co-op horde mode](#m126--zombies-a-co-op-horde-mode) | XL | — |
 | [ ] | [M127 — Points, wall weapons and boarded windows](#m127--points-wall-weapons-and-boarded-windows) | L | M126 |
 | [ ] | [M128 — An original zombies map](#m128--an-original-zombies-map) | L | M127 |

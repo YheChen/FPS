@@ -8,6 +8,7 @@
 #include "engine/rendering/camera.h"
 #include "game/client/fly_camera.h"
 #include "game/client/net_client.h"
+#include "game/shared/move_config.h"
 #include "game/shared/protocol.h"
 
 namespace game {
@@ -18,7 +19,8 @@ public:
     // fallback camera at a spawn for an empty room. Return the body to hide.
     std::uint8_t update(const std::map<std::uint8_t, NetPlayer>& players, double render_tick,
                         const eng::PhysicsWorld& world, const eng::InputState& input, double dt,
-                        bool controls_enabled, bool mouse_captured, eng::Camera& camera);
+                        bool controls_enabled, bool mouse_captured, eng::Camera& camera,
+                        const MoveConfig& movement = kMove);
 
     bool free() const { return free_; }
     bool first_person() const { return first_person_; }

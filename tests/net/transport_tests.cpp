@@ -96,6 +96,29 @@ TEST_CASE("client connects, exchanges messages, and disconnects", "[transport]")
     }
     CHECK(got_pong);
 
+    SECTION("server drain delivers the last reliable notice before disconnect") {
+        server->send(client_peer_on_server, hello, eng::NetChannel::Reliable, true);
+        server->disconnect_after_send(client_peer_on_server);
+        bool delivered = false;
+        bool closed = false;
+        for (int i = 0; i < 500 && !closed; ++i) {
+            events.clear();
+            server->poll(events);
+            events.clear();
+            client->poll(events);
+            for (const auto& event : events) {
+                if (event.type == eng::NetEvent::Type::Message && event.data == hello)
+                    delivered = true;
+                if (event.type == eng::NetEvent::Type::Disconnected) {
+                    CHECK(delivered);
+                    closed = true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(closed);
+        return;
+    }
     SECTION("graceful disconnect") {
         client->disconnect(*server_peer);
     }

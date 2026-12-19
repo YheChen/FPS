@@ -3438,3 +3438,47 @@ an admin feature in the public ballot and removal from the open page.
   worker changes. Offline play cannot establish voting eligibility.
 - No public replay download for a featured game whose layout could be
   removed. The server can retain geometry for private aim reviews.
+
+## M123 — Encrypted connections for the desktop game ✅
+
+**Shipped.** The native lobby uses the same WSS service as the browser.
+Explicit WSS URLs preserve their path, query and port. Custom saved
+addresses survive the update. The old bare loopback default migrates to
+the public URL. LAN users can enter a hostname with an explicit port,
+or use the existing `--port` flag. Both ENet and WS are labelled
+unencrypted. Failed TLS connections never downgrade.
+
+**Design.** The desktop-only transport builds pinned libcurl and uses
+its multi interface for connection setup and bounded, nonblocking binary
+I/O. Windows uses Schannel. macOS uses Apple SecTrust with OpenSSL.
+Linux uses OpenSSL's runtime verification paths. The
+[decision record](decisions/0006-desktop-websocket.md) explains how host
+and certificate verification precede any profile or room data.
+
+**What went wrong.** A test server sent a 101 response with the wrong
+accept value. The first implementation reported Connected. The client
+now generates a fresh key using the operating system and checks the
+accept value, upgrade headers and absence of unsolicited extensions or
+subprotocols before the game can send its hello. The local TLS test
+covers that case along with an untrusted certificate and a wrong host.
+The Linux Release smoke build also exposed an unchecked audio graph
+during filter attachment. Rejecting a missing engine or graph before
+node allocation keeps the desktop build clean under GCC optimization.
+A hosted Mac passed the TLS probe but missed the in-game welcome on a
+later run. The desktop smoke now allows 30 seconds for startup, uses
+the lowest graphics setting and reports connection diagnostics on failure.
+
+**Measured results.** 1,115 headless tests and 1,122 client-enabled checks
+passed, including the separate local TLS fixture. GCC checked 203 and
+253 translation units. Formatting, headers, a native screenshot, Chrome
+at 29.0 FPS and a minute of six-bot CTF passed. The macOS Caddy test
+captured 1,843 TLS bytes from the probe and 58,960 from the full desktop
+client. Only the proxy's internal stream contained the test profile.
+The first guest check reached the public service over TLS and received
+a protocol mismatch while the previous server was live.
+
+**Not done, deliberately**
+
+- No encryption for ENet or the proxy's private upstream hop.
+- No credentials in the live probe and no global test trust changes.
+- No accounts, passwords, new listeners or wire format changes.

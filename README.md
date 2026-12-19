@@ -10,7 +10,7 @@ WebAssembly.
 
 Everything below is implemented in this repository. Third-party code is
 limited to libraries (SDL3, Jolt, ENet, GLM, cgltf, stb, miniaudio, Opus, ImGui,
-libdatachannel); the engine, the netcode, the wire protocol, the WebSocket
+libcurl, OpenSSL and libdatachannel). The engine, the netcode, the wire protocol, the WebSocket
 server, the build and the deployment pipeline are the project.
 
 **What is here**
@@ -212,15 +212,15 @@ server, the build and the deployment pipeline are the project.
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
   Currently protocol 47.
-- **Three network transports** — ENet/UDP for native clients, a
-  hand-written RFC 6455 WebSocket server for browsers
+- **Three network transports** — ENet/UDP for trusted LANs, a
+  hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
   WebRTC DataChannels configured unordered with no retransmits
   ([`engine/net/webrtc_host.cpp`](engine/net/webrtc_host.cpp), with a
   hand-written browser half behind a C boundary), multiplexed by a
   `CompositeTransport` the game logic cannot tell apart. WebRTC is a build-time
   opt-in (`FPS_ENABLE_WEBRTC`) because libdatachannel needs a TLS backend, so
-  the live deployment currently serves browsers over `wss://`.
+  the default online connection for both clients is `wss://`.
 - **Latency, jitter and packet-loss simulation** — built into the transport
   layer, driven either by CLI flags or by live ImGui sliders, alongside a
   prediction-error plot.
@@ -505,7 +505,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,114 Catch2 test cases (1,111 with client off) + a shell test suite
+tests/            1,121 Catch2 test cases (1,115 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -548,7 +548,10 @@ The editor uses yyjson 0.12.0, pinned in the dependency build.
 
 Requires CMake ≥ 3.25 and a C++23 compiler (AppleClang 15+, Clang 17+,
 GCC 13+, MSVC 2022 17.8+). Dependencies are fetched at configure time by
-`FetchContent` at pinned tags, so the first configure needs network access.
+`FetchContent` at pinned revisions, so the first configure needs network access.
+For the desktop client install OpenSSL development files on Linux
+(`libssl-dev` on Ubuntu) or `brew install openssl@3` on macOS. Windows
+uses Schannel. A dedicated server needs none of these for WebSockets.
 
 ```sh
 cmake --preset debug
@@ -562,7 +565,8 @@ Binaries land in `build/debug/game/`. Presets: `debug`, `release`, `asan`
 ```sh
 ./build/debug/game/fps_server --port 7777 --ws-port 7778 --bots 3
 ./build/debug/game/fps_client                    # Lobby, local matches and the practice range
-./build/debug/game/fps_client --connect 127.0.0.1
+./build/debug/game/fps_client --connect 127.0.0.1:7777
+./build/debug/game/fps_client --connect wss://fps-server.yanzhenchen.ca
 ```
 
 Select a ruleset with `--mode tdm|ffa|ctf|domination|search|gungame|killconfirmed|hardpoint|survival|infected|oitc|duel`. A rotation entry can
@@ -624,6 +628,13 @@ For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
 to the web address. Use `Escape` to pause the whole local match.
 
 Use **Quick Play**, **Create Private Match** or **Join With Code**.
+On desktop a new profile defaults to `wss://fps-server.yanzhenchen.ca`.
+Set `-DFPS_WEB_SERVER_URL=wss://your-server.example` at configure time
+to choose a different secure default. Previously saved custom addresses
+are preserved. The old bare `127.0.0.1` default moves to WSS. Use
+`127.0.0.1:7777` to keep a local ENet server. A URL carries its own
+port. With a plain hostname, use `HOST:PORT` or `HOST --port PORT`.
+
 With `--connect HOST`, add `--create-private` or `--room CODE`.
 A browser link ending in `?room=CODE` joins that room. For a self-hosted
 native build, set `-DFPS_CLIENT_URL=https://your-client.example/`.
@@ -650,9 +661,8 @@ available, accompany the report. An operator can see open reports with
 Admins can open **Players → Admin** to review and resolve reports, warn,
 kick, mute, issue timed bans, lift a ban or change the first public room's
 map. A profile-only ban leaves other players at the same address alone.
-Kicked and banned players see a reason. The desktop ENet connection
-carries profile secrets and admin actions in clear text. Use the browser
-over trusted WSS for remote administration.
+Kicked and banned players see a reason. Use a trusted WSS server for
+remote administration on desktop or in the browser.
 
 **Settings → Profile** lets you reveal or copy your private 32-digit hex
 recovery code. In the lobby, enter that code on another device to replace
@@ -944,8 +954,9 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1,114 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,111, omitting just the three Opus codec tests. Coverage includes
+**1,121 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,115, omitting the Opus and desktop transport tests.
+On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -1178,8 +1189,10 @@ Movement after a blast arrives with the authoritative update.
 
 Career records belong to a profile on one server. The recovery code is a
 **bearer token**. Anyone who reads it can use your profile. ENet sends it
-unencrypted, as does plain WebSocket. Use a trusted server over WSS when
-possible. The server stores a hash. Local games and bots earn nothing.
+unencrypted, as does plain WebSocket. The desktop menu labels both as
+unencrypted. WSS verifies the certificate and hostname before the profile,
+room code or any administrative command is sent. The encrypted connection
+ends at Caddy. Failed verification never falls back to a plaintext address. The server stores a hash. Local games and bots earn nothing.
 
 The dedicated server uses addresses for bans. Players behind the same NAT
 can share a ban. Only loopback proxies can forward an address. Protect the

@@ -4,6 +4,7 @@
 #include <system_error>
 
 #include "engine/core/log.h"
+#include "game/client/server_address.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
 
@@ -84,8 +85,8 @@ std::string invite_link(const std::string& code, const std::string& address) {
                     static_cast<int>(sizeof(link)));
     return link;
 #else
-    // Native clients speak UDP, so a web address cannot be inferred from the
-    // server's address. Self-hosted builds can provide their web client URL.
+    // A game endpoint does not identify the site hosting the browser client.
+    // Self-hosted builds can provide their own web client URL.
     (void)address;
 #if defined(FPS_CLIENT_URL)
     return std::string(FPS_CLIENT_URL) + "?room=" + code;
@@ -99,22 +100,23 @@ std::string lobby_address(const std::string& saved) {
 #if defined(__EMSCRIPTEN__)
     if (!saved.contains("://"))
         return kWebServer;
-#endif
     return saved;
+#else
+    return desktop_lobby_address(saved);
+#endif
 }
 
 bool valid_server_address(const std::string& host, std::uint16_t port) {
 #if defined(__EMSCRIPTEN__)
     return !host.empty() && fps_valid_address(host.c_str(), port);
 #else
-    (void)port;
-    return !host.empty();
+    return desktop_endpoint(host, port).has_value();
 #endif
 }
 
-// CLI and lobby both accept host:port. A WebSocket or RTC URL carries
-// its own port, so it must reach the browser transport intact.
+// CLI and lobby both accept host:port. URLs keep their own port.
 std::string server_host(std::string_view address, std::uint16_t& port) {
+#if defined(__EMSCRIPTEN__)
     const auto colon = address.find(':');
     if (colon != std::string_view::npos && colon == address.rfind(':') &&
         !address.contains("://")) {
@@ -128,6 +130,13 @@ std::string server_host(std::string_view address, std::uint16_t& port) {
         }
     }
     return std::string(address);
+#else
+    const auto endpoint = desktop_endpoint(address, port);
+    if (!endpoint)
+        return {};
+    port = endpoint->port;
+    return endpoint->host;
+#endif
 }
 
 ClientArgs parse_client_args(int argc, char** argv) {
@@ -186,7 +195,12 @@ ClientArgs parse_client_args(int argc, char** argv) {
             if (const auto value = next_value()) {
                 args.connect_host = server_host(*value, args.port);
             }
+#if !defined(__EMSCRIPTEN__)
+            if (!args.connect_host || args.connect_host->empty())
+                args.error = "Use --connect wss://server or a LAN host:port.";
+#endif
         } else if (arg == "--port") {
+#if defined(__EMSCRIPTEN__)
             if (const auto value = next_value()) {
                 std::uint16_t port = 0;
                 if (std::from_chars(value->data(), value->data() + value->size(), port).ec ==
@@ -194,6 +208,12 @@ ClientArgs parse_client_args(int argc, char** argv) {
                     args.port = port;
                 }
             }
+#else
+            if (const auto port = server_port(next_value().value_or("")))
+                args.port = *port;
+            else
+                args.error = "Choose a LAN port between 1 and 65535.";
+#endif
         } else if (arg == "--name") {
             if (const auto value = next_value()) {
                 args.name = std::string(*value);

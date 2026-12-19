@@ -16,7 +16,7 @@
 #include <variant>
 
 #include "engine/core/log.h"
-#include "engine/core/sha1.h"
+#include "engine/net/websocket_handshake.h"
 
 // --- cross-platform socket shim --------------------------------------------
 #if defined(_WIN32)
@@ -67,34 +67,6 @@ std::string websocket_client_address(std::string_view tcp_peer, std::string_view
 }
 
 namespace {
-
-std::string base64(std::span<const std::uint8_t> data) {
-    static constexpr char kTable[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    std::size_t i = 0;
-    while (i + 2 < data.size()) {
-        const std::uint32_t n = (static_cast<std::uint32_t>(data[i]) << 16) |
-                                (static_cast<std::uint32_t>(data[i + 1]) << 8) | data[i + 2];
-        out.push_back(kTable[(n >> 18) & 0x3f]);
-        out.push_back(kTable[(n >> 12) & 0x3f]);
-        out.push_back(kTable[(n >> 6) & 0x3f]);
-        out.push_back(kTable[n & 0x3f]);
-        i += 3;
-    }
-    if (i < data.size()) {
-        std::uint32_t n = static_cast<std::uint32_t>(data[i]) << 16;
-        const bool two = (i + 1 < data.size());
-        if (two) {
-            n |= static_cast<std::uint32_t>(data[i + 1]) << 8;
-        }
-        out.push_back(kTable[(n >> 18) & 0x3f]);
-        out.push_back(kTable[(n >> 12) & 0x3f]);
-        out.push_back(two ? kTable[(n >> 6) & 0x3f] : '=');
-        out.push_back('=');
-    }
-    return out;
-}
 
 std::string last_header(const std::string& request, const std::string& key) {
     // A proxy may append a second X-Forwarded-For line. Its last entry
@@ -468,8 +440,7 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
                 } else if (path.empty() || key.empty() || impl_->upgraded >= impl_->max_peers) {
                     closed = true;
                 } else {
-                    const std::string accept_src = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-                    const std::string accept = base64(sha1(accept_src));
+                    const std::string accept = websocket_accept(key);
                     const std::string response =
                         "HTTP/1.1 101 Switching Protocols\r\n"
                         "Upgrade: websocket\r\n"

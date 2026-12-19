@@ -19,6 +19,7 @@ add_library(engine STATIC
     assets/paths.h
     assets/surface.h
     core/assert.h
+    core/secure_random.h
     core/sha1.cpp
     core/sha1.h
     core/log.cpp
@@ -29,7 +30,6 @@ add_library(engine STATIC
     core/version.h
     net/byte_buffer.cpp
     net/byte_buffer.h
-    net/client_transport.cpp
     net/client_transport.h
     net/composite_transport.cpp
     net/composite_transport.h
@@ -37,6 +37,7 @@ add_library(engine STATIC
     net/loopback.h
     net/transport.cpp
     net/transport.h
+    net/websocket_handshake.h
     net/websocket_host.cpp
     net/websocket_host.h
     physics/character_controller.cpp
@@ -98,6 +99,21 @@ endif()
 # dependency it never links.
 if(EMSCRIPTEN)
     target_sources(engine PRIVATE net/webrtc_client.cpp net/webrtc_client.h)
+endif()
+
+# Keep TLS out of the dedicated server, even when both apps are built.
+if(FPS_BUILD_CLIENT AND NOT EMSCRIPTEN)
+    add_library(desktop_transport STATIC
+        net/client_transport.cpp net/native_websocket.cpp net/native_websocket.h)
+    target_link_libraries(desktop_transport PUBLIC fps::engine PRIVATE CURL::libcurl_static)
+    target_compile_definitions(desktop_transport PRIVATE FPS_NATIVE_WEBSOCKET)
+    if(WIN32)
+        target_link_libraries(desktop_transport PRIVATE bcrypt)
+    endif()
+    fps_set_warnings(desktop_transport)
+    fps_enable_sanitizers(desktop_transport)
+else()
+    target_sources(engine PRIVATE net/client_transport.cpp)
 endif()
 
 fps_set_warnings(engine)

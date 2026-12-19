@@ -25,6 +25,7 @@
 #include "game/client/competition_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
+#include "game/client/server_address.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
@@ -1308,6 +1309,17 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
         body.field(173, "PLAYER NAME", "player", Icon::Player, name);
         body.field(255, "SERVER ADDRESS", "Enter a server address", Icon::Server, address);
+#if !defined(__EMSCRIPTEN__)
+        const auto endpoint = desktop_endpoint(address.data());
+        const bool encrypted = endpoint && endpoint->transport == DesktopTransport::SecureWebSocket;
+        const char* route = !endpoint   ? "CHECK ADDRESS"
+                            : encrypted ? "WSS   /   ENCRYPTED"
+                            : endpoint->transport == DesktopTransport::Enet
+                                ? "LAN ENET   /   UNENCRYPTED"
+                                : "WS   /   UNENCRYPTED";
+        text(draw, body.at(kWidth, 238), 16 * s, encrypted ? accent : danger, route, {1, 0.5f},
+             true);
+#endif
         if (body.button(349, "QUICK PLAY", Icon::Play, true))
             action = MenuAction::Join;
         if (body.button(415, "CREATE PRIVATE MATCH", Icon::Server, false, 48))

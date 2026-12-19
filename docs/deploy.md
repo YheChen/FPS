@@ -209,7 +209,7 @@ take effect immediately. Every in-game action requires a current admin
 profile. The server logs actions and limits list requests to ten per
 second and mutations to one per second. Only the local console grants
 roles. Treat admin recovery codes as credentials. ENet is unencrypted,
-so use the browser through WSS for remote administration.
+so use WSS on desktop or in the browser for remote administration.
 
 The newest 128 open reports keep the room, time, map, reason, available
 profile hashes and up to 360 bytes of recent filtered chat. When a public
@@ -1065,9 +1065,17 @@ This puts a **hand-written C++ WebSocket frame parser on your home network's
 edge**, reachable by anyone. That parser had an unbounded peer-controlled
 length field until M20 (a declared length near 2^64 both wrapped an arithmetic
 check and requested a 16-exabyte allocation); it is fixed and tested, but the
-lesson is that this is prototype network code, not a hardened service. There
-is no authentication and no rate limiting. See
-[networking.md](networking.md).
+lesson is that this is prototype network code, not a hardened service. HTTP requests are
+rate-limited by address. Profiles use bearer secrets. Admin actions require
+an authorized profile and have separate rate limits. These controls do not
+authenticate a person's identity or protect plaintext network traffic.
+
+Browsers and desktop clients connect to Caddy over WSS. Use a certificate
+trusted by your players' operating systems whose names include the public
+hostname. Keep the unencrypted upstream hop to `fps_server` on the same
+host or a private network. Never expose cleartext WS or ENet to carry
+profile secrets or room codes over an untrusted network. See
+[the desktop transport decision](decisions/0006-desktop-websocket.md).
 
 The difference from a cloud VM is the blast radius: a compromised throwaway VM
 costs you a VM, while the T14 sits inside your LAN. If that matters to you:

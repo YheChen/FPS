@@ -27,7 +27,7 @@ void MatchReplay::restart() {
     g.next_spawn_ = replay_.next_spawn;
     g.set_bot_config(replay_.bots);
     for (const auto& seat : replay_.players) {
-        auto& p = g.players_[seat.id].emplace();
+        auto& p = g.players_[seat.id].emplace(ServerGame::Player{});
         p.is_bot = seat.bot;
         p.peer = seat.peer;
         p.name = seat.name;

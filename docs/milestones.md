@@ -3509,8 +3509,8 @@ compatibility issues. Unreadable images now keep a checkerboard slot,
 and application metadata inside extras can use keys such as count
 without triggering accessor rules. Both have regression tests.
 The Linux Clang build with libstdc++ rejected no-argument optional
-construction of the nested spectator frame. Passing an explicit default
-frame preserves its initial values across toolchains.
+construction of the nested spectator frame and replay player. Explicit
+default values preserve both initial states across toolchains.
 
 **Measured results.** All ten targets completed 601 seconds each on
 AppleClang with 57,548,488 inputs total and no reproducible sanitizer

@@ -286,7 +286,40 @@ add_executable(fps_client
 target_link_libraries(fps_client PRIVATE fps::engine_platform fps::game_client_core
     fps::game_server stb game_voice_codec)
 if(NOT EMSCRIPTEN)
+    target_sources(game_client_core PRIVATE client/user_data.cpp client/user_data.h)
     target_link_libraries(fps_client PRIVATE desktop_transport)
+    # engine_platform already links SDL. The native preference store also
+    # needs SDL's headers, without another copy of its archive.
+    target_include_directories(fps_client SYSTEM PRIVATE
+        "$<TARGET_PROPERTY:SDL3::SDL3,INTERFACE_INCLUDE_DIRECTORIES>")
+    if(FPS_PACKAGE_CLIENT AND APPLE)
+        set(bundle_version "${PROJECT_VERSION}")
+        if(FPS_RELEASE_VERSION MATCHES "^v([0-9]+[.][0-9]+[.][0-9]+)")
+            set(bundle_version "${CMAKE_MATCH_1}")
+        endif()
+        set(icon "${CMAKE_CURRENT_SOURCE_DIR}/desktop/FPS.icns")
+        target_sources(fps_client PRIVATE "${icon}")
+        set_source_files_properties("${icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+        set_target_properties(fps_client PROPERTIES
+            OUTPUT_NAME FPS
+            MACOSX_BUNDLE TRUE
+            MACOSX_BUNDLE_BUNDLE_NAME FPS
+            MACOSX_BUNDLE_GUI_IDENTIFIER "ca.yanzhenchen.fps"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${bundle_version}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${bundle_version}"
+            MACOSX_BUNDLE_ICON_FILE FPS.icns)
+    elseif(FPS_PACKAGE_CLIENT AND WIN32)
+        enable_language(RC)
+        target_sources(fps_client PRIVATE desktop/icon.rc)
+        target_include_directories(fps_client PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/desktop")
+        set_target_properties(fps_client PROPERTIES WIN32_EXECUTABLE TRUE)
+        if(MSVC)
+            # Match the runtime code page to UTF-8 paths used by asset libraries.
+            target_sources(fps_client PRIVATE desktop/utf8.manifest)
+            # Use the CRT's normal argv and retain redirected stdout for --version.
+            target_link_options(fps_client PRIVATE /ENTRY:mainCRTStartup)
+        endif()
+    endif()
 endif()
 fps_set_warnings(fps_client)
 fps_enable_sanitizers(fps_client)
@@ -417,6 +450,9 @@ if(NOT EMSCRIPTEN)
         server/main.cpp
     )
     target_link_libraries(fps_server PRIVATE fps::game_server)
+    if(FPS_PACKAGE_CLIENT AND MSVC)
+        target_sources(fps_server PRIVATE desktop/utf8.manifest)
+    endif()
     fps_set_warnings(fps_server)
     fps_enable_sanitizers(fps_server)
 

@@ -34,6 +34,7 @@ option(FPS_ENABLE_WEBRTC "Build the WebRTC DataChannel transport (needs a TLS ba
 # is ever built. Turning this off skips SDL3, ImGui, glad and miniaudio
 # entirely -- no fetch, no configure, no graphics packages needed. This is what
 # docs/deploy.md builds with.
+option(FPS_PACKAGE_CLIENT "Build the desktop app with its platform icon and launcher" OFF)
 option(FPS_BUILD_CLIENT "Build the graphical client (needs SDL/GL/audio)" ON)
 if(EMSCRIPTEN AND NOT FPS_BUILD_CLIENT)
     # The browser target IS the client; there is no server to build here.

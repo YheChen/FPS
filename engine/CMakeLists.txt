@@ -82,8 +82,32 @@ if(WIN32)
     target_link_libraries(engine PRIVATE ws2_32)
 endif()
 
+# Keep the version on the single translation unit that consumes it.
+set(FPS_RELEASE_VERSION "" CACHE STRING "Explicit release tag for a packaged build")
+set(fps_version "${PROJECT_VERSION}")
+if(FPS_RELEASE_VERSION)
+    if(NOT FPS_RELEASE_VERSION MATCHES "^v[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$")
+        message(FATAL_ERROR "Invalid FPS_RELEASE_VERSION tag")
+    endif()
+    set(fps_version "${FPS_RELEASE_VERSION}")
+elseif(NOT EMSCRIPTEN)
+    find_package(Git QUIET)
+    if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" describe --tags --match "v[0-9]*" --always --abbrev=8
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" OUTPUT_VARIABLE fps_revision
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(fps_revision MATCHES "^v[0-9]+[.][0-9]+[.][0-9]+[a-zA-Z0-9.-]*$")
+            set(fps_version "${fps_revision}")
+        elseif(fps_revision MATCHES "^[0-9a-f]+$")
+            set(fps_version "${PROJECT_VERSION}+${fps_revision}")
+        endif()
+    endif()
+endif()
+set_property(SOURCE core/version.cpp APPEND PROPERTY COMPILE_DEFINITIONS ENG_VERSION_STRING="${fps_version}")
+file(WRITE "${PROJECT_BINARY_DIR}/fps-version.txt" "${fps_version}\n")
+
 target_compile_definitions(engine
-    PRIVATE ENG_VERSION_STRING="${PROJECT_VERSION}"
     # Assertions are enabled for Debug builds of the engine AND all consumers.
     PUBLIC $<$<CONFIG:Debug>:ENG_ENABLE_ASSERTS>
 )

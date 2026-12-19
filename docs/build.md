@@ -28,6 +28,38 @@ Other presets:
 | `asan`    | Debug + AddressSanitizer + UBSan     |
 | `web`     | WebAssembly client (Emscripten)      |
 
+## Desktop packages
+
+Run `scripts/package.sh` locally to build the Release preset with
+`FPS_PACKAGE_CLIENT=ON` and write an archive under `dist/`. Leave this
+option off for the usual debug executable. The desktop build embeds
+a version tag or Git description at configure time. Reconfigure when
+changing revisions. Source archives without Git use the project version.
+
+For a clean checkout of a release tag use
+`-DFPS_RELEASE_VERSION=vX.Y.Z -DFPS_PACKAGE_CLIENT=ON`. Build
+`fps_client` and `fps_server` in Release mode and run
+`python3 scripts/package.py --build build/release --out dist`.
+Verify with `python3 scripts/check_package.py --out dist --version vX.Y.Z`
+using Python 3.13. On headless Linux prefix that command with
+`xvfb-run -a`. The check uses an isolated profile and an unrelated working
+directory. It extracts to a path containing spaces and non-ASCII characters,
+checks both executables, verifies where settings were saved and captures
+an offline bot match.
+
+A version tag `vX.Y.Z` or a test tag `vX.Y.Z-test.N` builds all three
+platforms on GitHub Actions. An ordinary packaging PR runs the same
+checks without creating a release. The tag workflow collects the
+archives, verifies SHA-256 sums and attaches both to a draft release with
+the wire protocol in its notes. The maintainer reviews and publishes a
+real release once the matching server is available. The workflow neither
+deploys the game nor moves the live client tag.
+
+The desktop icons come from `python3 tools/gen_desktop_icons.py`. They
+reuse the installed web app drawing. The macOS app contains a private
+asset copy so it can be moved independently. Windows uses a GUI launcher.
+The server stays a console program on all platforms.
+
 ## Parser regression tests
 
 Install LLVM Clang with compiler-rt including libFuzzer. The standard

@@ -13,6 +13,27 @@ limited to libraries (SDL3, Jolt, ENet, GLM, cgltf, stb, miniaudio, Opus, ImGui,
 libcurl, OpenSSL and libdatachannel). The engine, the netcode, the wire protocol, the WebSocket
 server, the build and the deployment pipeline are the project.
 
+## Download and play
+
+Choose your operating system and CPU on [GitHub Releases](https://github.com/YheChen/FPS/releases)
+when a maintainer has published a version. Download the archive and
+`SHA256SUMS.txt`. Check the SHA-256 digest, then extract the whole archive.
+Keep the assets folder next to the server.
+
+- **Windows** — open `fps_client.exe`.
+- **macOS** — open `FPS.app` or copy it to Applications. The app is
+  unsigned. If macOS blocks it, verify the source and checksum first.
+  For a trusted download use **System Settings → Privacy & Security →
+  Open Anyway** for FPS.
+- **Linux** — extract the tarball and run `./fps_client` from a desktop
+  session with OpenSSL 3 installed.
+
+Choose **Play vs Bots** to start offline or **Quick Play** for a verified
+WSS connection. For a trusted LAN, run `fps_server --port 7777` and join
+`HOST:7777`. Both binaries print the build identifier and protocol with
+`--version`. The lobby shows the build. Online play requires a server
+speaking the same protocol.
+
 **What is here**
 
 - **Custom C++23 engine** — [`engine/`](engine): Jolt-backed physics and a
@@ -508,7 +529,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,132 Catch2 test cases (1,126 with client off) + a shell test suite
+tests/            1,142 Catch2 test cases (1,129 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -747,7 +768,7 @@ Undo with Ctrl/Cmd+Z and redo with Ctrl/Cmd+Shift+Z. Choose VALIDATE
 or PLAY. The match menu returns to the same draft.
 
 FILES & SHARE has eight slots in `fps_map_1.json` through `fps_map_8.json`
-in the working directory, or browser localStorage. Copy a code to share
+in the desktop user data folder, or browser localStorage. Copy a code to share
 a draft. In a private match, the host can choose SEND EDITOR MAP during
 warmup or between matches. Choose a mode enabled on that draft.
 
@@ -888,7 +909,13 @@ Press `Space` during Play of the Game to go straight to the summary.
 Use **Settings** for aim, display, audio and graphics. In **Controls**, pick
 an action and press a key or mouse button. `Esc` cancels and duplicate
 bindings show the other action. The controls listed here are defaults.
-Native builds save to `fps_settings.cfg`. The browser uses `fps.settings.v1`
+Desktop settings and editor slots live in the per-user folder returned by
+`SDL_GetPrefPath("FPS", "FPS")`. On first launch, start in the old game
+directory to migrate an existing `fps_settings.cfg`. An existing user
+profile wins. If another session updates the profile, reopen the client
+to load the newer settings before saving. Legacy map slots are copied on first access and the
+originals remain. For an isolated profile, set `FPS_USER_DATA_DIR` to
+a directory. This bypasses migration. The browser uses `fps.settings.v1`
 in local storage when available.
 
 **Gamepad defaults** use the left stick to move and its click to sprint.
@@ -962,8 +989,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,132 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,126, omitting the Opus and desktop transport tests.
+**1,142 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,129, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1068,6 +1095,10 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Desktop packages are distributed manually through GitHub Releases.
+There is no automatic updater. Builds are unsigned and the release
+workflow leaves publication to a maintainer. See [packaging](docs/build.md#desktop-packages).
 
 Parser checks exercise byte and file readers in memory. They do not
 simulate gameplay or contact running servers. Normal builds replay

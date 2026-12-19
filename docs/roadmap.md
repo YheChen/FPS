@@ -108,7 +108,7 @@ built outside this list.
 | [x] | [M122 — Share maps with everyone](#m122--share-maps-with-everyone) | L | M92, M121 |
 | [x] | [M123 — Encrypted connections for the desktop game](#m123--encrypted-connections-for-the-desktop-game) | L | — |
 | [x] | [M124 — Fuzz testing every parser in CI](#m124--fuzz-testing-every-parser-in-ci) | M | — |
-| [ ] | [M125 — Downloadable releases](#m125--downloadable-releases) | M | M123 helps |
+| [x] | [M125 — Downloadable releases](#m125--downloadable-releases) | M | M123 helps |
 | [ ] | [M126 — Zombies: a co-op horde mode](#m126--zombies-a-co-op-horde-mode) | XL | — |
 | [ ] | [M127 — Points, wall weapons and boarded windows](#m127--points-wall-weapons-and-boarded-windows) | L | M126 |
 | [ ] | [M128 — An original zombies map](#m128--an-original-zombies-map) | L | M127 |

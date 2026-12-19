@@ -42,9 +42,8 @@ EM_JS(int, fps_read_map, (int slot, char* out, int capacity), {
 });
 // clang-format on
 #else
-#include <filesystem>
-#include <fstream>
-#include <system_error>
+#include "game/client/settings_store.h"
+#include "game/client/user_data.h"
 #endif
 
 namespace game {
@@ -73,16 +72,7 @@ bool store_map(int slot, const std::string& json) {
 #if defined(__EMSCRIPTEN__)
     return fps_store_map(slot, json.c_str()) != 0;
 #else
-    const auto file = std::format("fps_map_{}.json", slot);
-    const auto temp = file + ".tmp";
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    out << json;
-    out.close();
-    if (!out)
-        return false;
-    std::error_code ec;
-    std::filesystem::rename(temp, file, ec);
-    return !ec;
+    return user_data().write_map(slot, json);
 #endif
 }
 
@@ -102,13 +92,7 @@ std::optional<std::string> load_map(int slot) {
             return decode_map_code(code);
         return {};
     }
-    std::ifstream in(std::format("fps_map_{}.json", slot), std::ios::binary);
-    std::string data(kBoxMapBytes + 1, '\0');
-    in.read(data.data(), static_cast<std::streamsize>(data.size()));
-    if (!in.eof() || in.bad())
-        return {};
-    data.resize(static_cast<std::size_t>(in.gcount()));
-    return data;
+    return user_data().read_map(slot);
 #endif
 }
 
@@ -520,7 +504,7 @@ bool MapEditor::files() {
 #if defined(__EMSCRIPTEN__)
     ImGui::TextDisabled("Browser storage   /   fps.map.%d", slot_);
 #else
-    ImGui::TextDisabled("Working folder   /   fps_map_%d.json", slot_);
+    ImGui::TextDisabled("User data   /   fps_map_%d.json", slot_);
 #endif
     const auto save = [&](bool share) {
         const auto json = write_box_map(map());

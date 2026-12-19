@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace eng {
 
@@ -16,11 +17,18 @@ std::string normalize_asset_path(std::string_view path);
 // True if the normalized path tries to escape the asset root ("..").
 bool asset_path_escapes_root(std::string_view normalized);
 
-// Finds the "assets/" directory by walking up from `start` (at most 6
-// levels). Lets binaries run from the repo root, build/, build/debug/game/,
-// etc.
-std::optional<std::filesystem::path> find_assets_root(
-    const std::filesystem::path& start = std::filesystem::current_path());
+// Pure search order for a packaged executable and a development tree.
+// An empty argument omits that part of the search.
+std::vector<std::filesystem::path> asset_root_candidates(const std::filesystem::path& executable,
+                                                         std::filesystem::path working_dir);
+
+// Prefer assets beside the executable, then in a macOS app's Resources,
+// then search the working directory and up to five ancestors.
+std::optional<std::filesystem::path> find_assets_root();
+
+// An explicit starting directory searches only that directory and its
+// ancestors, without consulting the running executable.
+std::optional<std::filesystem::path> find_assets_root(const std::filesystem::path& start);
 
 // Reads an entire file as text. Returns nullopt on failure.
 //

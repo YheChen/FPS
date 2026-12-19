@@ -44,7 +44,7 @@ void SpectatorStream::tick(const std::set<std::uint32_t>& spectators, ServerGame
     if (!game.observer_events_.empty() || !game.observer_snapshot_.empty()) {
         auto& batch = queue_.emplace_back(Batch{now, std::exchange(game.observer_events_, {}), {}});
         if (!game.observer_snapshot_.empty()) {
-            auto& frame = batch.frame.emplace();
+            auto& frame = batch.frame.emplace(Frame{});
             frame.tick = game.current_tick();
             if (competition_)
                 frame.competition = encode_observer(*competition_);

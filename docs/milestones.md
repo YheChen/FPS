@@ -3508,6 +3508,9 @@ otherwise generated gigabytes of warnings. Review also caught two glTF
 compatibility issues. Unreadable images now keep a checkerboard slot,
 and application metadata inside extras can use keys such as count
 without triggering accessor rules. Both have regression tests.
+The Linux Clang build with libstdc++ rejected no-argument optional
+construction of the nested spectator frame. Passing an explicit default
+frame preserves its initial values across toolchains.
 
 **Measured results.** All ten targets completed 601 seconds each on
 AppleClang with 57,548,488 inputs total and no reproducible sanitizer

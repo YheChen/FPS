@@ -165,4 +165,8 @@ struct GltfModel {
 // needs collision geometry), and decoding is the expensive part.
 std::optional<GltfModel> load_gltf(const std::filesystem::path& path, bool decode_images = true);
 
+// A self-contained GLB or glTF JSON document with embedded data buffers.
+// Does not resolve file references or retain the caller's storage.
+std::optional<GltfModel> load_gltf(std::span<const std::uint8_t> bytes, bool decode_images = true);
+
 }  // namespace eng

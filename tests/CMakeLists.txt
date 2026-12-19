@@ -103,6 +103,14 @@ add_executable(engine_tests
 # server tests still use native filesystem and signalling fixtures.
 target_link_libraries(engine_tests PRIVATE fps::game_server)
 if(NOT EMSCRIPTEN)
+    target_sources(engine_tests PRIVATE fuzz/cases.cpp fuzz/corpus_tests.cpp)
+    target_compile_definitions(engine_tests PRIVATE FPS_CORPUS_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/fuzz")
+endif()
+if(FPS_BUILD_CLIENT OR FPS_BUILD_FUZZERS)
+    target_compile_definitions(engine_tests PRIVATE FPS_TEST_VOICE)
+    target_link_libraries(engine_tests PRIVATE game_voice_codec)
+endif()
+if(NOT EMSCRIPTEN)
     # game_shared already links the JSON reader. Expose its headers to the
     # JSONL tests without putting the static archive on the link line twice.
     target_include_directories(engine_tests SYSTEM PRIVATE
@@ -130,7 +138,6 @@ endif()
 
 if(FPS_BUILD_CLIENT)
     target_sources(engine_tests PRIVATE client/voice_codec_tests.cpp)
-    target_link_libraries(engine_tests PRIVATE game_voice_codec)
     if(NOT EMSCRIPTEN)
         target_sources(engine_tests PRIVATE net/native_websocket_tests.cpp)
         target_link_libraries(engine_tests PRIVATE desktop_transport)

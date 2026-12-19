@@ -9,21 +9,21 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#include "engine/net/websocket_parser.h"
 
 #if !defined(__EMSCRIPTEN__)
 #include "game/server/status.h"
 #include "tests/server/temp_dir.h"
 #endif
 
-// Same shim as websocket_host.cpp: the client half of these tests is a raw
-// socket, because there is no native WebSocket client in the engine (the
-// browser provides one, and that path is Emscripten-only). Speaking RFC 6455
-// by hand is the point anyway -- a well-behaved client library would refuse to
-// send the frames being tested.
+// Raw socket fixtures exercise framing and timeout cases outside the
+// native client's API. The parser tests below use only in-memory bytes.
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -150,6 +150,94 @@ std::vector<std::uint8_t> masked_frame_with_declared_length(std::uint64_t declar
         frame.push_back(static_cast<std::uint8_t>(0x00 ^ mask[i % 4]));
     }
     return frame;
+}
+
+TEST_CASE("WebSocket requests consume one HTTP header and preserve the first frame",
+          "[websocket][parser]") {
+    using Kind = eng::WebSocketRequest::Kind;
+    const std::string text =
+        "GET /play?mode=match HTTP/1.1\r\nUpgrade: WebSocket\r\n"
+        "Sec-WebSocket-Key: \t sample \t\r\nX-Forwarded-For: 192.0.2.1\r\n"
+        "x-forwarded-FOR:\t198.51.100.2 \r\n\r\n";
+    std::vector<std::uint8_t> data(text.begin(), text.end());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto request = eng::parse_websocket_request(std::span{data}.first(i));
+        REQUIRE(request.kind == Kind::Incomplete);
+        CHECK(request.consumed == 0);
+    }
+    data.insert(data.end(), {0x82, 0x81, 1, 2, 3, 4, 43});
+    const auto request = eng::parse_websocket_request(data);
+    REQUIRE(request.kind == Kind::Upgrade);
+    REQUIRE(request.consumed == text.size());
+    CHECK(request.path == "/play");
+    CHECK(request.key == "sample");
+    CHECK(request.forwarded_for == "198.51.100.2");
+    std::vector<std::uint8_t> fragments;
+    const auto frame =
+        eng::parse_websocket_frame(std::span{data}.subspan(request.consumed), fragments);
+    REQUIRE(frame.kind == eng::WebSocketFrame::Kind::Message);
+    CHECK(frame.payload == std::vector<std::uint8_t>{42});
+    eng::exercise_websocket_parser(data);
+}
+
+TEST_CASE("WebSocket HTTP, incomplete and invalid upgrades remain distinct",
+          "[websocket][parser]") {
+    using Kind = eng::WebSocketRequest::Kind;
+    const auto parse = [](std::string_view bytes) {
+        return eng::parse_websocket_request(
+            {reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()});
+    };
+    CHECK(parse("GET /status.json HTTP/1.0\r\n\r\n").kind == Kind::Http);
+    CHECK(parse("GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n").kind == Kind::Invalid);
+    CHECK(parse("GET / HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: a\r\n"
+                "sec-websocket-key:\t \r\n\r\n")
+              .kind == Kind::Invalid);
+    std::string header = kHandshake.substr(0, kHandshake.size() - 2) + "X-Pad: ";
+    header.resize(eng::kWebSocketHandshakeBytes - 4, 'x');
+    CHECK(parse(header).kind == Kind::Incomplete);
+    CHECK(parse(header + "\r\n\r\n").kind == Kind::Upgrade);
+    CHECK(parse(header + "x\r\n\r\n").kind == Kind::Invalid);
+}
+
+TEST_CASE("WebSocket fragments survive partial reads and interleaved control frames",
+          "[websocket][parser]") {
+    using Kind = eng::WebSocketFrame::Kind;
+    std::vector<std::uint8_t> fragments;
+    const std::vector<std::uint8_t> start{0x02, 0x82, 1, 2, 3, 4, 0, 0};
+    const std::vector<std::uint8_t> ping{0x89, 0x81, 1, 2, 3, 4, 6};
+    const std::vector<std::uint8_t> end{0x80, 0x81, 1, 2, 3, 4, 2};
+    REQUIRE(eng::parse_websocket_frame(start, fragments).kind == Kind::Fragment);
+    const auto control = eng::parse_websocket_frame(ping, fragments);
+    CHECK(control.kind == Kind::Ping);
+    CHECK(control.payload == std::vector<std::uint8_t>{7});
+    for (std::size_t i = 0; i < end.size(); ++i) {
+        const auto frame = eng::parse_websocket_frame(std::span{end}.first(i), fragments);
+        CHECK(frame.kind == Kind::Incomplete);
+        CHECK(frame.consumed == 0);
+        CHECK(fragments == std::vector<std::uint8_t>{1, 2});
+    }
+    const auto message = eng::parse_websocket_frame(end, fragments);
+    CHECK(message.kind == Kind::Message);
+    CHECK(message.payload == std::vector<std::uint8_t>{1, 2, 3});
+    CHECK(fragments.empty());
+}
+
+TEST_CASE("WebSocket frame and reassembled message limits are independent", "[websocket][parser]") {
+    using Kind = eng::WebSocketFrame::Kind;
+    std::vector<std::uint8_t> fragments;
+    const std::array<std::uint8_t, 2> unmasked{0x82, 0};
+    CHECK(eng::parse_websocket_frame(unmasked, fragments).kind == Kind::Unmasked);
+    const auto large = masked_frame_with_declared_length(eng::kWebSocketFrameBytes + 1, 0);
+    CHECK(eng::parse_websocket_frame(large, fragments).kind == Kind::FrameTooLarge);
+    auto frame =
+        masked_frame_with_declared_length(eng::kWebSocketFrameBytes, eng::kWebSocketFrameBytes);
+    frame.front() = 0x02;
+    for (std::size_t i = 0; i < eng::kWebSocketMessageBytes / eng::kWebSocketFrameBytes; ++i) {
+        REQUIRE(eng::parse_websocket_frame(frame, fragments).kind == Kind::Fragment);
+        frame.front() = 0;
+    }
+    CHECK(fragments.size() == eng::kWebSocketMessageBytes);
+    CHECK(eng::parse_websocket_frame(frame, fragments).kind == Kind::MessageTooLarge);
 }
 
 // Pumps the host until a peer is announced as connected, or gives up.

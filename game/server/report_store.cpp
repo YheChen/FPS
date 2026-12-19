@@ -6,6 +6,7 @@
 #include <format>
 #include <fstream>
 #include <iomanip>
+#include <istream>
 #include <limits>
 #include <ostream>
 #include <set>
@@ -77,45 +78,51 @@ bool load_file(const std::filesystem::path& path, Read read) {
 
 ReportStore::ReportStore(const std::filesystem::path& directory)
     : roles_path_(directory / "fps_admins.txt"), reports_path_(directory / "fps_reports.txt") {
-    roles_valid_ = load_file(roles_path_, [this](std::ifstream& input) {
-        std::string line;
-        while (std::getline(input, line)) {
-            if (line.ends_with('\r'))
-                line.pop_back();
-            if (!hash_ok(line) || !admins_.insert(line).second || admins_.size() > 256)
-                return false;
-        }
-        return true;
-    });
+    roles_valid_ =
+        load_file(roles_path_, [this](std::istream& input) { return read_roles(input); });
     if (!roles_valid_)
         admins_.clear();
-    reports_valid_ = load_file(reports_path_, [this](std::ifstream& input) {
-        std::string version;
-        if (!(input >> version >> next_) || version != "FPSREPORT1" || !next_)
-            return false;
-        std::string line;
-        if (!std::getline(input, line) || !line.empty())
-            return false;
-        auto last = next_;
-        while (std::getline(input, line)) {
-            std::istringstream in(line);
-            PlayerReport row;
-            unsigned int reason = 0;
-            if (!(in >> row.id >> row.time >> row.room >> reason >> std::quoted(row.map) >>
-                  std::quoted(row.reporter) >> std::quoted(row.target) >> std::quoted(row.name) >>
-                  std::quoted(row.chat) >> std::quoted(row.replay)) ||
-                !(in >> std::ws).eof() || reason > static_cast<unsigned int>(ReportReason::Other))
-                return false;
-            row.reason = static_cast<ReportReason>(reason);
-            if (!valid(row) || row.id >= last || reports_.size() >= kCap)
-                return false;
-            last = row.id;
-            reports_.push_back(std::move(row));
-        }
-        return true;
-    });
+    reports_valid_ =
+        load_file(reports_path_, [this](std::istream& input) { return read_reports(input); });
     if (!reports_valid_)
         reports_.clear();
+}
+
+bool ReportStore::read_roles(std::istream& input) {
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.ends_with('\r'))
+            line.pop_back();
+        if (!hash_ok(line) || !admins_.insert(line).second || admins_.size() > 256)
+            return false;
+    }
+    return !input.bad();
+}
+
+bool ReportStore::read_reports(std::istream& input) {
+    std::string version;
+    if (!(input >> version >> next_) || version != "FPSREPORT1" || !next_)
+        return false;
+    std::string line;
+    if (!std::getline(input, line) || !line.empty())
+        return false;
+    auto last = next_;
+    while (std::getline(input, line)) {
+        std::istringstream in(line);
+        PlayerReport row;
+        unsigned int reason = 0;
+        if (!(in >> row.id >> row.time >> row.room >> reason >> std::quoted(row.map) >>
+              std::quoted(row.reporter) >> std::quoted(row.target) >> std::quoted(row.name) >>
+              std::quoted(row.chat) >> std::quoted(row.replay)) ||
+            !(in >> std::ws).eof() || reason > static_cast<unsigned int>(ReportReason::Other))
+            return false;
+        row.reason = static_cast<ReportReason>(reason);
+        if (!valid(row) || row.id >= last || reports_.size() >= kCap)
+            return false;
+        last = row.id;
+        reports_.push_back(std::move(row));
+    }
+    return !input.bad();
 }
 
 bool ReportStore::admin(std::string_view hash) const {

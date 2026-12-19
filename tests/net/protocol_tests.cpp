@@ -25,6 +25,7 @@
 #include "game/shared/replay.h"
 #include "game/shared/series.h"
 #include "game/shared/weapon.h"
+#include "tests/fuzz/message_seeds.h"
 
 namespace {
 
@@ -3931,6 +3932,33 @@ TEST_CASE("signalling messages reject trailing bytes", "[protocol]") {
     eng::ByteReader r{raw};
     REQUIRE(game::read_message_type(r) == game::MessageType::RtcAnswer);
     CHECK_FALSE(game::read_rtc_answer(r).has_value());
+}
+
+TEST_CASE("The standalone decoder covers and frames every message seed", "[protocol][fuzz]") {
+    constexpr auto last = static_cast<std::size_t>(game::kLastMessageType);
+    std::array<bool, last + 1> seen{};
+    CHECK_FALSE(game::decode_message({}));
+    CHECK_FALSE(game::decode_message(std::array<std::uint8_t, 1>{0}));
+    CHECK_FALSE(game::decode_message(std::array<std::uint8_t, 1>{last + 1}));
+    for (auto& bytes : game::message_seeds()) {
+        REQUIRE_FALSE(bytes.empty());
+        const auto type = bytes.front();
+        CAPTURE(type);
+        REQUIRE(type > 0);
+        REQUIRE(type <= last);
+        seen[type] = true;
+        REQUIRE(game::decode_message(bytes));
+        for (std::size_t cut = 1; cut < bytes.size(); ++cut) {
+            CAPTURE(cut);
+            CHECK_FALSE(game::decode_message(std::span{bytes}.first(cut)));
+        }
+        bytes.push_back(0xff);
+        CHECK_FALSE(game::decode_message(bytes));
+    }
+    for (std::size_t type = 1; type <= last; ++type) {
+        CAPTURE(type);
+        CHECK(seen[type]);
+    }
 }
 
 TEST_CASE("every message type is inside the accepted type range", "[protocol]") {

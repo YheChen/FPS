@@ -1202,6 +1202,11 @@ std::optional<VoiceFrameMsg> read_voice_frame(eng::ByteReader& r);
 std::optional<VoiceMuteMsg> read_voice_mute(eng::ByteReader& r);
 std::optional<MapChangeMsg> read_map_change(eng::ByteReader& r);
 
+// Validate one complete, standalone wire message in either direction.
+// Uses default house rules and no snapshot history. Stateful callers still
+// supply their own rules and baseline to the corresponding readers.
+bool decode_message(std::span<const std::uint8_t> bytes);
+
 // Reads and validates the leading type byte.
 std::optional<MessageType> read_message_type(eng::ByteReader& r);
 

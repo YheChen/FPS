@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <set>
 #include <string>
 #include <string_view>
@@ -29,6 +30,8 @@ public:
     static constexpr std::size_t kCap = 128;
     ReportStore() = default;
     explicit ReportStore(const std::filesystem::path& directory);
+    static bool valid_roles(std::istream& input) { return ReportStore{}.read_roles(input); }
+    static bool valid_reports(std::istream& input) { return ReportStore{}.read_reports(input); }
     bool admin(std::string_view hash) const;
     bool set_admin(std::string_view hash, bool enabled);
     std::uint32_t add(PlayerReport report);
@@ -37,6 +40,8 @@ public:
     void link_replay(std::string_view pending, std::string_view id);
 
 private:
+    bool read_roles(std::istream& input);
+    bool read_reports(std::istream& input);
     bool save(const std::vector<PlayerReport>& rows, std::uint32_t next) const;
     std::uint32_t next_ = 1;
     std::filesystem::path roles_path_, reports_path_;

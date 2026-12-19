@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iosfwd>
 #include <map>
 #include <memory>
 #include <set>
@@ -27,6 +28,7 @@ public:
     static constexpr std::size_t kMaxVoters = 4096;
     MapLibrary() = default;
     explicit MapLibrary(std::filesystem::path directory);
+    static bool valid_record(std::istream& input) { return MapLibrary{}.read_record(input); }
     LibraryStatus publish(std::string_view owner, std::string_view json, const WordFilter& filter);
     LibraryPageMsg list(LibraryAction order, std::uint16_t page, std::string_view profile) const;
     std::string_view json(std::string_view path) const;
@@ -48,6 +50,7 @@ private:
     };
 
     bool load(const std::filesystem::path& path);
+    bool read_record(std::istream& input, const std::filesystem::path* source = nullptr);
     bool save(const Record& record) const;
     std::filesystem::path file(const Record& record) const;
     bool at_limit(std::string_view profile) const;

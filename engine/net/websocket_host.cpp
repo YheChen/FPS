@@ -2,21 +2,23 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <chrono>
 #include <cstddef>
-#include <cstring>
+#include <cstdint>
 #include <format>
 #include <fstream>
 #include <ios>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "engine/core/log.h"
 #include "engine/net/websocket_handshake.h"
+#include "engine/net/websocket_parser.h"
 
 // --- cross-platform socket shim --------------------------------------------
 #if defined(_WIN32)
@@ -68,36 +70,6 @@ std::string websocket_client_address(std::string_view tcp_peer, std::string_view
 
 namespace {
 
-std::string last_header(const std::string& request, const std::string& key) {
-    // A proxy may append a second X-Forwarded-For line. Its last entry
-    // takes precedence over every earlier line, even if it is blank.
-    std::string result;
-    std::size_t pos = 0;
-    while (pos < request.size()) {
-        const std::size_t eol = request.find("\r\n", pos);
-        const std::string line = request.substr(pos, eol - pos);
-        const std::size_t colon = line.find(':');
-        if (colon != std::string::npos) {
-            std::string name = line.substr(0, colon);
-            for (char& ch : name) {
-                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            }
-            if (name == key) {
-                std::string value = line.substr(colon + 1);
-                std::size_t start = value.find_first_not_of(" \t");
-                std::size_t end = value.find_last_not_of(" \t");
-                result = start == std::string::npos ? std::string{}
-                                                    : value.substr(start, end - start + 1);
-            }
-        }
-        if (eol == std::string::npos) {
-            break;
-        }
-        pos = eol + 2;
-    }
-    return result;
-}
-
 void set_nonblocking(socket_t fd) {
 #if defined(_WIN32)
     u_long mode = 1;
@@ -116,41 +88,9 @@ void set_nodelay(socket_t fd) {
 #endif
 }
 
-std::string_view get_path(std::string_view request) {
-    auto line = request.substr(0, request.find("\r\n"));
-    if (!line.starts_with("GET /") || !(line.ends_with(" HTTP/1.1") || line.ends_with(" HTTP/1.0")))
-        return {};
-    line.remove_prefix(4);
-    line.remove_suffix(9);
-    if (line.find_first_of(" \t\r\n") != std::string_view::npos)
-        return {};
-    return line.substr(0, line.find('?'));
-}
-
-constexpr std::uint8_t kOpText = 0x1;
 constexpr std::uint8_t kOpBinary = 0x2;
 constexpr std::uint8_t kOpClose = 0x8;
-constexpr std::uint8_t kOpPing = 0x9;
 constexpr std::uint8_t kOpPong = 0xA;
-
-// Caps on what a peer may declare. The length field in a WebSocket header is
-// 64 bits wide and entirely peer-controlled, so it is bounded before it is
-// used as an allocation size, as an index, or in any arithmetic that could
-// wrap -- and bounding it is also what makes the narrowing cast to size_t
-// below sound on wasm32, where size_t is 32 bits.
-//
-// The largest legitimate message is a full snapshot, which is a couple of
-// hundred bytes; 64 KiB per frame and 256 KiB reassembled leave enormous room
-// while still refusing to allocate on demand for a hostile peer.
-constexpr std::uint64_t kMaxFramePayload = 64u * 1024u;
-constexpr std::size_t kMaxMessageLength = 256u * 1024u;
-
-// The caps above cover framed traffic, which only exists after the upgrade.
-// Before it there is no framing to bound, so a peer that opens an HTTP request
-// and never sends the blank line ending it could otherwise stream into the
-// handshake buffer for the whole timeout window. A real upgrade request is a
-// few hundred bytes.
-constexpr std::size_t kMaxHandshakeBytes = 16u * 1024u;
 
 // Appends a server->client frame (never masked) with the given opcode.
 void append_frame(std::vector<std::uint8_t>& out, std::uint8_t opcode,
@@ -198,7 +138,6 @@ struct WebSocketHost::Impl {
         std::size_t remaining = 0;
         // Reassembly across continuation frames.
         std::vector<std::uint8_t> message;
-        std::uint8_t message_opcode = 0;
     };
     std::unordered_map<std::uint32_t, Connection> peers;
 
@@ -400,9 +339,9 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
         bool closed =
             conn.handshaked ? conn.closing : now - conn.accepted_at > impl_->handshake_timeout;
         while (!closed && !conn.closing) {
-            const auto room = conn.handshaked
-                                  ? buffer.size()
-                                  : std::min(buffer.size(), kMaxHandshakeBytes - conn.in.size());
+            const auto room = conn.handshaked ? buffer.size()
+                                              : std::min(buffer.size(),
+                                                         kWebSocketHandshakeBytes - conn.in.size());
             if (room == 0)
                 break;
             const auto n = recv(conn.fd, reinterpret_cast<char*>(buffer.data()),
@@ -422,138 +361,80 @@ void WebSocketHost::poll(std::vector<NetEvent>& out) {
             }
         }
 
-        // Handshake once we have the full HTTP header.
         if (!conn.handshaked && !conn.closing && !closed) {
-            std::string request(conn.in.begin(), conn.in.end());
-            const std::size_t header_end = request.find("\r\n\r\n");
-            if (header_end != std::string::npos) {
-                request.resize(header_end + 4);
-                const auto path = get_path(request);
-                conn.address =
-                    websocket_client_address(conn.address, last_header(request, "x-forwarded-for"));
-                const std::string key = last_header(request, "sec-websocket-key");
-                auto upgrade = last_header(request, "upgrade");
-                for (char& c : upgrade)
-                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (upgrade != "websocket") {
-                    impl_->answer_get(conn, path, now);
-                } else if (path.empty() || key.empty() || impl_->upgraded >= impl_->max_peers) {
+            using Kind = WebSocketRequest::Kind;
+            const auto request = parse_websocket_request(conn.in);
+            if (request.consumed)
+                conn.address = websocket_client_address(conn.address, request.forwarded_for);
+            if (request.kind == Kind::Http) {
+                impl_->answer_get(conn, request.path, now);
+            } else if (request.kind == Kind::Invalid) {
+                closed = true;
+            } else if (request.kind == Kind::Upgrade) {
+                if (impl_->upgraded >= impl_->max_peers) {
                     closed = true;
                 } else {
-                    const std::string accept = websocket_accept(key);
                     const std::string response =
                         "HTTP/1.1 101 Switching Protocols\r\n"
                         "Upgrade: websocket\r\n"
                         "Connection: Upgrade\r\n"
                         "Sec-WebSocket-Accept: " +
-                        accept + "\r\n\r\n";
+                        websocket_accept(request.key) + "\r\n\r\n";
                     conn.out.insert(conn.out.end(), response.begin(), response.end());
                     conn.in.erase(conn.in.begin(),
-                                  conn.in.begin() + static_cast<std::ptrdiff_t>(header_end + 4));
+                                  conn.in.begin() + static_cast<std::ptrdiff_t>(request.consumed));
                     conn.handshaked = true;
                     ++impl_->upgraded;
                     out.push_back({NetEvent::Type::Connected, id, NetChannel::Reliable, {}});
                 }
-            } else if (conn.in.size() == kMaxHandshakeBytes) {
-                closed = true;
             }
         }
 
-        // Parse complete frames.
-        while (conn.handshaked && !closed) {
-            if (conn.in.size() < 2) {
+        // Keep any partial frame for the next poll. Advance a view through
+        // complete frames so the unread suffix is moved only once.
+        std::span<const std::uint8_t> input{conn.in};
+        while (conn.handshaked && !closed && !input.empty()) {
+            using Kind = WebSocketFrame::Kind;
+            auto frame = parse_websocket_frame(input, conn.message);
+            if (frame.kind == Kind::Incomplete)
                 break;
-            }
-            const std::uint8_t b0 = conn.in[0];
-            const std::uint8_t b1 = conn.in[1];
-            const bool fin = (b0 & 0x80) != 0;
-            const std::uint8_t opcode = b0 & 0x0f;
-            const bool masked = (b1 & 0x80) != 0;
-            std::uint64_t len = b1 & 0x7f;
-            std::size_t header = 2;
-            if (len == 126) {
-                if (conn.in.size() < 4) {
+            input = input.subspan(frame.consumed);
+            switch (frame.kind) {
+                case Kind::Unmasked:
+                    log::warn("WebSocket peer {}: unmasked client frame, closing", id);
+                    closed = true;
                     break;
-                }
-                len = (static_cast<std::uint64_t>(conn.in[2]) << 8) | conn.in[3];
-                header = 4;
-            } else if (len == 127) {
-                if (conn.in.size() < 10) {
+                case Kind::FrameTooLarge:
+                    log::warn("WebSocket peer {}: frame declares {} bytes (limit {}), closing", id,
+                              frame.length, kWebSocketFrameBytes);
+                    closed = true;
                     break;
-                }
-                len = 0;
-                for (int i = 0; i < 8; ++i) {
-                    len = (len << 8) | conn.in[2 + static_cast<std::size_t>(i)];
-                }
-                header = 10;
-            }
-            // Client frames MUST be masked (RFC 6455 5.1).
-            if (!masked) {
-                log::warn("WebSocket peer {}: unmasked client frame, closing", id);
-                closed = true;
-                break;
-            }
-            // Checked before `len` is used for anything at all. Without this,
-            // a declared length near 2^64 both wraps `data_off + len` (so the
-            // incomplete-frame check below passes on a short buffer) and asks
-            // for a 16-exabyte allocation.
-            if (len > kMaxFramePayload) {
-                log::warn("WebSocket peer {}: frame declares {} bytes (limit {}), closing", id, len,
-                          kMaxFramePayload);
-                closed = true;
-                break;
-            }
-            const auto payload_len = static_cast<std::size_t>(len);
-            const std::size_t mask_off = header;
-            const std::size_t data_off = header + 4;
-            if (conn.in.size() < data_off + payload_len) {
-                break;  // frame incomplete; wait for more bytes
-            }
-            std::array<std::uint8_t, 4> mask = {conn.in[mask_off], conn.in[mask_off + 1],
-                                                conn.in[mask_off + 2], conn.in[mask_off + 3]};
-            std::vector<std::uint8_t> payload(payload_len);
-            for (std::size_t i = 0; i < payload_len; ++i) {
-                payload[i] = static_cast<std::uint8_t>(conn.in[data_off + i] ^ mask[i % 4]);
-            }
-            conn.in.erase(conn.in.begin(),
-                          conn.in.begin() + static_cast<std::ptrdiff_t>(data_off + payload_len));
-
-            if (opcode == kOpClose) {
-                impl_->queue_close(conn);
-                closed = true;
-                break;
-            }
-            if (opcode == kOpPing) {
-                append_frame(conn.out, kOpPong, payload);
-                continue;
-            }
-            if (opcode == kOpPong) {
-                continue;
-            }
-            // Data frame (binary/text or continuation). Reassemble.
-            //
-            // Bounding the total matters separately from bounding one frame: a
-            // peer that never sets FIN can otherwise grow this buffer with
-            // legally-sized continuations until the process dies.
-            if (conn.message.size() + payload.size() > kMaxMessageLength) {
-                log::warn("WebSocket peer {}: reassembled message exceeds {} bytes, closing", id,
-                          kMaxMessageLength);
-                closed = true;
-                break;
-            }
-            if (opcode == kOpBinary || opcode == kOpText) {
-                conn.message = std::move(payload);
-                conn.message_opcode = opcode;
-            } else {  // continuation
-                conn.message.insert(conn.message.end(), payload.begin(), payload.end());
-            }
-            if (fin) {
-                ++impl_->stats.packets_received;
-                out.push_back(
-                    {NetEvent::Type::Message, id, NetChannel::Reliable, std::move(conn.message)});
-                conn.message.clear();
+                case Kind::MessageTooLarge:
+                    log::warn("WebSocket peer {}: reassembled message exceeds {} bytes, closing",
+                              id, kWebSocketMessageBytes);
+                    closed = true;
+                    break;
+                case Kind::Close:
+                    impl_->queue_close(conn);
+                    closed = true;
+                    break;
+                case Kind::Ping:
+                    append_frame(conn.out, kOpPong, frame.payload);
+                    break;
+                case Kind::Message:
+                    ++impl_->stats.packets_received;
+                    out.push_back({NetEvent::Type::Message, id, NetChannel::Reliable,
+                                   std::move(frame.payload)});
+                    break;
+                case Kind::Incomplete:
+                case Kind::Fragment:
+                case Kind::Pong:
+                    break;
             }
         }
+        const auto consumed = conn.in.size() - input.size();
+        if (consumed)
+            conn.in.erase(conn.in.begin(), conn.in.begin() + static_cast<std::ptrdiff_t>(consumed));
 
         if (!closed && conn.remaining && conn.out.empty())
             impl_->read_chunk(conn);

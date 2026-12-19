@@ -28,6 +28,42 @@ Other presets:
 | `asan`    | Debug + AddressSanitizer + UBSan     |
 | `web`     | WebAssembly client (Emscripten)      |
 
+## Parser regression tests
+
+Install LLVM Clang with compiler-rt including libFuzzer. The standard
+macOS command line tools can lack this runtime. On Ubuntu install
+`clang libclang-rt-dev`. Use a separate build folder and run from the
+repository root.
+
+```sh
+CC=clang CXX=clang++ cmake -S . -B build/fuzz -DCMAKE_BUILD_TYPE=Release \
+  -DFPS_BUILD_CLIENT=OFF -DFPS_BUILD_TESTS=OFF -DFPS_BUILD_FUZZERS=ON
+cmake --build build/fuzz --parallel 4 --target fuzzers
+python3 tools/run_fuzzers.py build/fuzz --seconds 600 --jobs 2
+```
+
+The option enables AddressSanitizer, UndefinedBehaviorSanitizer and
+coverage for first-party parsers. The ten executables share the same
+entry points as the native corpus test. Each receives bytes in memory.
+The WebSocket reader needs no sockets. The glTF reader accepts embedded
+resources only in memory. The path overload can still open adjacent
+assets. Both enforce bounded buffer layouts and image dimensions.
+Headless parser builds include Opus but skip graphics and desktop TLS.
+
+The seed generator uses the current writers for all 54 wire types, a
+replay, an editor layout, its share code, settings, stats and an encoded
+voice frame. It adds a match listing and checked-in WebSocket, server
+volume and triangle fixtures. The runner mutates only copies inside
+`build/fuzz/corpus`. CI uses two workers and 15 seconds per family.
+
+For every failure, keep the smallest reproducible input under
+`tests/fuzz/regressions/<family>/` alongside the fix. Preserve its bytes
+exactly. The CI failure artifact includes the sample and log. Reproduce
+locally with `build/fuzz/tests/fuzz/fps_fuzz_<family> <sample>` and run
+`ctest --preset debug -R 'Saved parser inputs'` after rebuilding. That
+ordinary Catch2 test needs no LLVM runtime. Update the dispatch and
+message seed test together whenever the protocol gains a wire type.
+
 ## Desktop transport checks
 
 On macOS and Linux install Python 3 and the OpenSSL command line tool for
@@ -290,6 +326,7 @@ bots still replays exactly.
 | `FPS_ENABLE_SANITIZERS`   | OFF     | ASan + UBSan on all project targets     |
 | `FPS_WARNINGS_AS_ERRORS`  | OFF     | `-Werror` / `/WX` (always ON in CI)     |
 | `FPS_ENABLE_WEBRTC`       | OFF     | Native WebRTC DataChannel transport     |
+| `FPS_BUILD_FUZZERS` | OFF | Clang parser checks with ASan and UBSan |
 | `FPS_BUILD_CLIENT`        | ON      | Client + SDL/GL/audio deps (OFF = server only) |
 
 ## Running

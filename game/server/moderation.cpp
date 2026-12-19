@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <format>
 #include <fstream>
+#include <istream>
 #include <limits>
 #include <optional>
 #include <span>
@@ -260,6 +261,14 @@ BanStore::BanStore(std::filesystem::path path) : path_(std::move(path)) {
     if (!std::filesystem::exists(path_, ec) && !ec)
         return;
     std::ifstream file(path_);
+    if (!read_records(file)) {
+        // Preserve valid rows in memory and leave the original for recovery.
+        eng::log::error("Cannot read all bans from '{}', saving disabled", path_.string());
+        path_.clear();
+    }
+}
+
+bool BanStore::read_records(std::istream& file) {
     bool valid = file.good();
     std::string line;
     while (std::getline(file, line)) {
@@ -294,11 +303,7 @@ BanStore::BanStore(std::filesystem::path path) : path_(std::move(path)) {
         if (!entries_.emplace(address, std::move(entry)).second)
             valid = false;
     }
-    if (!valid || file.bad()) {
-        // Preserve valid rows in memory and leave the original for recovery.
-        eng::log::error("Cannot read all bans from '{}', saving disabled", path_.string());
-        path_.clear();
-    }
+    return valid && !file.bad();
 }
 
 void BanStore::save() const {
@@ -432,6 +437,11 @@ WordFilter::WordFilter(const std::filesystem::path& path) {
         eng::log::warn("Cannot open word list '{}'", path.string());
         return;
     }
+    read_words(file, &path);
+}
+
+bool WordFilter::read_words(std::istream& file, const std::filesystem::path* source) {
+    bool valid = file.good();
     std::string line;
     while (std::getline(file, line)) {
         if (line.ends_with('\r'))
@@ -440,11 +450,14 @@ WordFilter::WordFilter(const std::filesystem::path& path) {
         if (word.empty() || word.starts_with('#'))
             continue;
         if (word.find_first_not_of(kWordChars) != std::string::npos) {
-            eng::log::warn("Expected a single word per line in '{}'", path.string());
+            valid = false;
+            if (source)
+                eng::log::warn("Expected a single word per line in '{}'", source->string());
             continue;
         }
         words_.insert(word);
     }
+    return valid && !file.bad();
 }
 
 bool WordFilter::matches(std::string_view text) const {

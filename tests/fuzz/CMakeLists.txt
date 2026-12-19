@@ -1,0 +1,26 @@
+# Each driver shares the ordinary corpus replay path. Only these executables
+# link libFuzzer's main. No packet leaves this process.
+set(families messages websocket voice maps replay settings stats listing gltf records)
+add_library(fuzz_cases STATIC cases.cpp cases.h)
+target_link_libraries(fuzz_cases PUBLIC fps::game_server fps::game_client_core game_voice_codec)
+target_compile_definitions(fuzz_cases PRIVATE FPS_TEST_VOICE)
+fps_set_warnings(fuzz_cases)
+fps_enable_sanitizers(fuzz_cases)
+
+add_executable(fuzz_seeds seeds.cpp)
+target_link_libraries(fuzz_seeds PRIVATE fuzz_cases)
+target_compile_definitions(fuzz_seeds PRIVATE FPS_CORPUS_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+fps_set_warnings(fuzz_seeds)
+fps_enable_sanitizers(fuzz_seeds)
+
+add_custom_target(fuzzers DEPENDS fuzz_seeds)
+foreach(family IN LISTS families)
+    set(target fps_fuzz_${family})
+    add_executable(${target} driver.cpp)
+    target_link_libraries(${target} PRIVATE fuzz_cases)
+    target_compile_definitions(${target} PRIVATE FPS_FUZZ_FAMILY="${family}")
+    fps_set_warnings(${target})
+    fps_enable_sanitizers(${target})
+    target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+    add_dependencies(fuzzers ${target})
+endforeach()

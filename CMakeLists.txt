@@ -12,6 +12,14 @@ else()
     set(FPS_IS_TOP_LEVEL OFF)
 endif()
 
+option(FPS_BUILD_FUZZERS "Build in-process parser tests with Clang libFuzzer" OFF)
+if(FPS_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$" OR MSVC OR EMSCRIPTEN)
+        message(FATAL_ERROR "FPS_BUILD_FUZZERS requires a native Clang toolchain with libFuzzer")
+    endif()
+    set(FPS_ENABLE_SANITIZERS ON)
+endif()
+
 option(FPS_BUILD_TESTS "Build unit tests" ${FPS_IS_TOP_LEVEL})
 option(FPS_ENABLE_SANITIZERS "Enable Address + UB sanitizers (non-MSVC)" OFF)
 option(FPS_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
@@ -48,10 +56,20 @@ include(CompilerWarnings)
 include(Sanitizers)
 
 add_subdirectory(third_party)
+if(FPS_BUILD_FUZZERS)
+    # Leave third-party sources alone. Instrument the parsers themselves,
+    # even when they live in a static archive linked to a short driver.
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize=fuzzer-no-link>)
+    add_link_options(-fsanitize=fuzzer-no-link)
+endif()
 add_subdirectory(engine)
 add_subdirectory(game)
 
 if(FPS_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(FPS_BUILD_FUZZERS)
+    add_subdirectory(tests/fuzz)
 endif()

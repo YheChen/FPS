@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <istream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -71,6 +72,10 @@ bool MapLibrary::load(const std::filesystem::path& path) {
     if (std::filesystem::file_size(path, ec) > kBoxMapBytes + 41 * kMaxVoters + 256 || ec)
         return false;
     std::ifstream input(path, std::ios::binary);
+    return read_record(input, &path);
+}
+
+bool MapLibrary::read_record(std::istream& input, const std::filesystem::path* source) {
     std::string magic;
     Record record;
     std::uint32_t plays = 0;
@@ -99,7 +104,7 @@ bool MapLibrary::load(const std::filesystem::path& path) {
     if (!map || !validate_box_map(*map).empty())
         return false;
     record.entry = describe(json, *map);
-    if (path != file(record))
+    if (source && *source != file(record))
         return false;
     record.entry.plays = plays;
     record.entry.featured = featured != 0;

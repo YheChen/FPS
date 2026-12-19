@@ -701,7 +701,9 @@ minutes to allow for CDN propagation and failing the build if they never
 match. The job compares the live `build.json` digest too, so a change
 to the offline package or update script counts even with unchanged wasm.
 It also checks that `/` still serves the client page, since the rewrite
-can break while the asset is perfectly correct.
+can break while the asset is perfectly correct. The version file must match
+the artifact byte for byte, and the WASM response must allow revalidation.
+Only then can this job update `client-live` with a lease on its previous SHA.
 
 ### Manual fallback
 
@@ -847,9 +849,10 @@ mkdir -p ~/.local/state/fps && git -C ~/GitHub/FPS rev-parse HEAD > ~/.local/sta
 The obvious design is CI reaching in over SSH. That would mean storing a
 Tailscale auth key *and* an SSH key to a machine inside your LAN with a third
 party, and SSH is not exposed to the internet anyway (only 80/443 are
-forwarded). Polling outward hands out nothing and opens nothing. It costs a
-`git fetch` against one ref every ten minutes, and only rebuilds when the SHA
-actually moved.
+forwarded). Polling outward hands out nothing and opens nothing. The timer
+fetches every ten minutes. The protocol worker checks remote
+references once per minute and queries Actions when main is ahead of both
+the deployment stamp and the live client.
 
 The unit runs as the account that owns the clone, which is in the `docker`
 group — **no sudo anywhere** in the deploy path.
@@ -875,15 +878,15 @@ which `deploy-web` moves after it has verified the deploy. That was originally
 read from `https://<client>/version.json` over HTTP, and it refused four runs
 in a row saying the file could not be read. A tag rides the `git fetch` the
 script already does, needs no credential, and nothing can interpose on it.
-`version.json` is still published — it is genuinely useful from a browser
-console — but nothing depends on it.
+The separate protocol worker cross-checks `version.json` against this tag
+before preparing a switch and again during recovery.
 
 That last table row matters more than it looks. Refusing during a *recovery*
 would mean that if the stack went down while the client happened to be
 lagging, the guard would keep the server switched off — turning a protection
 against outages into one.
 
-`--force` skips the guard; the only good reason is a server-only rollback.
+The automatic release path never uses `--force`.
 
 The unit sets `SuccessExitStatus=2` so a refusal does not leave it `failed`.
 Refusing is the *expected* answer for as long as the client lags, and a unit
@@ -897,60 +900,85 @@ Other refusals, both deliberate:
   `compose up --wait` blocks on the container's own healthcheck, which is
   `ws_smoke.py` speaking the real protocol to itself.
 
-### The guard points both ways now
+### A protocol bump releases itself, server first
 
-The server guard stops a server outrunning the published client. Nothing
-stopped the reverse — and on 2026-08-09 that is what happened: CI published a
-protocol 6 client against a protocol 4 server, and every connection was
-rejected until someone noticed and ran `--force` on the host.
+A push to `main` must pass all ten build, test, image and formatting jobs.
+The single `deploy-web` job stages that run’s smoke-tested artifact with
+`vercel deploy --prod --skip-domain`. The public domain stays on the old
+deployment. CI verifies both deployment IDs, project ownership and readiness.
 
-So `deploy-web` asks the live server whether it can talk to the client it is
-about to publish, using `tools/ws_smoke.py` — the same tool the container's
-own healthcheck runs, over the real TLS proxy. No credential, no new endpoint,
-and not a record of what somebody believes is deployed: the answer comes from
-the process that would be doing the rejecting.
+`tools/publish_gate.sh` checks the exact main commit, artifact version and
+`client-live`. It probes the game through the public TLS WebSocket with
+`tools/ws_smoke.py`. An explicit rejection stops a routine publish. A network
+failure can only be tolerated for an unchanged, already published protocol.
+A first publication needs a successful handshake. For a bump, the server
+must accept either the previous protocol or the new one.
 
-`ws_smoke.py` exits **3** when the server is up and speaking a different
-version, and **1** when it could not be reached. Those need opposite responses
-and both look like failure to a caller that only checks for zero.
+1. **Authorize the switch.** The T14 looks for the running step
+   `Wait for the protocol upgrade` on that main push. All ten successful
+   jobs, plan and stage must belong to the same run and attempt. The host has
+   ten minutes from the start of the wait to build and revalidate permission.
+   PRs, stale commits, ambiguous API responses and failed uploads cannot
+   authorize a switch. Keep the step and job names in `tools/release_request.py`
+   synchronized with CI.
+2. **Prepare while players are still connected.** The worker checks that
+   the timer is idle, the checkout is clean at the recorded commit, the image
+   is healthy and the public version agrees with the tag and server protocol.
+   It builds a Git archive of the exact candidate into a separate image.
+   The old image is retained as `fps-server:previous`. The worker copies the
+   existing stats file, when present, to `~/.local/state/fps/stats-before-protocol.bin`.
+3. **Restart only the game server.** The worker rechecks the authorization
+   and records the attempt and image IDs before switching. Compose waits for
+   the server’s WebSocket health check. The ordinary timer, checkout, stamp
+   and `client-live` stay unchanged during the switch. A restart ends current
+   matches. Old clients may see “Server is updating” until promotion completes.
+4. **Publish and confirm.** CI waits up to 20 minutes for two successful
+   probes 20 seconds apart and checks again immediately before promotion.
+   If main or the live tag moves before promotion, the job stands down.
+   After public verification CI records the served commit in `client-live`.
+   The worker confirms the public version and tag, fast-forwards the host
+   checkout and records the healthy commit. The ordinary timer can also
+   finish this step once publication is confirmed.
 
-| This client vs the published one | Probe | What happens |
-|---|---|---|
-| Unchanged (almost every commit) | any | **Publish.** A warning if the probe failed — an identical protocol cannot make anything worse. |
-| Changed | speaks it (0) | **Publish.** The server already moved; this is step 2 below. |
-| Changed | mismatch (3) or unreachable (1) | **Refuse.** |
+### Install the protocol worker once on the T14
 
-The gate is only *enforced* on a protocol change. Blocking every routine
-client deploy on whether a laptop at the end of a home connection is reachable
-from a GitHub runner would fail far more often, and for reasons that have
-nothing to do with whether the client is safe to publish.
-
-### A protocol bump is a deliberate two-step
-
-With both guards in place a protocol bump **holds** — the server will not go
-first, the client will not go first, and neither will move until you say so.
-That is not a deadlock; it is the game staying up on the old protocol, on both
-sides, while nothing ships. Everything else deploys normally in the meantime.
-
-Break the tie **server first**:
+Run as the deployment user who owns `~/GitHub/FPS`, can use Docker and has
+`gh` authenticated for Actions read access. This worker targets the T14’s
+production repository and hostname. It needs a running `crond`, Git, curl,
+Python 3.10+ and the existing timer. From the reviewed checkout run
 
 ```bash
-# 1. On the server host, once you have decided:
-~/GitHub/FPS/tools/server_autodeploy.sh --force
+python3 -EsB tools/protocol_release.py --check
+tools/install_protocol_release.sh
+journalctl -t fps-rollout -n 30
 ```
 
-Then re-run the `deploy-web` job (Actions → the run → *Re-run failed jobs*).
-Its probe now succeeds, and the client publishes.
+The first command only inspects the host. The installer preserves other cron
+entries and installs private copies under `~/.local/share/fps-rollout`.
+The worker uses a nonblocking lock. It checks the two installed Python files
+against the proposed main commit, so an advance installation stays dormant
+until the matching change lands. Reinstall when those files change.
+Run `tools/install_protocol_release.sh --uninstall` to remove the schedule
+once there is no pending switch. No host credentials are stored in Actions.
 
-Server first because the operator is already at the keyboard on the host and
-can trigger the client immediately; client first would leave the fix waiting
-on a ten-minute timer. Between the two steps **there is an outage window** —
-the live client cannot join the new server, and no ordering avoids that, since
-there is no in-protocol compatibility to fall back on. What the client does
-with that window is the other half of this: a `ServerReject(VersionMismatch)`
-puts it in "Server is updating — retrying…" with a countdown, and on the web
-build a **Reload for the updated client** button, rather than a dead end that
-says the server refused it.
+### Recovery
+
+- A failed health check restores the previous image when the old public
+  site and tag still match. A failed promotion or verification asks Vercel
+  to restore the prior deployment only if the domain still points to this
+  attempt and the live tag is unchanged.
+- If CI disappears, the next cron runs read `~/.local/state/fps/protocol-pending.json`.
+  With a healthy candidate, rollback waits for the attempt to finish, at least
+  90 seconds for late alias changes, no other active deployment and fresh
+  evidence of the old site and tag. Missing evidence keeps recovery pending.
+  Never delete that record to force another release. Check Actions, the
+  production domain, `client-live`, and `journalctl -t fps-rollout` together.
+- A new site with a failed tag write keeps its matching server. Correct the
+  cause, then use **Re-run all jobs** on the current main push. A partial
+  rerun cannot authorize a fresh server switch. Each attempt can switch once.
+- Roll out changes to Compose or Caddy separately from protocol bumps.
+  Automatic switches require a forward version change with unchanged running
+  service configuration. Rollbacks never overwrite the live stats volume.
 
 ## 6. End-to-end check
 

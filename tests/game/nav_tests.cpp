@@ -1,10 +1,12 @@
 #include "game/shared/nav.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,7 @@
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
 #include "game/shared/breakables.h"
+#include "game/shared/input_command.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -682,7 +685,8 @@ TEST_CASE("triangle_intersects_box", "[nav]") {
 }
 
 constexpr const char* kArenas[] = {"arena01.glb",    "arena02.glb",  "arena03.glb", "arena04.glb",
-                                   "breakwater.glb", "twinspan.glb", "drydock.glb"};
+                                   "breakwater.glb", "twinspan.glb", "drydock.glb", "dust2.glb",
+                                   "nuketown.glb",   "mirage.glb",   "pool.glb"};
 
 TEST_CASE("every shipped spawn has a floor and room for a standing player",
           "[nav][assets][arena][movement]") {
@@ -752,11 +756,188 @@ TEST_CASE("kit maps keep walkable cells behind a continuous perimeter of player 
     require_enclosed_arena("breakwater.glb", {34.0f, 26.0f});
     require_enclosed_arena("twinspan.glb", {38.0f, 30.0f});
     require_enclosed_arena("drydock.glb", {38.0f, 30.0f});
+    require_enclosed_arena("dust2.glb", {42.0f, 40.32f});
+    require_enclosed_arena("mirage.glb", {46.2f, 40.04f});
 }
 
-TEST_CASE("both storeys are reachable where they overlap on Twinspan and Drydock",
+TEST_CASE("Nuketown clips follow the angled yards and the end of the street",
+          "[nav][assets][arena][movement]") {
+    auto arena = test::load_arena("nuketown.glb");
+    REQUIRE(arena);
+    auto& meshes = arena->first;
+    std::erase_if(meshes, [](const auto& mesh) { return !mesh.player_clip; });
+    eng::PhysicsWorld clips;
+    game::add_map_collision(clips, meshes);
+
+    // Clockwise corners in the supplied plan. A bounding rectangle would allow
+    // players to walk around a fence via the space between the two yards.
+    constexpr glm::vec2 outline[] = {
+        {201, 1104},  {292, 850},  {343, 869},   {398, 716},   {776, 855},   {872, 790},
+        {881, 811},   {1029, 746}, {1191, 815},  {1203, 790},  {1280, 822},  {1639, 726},
+        {1701, 928},  {1757, 914}, {1829, 1127}, {1259, 1278}, {1248, 1239}, {1159, 1263},
+        {1159, 1419}, {910, 1419}, {910, 1281},  {793, 1241},  {774, 1294}};
+    const auto world = [](glm::vec2 pixel) {
+        return glm::vec3{(pixel.x - 1024.0f) * 0.06f, 1.0f, (pixel.y - 1068.0f) * 0.06f};
+    };
+    auto start = world(outline[std::size(outline) - 1]);
+    const float step = game::NavParams{}.cell_size;
+    for (const auto corner : outline) {
+        const auto end = world(corner);
+        const auto along = glm::normalize(end - start);
+        const glm::vec3 out{along.z, 0.0f, -along.x};
+        for (float d = step * 0.5f; d < glm::distance(start, end); d += step) {
+            const auto edge = start + d * along;
+            CAPTURE(edge.x, edge.z);
+            REQUIRE(clips.movement_raycast(edge - out, out, 2.0f));
+        }
+        start = end;
+    }
+}
+
+TEST_CASE("Nuketown keeps the truck crossing, upstairs sightline and pickups accessible",
           "[nav][assets][arena]") {
-    for (const std::string name : {"twinspan.glb", "drydock.glb"}) {
+    const auto arena = test::load_arena("nuketown.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    const auto grid = game::build_nav_grid(meshes);
+    const auto west = grid.cell_of({-0.9f, 0, -2.16f});
+    const auto east = grid.cell_of({4.9f, 0, -3.71f});
+    REQUIRE(west);
+    REQUIRE(east);
+    CHECK(game::straight_walk_clear(grid, *west, *east));
+
+    REQUIRE_FALSE(markers.spawns.empty());
+    const auto spawn = grid.cell_of(markers.spawns.front());
+    REQUIRE(spawn);
+    const auto region = grid.region(*spawn);
+    REQUIRE(region != 0);
+    const auto check_floor = [&](glm::vec3 feet) {
+        CAPTURE(feet.x, feet.y, feet.z);
+        const auto cell = grid.cell_of(feet);
+        REQUIRE(cell);
+        CHECK(grid.region(*cell) == region);
+        CHECK(grid.floor_height(*cell) == Approx(feet.y).margin(0.01f));
+    };
+    check_floor({2.01f, 0.2f, -2.94f});  // the truck bed
+    for (const auto& item : markers.pickups)
+        check_floor(item.position);
+    for (const auto& hill : markers.objectives.hills) {
+        check_floor(hill);
+        if (hill.y > 0.0f)
+            check_floor({hill.x, 0.0f, hill.z});  // ground floor beneath each upper room
+    }
+
+    // The bus provides hard cover at street level. The upstairs front windows
+    // can still see each other over the vehicles.
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    CHECK(world.raycast({-5, game::kMove.eye_height, 8}, {1, 0, 0}, 6.0f));
+    constexpr float eye = 3.6f + game::kMove.eye_height;
+    const glm::vec3 yellow{-12, eye, -3.87f};
+    const glm::vec3 aqua{15, eye, 4.35f};
+    CHECK_FALSE(world.raycast(yellow, glm::normalize(aqua - yellow), glm::distance(yellow, aqua)));
+}
+
+TEST_CASE("Pool's solid perimeter follows the north bay and both locker rooms",
+          "[nav][assets][arena][pool][movement]") {
+    const auto arena = test::load_arena("pool.glb");
+    REQUIRE(arena);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, arena->first);
+    // A rocket jump cannot carry a player up through the open skylights.
+    for (const auto x : {-18.0f, 0.0f, 18.0f})
+        REQUIRE(world.movement_raycast({x, 4, 0}, {0, 1, 0}, 3.0f));
+    // Probe the inside faces at standing and jumping height, including the
+    // two short returns where the plunge pool projects past the locker rooms.
+    const std::array<glm::vec2, 8> walls{{
+        {-21, -13.5f},
+        {-7, -13.5f},
+        {-7, -18.5f},
+        {7, -18.5f},
+        {7, -13.5f},
+        {21, -13.5f},
+        {21, 18.5f},
+        {-21, 18.5f},
+    }};
+    auto from = walls.back();
+    for (const auto& to : walls) {
+        const auto along = glm::normalize(to - from);
+        const glm::vec3 out{along.y, 0.0f, -along.x};
+        for (float d = 0.25f; d < glm::distance(from, to); d += 0.5f) {
+            const auto p = from + d * along;
+            for (const float height : {1.0f, 3.0f}) {
+                CAPTURE(p.x, p.y, height);
+                const glm::vec3 face{p.x, height, p.y};
+                REQUIRE(world.movement_raycast(face - 0.25f * out, out, 0.5f));
+            }
+        }
+        from = to;
+    }
+}
+
+TEST_CASE("Pool connects both basins, locker rooms and the south passage",
+          "[nav][assets][arena][pool][markers]") {
+    const auto arena = test::load_arena("pool.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    REQUIRE(markers.flags_present.all());
+    REQUIRE(markers.points_present.all());
+    REQUIRE(markers.sites_present.all());
+    REQUIRE_FALSE(markers.pickups.empty());
+    REQUIRE_FALSE(markers.spawns.empty());
+    const auto grid = game::build_nav_grid(meshes);
+    const auto spawn = grid.cell_of(markers.spawns.front());
+    REQUIRE(spawn);
+    REQUIRE(grid.walkable(*spawn));
+    // Inspect exact cells. A path to the nearest walkable tile could leave
+    // an inaccessible pickup or a sealed basin on the other side of a wall.
+    const auto reachable = [&](glm::vec3 p) {
+        CAPTURE(p.x, p.y, p.z);
+        const auto cell = grid.cell_of(p);
+        REQUIRE(cell);
+        REQUIRE(grid.region(*cell) == grid.region(*spawn));
+        CHECK(grid.floor_height(*cell) == Approx(p.y).margin(0.01f));
+        return *cell;
+    };
+    for (const auto& pickup : markers.pickups)
+        reachable(pickup.position);
+    CHECK(markers.objectives.points[1] == glm::vec3(-1.0f, -1.2f, 1.5f));
+    reachable(markers.objectives.points[1]);
+    reachable({-3.0f, -0.3f, -15.5f});
+    for (const float x : {-12.0f, 12.0f}) {
+        reachable({x, 0, -2});
+        reachable({x, 0, 2});
+    }
+    const auto west = reachable({-12, 0, 17});
+    const auto east = reachable({12, 0, 17});
+    CHECK(game::straight_walk_clear(grid, west, east));
+}
+
+TEST_CASE("a player can walk out of either end of Pool's deep basin without jumping",
+          "[assets][arena][pool][movement]") {
+    const auto arena = test::load_arena("pool.glb");
+    REQUIRE(arena);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, arena->first);
+    for (const auto button : {game::Button::Forward, game::Button::Back}) {
+        CAPTURE(button);
+        game::PlayerState state;
+        state.position = {-3.0f, -1.1f, 1.5f};
+        eng::CharacterController controller{world, state.position};
+        game::InputCommand command;
+        game::set_button(command, button, true);
+        for (int tick = 0; tick < 100; ++tick)
+            game::advance_player(state, command, game::kTickSeconds, controller, world);
+        CHECK(state.on_ground);
+        CHECK(state.position.y == Approx(0.0f).margin(0.02f));
+        CHECK(
+            (button == game::Button::Forward ? state.position.z < -5.0f : state.position.z > 8.0f));
+    }
+}
+
+TEST_CASE("both storeys are reachable where they overlap on Twinspan, Drydock and Dust II",
+          "[nav][assets][arena]") {
+    for (const std::string name : {"twinspan.glb", "drydock.glb", "dust2.glb"}) {
         INFO(name);
         const auto arena = test::load_arena(name);
         REQUIRE(arena);
@@ -793,9 +974,9 @@ TEST_CASE("both storeys are reachable where they overlap on Twinspan and Drydock
     }
 }
 
-TEST_CASE("every Drydock defender can beat the fastest attacker to either bomb site",
-          "[nav][assets][arena][search]") {
-    const auto arena = test::load_arena("drydock.glb");
+void require_defender_lead(const std::string& name) {
+    INFO(name);
+    const auto arena = test::load_arena(name);
     REQUIRE(arena);
     const auto& [meshes, markers] = *arena;
     REQUIRE(markers.flags_present.all());
@@ -824,13 +1005,99 @@ TEST_CASE("every Drydock defender can beat the fastest attacker to either bomb s
         const auto report = [&](const char* side, const std::vector<float>& distances) {
             constexpr float speed = game::kMove.max_speed * game::kMove.sprint_multiplier;
             const auto range = std::ranges::minmax(distances);
-            std::cout << "Drydock " << site << ' ' << side << ": " << range.min << '-' << range.max
+            std::cout << name << ' ' << site << ' ' << side << ": " << range.min << '-' << range.max
                       << " m, " << range.min / speed << '-' << range.max / speed << " s\n";
             return range;
         };
         const auto attackers = report("attackers", attack);
         const auto defenders = report("defenders", defence);
         CHECK(defenders.max < attackers.min);
+    }
+}
+
+TEST_CASE("every Drydock defender can beat the fastest attacker to either bomb site",
+          "[nav][assets][arena][search]") {
+    require_defender_lead("drydock.glb");
+}
+
+TEST_CASE("every Dust II defender can beat the fastest attacker to either bomb site",
+          "[nav][assets][arena][search]") {
+    require_defender_lead("dust2.glb");
+}
+
+TEST_CASE("Dust II keeps two approaches to each site and a clear Long A sightline",
+          "[nav][assets][arena][search]") {
+    const auto arena = test::load_arena("dust2.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    auto grid = game::build_nav_grid(meshes);
+    const auto start = markers.objectives.bases[0];
+    // Temporary gates span the two ramps to A and the tunnel and Mid exits to B.
+    // Close both first so a route around a misplaced gate cannot pass this test.
+    const game::Breakable gates[] = {
+        {game::BreakKind::Crate, {29.61f, 3, -23.73f}, {0.5f, 6, 6}},       // Long
+        {game::BreakKind::Crate, {0.63f, 3, 7.56f}, {5, 6, 0.5f}},          // Short
+        {game::BreakKind::Crate, {-32.55f, 1.5f, -7.56f}, {7, 3, 0.5f}},    // Upper Tunnels
+        {game::BreakKind::Crate, {-19.74f, 1.5f, -25.83f}, {0.5f, 3, 14}},  // B Doors and Window
+    };
+    grid.block_breakables(gates, 0);
+    for (const auto& site : markers.sites)
+        CHECK(game::find_path(grid, start, site).empty());
+    for (const auto open : {0b0101u, 0b1010u}) {
+        grid.block_breakables(gates, open);
+        for (const auto& site : markers.sites) {
+            CAPTURE(open, site.x);
+            const auto route = game::find_path(grid, start, site);
+            REQUIRE_FALSE(route.empty());
+            require_legs_walkable(grid, start, route);
+            CHECK(glm::distance(route.back(), site) <= grid.cell_size());
+        }
+    }
+
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    const glm::vec3 eye{33.39f, game::kMove.eye_height, 16.38f};
+    CHECK_FALSE(world.raycast(eye, {0, 0, -1}, 40.74f));
+}
+
+TEST_CASE("every Nuketown defender can beat the fastest attacker to either bomb site",
+          "[nav][assets][arena][search]") {
+    require_defender_lead("nuketown.glb");
+}
+
+TEST_CASE("every Mirage defender can beat the fastest attacker to either bomb site",
+          "[nav][assets][arena][search]") {
+    require_defender_lead("mirage.glb");
+}
+
+TEST_CASE("Mirage connects Underpass below Short and the raised approaches to both sites",
+          "[nav][assets][arena][search]") {
+    const auto arena = test::load_arena("mirage.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    const auto grid = game::build_nav_grid(meshes);
+    const auto start = markers.objectives.bases[0];
+    // Probe the actual floors. A nearby walkable cell could be on the far side
+    // of a wall, and a route to the surface above a tunnel doesn't test it.
+    constexpr float upper = 3.6f;
+    const glm::vec3 positions[] = {
+        {-8.25f, 0, -24.2f},      {-8.25f, upper, -24.2f},   // Underpass and Short
+        {-8.25f, 0, -14.85f},     {-8.25f, upper, -14.85f},  // Mid end of the crossing
+        {-16.5f, upper, -35.53f},                            // Apartments
+        {-12.1f, upper, -6.05f},                             // Window
+        {25.3f, upper, 25.85f},                              // Palace
+        {22, 0, 15.4f},                                      // A Ramp
+    };
+    for (const auto& p : positions) {
+        CAPTURE(p.x, p.y, p.z);
+        const auto cell = grid.cell_of(p);
+        REQUIRE(cell);
+        REQUIRE(grid.walkable(*cell));
+        CHECK(grid.floor_height(*cell) == Approx(p.y).margin(0.01f));
+        const auto path = game::find_path(grid, start, p);
+        REQUIRE_FALSE(path.empty());
+        require_legs_walkable(grid, start, path);
+        CHECK(glm::distance(path.back(), p) <= grid.cell_size());
     }
 }
 

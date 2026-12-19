@@ -232,6 +232,37 @@ TEST_CASE("a status and its reconcile are inverses", "[shot_prediction]") {
     require_same(client, server);
 }
 
+TEST_CASE("reconciliation replays a stab and keeps its longer recovery",
+          "[shot_prediction][knife]") {
+    auto arsenal = two_guns();
+    arsenal.weapons.resize(game::kMaxWeapons);
+    auto& knife = arsenal.weapons[game::kKnifeSlot];
+    knife.melee = true;
+    knife.magazine_size = 0;
+    knife.rounds_per_minute = 150.0f;
+    game::Loadout server;
+    game::reset_loadout(server, arsenal);
+    server.slot = game::kKnifeSlot;
+    const auto before = game::describe_loadout(server, arsenal, 10);
+    const auto stab =
+        game::update_loadout(server, arsenal, server.slot, false, false, game::kTickSeconds, true);
+    REQUIRE(stab.stab);
+    const auto after = game::describe_loadout(server, arsenal, 11);
+    game::WeaponInputHistory inputs;
+    inputs.record({11, server.slot, false, false, true});
+    for (std::uint32_t seq = 12; seq < 44; ++seq) {
+        inputs.record({seq, server.slot, true, false, false});
+        REQUIRE_FALSE(
+            game::update_loadout(server, arsenal, server.slot, true, false, game::kTickSeconds)
+                .fired);
+    }
+    for (const auto& status : {before, after}) {
+        game::Loadout client;
+        game::reconcile_loadout(client, arsenal, status, inputs);
+        require_same(client, server);
+    }
+}
+
 TEST_CASE("reconciling a prediction that was right changes nothing", "[shot_prediction]") {
     // The property everything else rests on. The server and the client run
     // the same script; the server's statuses reach the client a round trip

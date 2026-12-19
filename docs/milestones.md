@@ -2850,6 +2850,74 @@ the native Twinspan screenshot and Chrome's offline update checks.
 - Hard-link support is required. A crash can lose a live buffer. A 16 MiB
   event cap per room marks oversized matches incomplete.
 
+## M115 — Dust II layout for Search & Destroy ✅
+
+Play [Dust II](maps.md#dust-ii) from the south through Tunnels, Mid or
+Long Doors. Defenders start between the sites. The walk to A climbs
+Catwalk and Short stairs or turns up A Ramp. Cross passes under the deck
+so a defender can rotate toward B without climbing. The map also supports
+full 16-player FFA and TDM games. The map uses the existing controls and protocol 42.
+
+**Design.** The supplied Dust 2 Callouts plan places B northwest and A
+northeast. The standard 4 m kit grid would close narrow doorways and
+round off the switchbacks. The generator accepts a map builder that
+works at 0.42 m per source pixel. One set of footprints drives the
+playable floors, exterior walls, cover and plan. The 84 × 80.64 m enclosure
+contains two walking heights above ground, a 2.1 m Catwalk and a 4.2 m A
+deck. The stairs use smooth collision. Bot navigation finds 307 columns
+with two walkable levels. Site letters and lamps mark the approaches.
+The [CC0 Pirate Kit](../tools/kits/kenney-pirate-kit/) supplies the
+crates, barrels and palms alongside the Building Kit and tiled plaster.
+
+**What went wrong.** The first pass put 4,219 nodes into a map the
+heatmap reader limits to 4,096. Spacing the windows farther apart and
+simplifying the trim brought the finished map to 3,279 nodes. The
+report now draws both heatmaps directly from the GLB. Reviewing the
+spawn and site views also exposed a tower inside Long Corner and an
+awning at eye height above a counter. Both moved clear of players.
+
+**Opening race.** At 9.3 m/s the shortest walking paths from all eight
+starts per side give the following estimates, excluding acceleration and
+combat. Closing both routes to each site blocks access. Reopening either
+one restores it. A standing player has a clear 40.74 m ray up Long.
+
+| Site | Attacker sprint | Defender sprint | Minimum defender lead |
+| --- | ---: | ---: | ---: |
+| A | 8.22–9.46 s | 3.88–4.89 s | 3.33 s |
+| B | 8.37–9.13 s | 3.33–4.33 s | 4.04 s |
+
+**Verification.** All 994 server-only and 997 client-enabled tests passed.
+Six bots planted and spent time upstairs. Two teams swapped starts in
+round seven. All 16 players had separate starts in FFA and TDM. See
+[the plan and 18 camera views](maps.md#dust-ii). Regenerating the 17
+map, editor and plan files left every byte unchanged. The 11 report and
+three web build ID tests passed.
+
+During a parallel build the first native client hit the input-rate
+limit in warmup. With two separate WebSocket guests, six bots completed
+the buy phase and planted in two 75 s runs. The first dipped to 45.1 Hz.
+The repeat held 59.7–60.4 Hz and delivered 1,300 match snapshots to each
+guest. Replaying it twice produced checksum `ab8b0a03`. The live log also
+generated both kill and death heatmaps.
+
+The browser downloads 866,424 bytes of map data on first selection.
+The base package only gains the map name and digest. The Chrome smoke,
+offline and update tests passed. Using one texture for the painted trim
+cut the native batch count from 263 to 178 and the WebGL draw count
+from 756 to 533 per frame. At yaw zero, two eight-second headless Chrome
+runs with SwiftShader averaged 291.04 and 244.80 ms per frame. Software
+rendering remains slow. A separate local run used the same web build
+with Chrome's ANGLE Metal backend on an Apple M4. Both practice and a
+five-bot match rendered 480 frames in 8 s (16.67 ms per frame).
+
+**Not done, deliberately**
+
+- The supplied image describes the layout. Heights, scale and cover are
+  adaptations for FPS. The Car recesses use crates and Pit is level.
+- The doorways stay open until moving doors are available. No Domination
+  points, pickups, weather or night variant.
+- The maintainer chooses the public rotation. No deployment changes.
+
 ## M116 — duel a friend 1v1 from an invite link ✅
 
 Create a private match, choose **1v1 Duel** and send the invite link. The
@@ -2919,6 +2987,220 @@ the bot's corner.
 - Maps whose two furthest spawns have no line of sight still face the
   far spawn, through the wall.
 
+## M32d — Server-first protocol releases ✅
+
+A protocol change used to wait for a maintainer to switch the home server
+and rerun CI. While that step was pending, production stayed on protocol 19
+as main reached 42. A proposed shortcut moved `client-live` before Vercel
+published the client. If promotion failed after the switch, moving the tag
+back would have left a healthy but incompatible server running.
+
+The release now stages the tested production artifact first. The T14 checks
+the exact main push, all successful jobs and the waiting deployment before
+and after building. It retains the previous image and records the pending
+switch before restarting the server. CI verifies repeated public handshakes
+before promotion, then verifies the live files before updating the tag.
+The worker can finish or undo the switch across cron invocations.
+
+**Measured results.** The offline suites passed 52 ordinary updater assertions,
+120 publish gate assertions, 49 Vercel checks, the isolated cron installer
+tests and 29 Python tests. The T14 preflight held during an ordinary update
+and passed after it finished. The installed cron entry ran without changing
+the game server. The live handshake accepted protocol 42.
+
+**Not done, deliberately**
+
+- No protocol bump or production restart to test the release path.
+- No new inbound connection to the T14 or change to the existing timer.
+- A protocol change still interrupts matches. Rollback waits for evidence of
+  the previous public client when the deployment outcome is uncertain.
+
+## M134 — Nuketown ✅
+
+Players can cross a moving truck, fight from either upstairs window or
+carry the flag through the garages on [Nuketown](maps.md#nuketown). The
+map has 16 starts, six pickups, two Search sites and three Domination
+points. Hardpoint moves from the street to the two upstairs rooms.
+
+**Design.** The supplied overhead drawing sets the footprint at 6 cm per
+pixel. Each house, vehicle and section of fence has its own direction.
+The generator fills the irregular ground polygon in horizontal strips.
+This keeps bot navigation inside the same 23 edges as the physical fence
+and the 16 m tall player clips. Each house has two stairways. The stair
+treads use Kenney's CC0 kit over smooth ramps. The other geometry is
+procedural. The plan shows a horizontal slice of the same pieces, with
+separate insets for the upstairs rooms.
+
+**What went wrong.** The first plan drew a perimeter clip across the
+upstairs inset and hid the interior stairs under the floor finish. The
+plan now filters tall clips and draws stair arrows last. A native view
+also caught the Nuketown lettering floating perpendicular to its board.
+Rotating the board and its supports together put the cover back on the
+short diagonal in the drawing. The heatmap tool used to round rotations
+to quarter turns. It now projects the truck and buildings at their actual
+angles.
+
+**Measured results.** The GLB adds 603,116 bytes on first selection. It
+uses 57 meshes across 2,711 nodes. The other kit maps and plans regenerate
+byte-for-byte. Every start can reach every other start and all objectives.
+At 9.3 m/s the slowest defender beats the fastest attacker to A by 4.99 s
+and B by 1.39 s. Six-bot simulations captured a flag, took a control point
+and planted the bomb. A separate 40-second Domination game with six
+bots and two WebSocket clients recorded four captures at 58.3–60.0 Hz.
+Both clients received 596 snapshots during play.
+
+Before integrating Dust II, all 996 server-only and 999 client-enabled
+tests passed, including seven new cases. After integration, regenerating
+all five kit maps and plans preserved every file byte for byte. The
+native client ran Hardpoint with five bots. Headless Chrome
+passed the default smoke test, practice on Nuketown and a five-bot team
+deathmatch. SwiftShader measured 2.6 fps in practice and 1.7 fps in the
+repeat team match on a busy machine. No protocol change (42).
+
+**Not done, deliberately**
+
+- The image provides no interior plans or exact heights. The two storeys,
+  furnishings, sightlines and objective locations are specific to FPS.
+- Vehicles stay parked. The public server rotation and deploy guards are
+  unchanged.
+
+## M135 — Mirage ✅
+
+Play Search & Destroy on [Mirage](maps.md#mirage). Attack A from Palace
+or A Ramp, climb through Apartments for B or split from Mid. Look for the
+blue Window building and the green canopy over B. The map has sixteen
+starts, two team bases and a Mid → A → B Hardpoint rotation.
+
+**Design.** The north-up plan supplied for this map sets the route shapes
+and site locations. Mirage and Dust II share the code that converts
+measured floor sections into geometry and generates the plaster and
+paving textures. Shared edges become openings.
+The exposed edges become façades with player clips above the parapets.
+Short crosses Underpass on a slab 3.6 m above street level. The generator
+also draws the [plan](screenshots/mirage-plan.png) from the same coordinates.
+
+**What went wrong.** Four floor sections extended into ramps. The generator
+now checks for overlap before emitting either surface. The first screenshots
+showed flicker where the turquoise trim shared a face with the underside
+of an arch. Moving the trim down 28 mm separated the two surfaces. A review
+of rocket jumps also exposed a way over low street walls, so the player
+boundary continues above each façade.
+
+**Measured results.** The map adds a 1,059,672-byte download when selected.
+Its 3,181 nodes reuse 349 meshes. Repeating the build with a different
+Python hash seed reproduced both files exactly. Regenerating every kit map
+left the other GLBs and plans byte-identical, including Dust II.
+Six bots planted within three simulated minutes, and sixteen players
+spawned separately in Search, TDM and FFA. At 9.3 m/s, the slowest
+defender's route beats the fastest attacker's by 2.85 s at A and 4.84 s at B.
+
+**Verification.** All 1,002 client-enabled tests passed with Mirage and
+Dust II together. Integrating Nuketown brought the suite to 1,009 tests.
+All 12 balance report tests passed and the six kit maps and plans
+regenerated byte for byte. In a local Search match with six bots, two
+WebSocket guests joined opposite teams and
+received 393 match snapshots each. The 1,178-tick replay verified with
+checksum `2a9ce7ce`. The debug server reached 60 ticks/s in warmup but
+dropped as low as 5.9 ticks/s in the guest run during concurrent builds.
+
+The native five-bot client used 186 batches and 11 lamps. Chrome on
+Apple M4 with ANGLE Metal measured 60.1 FPS and 500 draws per frame
+over eight seconds in Search. SwiftShader passed at 2.5 FPS before the
+Dust II integration. Under heavy system load one subsequent run failed
+to detect draws for Mirage. Repeats registered 518 draws per frame
+but missed the 1 FPS threshold at 0.53–0.58 FPS on default settings
+and 0.50 FPS on low. A later run on the same commit with less CPU
+contention passed at 2.2 FPS on default settings. A second two-guest
+match delivered 1,245 snapshots per guest. The server logged 43.7–60 Hz
+over 75 seconds and the replay verified at checksum `0bf4d45d`. The
+Mirage GLB was identical in every build.
+
+No protocol change. Both binaries still use protocol 42.
+
+**Not done, deliberately**
+
+- The plan supplies horizontal positions. Heights, cover and architecture
+  are adaptations for this game's physics and asset kit.
+- No Domination markers or pickups. Search uses the buy phase.
+- No change to the live map rotation or deployment settings.
+
+## M136 — Quickscoping and a heavy knife stab ✅
+
+Fire the sniper as soon as you start raising the scope, including on the
+same tick you press aim. The zoom still takes 0.35 s. With the knife,
+left-click to slash for 55 base damage or right-click to stab for 110.
+The stab raises the blade beside the shoulder, drives it forward and
+pulls it back. Other players see the arm extend. On a controller use
+the left trigger. On touch the sight control becomes **STAB**.
+
+**Design.** The server and client use the same weapon tick. The knife
+reads the aim button as a second trigger. Both attacks hit immediately
+at up to 2.2 m, then lock both buttons for 0.4 s or 0.8 s respectively.
+Pressing both gives one stab. The server reports the accepted attack in
+fire and highlight events so even a missed stab animates correctly.
+Protocol 42 → 43. Deploy the server first. Existing input records and
+the per-weapon cooldown already cover replay and reconciliation.
+
+**What went wrong.** The sniper already had zero spread, but the shot
+used the recoil of the round just fired. Aimed shots now use the view
+angles before that kick. A click could also begin and end between ticks,
+so the client keeps each press for the next command. Melee damage uses
+the same ray test as bullets. Several rendering paths treated every ray
+as a bullet. Practice, prediction, network events, replays and highlights
+now skip knife tracers, bullet holes and wall sparks.
+
+**Measured results.** All 1,005 client-enabled tests and 1,002 server-only
+tests passed. Native captures showed the thrust and recovery without a
+tracer. Chrome drew the web client both on a normal start and after the
+canvas started at zero height.
+
+A six-bot CTF server stayed in warmup, so we also ran a live TDM match
+with two WebSocket clients and two bots. Both
+quickscopes were within 0.00000003 radians of the aim line at 6.2% zoom
+with Quickdraw. The server reported 0.8 s of recovery after a stab and
+0.4 s after a slash. The recording replayed with checksum `d884c949`.
+
+**Not done, deliberately**
+
+- A stab works from any direction. The attacker need not get behind the target.
+- Weapon switching, the bolt cycle and reloads still gate sniper shots.
+- Both knife attacks keep the existing sound.
+
+## M137 — Pool ✅
+
+**What shipped.** Pool brings the supplied top-down layout to native and
+browser matches. Eight starts per side lead from the red and blue locker
+rooms to the white deck. The back passage connects the wings without
+crossing the water. The [map guide](maps.md#pool) includes the plan and
+a view from the deck.
+
+**Design.** The reference fixes the footprint. Wall heights, water depth,
+cover and objectives were chosen for this game's movement. Six 20 cm
+rises at each end of the 1.2 m basin put point B within walking distance
+of both teams. A player clip below the skylights contains rocket jumps.
+The generator embeds its tile, locker and water textures in the GLB and
+draws the plan from the same solids and markers. The balance report reads
+those solids directly.
+
+**What went wrong.** The first locker banks projected a metre into the
+aisles. The navigation grid rejected the nearest standing cell beside a
+locker even though a path could snap to a nearby cell. Reducing locker
+depth to half a metre opened that cell. Tests also walk the character out
+of the pool in both directions without a jump.
+
+**Measured results.** The GLB is 211,924 bytes. Rebuilding produced the
+same GLB and plan. Five new tests cover the perimeter, routes, both sets
+of steps, a full CTF lobby and bot captures. Two WebSocket clients and
+six bots played on a local server. In 60-second checks the bots captured
+a flag in CTF and took three points in Domination. Headless Chrome loaded the
+separate Pool package and measured 215 draw calls per frame at the first spawn.
+
+**Not done, deliberately**
+
+- Water is visual. Players use the same movement and weapons on the submerged floor.
+- The source image's numbers and caption are annotations. They do not appear in the arena.
+- No changes to the default server rotation or protocol 43.
+
 ## M126 — hold off a zombie horde with your squad ✅
 
 Zombies is a new co-op mode. Up to eight players share team A against a
@@ -2960,7 +3242,7 @@ Snapshot section 8 carries the zombies near or in front of the recipient:
 everything within 30 m, then the nearest within 90 m inside a 150° cone,
 at most 48. Each row is 7 bytes as a delta from the acknowledged baseline,
 or 10 bytes absolute. The section mask grew to 16 bits for it, which is
-the protocol 43 change. The leaderboard and profile progress messages
+the protocol 44 change. The leaderboard and profile progress messages
 also gained the best round.
 
 The look is a placeholder: the generated character, hunched and tinted

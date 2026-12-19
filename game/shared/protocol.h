@@ -27,7 +27,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 43;
+inline constexpr std::uint16_t kProtocolVersion = 44;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -582,10 +582,11 @@ struct HighlightTrack {
 struct HighlightEvent {
     std::uint16_t tick = 0;
     std::uint8_t actor = 0;
-    std::uint8_t victim = kNoPlayer;  // kNoPlayer for a tracer, otherwise a kill
+    std::uint8_t victim = kNoPlayer;  // kNoPlayer for an attack, otherwise a kill
     std::uint8_t slot = 0;
     glm::vec3 from{0.0f};
     glm::vec3 to{0.0f};
+    bool stab = false;
 };
 
 struct HighlightMsg {
@@ -794,6 +795,7 @@ struct FireEventMsg {
     std::uint32_t input_sequence = 0;
     glm::vec3 from{0.0f};
     std::vector<FireRay> rays;  // 1..kMaxPellets
+    bool stab = false;          // Server-selected heavy knife attack.
 };
 
 inline constexpr std::size_t kMaxPellets = 32;

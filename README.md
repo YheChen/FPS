@@ -37,6 +37,16 @@ server, the build and the deployment pipeline are the project.
 - **[Twinspan](docs/maps.md#twinspan) and [Drydock](docs/maps.md#drydock)**
   — carry the flag under two bridges, fight over upstairs control rooms
   or plant on a loading platform above the defenders' route.
+- **[Dust II](docs/maps.md#dust-ii)** — approach A up Long or the Short
+  stairs, or take B through Upper Tunnels or Mid. Cross under the raised
+  approach to A when rotating between sites.
+- **[Nuketown](docs/maps.md#nuketown)** — cut through the moving truck,
+  fight between a pair of upstairs windows or flank through the garages.
+  The school bus shields the crossing at the south end of the street.
+- **[Mirage](docs/maps.md#mirage)** — drop from Palace onto A, push B
+  through Apartments or take Mid and split at Connector and Short.
+- **[Pool](docs/maps.md#pool)** — drop into the water to fight for B,
+  flank through the red and blue locker rooms or slip across the back hall.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
   connecting to a server. The practice range remains available separately.
 - **Rooms** — Quick Play fills public games. Create a private match and
@@ -50,6 +60,9 @@ server, the build and the deployment pipeline are the project.
 - **Eight weapons** — draw a semi-automatic pistol, sustain fire with a
   100-round LMG or launch a rocket. Shoot the ground to trade health for
   height. Bots choose by distance and hold rocket fire within 5 m.
+- **Quickscopes and knife stabs** — shoot through the crosshair as soon as
+  you start zooming. Choose a quick slash or a slower, double-damage thrust.
+  Both knife attacks leave the view clear of bullet tracers.
 - **Classes** — save three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
   class in the menu, during warmup or while waiting to respawn.
@@ -194,7 +207,7 @@ server, the build and the deployment pipeline are the project.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 44 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 43.
+  Currently protocol 44.
 - **Three network transports** — ENet/UDP for native clients, a
   hand-written RFC 6455 WebSocket server for browsers
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -223,7 +236,9 @@ server, the build and the deployment pipeline are the project.
 - **WebAssembly client + deployment pipeline** — Emscripten/WebGL 2 build,
   published to a CDN by CI only after a headless-Chrome smoke test loads it;
   the server ships as a Docker image behind a TLS reverse proxy and redeploys
-  itself, with protocol-version guards in both directions.
+  itself. [Protocol releases](docs/deploy.md#a-protocol-bump-releases-itself-server-first)
+  stage the client, restart the server first and verify both sides before
+  recording a successful deployment.
 
 The server filters each view before encoding changes to it. Visibility
 filtering limits what a modified client can see through walls.
@@ -451,19 +466,13 @@ lock and destroyed after releasing it. The failure was rare per run, so CI
 builds the WebRTC path under ASan/UBSan and repeats the live loopback test
 `--repeat until-fail:20`; "it passed once" is not evidence for a shutdown race.
 
-**5. A deploy pipeline that can refuse itself.** Client and server ship
-together with no in-protocol compatibility, and they deploy by different
-mechanisms — a static bundle on a CDN, a container on a machine at home — so
-nothing enforces ordering. A protocol bump reaching one side turns every
-connection into `ServerReject(VersionMismatch)`: the game goes down from a
-green build. So both halves fail closed. CI will not publish a client whose
-protocol has moved unless the live server answers a real WebSocket handshake at
-that version, and the host's self-deploy script refuses to ship a server whose
-protocol has moved past the published client, which it reads from a git tag CI
-moves only after verifying the deployed bytes. The script's decision table has
-its own test suite (`docker` stubbed, "GitHub" a temp bare repo) because it is
-the one component in the project that has taken the live game down — twice, both
-times by inferring what was deployed instead of recording it.
+**5. Server-first releases.** The web client and dedicated server must speak
+the same protocol. CI stages the tested client without moving the public
+domain. The home server checks the exact main commit and the active deployment
+before switching images. CI waits for repeated WebSocket handshakes, promotes
+the client and verifies the live build before moving `client-live`. The host
+keeps the previous image and a recovery record across restarts. A protocol
+upgrade ends active matches and briefly interrupts joins.
 
 ## Project structure
 
@@ -491,7 +500,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1021 Catch2 test cases (1018 with client off) + a shell test suite
+tests/            1,056 Catch2 test cases (1,053 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -508,6 +517,15 @@ The generator writes named empty nodes into the GLB. Number `spawn_N` and
 `pickup_<kind>_<n>` separately from zero without gaps. All four pickup kinds
 share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
 two timer slots. The client and server must ship the same built-in maps.
+
+The six kit maps use [a separate generator](tools/gen_kit_map.py).
+Run `python3 tools/gen_kit_map.py dust2` to rebuild Dust II and its plan
+from [its layout](tools/dust2.py). Use `python3 tools/gen_kit_map.py nuketown`
+for [Nuketown](tools/nuketown.py). Use `python3 tools/gen_kit_map.py mirage`
+for [Mirage](tools/mirage.py).
+
+Run `python3 tools/gen_arena.py --map pool` to rebuild Pool and its plan
+from [the tile layout](tools/pool.py).
 
 For an editable copy, run `python3 tools/gen_arena.py --json`. The four
 examples under `assets/maps` use the same coordinates as the GLBs. Each
@@ -548,6 +566,13 @@ The client starts on the first map and follows subsequent map changes.
 For an objective rotation use
 `--maps maps/arena03.glb:ctf,maps/arena04.glb:search,maps/arena03.glb:domination`.
 
+To play Mirage locally, select **Play vs Bots → Mirage → Search & Destroy**
+or run the client directly. Hold `E` at a site to plant or at the bomb to defuse.
+
+```sh
+./build/debug/game/fps_client --map maps/mirage.glb --mode search --bots 5
+```
+
 Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
 Search & Destroy requires `site_a` and `site_b`. Hardpoint needs 2–16
@@ -569,10 +594,25 @@ Playing uses the existing controls.
 The existing `--bots N` flag uses layered routes automatically. No new
 controls or map metadata are required.
 
+To play Dust II locally with five bots, run
+`./build/debug/game/fps_client --map maps/dust2.glb --mode search --bots 5`.
+A dedicated server takes the same map and mode flags. Hold Use (`E`)
+at the site to plant or defuse. The map uses the existing controls and protocol 42.
+
+To play Pool, select **Play vs Bots → pool** or run
+`./build/debug/game/fps_client --map maps/pool.glb --mode domination --bots 7`.
+Walk up either set of pool steps with the usual movement keys. To host it,
+use the same map and mode flags on the dedicated server.
+
 For a local objective rotation, start the server with
 `--maps maps/twinspan.glb:ctf,maps/drydock.glb:search,maps/twinspan.glb:domination`.
 Use `--map maps/twinspan.glb` to start the client on the first map.
 Movement, flag pickup, planting and defusing use the existing controls.
+
+For Nuketown, choose **Play vs Bots** and cycle the map to **nuketown**.
+Start directly with `fps_client --map maps/nuketown.glb --bots 5` for
+team deathmatch. Add `--mode hardpoint` to contest the street and then
+each upstairs room. Both stairways in each house use normal movement.
 
 Choose **Play vs Bots** in the lobby, including during a failed connection.
 For a local team deathmatch use `fps_client --bots 5` or append `?bots=5`
@@ -748,8 +788,8 @@ progress across server restarts.
 
 Collect public games with `--balance-dir PATH` on the dedicated server.
 Run `python3 tools/balance_report.py PATH --out build/balance` and open
-`build/balance/report.md`. Heatmaps cover all seven arenas, using the
-generated GLBs for kit maps. Add `--exclude-bots` for human play. The
+`build/balance/report.md`. Heatmaps cover all eleven arenas, using the
+generated GLBs for Pool and the kit maps. Add `--exclude-bots` for human play. The
 [operator guide](docs/balance.md) explains retention, metrics and the
 optional `fps_balance_sim` target.
 
@@ -766,12 +806,17 @@ Useful client flags: `--connect HOST --port N --name X`, `--map`,
 `--auto-walk`, `--aim`, `--weapon N`.
 
 In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
-right mouse to aim, `1`–`8` or the mouse wheel for weapons, `R` to reload, `Tab` for the
-scoreboard, and `T` or `Enter` for chat. Press `Escape` to close chat or open
-the session menu. Local matches, practice and replays pause in the menu. Online
+left mouse to fire, right mouse to aim or stab, `1`–`8` or the mouse wheel
+for weapons, `R` to reload, `Tab` for the scoreboard, and `T` or `Enter` for chat.
+Press `Escape` to close chat or open the session menu. Local matches, practice and replays pause in the menu. Online
 matches continue. In Search & Destroy, hold `E` to plant or defuse at a
 marked site. Use `F1` for the fly camera outside Search & Destroy, `F2` for
 diagnostics and `F3` for physics debug drawing.
+
+With the sniper (`4`) ready, right-click and fire together or shoot during
+the zoom. With the knife (`5`), left-click to slash for 55 base damage or
+right-click to stab for 110. Hold either button to repeat. To see the
+stab in practice, run `fps_client --run-seconds 5 --weapon 5 --aim`.
 
 During results, press `1`, `2` or `3` to choose a map and mode. Press a
 different number to change your vote. A tie keeps the scheduled rotation.
@@ -795,7 +840,7 @@ Native builds save to `fps_settings.cfg`. The browser uses `fps.settings.v1`
 in local storage when available.
 
 **Gamepad defaults** use the left stick to move and its click to sprint.
-Look with the right stick, fire with RT and aim with LT. A jumps, B crouches
+Look with the right stick, fire with RT and aim or stab with LT. A jumps, B crouches
 or slides, X reloads on tap or uses on hold, and Y cycles owned weapons.
 RB throws a frag, LB throws a tactical, D-pad up spends a streak, and Start
 opens the menu. Adjust the sticks in **Settings → Gamepad** and rebind
@@ -815,7 +860,8 @@ The browser polls every ten seconds while the lobby is visible.
 **Touch** turns on automatically with a coarse primary pointer. Append
 `?touch=1` to force it. Rotate to landscape, then drag anywhere on the left
 to move. Push beyond 90% to sprint and press crouch to slide. Drag on the
-right or from the fire button to turn. Tap the sight to toggle aim, hold
+right or from the fire button to turn. Tap the sight to toggle aim. With
+the knife it becomes **STAB**. Tap it once or hold to repeat. Hold
 **USE** to plant or defuse and hold the chart to see scores. The Controls
 page explains the icons. Adjust touch sensitivity under Settings. The first
 touch session uses 70% render scale with ambient occlusion, shadows and fog
@@ -859,8 +905,8 @@ test, is in [docs/build.md](docs/build.md); deployment is
 
 ## Testing
 
-**1021 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1018, omitting just the three Opus codec tests. Coverage includes
+**1,056 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,053, omitting just the three Opus codec tests. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
 the interpolation buffer,
@@ -886,7 +932,7 @@ Beyond unit tests, [CI](.github/workflows/ci.yml) runs:
   build could not work; the job is what keeps the instructions honest.
 - The container image built and *run* until its healthcheck — which speaks the
   real WebSocket upgrade and `ClientHello`/`ServerWelcome` — reports healthy,
-  plus `shellcheck` and the autodeploy decision-table tests.
+  plus `shellcheck` and offline shell and Python tests for releases and recovery.
 - clang-format and a standard-header check (libc++ pulls in `<algorithm>`
   transitively, so a missing include builds on macOS and fails on MSVC).
 
@@ -952,11 +998,25 @@ the code most:
 
 ## Credits
 
-Breakwater, Twinspan and Drydock use [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
+Breakwater, Twinspan, Drydock, Dust II, Nuketown and Mirage use
+[Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
 by Kenney, released under [CC0](tools/kits/kenney-building-kit/License.txt).
 The [kit notes](tools/kits/kenney-building-kit/) list the source and version.
+Dust II and Mirage adapt supplied top-down plans. Their crates, barrels
+and palms come from [Kenney's Pirate Kit 2.1](tools/kits/kenney-pirate-kit/)
+under [CC0](tools/kits/kenney-pirate-kit/License.txt).
+
+Pool adapts a supplied overhead layout. Its geometry and textures are
+generated in this repository.
 
 ## Scope
+
+Sniper zoom still takes 0.35 seconds. An aimed shot hits before recoil
+moves the camera. Switching, sprinting, reloading and the bolt cycle
+keep their usual restrictions. Both knife attacks reach 2.2 m and work
+from any angle. The hit resolves immediately. Recovery takes 0.4 seconds
+after a slash and 0.8 seconds after a stab, even if you alternate buttons.
+Hit zones and armor still affect damage.
 
 Balance reporting is an operator tool. Only public matches on an enabled
 server contribute. Raw logs contain profile hashes and stay on disk.
@@ -1072,7 +1132,19 @@ room shares one replay archive. Private rooms have no career stats.
 
 Twinspan mirrors the two bases and splits Domination across two levels.
 Drydock gives Search defenders a shorter opening route to both sites.
-Both arenas support FFA, TDM and CTF.
+Dust II puts the attackers south of Mid and the defenders between the two
+sites. All three arenas support FFA, TDM and CTF.
+
+Nuketown supports every mode. Its angled lots and road follow a supplied
+overhead drawing. The rooms, vehicles and landmarks were built for this
+engine.
+
+Mirage adapts a supplied overhead plan for Search & Destroy. Short crosses
+above Underpass and Window overlooks Mid. Its three Hardpoints are Mid, A
+and B. It also supports FFA, TDM and CTF. There are no Domination points.
+
+Pool has two walkable basins. Water is visual and leaves movement,
+weapons and bot navigation unchanged.
 
 Bot navigation supports stacked floors with standing clearance. Stair
 links obey the controller's step limit. Bots still need a walking route.
@@ -1089,12 +1161,13 @@ All four original arenas retain their dimensions and penetration distances.
 Local games run the authoritative match code in the client and keep their
 scores off the public leaderboard.
 
-This personal project supports sixteen players per room and eleven match modes across
-seven arenas. The first three arenas and Twinspan have eight pickups each,
-and Breakwater has six. Arena04 and Drydock rely on the Search buy phase
-for supplies. New maps can define objectives and up to 16 pickups without a
-C++ change. The server owns warmup, voting, tactical equipment and
-visibility. Public lobby data excludes positions and network addresses.
+This project supports sixteen players per room and twelve match modes
+across eleven arenas. The first three arenas, Twinspan and Pool have eight
+pickups each. Breakwater and Nuketown each have six. Arena04, Drydock,
+Dust II and Mirage rely on the Search buy phase for supplies. New maps
+can define objectives and up to 16 pickups without a C++ change.
+The server owns warmup, voting, tactical equipment and visibility.
+Public lobby data excludes positions and network addresses.
 The server relays voice without recording or decoding it.
 
 Settings stay on the device. The browser supports landscape touch controls

@@ -36,11 +36,12 @@ void HighlightRecorder::sample(std::uint32_t tick, std::uint8_t id, const std::s
 void HighlightRecorder::fire(std::uint32_t tick, const FireEventMsg& shot) {
     if (shot.shooter >= kMaxPlayers || shot.rays.empty())
         return;
-    // One tracer per trigger pull. Prefer a pellet that connected.
+    // One event per attack. Prefer a pellet that connected.
     const auto hit = std::find_if(shot.rays.begin(), shot.rays.end(),
                                   [](const FireRay& ray) { return ray.hit_player != kNoPlayer; });
     const auto& ray = hit == shot.rays.end() ? shot.rays.front() : *hit;
-    events_.push_back({tick, {0, shot.shooter, kNoPlayer, shot.slot, shot.from, ray.to}});
+    events_.push_back(
+        {tick, {0, shot.shooter, kNoPlayer, shot.slot, shot.from, ray.to, shot.stab}});
 }
 
 void HighlightRecorder::objective(std::uint32_t tick, std::uint8_t id) {

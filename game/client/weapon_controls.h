@@ -18,6 +18,35 @@ inline constexpr std::array kWeaponActions{Action::Weapon1, Action::Weapon2, Act
                                            Action::Weapon7, Action::Weapon8};
 static_assert(kWeaponActions.size() == kMaxWeapons);
 
+// A quick click can begin and end between two 60 Hz commands. Keep each
+// press until the next tick, then follow the held state for subsequent ticks.
+class WeaponButtons {
+public:
+    void update(const Settings& settings, const eng::InputState& input, bool enabled) {
+        if (!enabled) {
+            *this = {};
+            return;
+        }
+        const auto sample = [&](Action action, Button button) {
+            set_button(held_, button, settings.held(input, action));
+            if (settings.pressed(input, action))
+                set_button(pending_, button, true);
+        };
+        sample(Action::Fire, Button::Fire);
+        sample(Action::Aim, Button::Aim);
+    }
+
+    void apply(InputCommand& command) {
+        command.buttons |= held_.buttons;
+        command.buttons |= pending_.buttons;
+        pending_ = {};
+    }
+
+private:
+    InputCommand held_{};
+    InputCommand pending_{};
+};
+
 // Build the cycle in travel order starting after the current slot. This also
 // handles a stale selection after a Search respawn and a burst of wheel steps.
 inline std::uint8_t cycle_weapon(std::uint8_t current, std::int64_t steps, std::uint8_t owned) {

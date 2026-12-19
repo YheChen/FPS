@@ -235,7 +235,7 @@ jobs:
   # handed the token: a PR from a fork would otherwise get publish rights to
   # the live site.
   deploy-web:
-    needs: web
+    needs: [build-and-test, sanitizers, webrtc, web, deploy-build, docker, format-check]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # To move the `client-live` tag below.
@@ -247,6 +247,7 @@ jobs:
     concurrency:
       group: deploy-web
       cancel-in-progress: false
+    timeout-minutes: 45
     steps:
       # The `secrets` context is not available in a job-level `if`, so the
       # gate has to be a step. An unconfigured repository (a fork, or this one
@@ -276,6 +277,8 @@ jobs:
       - name: Check out the repository
         if: steps.gate.outputs.ready == 'true'
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download the smoke-tested client
         if: steps.gate.outputs.ready == 'true'
@@ -284,105 +287,50 @@ jobs:
           name: web-client
           path: dist
 
-      # The other half of the autodeploy protocol guard, pointing the other
-      # way. That one refuses to ship a SERVER the published client cannot
-      # talk to; nothing refused to ship a CLIENT the live server cannot talk
-      # to -- and on 2026-08-09 that is exactly what happened: the client went
-      # out at protocol 6 against a protocol 4 server, and every connection
-      # was rejected until someone noticed and ran `--force` on the host.
-      #
-      # It asks the live server directly, with the same tool the container's
-      # own healthcheck uses, over the real TLS proxy. No credential, no new
-      # endpoint, and no record of what someone believes is deployed -- the
-      # answer comes from the process that would be doing the rejecting.
-      #
-      # ENFORCED ONLY WHEN THE PROTOCOL ACTUALLY MOVED, which is a handful of
-      # commits out of hundreds. Blocking every routine client deploy on
-      # whether a laptop at the end of a home connection is reachable from a
-      # GitHub runner would fail far more often, and for reasons that have
-      # nothing to do with whether the client is safe to publish.
-      - name: Can the live server talk to this client?
-        id: protocol
+      - name: Plan the client release
+        id: plan
         if: steps.gate.outputs.ready == 'true'
-        run: |
-          built=$(grep -oE 'kProtocolVersion = [0-9]+' game/shared/protocol.h | grep -oE '[0-9]+')
-          [ -n "$built" ] || { echo "::error::could not read kProtocolVersion"; exit 1; }
+        run: tools/publish_gate.sh plan
 
-          # What the currently-published client speaks. `client-live` is not
-          # fetched by a default checkout, and its absence is meaningful -- no
-          # client has ever been published -- so failing to get it is not an
-          # error here.
-          git fetch --depth=1 origin +refs/tags/client-live:refs/tags/client-live 2>/dev/null || true
-          published=$(git show client-live:game/shared/protocol.h 2>/dev/null \
-                      | grep -oE 'kProtocolVersion = [0-9]+' | grep -oE '[0-9]+' || true)
-          echo "built protocol: $built | published: ${published:-<none>}"
+      - name: Install the pinned Vercel CLI
+        if: steps.plan.outputs.publish == 'true'
+        run: npm install -g vercel@58.9.0
 
-          # wss://host[:port] -> host, port, and whether to wrap in TLS.
-          url="$FPS_WEB_SERVER_URL"
-          scheme=${url%%://*}
-          hostport=${url#*://}; hostport=${hostport%%/*}
-          host=${hostport%%:*}; port=${hostport##*:}
-          if [ "$port" = "$host" ]; then
-            if [ "$scheme" = "wss" ]; then port=443; else port=80; fi
-          fi
-          if [ "$scheme" = "wss" ]; then tls=--tls; else tls=--no-tls; fi
-
-          # `|| probe=$?` rather than checking $? afterwards: this step runs
-          # under bash -e, where a non-zero exit IS the answer we want and
-          # would otherwise kill the step before we could read it.
-          echo "probing $scheme://$host:$port with protocol $built"
-          probe=0
-          python3 tools/ws_smoke.py "$host" "$port" "$tls" --protocol "$built" || probe=$?
-
-          if [ "$probe" -eq 0 ]; then
-            echo "the live server speaks protocol $built"
-            exit 0
-          fi
-
-          # 3 means the server answered and speaks something else; anything
-          # else means no answer at all. Only the first is evidence.
-          if [ "$probe" -eq 3 ]; then
-            detail="the live server is up and does NOT speak protocol $built"
-          else
-            detail="the live server could not be reached (ws_smoke exit $probe)"
-          fi
-
-          if [ "$built" = "${published:-$built}" ]; then
-            echo "::warning::$detail, but this client's protocol ($built) is unchanged since the published one, so publishing it cannot make anything worse."
-            exit 0
-          fi
-
-          {
-            echo "### Client deploy held"
-            echo
-            echo "This client speaks protocol \`$built\`, the published one speaks \`${published:-none}\`, and $detail."
-            echo
-            echo "A protocol bump is a deliberate two-step, **server first**:"
-            echo
-            echo '1. On the server host: `tools/server_autodeploy.sh --force`'
-            echo '2. Re-run this job. The probe passes and the client publishes.'
-            echo
-            echo "Both guards refuse until one is told to go first. That is the hold working:"
-            echo "the game stays up on the old protocol, on both sides, until you break the tie."
-            echo "Between step 1 and step 2 players get \`ServerReject(VersionMismatch)\`; the"
-            echo "client waits that out and offers a reload rather than erroring."
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::error::$detail; deploy the server first (see the job summary)"
-          exit 1
-
-      # Pinned like every other dependency. `--yes` skips the interactive
-      # project prompt; ORG/PROJECT ids in the environment are what tell the
-      # CLI which project this is, with no `vercel link` and no committed
-      # `.vercel/` directory.
-      - name: Deploy to Vercel
-        if: steps.gate.outputs.ready == 'true'
+      # The T14 checks these step names and this exact attempt via GitHub.
+      # A failed upload cannot authorize a server switch.
+      - name: Stage production client without assigning domains
+        id: stage
+        if: steps.plan.outputs.publish == 'true'
+        timeout-minutes: 8
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          FPS_PREVIOUS: ${{ steps.plan.outputs.previous }}
+        run: tools/release_site.sh stage
+
+      - name: Wait for the protocol upgrade
+        id: wait
+        if: steps.plan.outputs.publish == 'true' && steps.plan.outputs.upgrade == 'true'
+        timeout-minutes: 21
+        env:
+          FPS_PREVIOUS: ${{ steps.plan.outputs.previous }}
+        run: tools/publish_gate.sh wait
+
+      - name: Promote the staged client
+        id: promote
+        if: steps.plan.outputs.publish == 'true' && (steps.plan.outputs.upgrade == 'false' || steps.wait.outputs.publish == 'true')
+        timeout-minutes: 5
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          FPS_PREVIOUS: ${{ steps.plan.outputs.previous }}
+          FPS_STAGED_ID: ${{ steps.stage.outputs.staged }}
+          FPS_PRIOR_ID: ${{ steps.stage.outputs.prior }}
         run: |
-          npm install -g vercel@58.9.0
-          vercel deploy dist --prod --yes --token "$VERCEL_TOKEN"
+          tools/publish_gate.sh check
+          tools/release_site.sh promote
 
       # A deploy that reports success and serves the previous build is the
       # exact failure this project has already hit once: `vercel.json` used to
@@ -393,7 +341,9 @@ jobs:
       # Retried because a CDN propagates; failed outright after five minutes,
       # because by then it is not propagation.
       - name: Verify the live site serves this exact build
-        if: steps.gate.outputs.ready == 'true'
+        id: verify
+        if: steps.promote.outcome == 'success'
+        timeout-minutes: 6
         run: |
           set -uo pipefail
           expected=$(sha256sum dist/fps_client.wasm | cut -d' ' -f1)
@@ -404,11 +354,12 @@ jobs:
                      | sha256sum | cut -d' ' -f1 || true)
             published=$(curl -fsSL --max-time 30 "$FPS_CLIENT_URL/build.json" \
                          | sha256sum | cut -d' ' -f1 || true)
-            if [ "$actual" = "$expected" ] && [ "$published" = "$manifest" ]; then
+            if [ "$actual" = "$expected" ] && [ "$published" = "$manifest" ] && \
+               curl -fsS --max-time 30 "$FPS_CLIENT_URL/version.json" | cmp -s dist/version.json -; then
               echo "live site matches the build after attempt ${attempt}"
               # The `/` rewrite is configuration too, and it can break on its
               # own while the asset is perfectly correct.
-              curl -fsS --max-time 30 "$FPS_CLIENT_URL/" | grep -qi 'canvas' \
+              curl -fsS --max-time 30 "$FPS_CLIENT_URL/" | grep -i 'canvas' >/dev/null \
                 || { echo "::error::$FPS_CLIENT_URL/ did not serve the client page"; exit 1; }
               # These filenames never change between builds, so `immutable`
               # means a returning player is pinned to whatever they cached --
@@ -417,8 +368,8 @@ jobs:
               # fixes it; this makes sure the fix is what actually shipped,
               # since uploading a correct config and serving an old one is the
               # failure mode, not writing the wrong config.
-              if curl -fsSI --max-time 30 "$FPS_CLIENT_URL/fps_client.wasm" \
-                 | grep -qi 'cache-control:.*immutable'; then
+              headers=$(curl -fsSI --max-time 30 "$FPS_CLIENT_URL/fps_client.wasm") || exit 1
+              if grep -qi 'cache-control:.*immutable' <<< "$headers"; then
                 echo "::error::$FPS_CLIENT_URL serves fps_client.wasm as immutable; vercel.json did not take effect"
                 exit 1
               fi
@@ -432,29 +383,28 @@ jobs:
           echo "::error::$FPS_CLIENT_URL never served the wasm and build manifest just deployed"
           exit 1
 
-      # Records WHICH COMMIT's client is live, as a git tag.
-      #
-      # version.json says the same thing over HTTP, and the autodeploy guard
-      # used to read it there. It refused four runs in a row saying the file
-      # "could not be read".
-      #
-      # The original diagnosis here was that Vercel's bot mitigation answers
-      # `curl` with a 403 challenge page. That does NOT reproduce: curl from
-      # the T14 and from a laptop both get HTTP 200. What is true is that the
-      # refusals all landed within ~30 s of a deploy finishing, so the likelier
-      # cause was reading it before it was live. Treat the WAF story as
-      # unproven.
-      #
-      # A tag has none of that. The consumer is a host that already does a
-      # `git fetch` against this repo, needs no new credential, and gets an
-      # answer no interstitial can intercept. version.json stays -- it is
-      # genuinely useful from a browser console -- but it is no longer what
-      # anything depends on.
       - name: Mark this commit as the live client
-        if: steps.gate.outputs.ready == 'true'
-        run: |
-          git tag -f client-live "$GITHUB_SHA"
-          git push -f origin refs/tags/client-live
+        if: steps.verify.outcome == 'success'
+        env:
+          FPS_PREVIOUS: ${{ steps.plan.outputs.previous }}
+        run: tools/publish_gate.sh mark
+
+      # Never revert a verified client because writing its receipt failed.
+      # The host checks the public version even if CI disappears.
+      - name: Restore the prior site if promotion or verification failed
+        if: >-
+          always() && steps.stage.outcome == 'success' &&
+          (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure' || steps.promote.outcome == 'cancelled') &&
+          steps.verify.outcome != 'success'
+        timeout-minutes: 5
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          FPS_PREVIOUS: ${{ steps.plan.outputs.previous }}
+          FPS_STAGED_ID: ${{ steps.stage.outputs.staged }}
+          FPS_PRIOR_ID: ${{ steps.stage.outputs.prior }}
+        run: tools/release_site.sh revert
 
   # Proves the deploy instructions, which are the one build nobody runs by
   # accident: a headless box that installs a toolchain and nothing else, then
@@ -512,7 +462,7 @@ jobs:
               exit 1
             fi
           done
-          echo "fetched: $(ls build/release/_deps | grep -- -src$ | tr '\n' ' ')"
+          printf 'fetched %s\n' build/release/_deps/*-src
 
       # A server that builds but cannot find assets/ or open a socket is not
       # deployable, and both failures are silent until someone tries to play.
@@ -533,10 +483,15 @@ jobs:
       # game down -- twice on 2026-08-09 -- and both times the bug was in its
       # decision table, which no build could have caught. The test stubs
       # `docker` and uses a temp repository as "GitHub", so it needs neither.
-      - name: The autodeploy decision table
+      # Also exercise the release workflow with local fixtures only.
+      - name: The deploy decision tables
         run: |
           shellcheck tools/*.sh tests/deploy/*.sh
           tests/deploy/autodeploy_test.sh
+          tests/deploy/publish_gate_test.sh
+          tests/deploy/release_site_test.sh
+          tests/deploy/install_protocol_release_test.sh
+          python3 -B -m unittest discover -s tests/deploy -p 'test_*.py'
 
       - name: Build the server image
         run: docker build -f deploy/Dockerfile -t fps-server:ci .
@@ -551,7 +506,7 @@ jobs:
             --ws-port 7778 --no-enet --bots 2
           for i in $(seq 1 30); do
             status=$(docker inspect -f '{{.State.Health.Status}}' fps-ci 2>/dev/null || echo missing)
-            echo "  health: $status"
+            echo "  health check $i: $status"
             case "$status" in
               healthy) exit 0 ;;
               unhealthy) docker logs fps-ci; exit 1 ;;
@@ -588,7 +543,7 @@ jobs:
       - name: clang-format check
         run: |
           pip install clang-format==22.1.8
-          find engine game tests -name '*.cpp' -o -name '*.h' | xargs clang-format --dry-run --Werror
+          find engine game tests \( -name '*.cpp' -o -name '*.h' \) -print0 | xargs -0 clang-format --dry-run --Werror
 
       # libc++ includes <algorithm> transitively, so a missing include builds
       # on macOS and fails on MSVC. Catch it here rather than three jobs in.

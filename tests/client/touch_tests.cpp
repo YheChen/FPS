@@ -7,6 +7,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "game/shared/weapon.h"
+
 namespace {
 
 using Catch::Approx;
@@ -32,8 +34,9 @@ struct Screen {
         touch.update(input, display, 1.0f);
         input.begin_frame();
     }
-    game::InputCommand tick() {
+    game::InputCommand tick(std::uint8_t slot = game::kRifleSlot) {
         game::InputCommand command;
+        command.weapon_slot = slot;
         touch.apply(command);
         return command;
     }
@@ -206,6 +209,35 @@ TEST_CASE("touch aim toggles, menu and cycle pulse, scores and use stay held", "
     CHECK(screen.tick().buttons == 0);
 }
 
+TEST_CASE("a knife replaces touch aim with a tap or hold to stab", "[touch]") {
+    Screen screen;
+    const auto aim = screen.center(TouchButton::Aim);
+    screen.finger(1, FingerPhase::Down, aim);
+    screen.frame();
+    REQUIRE(has_button(screen.tick(), Button::Aim));
+    CHECK_FALSE(has_button(screen.tick(game::kKnifeSlot), Button::Aim));
+    CHECK_FALSE(screen.touch.aim);
+    screen.finger(1, FingerPhase::Up, aim);
+    screen.finger(2, FingerPhase::Down, aim);
+    screen.finger(2, FingerPhase::Up, aim);
+    screen.frame();
+    screen.frame();
+    CHECK(has_button(screen.tick(game::kKnifeSlot), Button::Aim));
+    CHECK_FALSE(has_button(screen.tick(game::kKnifeSlot), Button::Aim));
+
+    screen.finger(3, FingerPhase::Down, aim);
+    screen.frame();
+    CHECK(has_button(screen.tick(game::kKnifeSlot), Button::Aim));
+    screen.finger(3, FingerPhase::Motion, aim + glm::vec2{100, 0});
+    screen.frame();
+    CHECK(screen.touch.look.x > 0.0f);
+    CHECK(has_button(screen.tick(game::kKnifeSlot), Button::Aim));
+    screen.finger(3, FingerPhase::Up, aim);
+    screen.frame();
+    CHECK_FALSE(has_button(screen.tick(game::kKnifeSlot), Button::Aim));
+    CHECK_FALSE(has_button(screen.tick(), Button::Aim));
+}
+
 TEST_CASE("touch cancellation and rotation cannot strand a held action", "[touch]") {
     Screen screen;
     screen.finger(1, FingerPhase::Down, screen.center(TouchButton::Fire));
@@ -272,9 +304,10 @@ TEST_CASE("party touch controls follow the role and preserve the Chamber weapon 
     CHECK_FALSE(has(TouchButton::Streak));
     screen.input.begin_frame();
     screen.touch.update(screen.input, screen.display, 1.0f, false, infected);
-    for (const auto button : {TouchButton::Reload, TouchButton::Aim, TouchButton::Cycle,
-                              TouchButton::Grenade, TouchButton::Streak})
+    for (const auto button :
+         {TouchButton::Reload, TouchButton::Cycle, TouchButton::Grenade, TouchButton::Streak})
         CHECK_FALSE(has(button));
+    CHECK(has(TouchButton::Aim));  // Stab.
     CHECK(has(TouchButton::Fire));
     CHECK_FALSE(has_button(screen.tick(), Button::Grenade));
     screen.touch.update(screen.input, screen.display, 1.0f, false, chamber);

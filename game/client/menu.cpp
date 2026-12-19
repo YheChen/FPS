@@ -639,7 +639,7 @@ struct Column {
             text(draw, at(dx + 56, dy), 21 * s, white, label, kMiddle);
         };
         key(0, 318, TouchButton::Fire, "Hold to fire");
-        key(210, 318, TouchButton::Aim, "Toggle aim");
+        key(210, 318, TouchButton::Aim, "Aim / stab");
         key(0, 374, TouchButton::Jump, "Jump");
         key(210, 374, TouchButton::Crouch, "Crouch / slide");
         key(0, 430, TouchButton::Reload, "Reload");

@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 42, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 44, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -31,7 +31,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
 | 7  | Snapshot        | S→C | U | 20/s | 2,623 B | full or delta against this recipient's acknowledged snapshot |
-| 8  | FireEvent       | S→C | R | on shot | 20 + 13·pellets B | shooter, weapon slot, **input sequence** it was fired on (M57), origin, one ray (endpoint + victim, 254 for a zombie since M126) per pellet: a shotgun draws 8 tracers but plays one bang |
+| 8  | FireEvent       | S→C | R | on attack | 21 + 13·pellets B | shooter, weapon slot, **input sequence**, origin, pellet count, one ray (endpoint + victim, 254 for a zombie since M126) per pellet, stab flag |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after (0–150), damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket, 5 zombie) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
@@ -54,7 +54,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 28 | VoteCast        | C→S | R | rate limited to 1 per 45 ticks | 2 B | option index |
 | 29 | VoteTally       | S→C | R | voting opens and on change | 2 + 67·choices B, ≤ 3 choices | maps, modes and counts |
 | 30 | Flashed         | S→**affected player** | R | on flash | 5 B | intensity |
-| 31 | Highlight       | S→C | R | at most once at match end, before the summary | 53,386 B | one Play of the Game clip |
+| 31 | Highlight       | S→C | R | at most once at match end, before the summary | 53,450 B | one Play of the Game clip |
 | 32 | VoiceFrame      | C↔S | U | 50/s while talking | 105 B | one Opus packet, speaker ID set by the server |
 | 33 | VoiceMute       | C→S | R | on mute or unmute | 3 B | changes what the sender hears |
 | 34 | RoomSettings    | C→S | R | up to once per second | 74 B | private room creator requests map, mode, bots, spectator access and competitive rules |
@@ -168,7 +168,7 @@ eligible frame. While the buffer fills, the welcome identifies the map
 with tick zero and the server withholds match state. Spectator chat is
 immediate and separate.
 
-### ProfileProgress (M81, extended in M91, M97, M102 and M126, protocol 43, S→C, reliable)
+### ProfileProgress (M81, extended in M91, M97, M102 and M126, protocol 44, S→C, reliable)
 
 | Field | Type | Validation |
 |-------|------|------------|
@@ -214,7 +214,7 @@ does not repeat a celebration. Stats version 5 saves the same 256-byte
 state per profile without the notice bits. An all-zero state on disk
 means the profile has no progress yet, including profiles from older files.
 
-### Leaderboard (M29, extended in M91, M97 and M126, protocol 43, S→C, reliable)
+### Leaderboard (M29, extended in M91, M97 and M126, protocol 44, S→C, reliable)
 
 Two lists follow the message type. Each starts with its own row count
 (u8, 0–10) followed by the rows in server order. Each row carries
@@ -363,6 +363,12 @@ Carries the newest command plus the previous 2 (loss redundancy):
 | · purchase           | u8   | 0–10 as listed under Search & Destroy |
 | snapshot_ack         | u32  | once after all commands, newest successfully reconstructed snapshot tick, 0 requests a full frame |
 
+With the knife equipped, Fire (bit 5) requests a slash and Aim (bit 9)
+requests a stab. Pressing both requests one stab. The server computes
+damage and enforces a shared cooldown for both attacks. With the sniper
+equipped, a command can set both Aim and Fire to shoot accurately on the
+first tick of raising the scope.
+
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
 connection on the packet that crosses it; the counter resets every 60 ticks.
 Ten malformed messages (`kMaxBadMessages`) also kick.
@@ -403,7 +409,7 @@ acknowledges a partially decoded frame.
 | broken | 2 × u32 | full frames and deltas with bit 7 set, low word first, before player rows |
 
 The complete header including message type is 24 bytes for a full frame
-and 20 for a delta plus 8 whenever the broken mask changes. Protocol 43
+and 20 for a delta plus 8 whenever the broken mask changes. Protocol 44
 widened the section mask to two bytes when the zombies took the ninth bit. In protocol
 39, bit i is set when glass or crate i has broken. All 64 bits are legal.
 The server clears the mask at match start and each Search round. Clients
@@ -537,7 +543,7 @@ snapshots even when packets on the two channels arrive in a different
 order. Modes are 0 FFA, 1 team
 deathmatch, 2 capture the flag, 3 Domination, 4 Search & Destroy, 5 Gun Game,
 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the
-Chamber, 11 Duel (M116, protocol 42) and 12 Zombies (M126, protocol 43).
+Chamber, 11 Duel (M116, protocol 42) and 12 Zombies (M126, protocol 44).
 Room settings and votes use the same
 codes. Other values are invalid.
 
@@ -667,7 +673,7 @@ Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
 
-### Zombies (M126, protocol 43)
+### Zombies (M126, protocol 44)
 
 Co-op against a horde that is not made of player slots. Everyone joins team
 A, up to eight players. Team A's `MatchState` score is the round reached
@@ -772,17 +778,19 @@ matters: it would let a single message forge a second line in the chat log
 whoever is tailing `journalctl`. Bytes >= 0x80 are kept so accented names
 survive, and truncation never splits a UTF-8 sequence.
 
-## Shot prediction (M57): FireEvent and WeaponStatus, protocol 13
+## Shot prediction (M57, extended in M120, protocol 43)
 
 The client runs the shared weapon tick (`update_loadout`) on every command
 it sends. It predicts the muzzle flash, sound, kick and ammunition count
-immediately. Hitscan tracers and sparks are predicted as well. Rocket
-flight starts on the first server confirmation, either a launch event or
-a snapshot.
+immediately. It predicts bullet tracers and sparks for hitscan guns.
+Knife attacks keep the hit ray for impact feedback and never draw a tracer.
+Rocket flight starts on the first server confirmation, either a launch
+event or a snapshot.
 
 | Field | Type | Notes |
 |---|---|---|
 | **FireEvent** `input_sequence` | u32 | after `slot`. The shooter's command the server fired on. The shooter's client pairs the echo with its own prediction of that command (`ShotLedger`, tolerance ±3) and skips the visuals it already drew; an echo matching nothing is drawn in full. Also the pellet seed: `pellet_seed(input_sequence, shooter, pellet)` in `rng.h`, so predicted pellets fly where the server's do |
+| **FireEvent** `stab` | u8 | after all rays. 1 for a heavy knife stab, 0 for all other attacks. Only slot 4 accepts 1. |
 | **WeaponStatus** `input_sequence` | u32 | after `cooking`. The newest input whose weapon tick the loadout below includes — not `last_processed_input`, because the grenade button sends a status before that tick has run |
 | `switch_remaining_seconds` | f32 | 0–60, else the message is rejected |
 | per weapon, `kMaxWeapons` (8) times | | |
@@ -876,7 +884,7 @@ receive a burst with the original tick for each active cloud.
 `Flashed` carries a single finite f32 from 0 to 1. The server computes
 each player's intensity independently and sends it only to that player.
 
-## Play of the Game (M70, protocol 23)
+## Play of the Game (M70, extended in M120, protocol 43)
 
 The server sends one reliable `Highlight` before `MatchSummary` when the
 match has a qualifying kill. It uses clip-relative 60 Hz ticks. The
@@ -889,11 +897,12 @@ client can skip playback without changing the server's end timer.
 | each track's id, name, team, sample count | u8, str, u8, u8 | unique id 0–15, 1–16 bytes, team 0 or 1, 1–160 samples |
 | each sample's tick, feet, yaw, pitch, flags, weapon | u16, 3×f32, i16, i16, u8, u8 | strictly increasing ticks per track, same quantized yaw and pitch as a remote snapshot player, snapshot pose flags (bits 0–4 only), slot 0–7 |
 | event count | u8 | 0–64 |
-| each event's tick, actor, victim, weapon, from, to | u16, u8, u8, u8, 3×f32, 3×f32 | nondecreasing ticks, actor has a track, victim is a different tracked player or 255 for a tracer, slot 0–7 |
+| each event's tick, actor, victim, weapon, from, to | u16, u8, u8, u8, 3×f32, 3×f32 | nondecreasing ticks, actor has a track, victim is a different tracked player or 255 for an attack, slot 0–7 |
+| each event's stab flag | u8 | 1 for a heavy knife attack (slot 4, victim 255), 0 for all other attacks and all kills |
 
-Every tick lies between zero and duration inclusive. Tracers and kills can
+Every tick lies between zero and duration inclusive. Attacks and kills can
 share a tick. At maximum size, the clip uses 10 fixed bytes, 16 tracks of
-20 + 160 × 20 bytes and 64 events of 29 bytes. All floats must be finite.
+20 + 160 × 20 bytes and 64 events of 30 bytes. All floats must be finite.
 
 ## Proximity voice (M77, protocol 24)
 

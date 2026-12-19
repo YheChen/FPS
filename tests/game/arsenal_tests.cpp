@@ -133,6 +133,70 @@ TEST_CASE("the shared weapon list matches every shipped config, model and sound"
     }
 }
 
+TEST_CASE("sniper zoom is accurate from the first tick and leaves the camera kick intact",
+          "[weapon][ads]") {
+    const auto arsenal = shipped_arsenal();
+    const auto& sniper = arsenal.at(game::kSniperSlot);
+    for (const int ticks : {0, 9, 30}) {
+        CAPTURE(ticks);
+        game::Loadout loadout;
+        game::reset_loadout(loadout, arsenal);
+        loadout.slot = game::kSniperSlot;
+        for (int i = 0; i < ticks; ++i)
+            game::update_loadout(loadout, arsenal, loadout.slot, false, false, kTick, true);
+        const auto shot =
+            game::update_loadout(loadout, arsenal, loadout.slot, true, false, kTick, true);
+        REQUIRE(shot.fired);
+        CHECK_FALSE(shot.stab);
+        CHECK(loadout.ads_fraction > 0.0f);
+        CHECK(game::effective_spread_degrees(sniper, loadout.ads_fraction) == 0.0f);
+        CHECK(game::shot_direction(loadout, 0.75f, -0.25f) == game::view_direction(0.75f, -0.25f));
+        CHECK(loadout.recoil.pitch > 0.0f);
+        CHECK(loadout.weapons[loadout.slot].ammo == sniper.magazine_size - 1);
+        // Holding through the bolt cycle still requires a fresh trigger pull.
+        for (int i = 0; i < 90; ++i)
+            CHECK_FALSE(
+                game::update_loadout(loadout, arsenal, loadout.slot, true, false, kTick, true)
+                    .fired);
+    }
+}
+
+TEST_CASE("knife buttons share a cooldown and only secondary doubles the damage",
+          "[weapon][knife]") {
+    const auto arsenal = shipped_arsenal();
+    const auto& knife = arsenal.at(game::kKnifeSlot);
+    game::Loadout loadout;
+    game::reset_loadout(loadout, arsenal);
+    loadout.slot = game::kKnifeSlot;
+    const auto attack = [&](bool primary, bool secondary) {
+        return game::update_loadout(loadout, arsenal, loadout.slot, primary, false, kTick,
+                                    secondary);
+    };
+    const auto slash = attack(true, false);
+    REQUIRE(slash.fired);
+    CHECK_FALSE(slash.stab);
+    CHECK(game::damage_at_distance(knife, 1.0f, slash.stab) == 55.0f);
+    CHECK(loadout.weapons[loadout.slot].cooldown_seconds == Approx(0.4f));
+    const auto blocked = attack(false, true);
+    CHECK_FALSE(blocked.fired);
+    CHECK_FALSE(blocked.stab);
+    for (int i = 0; i < 24; ++i)
+        attack(false, false);
+    const auto stab = attack(true, true);
+    REQUIRE(stab.fired);
+    CHECK(stab.stab);
+    CHECK(game::damage_at_distance(knife, 1.0f, stab.stab) == 110.0f);
+    CHECK(loadout.weapons[loadout.slot].cooldown_seconds == Approx(0.8f));
+    CHECK(loadout.ads_fraction == 0.0f);
+    CHECK(loadout.recoil.shots == 0);
+    CHECK_FALSE(attack(true, false).fired);
+    game::InputCommand command;
+    game::set_button(command, game::Button::Aim, true);
+    CHECK(game::wants_secondary(command, knife, true));
+    CHECK_FALSE(game::wants_secondary(command, knife, false, false));
+    CHECK_FALSE(game::wants_secondary(command, arsenal.at(game::kSniperSlot), true));
+}
+
 TEST_CASE("the new weapons keep distinct firing and reload rules", "[weapon][assets]") {
     const auto arsenal = shipped_arsenal();
     const auto& rifle = arsenal.at(game::kRifleSlot);

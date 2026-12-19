@@ -80,9 +80,21 @@ On Twinspan, try CTF or Domination across twin bridges. On Drydock, play
 Search across the elevated dock and ground-floor warehouse. Both maps
 also support TDM and FFA. Drydock's flag bases allow CTF.
 
+[Mirage](maps.md#mirage) connects two bomb sites through Mid. Try a local
+Search & Destroy match from Play vs Bots or with the client command below.
+
 ```sh
 ./build/debug/game/fps_server --map maps/twinspan.glb --mode domination --bots 6
 ./build/debug/game/fps_server --map maps/drydock.glb --mode search --bots 6
+./build/debug/game/fps_client --map maps/mirage.glb --mode search --bots 5
+```
+
+For [Nuketown](maps.md#nuketown), regenerate the GLB and plan together,
+then start a local match with five bots.
+
+```sh
+python3 tools/gen_kit_map.py nuketown
+./build/debug/game/fps_client --map maps/nuketown.glb --mode hardpoint --bots 5
 ```
 
 To regenerate the arenas and join a local Breakwater match, run

@@ -48,6 +48,35 @@ TEST_CASE("all eight weapons and the Search shop have distinct usable controls",
     CHECK_FALSE(remapped.conflict(Action::Weapon6));
 }
 
+TEST_CASE("a quick click on both mouse buttons survives until one gameplay tick",
+          "[settings][weapon]") {
+    const Settings settings;
+    eng::InputState input;
+    game::WeaponButtons buttons;
+    input.apply_mouse_button(eng::MouseButton::Right, true);
+    buttons.update(settings, input, true);
+    input.begin_frame();
+    input.apply_mouse_button(eng::MouseButton::Left, true);
+    input.apply_mouse_button(eng::MouseButton::Left, false);
+    input.apply_mouse_button(eng::MouseButton::Right, false);
+    buttons.update(settings, input, true);
+    input.begin_frame();
+    buttons.update(settings, input, true);
+    game::InputCommand tapped;
+    buttons.apply(tapped);
+    CHECK(game::has_button(tapped, game::Button::Aim));
+    CHECK(game::has_button(tapped, game::Button::Fire));
+    game::InputCommand released;
+    buttons.apply(released);
+    CHECK(released.buttons == 0);
+    // Losing pointer lock discards both queued and held clicks.
+    input.apply_mouse_button(eng::MouseButton::Right, true);
+    buttons.update(settings, input, true);
+    buttons.update(settings, input, false);
+    buttons.apply(released);
+    CHECK(released.buttons == 0);
+}
+
 TEST_CASE("weapon cycling wraps in both directions and skips unowned slots", "[settings]") {
     CHECK(game::cycle_weapon(0, -1, 0xff) == game::kRocketSlot);
     CHECK(game::cycle_weapon(game::kRocketSlot, 3, 0xff) == 2);

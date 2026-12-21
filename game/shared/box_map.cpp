@@ -87,6 +87,11 @@ std::optional<BoxMap> read_box_map(std::string_view json, std::string& error) {
             return fail("Unknown or repeated mode");
         result.modes.push_back(*mode);
     }
+    // The M126 editor advertised Zombies on every starter map. Keep the
+    // other modes playable when reading those saves and library entries.
+    // A Zombies-only draft stays editable and fails marker validation.
+    if (result.modes.size() > 1)
+        std::erase(result.modes, MatchMode::Zombies);
     items = yyjson_arr_iter_with(boxes);
     while (auto* item = yyjson_arr_iter_next(&items)) {
         auto& box = result.boxes.emplace_back();
@@ -155,7 +160,7 @@ BoxMap starter_box_map() {
     return {"Courtyard",
             "Builder",
             {Tdm, Ffa, Ctf, Domination, Search, GunGame, KillConfirmed, Hardpoint, Survival,
-             Infected, Oitc, Duel, Zombies},
+             Infected, Oitc, Duel},
             {{"floor", "mat_floor", {0, -0.5f, 0}, {32, 1, 32}},
              {"north", "mat_wall", {0, 2, -16.5f}, {34, 4, 1}},
              {"south", "mat_wall", {0, 2, 16.5f}, {34, 4, 1}},

@@ -685,6 +685,8 @@ std::optional<GltfModel> import_gltf(std::span<const std::uint8_t> bytes,
         const cgltf_node& node = data->nodes[i];
         GltfNode out;
         out.name = node.name != nullptr ? node.name : "";
+        if (node.extras.data)
+            out.extras = node.extras.data;
         cgltf_node_transform_world(&node, &out.transform[0][0]);
 
         if (node.light != nullptr && node.light->type != cgltf_light_type_directional) {

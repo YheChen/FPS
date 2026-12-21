@@ -14,6 +14,10 @@
 
 namespace game {
 
+// The web menu is available before the map packages. Restrict the selector
+// to shipped maps with window and horde spawn markers without loading them.
+inline constexpr std::array<std::string_view, 1> kZombieMaps{"maps/depot.glb"};
+
 // Room setup, the live HUD and the final scoreboard all use the wire order.
 struct ModeDisplay {
     std::string_view menu;

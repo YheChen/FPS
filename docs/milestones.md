@@ -3695,3 +3695,40 @@ header checks, formatting, the browser smoke and a six-bot CTF run passed.
   it go unseen.
 - Hit zones are capsule bands, not per-limb hitboxes.
 - `--zombie-crowd` exists for measurement, not play.
+
+## M127 — Points, wall weapons and boarded windows ✅
+
+Players start with 500 points. Damage pays immediately and a lethal hit
+pays according to the weapon and hit zone. Tap Use to spend on a wall gun,
+a cheaper refill or a shared route. Hold Use to replace boards every
+45 ticks. The first ten boards per player per round pay 10 points each.
+The HUD and server use the same range, facing and sight checks. Only the
+server handles purchases. Protocol 49 sends balances, opened barriers and
+boards together, independently of horde movement. Replay 12 rebuilds them
+from inputs and checks the resulting state.
+
+Depot has two enclosed bays, three wall weapons and four screened spawns.
+Each lane feeds a window. One zombie at a time takes a second per board
+and 36 ticks to climb in. Paying for the gate activates the second pair
+of lanes. Opening a route rebuilds navigation with both barriers and
+breakable cover, including cells where the two overlap.
+
+The old test rooms had no windows. Adding explicit lanes preserved the
+original horde tests. In the gate test an ally stopped close enough for a
+zombie to hit them through the opening without crossing. Backing the ally
+away made the crossing observable. M126 editor maps listed Zombies by
+default, so the reader retains their other modes when loading mixed lists.
+
+**Measured results.** 1,177 server-only and 1,191 client-enabled CTest tests
+passed, including TLS in the latter. Both GCC passes, header checks,
+clang-format 22.1.8 and the Chrome smoke test passed. The two native
+clients saw the same 500-point starting balances and the shotgun prompt
+showed 500. One client had 150 ms of simulated latency. Depot ran at 60 Hz
+with two players and four active zombies (0.399 ms/tick at tick 1,200).
+The purchase and repair replay produced `0xfad6dc18` twice. Six CTF bots
+ran for 60 seconds. All seven kit maps and plans regenerated identically.
+
+**Not done, deliberately**
+
+- The editor has no tool for authoring window lanes. Only kit maps declare them.
+- The larger map, powered machines and traps belong to M128, M130 and M133.

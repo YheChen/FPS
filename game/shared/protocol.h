@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 48;
+inline constexpr std::uint16_t kProtocolVersion = 49;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -873,8 +873,8 @@ struct SurvivalView {
 // Zombies (M126) are not players: they live in their own pool on the server
 // and cross the wire in serial order after selecting the nearest, at most
 // kMaxZombieViews to each recipient.
-enum class ZombieState : std::uint8_t { Rising, Chasing, WindUp, Recover, Dying };
-inline constexpr ZombieState kLastZombieState = ZombieState::Dying;
+enum class ZombieState : std::uint8_t { Rising, Chasing, WindUp, Recover, Dying, Climb, Tear };
+inline constexpr ZombieState kLastZombieState = ZombieState::Tear;
 enum class ZombieKind : std::uint8_t { Walker };
 inline constexpr ZombieKind kLastZombieKind = ZombieKind::Walker;
 inline constexpr std::size_t kMaxZombieViews = 48;
@@ -887,6 +887,17 @@ inline constexpr std::uint8_t kMaxZombieCrowd = 64;
 inline constexpr std::uint16_t kMaxZombieRoundSize = 60000;
 // A FireRay or HitConfirm that struck a zombie rather than a player.
 inline constexpr std::uint8_t kZombieTarget = 254;
+
+inline constexpr std::uint32_t kMaxZombiePoints = 9'999'999;
+inline constexpr std::uint32_t kZombieStartPoints = 500;
+inline constexpr std::uint8_t kWindowBoards = 6;
+
+struct ZombieEconomy {
+    std::array<std::uint32_t, kMaxPlayers> points{};
+    std::uint16_t opened = 0;
+    std::array<std::uint8_t, 16> boards{};
+    bool operator==(const ZombieEconomy&) const = default;
+};
 
 struct ZombieView {
     std::uint16_t serial = 0;  // unique for the whole run, ascending in a snapshot
@@ -923,6 +934,7 @@ struct Snapshot {
     std::uint64_t broken = 0;  // map marker index, one bit per removed piece
     // Zombies only. The recipient's nearest zombies, sorted by serial.
     std::vector<ZombieView> zombies;
+    ZombieEconomy economy{};
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or

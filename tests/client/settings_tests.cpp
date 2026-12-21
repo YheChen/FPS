@@ -77,6 +77,23 @@ TEST_CASE("a quick click on both mouse buttons survives until one gameplay tick"
     CHECK(released.buttons == 0);
 }
 
+TEST_CASE("a wall purchase keeps a short Use press for exactly one tick", "[zombies][client]") {
+    const Settings settings;
+    eng::InputState input;
+    game::WeaponButtons buttons;
+    input.apply_key(eng::Key::E, true);
+    input.apply_key(eng::Key::E, false);
+    buttons.update(settings, input, true);
+    input.begin_frame();
+    buttons.update(settings, input, true);
+    game::InputCommand command;
+    buttons.apply(command);
+    CHECK(game::has_button(command, game::Button::Use));
+    command = {};
+    buttons.apply(command);
+    CHECK_FALSE(game::has_button(command, game::Button::Use));
+}
+
 TEST_CASE("weapon cycling wraps in both directions and skips unowned slots", "[settings]") {
     CHECK(game::cycle_weapon(0, -1, 0xff) == game::kRocketSlot);
     CHECK(game::cycle_weapon(game::kRocketSlot, 3, 0xff) == 2);

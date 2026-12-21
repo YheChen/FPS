@@ -193,6 +193,13 @@ void ServerGame::finish_replay_tick() {
         mix(p.stats.deaths);
         mix(p.stats.objectives);
         mix(p.loadout.slot);
+        if (mode() == MatchMode::Zombies) {
+            mix(p.loadout.owned);
+            for (const auto& weapon : p.loadout.weapons)
+                mix(static_cast<std::uint32_t>(weapon.ammo));
+            mix(static_cast<std::uint32_t>(p.repairing.value_or(economy_.boards.size())));
+            mix(p.repair_ticks);
+        }
         scalar(p.health.current);
         scalar(p.health.armor);
         scalar(p.state.position.x);
@@ -202,6 +209,15 @@ void ServerGame::finish_replay_tick() {
         scalar(p.state.velocity.y);
         scalar(p.state.velocity.z);
     }
+    if (mode() == MatchMode::Zombies) {
+        mix(economy_.opened);
+        for (const auto points : economy_.points)
+            mix(points);
+        for (const auto boards : economy_.boards)
+            mix(boards);
+        for (const auto count : paid_repairs_)
+            mix(count);
+    }
     // The horde is simulated, never recorded, so it must replay exactly.
     for (const auto& zombie : zombies_) {
         if (!zombie)
@@ -210,6 +226,7 @@ void ServerGame::finish_replay_tick() {
         mix(static_cast<std::uint32_t>(zombie->state) |
             (static_cast<std::uint32_t>(zombie->state_ticks) << 8u));
         mix(zombie->target);
+        mix(zombie->window.value_or(kNoPlayer));
         scalar(zombie->health);
         scalar(zombie->position.x);
         scalar(zombie->position.y);

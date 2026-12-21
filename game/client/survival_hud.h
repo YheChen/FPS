@@ -10,19 +10,26 @@
 #include <string>
 #include <string_view>
 
+#include "engine/physics/physics_world.h"
 #include "game/client/net_client.h"
 #include "game/client/search_hud.h"
 #include "game/client/settings.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
 #include "game/client/zombies_hud.h"
+#include "game/shared/map_markers.h"
+#include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/survival.h"
+#include "game/shared/weapon.h"
+#include "game/shared/zombie_economy.h"
 
 namespace game {
 
 inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const Settings& settings,
-                              bool touch, bool gamepad) {
+                              bool touch, bool gamepad, const MapMarkers& map,
+                              const eng::PhysicsWorld& world, const PlayerState& player,
+                              glm::vec3 forward, const Loadout& loadout, const Arsenal& arsenal) {
     const auto screen = ImGui::GetIO().DisplaySize;
     const float s = ShopControls::scale(screen.x, screen.y);
     if (s <= 0 || !coop_mode(net.objectives().mode))
@@ -42,8 +49,8 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
     const auto number = net.team_score(Team::A);
     if (zombies) {
         std::size_t team = 0;
-        for (const auto& [id, player] : net.players())
-            team += player.team == Team::A ? 1u : 0u;
+        for (const auto& [id, member] : net.players())
+            team += member.team == Team::A ? 1u : 0u;
         const auto top = zombies_ui::top_bar(number, wave, team);
         label(-115, 26, 24, 98, ui::accent, top.round);
         const bool resting = top.left.empty();
@@ -111,16 +118,40 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
             }
         }
     }
-    if (target == kNoPlayer)
+    if (target == kNoPlayer && !zombies)
         return;
-
-    const int seconds = (wave.bleed_ticks[target] + 59) / 60;
-    const auto ticks = wave.revive_ticks[target];
     const auto key =
         touch ? "USE"
         : gamepad
             ? binding_name(settings.pad_bindings[static_cast<std::size_t>(PadAction::Interact)])
             : binding_name(settings.bindings[static_cast<std::size_t>(Action::Use)]);
+    // A nearby casualty has first claim on Use, as on the server.
+    if (target == kNoPlayer) {
+        if (me >= kMaxPlayers || !net.self_alive())
+            return;
+        const auto& economy = net.economy();
+        const auto points = economy.points[me];
+        bar.box(-78, 58, 156, 28, ui::panel);
+        label(0, 72, 17, 144, search_ui::kGold, std::format("{} POINTS", points));
+        const auto item =
+            zombie_target(map, economy, player.position, forward, eye_height_for(player));
+        if (!zombie_sight(world, player.position, item))
+            return;
+        const auto prompt = zombies_ui::use_prompt(key, map, item, economy, points, loadout,
+                                                   arsenal, net.rules().weapons, gamepad && !touch);
+        if (!prompt.text.empty()) {
+            const float y = screen.y / s * 0.60f;
+            const float width =
+                std::min(400.0f, 38.0f + ui::measure(19 * s, prompt.text, true).x / s);
+            bar.box(-width * 0.5f, y, width, 36, search_ui::kPanel);
+            bar.box(-width * 0.5f, y, 4, 36, prompt.unavailable ? ui::danger : search_ui::kGold);
+            label(0, y + 18, 19, width - 24, prompt.unavailable ? search_ui::kRed : ui::white,
+                  prompt.text);
+        }
+        return;
+    }
+    const int seconds = (wave.bleed_ticks[target] + 59) / 60;
+    const auto ticks = wave.revive_ticks[target];
     bar.box(-174, 58, 348, 47, ui::panel);
     label(0, 70, 17, 325, ui::danger,
           std::format("{}   /   BLEED OUT IN {}s",

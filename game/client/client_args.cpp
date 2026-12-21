@@ -4,6 +4,7 @@
 #include <system_error>
 
 #include "engine/core/log.h"
+#include "game/client/mode_display.h"
 #include "game/client/server_address.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
@@ -141,6 +142,7 @@ std::string server_host(std::string_view address, std::uint16_t& port) {
 
 ClientArgs parse_client_args(int argc, char** argv) {
     ClientArgs args;
+    bool explicit_map = false;
     const auto quality = [&](std::string_view value) {
         if (const auto preset = parse_quality(value))
             args.quality = *preset;
@@ -221,6 +223,7 @@ ClientArgs parse_client_args(int argc, char** argv) {
         } else if (arg == "--map") {
             if (const auto value = next_value()) {
                 args.map = std::string(*value);
+                explicit_map = true;
             }
         } else if (arg == "--no-vsync") {
             args.vsync = false;
@@ -343,6 +346,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
         args.name = *name;
     }
 #endif
+    if (!explicit_map && args.bots && args.bot_mode == MatchMode::Zombies)
+        args.map = kZombieMaps.front();
     if (args.watch) {
         const auto& id = *args.watch;
         const auto end = id.data() + id.size();

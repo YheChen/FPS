@@ -115,7 +115,8 @@ public:
 
     // Intact cover blocks standing room on the affected storeys.
     // Reapply the complete mask on map load and whenever it changes.
-    void block_breakables(std::span<const Breakable> pieces, std::uint64_t broken);
+    void block_breakables(std::span<const Breakable> pieces, std::uint64_t broken,
+                          std::span<const Breakable> closed_barriers = {});
 
     // A trigger replaces the ordinary outgoing steps on its footprint.
     bool has_links() const { return !links_.empty(); }

@@ -55,6 +55,7 @@
 #include "game/shared/streaks.h"
 #include "game/shared/survival.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
 
 // Authoritative game server: owns the physics world and ALL game state
@@ -139,6 +140,7 @@ public:
 
     // Zombies (M126). The horde as the server holds it, for tests and logs.
     std::span<const std::optional<Zombie>> zombies() const { return zombies_; }
+    const ZombieEconomy& economy() const { return economy_; }
     std::uint16_t zombie_round() const { return survival_.wave; }
     std::uint16_t zombies_left() const { return survival_.remaining; }
     // The first round of each run (--zombie-round), for trying late rounds.
@@ -243,6 +245,9 @@ private:
         BotMemory memory;
         std::optional<SurvivalEnemy> invader;
         Downed down{};
+        bool use_pressed = false;
+        std::optional<std::size_t> repairing;
+        std::uint8_t repair_ticks = 0;
         std::uint32_t down_tick = 0;
         std::uint32_t hurt_tick = 0;  // the last tick any damage landed
         float stride = 0.0f;
@@ -463,7 +468,11 @@ private:
     bool spawn_zombie();
     void clear_zombies();
     void damage_zombie(std::size_t index, std::uint8_t attacker, float amount, HitZone zone,
-                       eng::IServerTransport& net);
+                       eng::IServerTransport& net, bool knife = false);
+    void reset_zombie_economy();
+    void refresh_routes();
+    void zombie_use(std::uint8_t id, bool held, eng::IServerTransport& net);
+    void give_points(std::uint8_t id, std::uint32_t amount);
     std::vector<ZombieView> zombie_views(std::uint8_t viewer) const;
     std::size_t zombie_team() const;
     std::size_t live_zombies() const;
@@ -613,6 +622,9 @@ private:
     std::uint32_t next_invader_tick_ = 0;
     std::array<std::optional<Zombie>, kMaxZombies> zombies_{};
     FlowField flow_;
+    ZombieEconomy economy_;
+    ZombieBarrierCollision barrier_collision_;
+    std::array<std::uint8_t, kMaxPlayers> paid_repairs_{};
     std::uint16_t zombie_serial_ = 0;
     std::uint16_t zombie_queue_ = 0;  // still to rise this round
     std::uint32_t next_zombie_tick_ = 0;

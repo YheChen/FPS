@@ -488,6 +488,9 @@ void MapEditor::properties() {
         auto& modes = scene.modes;
         const auto it = std::find(modes.begin(), modes.end(), mode);
         bool supported = it != modes.end();
+        // Let authors clear a legacy flag. Box maps have no window tool.
+        if (mode == MatchMode::Zombies && !supported)
+            continue;
         if (ImGui::Checkbox(kModes[i].menu.data(), &supported)) {
             history_.edit();
             if (supported)

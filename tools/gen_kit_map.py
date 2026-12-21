@@ -10,6 +10,7 @@ import math
 import struct
 from pathlib import Path
 
+import depot
 import dust2
 import mirage
 import nuketown
@@ -138,6 +139,7 @@ ___________________
 """
 
 MAPS = {
+    "depot": depot.LAYOUT,
     "dust2": dust2.LAYOUT,
     "mirage": mirage.LAYOUT,
     "nuketown": nuketown.LAYOUT,
@@ -596,13 +598,34 @@ class Arena:
         if len(landings) != sum(row.count("+") for row in rows):
             raise ValueError("Unpaired + in layout")
 
+    def marker(self, name, position, *, yaw=None, size=None, **extras):
+        """Empty node. Positive yaw rotates local -Z towards -X in glTF."""
+        node = {"name": name, "translation": position}
+        if yaw is not None:
+            angle = math.radians(yaw) / 2
+            node["rotation"] = [0, math.sin(angle), 0, math.cos(angle)]
+        if size:
+            node["scale"] = size
+        if extras:
+            node["extras"] = extras
+        self.nodes.append(node)
+
+    def wallgun(self, index, weapon, position, yaw, price, ammo_price):
+        self.marker(f"wallgun_{weapon}_{index}", position, yaw=yaw, price=price,
+                    ammo_price=ammo_price)
+
+    def barrier(self, index, center, size, price):
+        self.marker(f"barrier_{index}", center, size=size, price=price)
+
+    def window(self, index, position, yaw, area):
+        self.marker(f"window_{index}", position, yaw=yaw, area=area)
+
+    def zombie_spawn(self, index, position, area, window):
+        self.marker(f"zombie_spawn_{index}", position, area=area, window=window)
+
     def export(self, path, name, markers, lighting, yaws=None):
         for label, position in markers.items():
-            node = {"name": label, "translation": position}
-            if yaws and label in yaws:
-                angle = math.radians(yaws[label]) / 2
-                node["rotation"] = [0, math.sin(angle), 0, math.cos(angle)]
-            self.nodes.append(node)
+            self.marker(label, position, yaw=yaws.get(label) if yaws else None)
         scene = {"name": name, "nodes": list(range(len(self.nodes))),
                  "extras": {"lighting": lighting}}
         gltf = {

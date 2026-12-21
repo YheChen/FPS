@@ -85,6 +85,7 @@ struct GltfNode {
     int skin = -1;    // index into GltfModel::skins, -1 = not skinned
     int parent = -1;  // index into GltfModel::nodes, -1 = a scene root
     std::vector<int> children;
+    std::string extras;  // Optional node metadata as JSON, interpreted by the game.
 };
 
 // A skin binds a mesh's vertex joint indices to a set of nodes.

@@ -253,6 +253,7 @@ public:
     MatchMode match_mode() const { return match_mode_; }
     const RoundView& round() const { return round_; }
     const SurvivalView& survival() const { return survival_; }
+    const ZombieEconomy& economy() const { return economy_; }
     std::uint16_t money() const { return money_; }
     std::uint8_t owned() const { return owned_; }
     bool owns_slot(std::uint8_t slot) const { return owns_weapon(owned_, slot); }
@@ -429,6 +430,7 @@ private:
     MatchMode match_mode_ = MatchMode::Tdm;
     RoundView round_;
     SurvivalView survival_;
+    ZombieEconomy economy_;
     ZombieTracks zombie_tracks_;
     std::uint16_t money_ = 0;
     std::uint8_t owned_ = 0;

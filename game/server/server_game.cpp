@@ -112,16 +112,19 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup, Hou
         arsenal_.size() < kMaxWeapons)
         throw std::invalid_argument("Gun Game, Duel and party modes need the complete arsenal");
     cover_collision_.install(world_, markers_.breakables);
+    if (map.mode == MatchMode::Zombies)
+        barrier_collision_.install(world_, markers_);
     if (map.custom)
         add_box_collision(world_, *map.custom);
     else
         game::add_map_collision(world_, map.meshes);
     configure_jump_pads(markers_.traversal, move_);
     nav_ = build_nav(map.meshes, map_name_, markers_.traversal, move_);
-    nav_.block_breakables(markers_.breakables, 0);
-    if (map.mode == MatchMode::Zombies)
-        flow_.prepare(nav_);
     objectives_.reset(map.mode, markers_.objectives, rules_.score_limit);
+    if (map.mode == MatchMode::Zombies)
+        reset_zombie_economy();
+    else
+        nav_.block_breakables(markers_.breakables, 0);
     if (map.mode == MatchMode::Duel)
         start_duel_round(round_, 1);
     pickup_ticks_.resize(markers_.pickups.size());
@@ -326,6 +329,10 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         const glm::vec3 spawn = pick_spawn(player.team);
         player.state.position = spawn;
         objectives_.state.rungs[slot] = 0;
+        if (mode() == MatchMode::Zombies) {
+            economy_.points[slot] = kZombieStartPoints;
+            paid_repairs_[slot] = 0;
+        }
         set_spawn_loadout(player, slot);
         party_join(player);
         if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup)
@@ -677,6 +684,8 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     } else {
         balance_depart(player_id);
         forfeit(player_id);
+        economy_.points[player_id] = 0;
+        paid_repairs_[player_id] = 0;
     }
     players_[player_id].reset();
     if (phase_ == MatchPhase::Warmup && (stats_ || replay_sides_) && !free_for_all(mode()) &&
@@ -839,6 +848,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
             has_button(command, Button::Streak) && !has_button(player.last_command, Button::Streak);
         const bool tactical = has_button(command, Button::Tactical) &&
                               !has_button(player.last_command, Button::Tactical);
+        player.use_pressed =
+            has_button(command, Button::Use) && !has_button(player.last_command, Button::Use);
         player.last_command = command;
         player.view_yaw = command.yaw;
         player.view_pitch = command.pitch;
@@ -1217,8 +1228,10 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         all.round = round_;
         if (coop_mode(mode()))
             all.survival = survival_view(std::bitset<kMaxPlayers>{}.set());
-        if (mode() == MatchMode::Zombies)
+        if (mode() == MatchMode::Zombies) {
             all.zombies = zombie_views(kNoPlayer);
+            all.economy = economy_;
+        }
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (!players_[id])
                 continue;
@@ -1302,8 +1315,10 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         snapshot.objectives = objectives_.state;
         if (coop_mode(mode()))
             snapshot.survival = survival_view(slot->replicated);
-        if (mode() == MatchMode::Zombies)
+        if (mode() == MatchMode::Zombies) {
             snapshot.zombies = zombie_views(source);
+            snapshot.economy = economy_;
+        }
         if (mode() == MatchMode::KillConfirmed || mode() == MatchMode::Hardpoint ||
             coop_mode(mode())) {
             for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
@@ -1742,11 +1757,7 @@ void ServerGame::sync_cover(std::uint64_t previous) {
     if (previous == cover_.broken)
         return;
     cover_collision_.apply(world_, cover_.broken);
-    nav_.block_breakables(markers_.breakables, cover_.broken);
-    flow_.unlink();
-    for (auto& player : players_)
-        if (player && player->is_bot)
-            player->bot_state.route = {};
+    refresh_routes();
     if (!recording_)
         return;
     if (!cover_.broken) {
@@ -1973,7 +1984,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
     }
     for (std::size_t z = 0; z < zombies_.size(); ++z)
         if (zombie_hit[z])
-            damage_zombie(z, shooter_id, damage_by_zombie[z], zone_by_zombie[z], net);
+            damage_zombie(z, shooter_id, damage_by_zombie[z], zone_by_zombie[z], net, weapon.melee);
 }
 
 void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount,
@@ -2293,6 +2304,8 @@ void ServerGame::restrict_loadout(Player& player) const {
 }
 
 void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
+    player.repairing.reset();
+    player.repair_ticks = 0;
     player.state.infected = mode() == MatchMode::Infected && player.team == Team::B;
     const float base_health = player.state.infected ? static_cast<float>(kInfectedHealth) : 100.0f;
     player.health.max = player.health.current = base_health * rules_.health_scale;
@@ -2848,6 +2861,8 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     // would stack two arenas on top of each other.
     world_ = eng::PhysicsWorld{};
     cover_collision_.install(world_, next.markers.breakables);
+    if (next.mode == MatchMode::Zombies)
+        barrier_collision_.install(world_, next.markers);
     if (next.custom)
         add_box_collision(world_, *next.custom);
     else
@@ -2968,7 +2983,9 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         start_duel_round(round_, 1);
     // Between matches, not on the first tick of round 1.
     if (mode() == MatchMode::Zombies)
-        flow_.prepare(nav_);
+        reset_zombie_economy();
+    else
+        economy_ = {};
     pickup_ticks_.assign(markers_.pickups.size(), 0);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id]) {

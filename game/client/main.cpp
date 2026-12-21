@@ -109,6 +109,7 @@
 #include "game/client/weapon_controls.h"
 #include "game/client/weapon_effects.h"
 #include "game/client/web_maps.h"
+#include "game/client/zombie_props.h"
 #include "game/client/zombie_tracks.h"
 #include "game/shared/bot.h"
 #include "game/shared/break_damage.h"
@@ -136,6 +137,7 @@
 #include "game/shared/shot_prediction.h"
 #include "game/shared/surface.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
 
 namespace {
@@ -398,6 +400,7 @@ enum class DrawKind : std::uint8_t {
     Crate,      // unit cube with the shared wood texture
     Fragment,   // tapered debris from broken glass or wood
     Cube,       // the unit cube (targets)
+    WallGun,    // a plaque with the side profile of weapon slot mesh
     Character,  // the skinned figure, posed by `joint_offset`
     Weapon,     // a weapon in a character's hand, `mesh` is its arsenal slot
 };
@@ -1246,7 +1249,6 @@ game::InputCommand make_command(const eng::InputState& input, const Settings& se
     game::set_button(command, game::Button::Grenade, settings.held(input, game::Action::Grenade));
     game::set_button(command, game::Button::Tactical, settings.held(input, game::Action::Tactical));
     game::set_button(command, game::Button::Streak, settings.held(input, game::Action::Streak));
-    game::set_button(command, game::Button::Use, settings.held(input, game::Action::Use));
     return command;
 }
 
@@ -1314,6 +1316,8 @@ int main(int argc, char** argv) {
     auto sky = eng::Sky::create();
     game::SmokeRenderer smoke;
     game::BreakEffects cover;
+    game::ZombieBarrierCollision barriers;
+    std::array<std::optional<eng::Texture2D>, game::kMaxWeapons> wall_signs;
     auto joint_texture = eng::JointTexture::create(kMaxJoints);
     if (!imgui || !masked_depth || !depth_shader || !debug_draw || !shadow_map ||
         !particle_renderer || !postfx || !sky || !smoke.ready() || !cover.ready() ||
@@ -1669,6 +1673,8 @@ int main(int argc, char** argv) {
         zombie_figures.clear();
         world = eng::PhysicsWorld{};
         cover.install(world, arena_markers.breakables);
+        barriers.install(world, arena_markers);
+        barriers.apply(world, 0xffff);  // Disabled outside Zombies, including practice.
         seen_cover = false;
         practice_cover = {};
         if (active_boxes)
@@ -1747,6 +1753,7 @@ int main(int argc, char** argv) {
         seen_cover = false;
         practice_cover = {};
         sync_cover(0, true);
+        barriers.apply(world, 0xffff);
     };
 
     // Footsteps. The one sound in the game that is pure information: an enemy
@@ -2740,6 +2747,9 @@ int main(int argc, char** argv) {
         // Apply reliable round spawns after a map rebuild and before
         // predicting the first input at the new position.
         if (online) {
+            barriers.apply(world, net->match_mode() == game::MatchMode::Zombies
+                                      ? net->economy().opened
+                                      : std::uint16_t{0xffff});
             // Use the same collision for new commands and the later replay
             // of pending commands. Joining an already damaged map is quiet.
             if (const auto broken = net->broken()) {
@@ -2785,6 +2795,8 @@ int main(int argc, char** argv) {
             }
             playback->advance(theater, paused ? 0.0 : dt);
             sync_cover(playback->cursor.game().broken(), seeking);
+            if (playback->replay.mode == game::MatchMode::Zombies)
+                barriers.apply(world, playback->cursor.game().economy().opened);
         }
         if (!paused && (!online || !net->paused())) {
             step.advance(dt);
@@ -4104,11 +4116,11 @@ int main(int argc, char** argv) {
         const auto draw_zombie = [&](const game::ZombiePose& pose) {
             ZombieFigure& figure = zombie_figures[pose.serial];
             figure.frame = zombie_frame;
-            update_character_animation(
-                figure.animation,
-                CharacterMotion{pose.feet, pose.velocity, pose.yaw, true, false,
-                                pose.state != game::ZombieState::Dying},
-                game::kMove.max_speed, static_cast<float>(dt));
+            update_character_animation(figure.animation,
+                                       CharacterMotion{pose.feet, pose.velocity, pose.yaw, true,
+                                                       pose.state == game::ZombieState::Climb,
+                                                       pose.state != game::ZombieState::Dying},
+                                       game::kMove.max_speed, static_cast<float>(dt));
             const bool dead = figure.animation.dead;
             glm::mat4 model =
                 glm::translate(glm::mat4{1.0f}, dead ? figure.animation.death_position : pose.feet);
@@ -4124,12 +4136,33 @@ int main(int argc, char** argv) {
             draw_items.push_back({model, DrawKind::Character, -1, game::zombie_tint(pose), offset,
                                   static_cast<int>(character_skeleton->joint_count())});
         };
+        const auto draw_props = [&](const game::ZombieEconomy& economy) {
+            game::zombies_ui::submit_props(
+                arena_markers, economy,
+                [&](const glm::mat4& model, glm::vec3 tint) {
+                    draw_items.push_back({model, DrawKind::Cube, -1, tint});
+                },
+                [&](const glm::mat4& model, std::uint8_t slot) {
+                    const auto* source = weapon_model_for(slot);
+                    if (!source || slot >= wall_signs.size())
+                        return;
+                    auto& sign = wall_signs[slot];
+                    if (!sign)
+                        sign.emplace(eng::Texture2D::from_pixels(
+                            game::zombies_ui::kSignWidth, game::zombies_ui::kSignHeight,
+                            game::zombies_ui::wall_stencil(source->boxes), true));
+                    draw_items.push_back({model, DrawKind::WallGun, slot, glm::vec3{1.7f}});
+                });
+        };
         ++zombie_frame;
         if (online && !showing_highlight && net->match_mode() == game::MatchMode::Zombies) {
+            draw_props(net->economy());
             for (const auto& pose : net->zombie_tracks().sample(remote_render_tick))
                 draw_zombie(pose);
         } else if (mode == Mode::Replay && playback && !showing_highlight) {
             // Replays re-run the server, horde included.
+            if (playback->replay.mode == game::MatchMode::Zombies)
+                draw_props(playback->cursor.game().economy());
             for (const auto& zombie : playback->cursor.game().zombies())
                 if (zombie)
                     draw_zombie(game::zombie_pose(*zombie));
@@ -4277,6 +4310,7 @@ int main(int argc, char** argv) {
                         cover.draw_fragment();
                         ++draw_calls;
                         break;
+                    case DrawKind::WallGun:
                     case DrawKind::Crate:
                     case DrawKind::Cube:
                         cube.draw();
@@ -4395,6 +4429,10 @@ int main(int argc, char** argv) {
             lit_shader->set_vec3("u_tint", item.tint);
             if (item.kind == DrawKind::Character) {
                 character_mesh.draw();
+            } else if (item.kind == DrawKind::WallGun) {
+                wall_signs[static_cast<std::size_t>(item.mesh)]->bind(0);
+                cube.draw();
+                white.bind(0);
             } else if (item.kind == DrawKind::Crate) {
                 cover.draw_crate(cube, white);
             } else if (item.kind == DrawKind::Fragment) {
@@ -4896,7 +4934,9 @@ int main(int argc, char** argv) {
                     game::draw_search_hud(*net, camera, watching, arena_markers.sites);
                 } else if (game::coop_mode(net->match_mode())) {
                     game::draw_survival_hud(*net, watching, settings, touch_enabled,
-                                            input.gamepad_connected());
+                                            input.gamepad_connected(), arena_markers, world, player,
+                                            game::view_direction(view_yaw, view_pitch), loadout,
+                                            arsenal);
                 } else {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);

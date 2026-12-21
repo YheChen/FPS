@@ -282,15 +282,73 @@ void slide_on_grid(const NavGrid& grid, Zombie& zombie, glm::vec2 step) {
     }
 }
 
+namespace {
+
+// Exterior marker lanes have no walkable route through the player clip.
+// Walk down the lane, strip boards at the sill, then vault onto the grid.
+// Only one zombie can work on or pass through a given window at a time.
+void enter_window(Zombie& z, const ZombieWindow& window, std::uint8_t& boards,
+                  std::span<const std::optional<Zombie>> horde, float dt) {
+    const auto sill = window.position - 0.55f * window.inward;
+    if (z.state == ZombieState::Climb) {
+        const float t =
+            1.0f - static_cast<float>(--z.state_ticks) / static_cast<float>(kZombieClimbTicks);
+        z.position = glm::mix(sill, z.landing, t);
+        z.position.y += 4.0f * t * (1.0f - t);
+        if (z.state_ticks == 0) {
+            z.position = z.landing;
+            z.state = ZombieState::Chasing;
+            z.window.reset();
+        }
+        return;
+    }
+
+    if (z.state == ZombieState::Tear) {
+        if (--z.state_ticks != 0)
+            return;
+        if (boards)
+            --boards;
+    } else {
+        const auto gap = sill - z.position;
+        const auto distance = glm::length(gap);
+        z.yaw = face(flat(gap));
+        const float travel = z.speed * dt;
+        for (const auto& other : horde) {
+            if (!other || other->window != z.window || other->serial == z.serial ||
+                other->state == ZombieState::Dying)
+                continue;
+            const float ahead = glm::distance(sill, other->position);
+            if ((ahead < distance || (ahead == distance && other->serial < z.serial)) &&
+                glm::distance(z.position, other->position) < 2.0f * kZombieRadius + travel)
+                return;
+            if (distance <= travel &&
+                (other->state == ZombieState::Climb || other->state == ZombieState::Tear))
+                return;
+        }
+        if (distance > travel) {
+            z.position += gap * (travel / distance);
+            return;
+        }
+        z.position = sill;
+        z.yaw = face(flat(window.inward));
+    }
+
+    z.state = boards ? ZombieState::Tear : ZombieState::Climb;
+    z.state_ticks = boards ? kZombieTearTicks : kZombieClimbTicks;
+}
+
+}  // namespace
+
 HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid,
-                     const FlowField& flow, std::span<const ZombiePrey> prey, float dt) {
+                     const FlowField& flow, std::span<const ZombiePrey> prey, float dt,
+                     std::span<const ZombieWindow> windows, std::span<std::uint8_t> boards) {
     HordeTick result;
     // Separation reads where everyone stood at the start of the tick, so the
     // pool order never decides who gives way.
     std::vector<glm::vec2> start(horde.size());
     std::vector<std::uint8_t> solid(horde.size(), 0);
     for (std::size_t i = 0; i < horde.size(); ++i) {
-        if (horde[i] && horde[i]->state != ZombieState::Dying) {
+        if (horde[i] && !horde[i]->window && horde[i]->state != ZombieState::Dying) {
             start[i] = flat(horde[i]->position);
             solid[i] = 1;
         }
@@ -316,6 +374,14 @@ HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid
         if (z.state == ZombieState::Dying) {
             if (--z.state_ticks == 0)
                 horde[i].reset();
+            continue;
+        }
+        if (z.window) {
+            const auto index = *z.window;
+            if (index < windows.size() && index < boards.size())
+                enter_window(z, windows[index], boards[index], horde, dt);
+            else
+                result.lost.push_back(i);
             continue;
         }
         if (z.state == ZombieState::WindUp) {

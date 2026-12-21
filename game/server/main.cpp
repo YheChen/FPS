@@ -249,8 +249,8 @@ ServerArgs parse_args(int argc, char** argv) {
     }
     if (args.map_rotation.empty()) {
         if (args.map.empty())
-            args.map =
-                args.mode == game::MatchMode::Zombies ? "maps/depot.glb" : "maps/arena01.glb";
+            args.map = args.mode == game::MatchMode::Zombies ? game::kZombieMaps.front()
+                                                             : "maps/arena01.glb";
         args.map_rotation.push_back({args.map, args.mode});
     }
     return args;

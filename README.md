@@ -66,6 +66,8 @@ speaking the same protocol.
   The school bus shields the crossing at the south end of the street.
 - **[Mirage](docs/maps.md#mirage)** — drop from Palace onto A, push B
   through Apartments or take Mid and split at Connector and Short.
+- **[Cold Store](docs/maps.md#cold-store)** — lead the horde around the
+  sorting line, buy your way through four areas and climb to the plant loft.
 - **[Pool](docs/maps.md#pool)** — drop into the water to fight for B,
   flank through the red and blue locker rooms or slip across the back hall.
 - **Play vs Bots** — choose the arena, mode, bot count and skill without
@@ -534,7 +536,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,190 Catch2 test cases (1,177 with client off) + a shell test suite
+tests/            1,196 Catch2 test cases (1,183 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -552,7 +554,9 @@ The generator writes named empty nodes into the GLB. Number `spawn_N` and
 share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
 two timer slots. The client and server must ship the same built-in maps.
 
-The six kit maps use [a separate generator](tools/gen_kit_map.py).
+The eight kit maps use [a separate generator](tools/gen_kit_map.py).
+Run `python3 tools/gen_kit_map.py coldstore` to rebuild Cold Store and its plan
+from [its layout](tools/coldstore.py). Use `depot` for the smaller Zombies map.
 Run `python3 tools/gen_kit_map.py dust2` to rebuild Dust II and its plan
 from [its layout](tools/dust2.py). Use `python3 tools/gen_kit_map.py nuketown`
 for [Nuketown](tools/nuketown.py). Use `python3 tools/gen_kit_map.py mirage`
@@ -614,7 +618,8 @@ or run the client directly. Hold `E` at a site to plant or at the bomb to defuse
 Each `--map` or `--maps` entry needs at least `spawn_0`. CTF also requires
 `flag_a` and `flag_b`, Domination requires `point_0` through `point_2`, and
 Search & Destroy requires `site_a` and `site_b`. Hardpoint needs 2–16
-consecutive markers from `hill_0`. Each shipped arena has three hills.
+consecutive markers from `hill_0`. Zombies needs a boarded window and
+a screened spawn lane in the starting area.
 
 `--map` reads `vis_` (decoration), `col_` (invisible solids), `clip_` (player
 barriers), material `extras.surface` and the optional `kill_height` marker.
@@ -768,7 +773,8 @@ keys, D-pad and A, or tap an item.
 Choose Play vs Bots → Zombies or run `--bots 1 --mode zombies` locally
 (`?bots=1&mode=zombies` in a browser). Use `--mode zombies` on a server and
 `--zombie-round N` to start runs at a later round. The default Zombies
-map is Depot (`--map maps/depot.glb`). Zombies tear boards off the windows
+map is Cold Store (`--map maps/coldstore.glb`). Use `--map maps/depot.glb`
+to practise on a smaller map. Zombies tear boards off the windows
 before climbing through. A raised arm and a growl come before each swing,
 which misses if you are out of reach when it lands. Revive works as in
 Survival. Round breaks last ten seconds.
@@ -1013,8 +1019,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,190 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,177, omitting the Opus and desktop transport tests.
+**1,196 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,183, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1222,7 +1228,8 @@ Zombies seats one team of up to eight humans, with no bots yet. The horde
 has 64 slots, and up to 20 zombies are up at once for one player, plus six
 per extra player. Each client receives up to 48, prioritising zombies within 30 m,
 then the nearest within 90 m in front. Zombies has no pickups, killstreaks
-or rating. Only maps with windows and zombie spawns support this mode.
+or rating. Choose Cold Store or Depot. Both maps have boarded windows
+and dedicated exterior spawns.
 Points belong to the current run and cap at 9,999,999 per player.
 The run ends at round 999 or when nobody is standing.
 

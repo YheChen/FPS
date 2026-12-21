@@ -5,11 +5,32 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
 
+#include <array>
 #include <cmath>
+
+#include "engine/assets/gltf_loader.h"
+#include "game/client/map_preview.h"
+#include "game/shared/move_config.h"
 
 namespace {
 
 using Catch::Approx;
+
+TEST_CASE("preview markers frame a room at eye height without creating a player spawn",
+          "[camera][maps]") {
+    std::array<eng::GltfNode, 2> nodes{};
+    nodes[0].name = "preview_5";
+    nodes[0].transform[3] = {2.0f, 4.2f, -6.0f, 1.0f};
+    nodes[1].name = "window_0";
+    const auto camera = game::map_preview_camera(nodes, "preview_5", 1.2f, -0.2f);
+    REQUIRE(camera);
+    CHECK(camera->position.y == Approx(4.2f + game::kMove.eye_height));
+    CHECK(camera->yaw == Approx(1.2f));
+    CHECK(camera->pitch == Approx(-0.2f));
+    CHECK_FALSE(game::map_preview_camera(nodes, "window_0", 0, 0));
+    nodes[0].mesh = 0;
+    CHECK_FALSE(game::map_preview_camera(nodes, "preview_5", 0, 0));
+}
 
 TEST_CASE("camera looks down -Z at rest", "[camera]") {
     const eng::Camera camera{};

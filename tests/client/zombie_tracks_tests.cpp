@@ -162,6 +162,17 @@ TEST_CASE("the Use prompt prices guns, holstered magazines, barriers and boards"
     CHECK(prompt(ZombieUse::Window).text.empty());
 }
 
+TEST_CASE("Cold Store draws a rail clipping the edge and skips it outside the view",
+          "[zombies][client][coldstore]") {
+    const glm::mat4 view{1.0f};
+    glm::mat4 rail{1.0f};
+    rail[0] = {3, 0.1f, 0, 0};
+    rail[3] = {2, 0, 0, 1};
+    CHECK(game::zombies_ui::prop_in_view(view, rail));
+    rail[3].x = 3.0f;
+    CHECK_FALSE(game::zombies_ui::prop_in_view(view, rail));
+}
+
 TEST_CASE("opening a barrier and tearing boards remove the corresponding geometry",
           "[zombies][client]") {
     using namespace game;

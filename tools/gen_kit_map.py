@@ -10,6 +10,7 @@ import math
 import struct
 from pathlib import Path
 
+import coldstore
 import depot
 import dust2
 import mirage
@@ -139,6 +140,7 @@ ___________________
 """
 
 MAPS = {
+    "coldstore": coldstore.LAYOUT,
     "depot": depot.LAYOUT,
     "dust2": dust2.LAYOUT,
     "mirage": mirage.LAYOUT,
@@ -278,6 +280,7 @@ def encode(gltf, binary):
 class Arena:
     def __init__(self, layout):
         self.tints = layout.get("tints", {})
+        self.emission = layout.get("emission", {})
         self.finishes = layout.get("finishes", {})
         self.pieces = layout.get("pieces", {})
         self.shapes = layout.get("shapes", {})
@@ -368,7 +371,9 @@ class Arena:
             pbr["baseColorTexture"] = {"index": texture}
         material = {"name": material_name, "extras": {"surface": surface},
                     "pbrMetallicRoughness": pbr}
-        if name == "detail-pipe":
+        if name in self.emission:
+            material["emissiveFactor"] = self.emission[name]
+        elif name == "detail-pipe":
             material["emissiveFactor"] = [1, .54, .11]
         if material not in self.materials:
             self.materials.append(material)
@@ -464,8 +469,8 @@ class Arena:
         self.decor("detail-pipe", (x, y, z), (1.35, 1, 1.35))
         self.lamp_strip(x, y, z)
 
-    def lamp_strip(self, x, y, z, intensity=18):
-        light = {"type": "point", "color": [1, .64, .32], "intensity": intensity, "range": 8}
+    def lamp_strip(self, x, y, z, intensity=18, color=(1, .64, .32)):
+        light = {"type": "point", "color": color, "intensity": intensity, "range": 8}
         self.nodes.append({"name": f"lamp_{len(self.lights)}", "translation": [x, y - .15, z],
                            "extensions": {"KHR_lights_punctual": {"light": len(self.lights)}}})
         self.lights.append(light)
@@ -493,6 +498,12 @@ class Arena:
                     self.decor("gutter-vertical", (sx, height, sz), (3, 1.7, 3))
                     self.decor("detail-pipe", (sx, height + 3.3, sz), (2.2, .6, 2.2))
 
+    def staircase(self, origin, direction):
+        """The centre of an 8 m run, at the lower floor height."""
+        turn = STAIRS[direction][2]
+        self.decor("stairs-closed", origin, (4 / 1.3, RISE / 2.5, 2), turn)
+        self.place("ramp_concrete", origin, (4, RISE, 8), turn, "col_")
+
     def storey(self, rows, level, above):
         width, depth = len(rows[0]), len(rows)
         y = RISE * level
@@ -508,13 +519,12 @@ class Arena:
                 if token == " ":
                     continue
                 if token in STAIRS:
-                    dx, dz, turn = STAIRS[token]
+                    dx, dz, _ = STAIRS[token]
                     if cell(c + dx, r + dz) != "+" or (c + dx, r + dz) in landings:
                         raise ValueError("Each staircase needs its own adjacent +")
                     landings.add((c + dx, r + dz))
                     origin = (x + dx * 2, y, z + dz * 2)
-                    self.decor("stairs-closed", origin, (4 / 1.3, RISE / 2.5, 2), turn)
-                    self.place("ramp_concrete", origin, (4, RISE, 8), turn, "col_")
+                    self.staircase(origin, token)
                     continue
                 if token == "+":
                     continue

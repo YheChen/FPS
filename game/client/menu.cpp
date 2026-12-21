@@ -32,6 +32,7 @@
 #include "game/shared/cosmetics.h"
 #include "game/shared/house_presets.h"
 #include "game/shared/house_rules.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_class.h"
 #include "game/shared/series.h"

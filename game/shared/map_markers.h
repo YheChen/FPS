@@ -21,6 +21,11 @@ struct GltfNode;
 
 namespace game {
 
+// The browser menu lists these before any map package has loaded. The
+// first entry is the default for both local and dedicated Zombies games.
+inline constexpr std::array<std::string_view, 2> kZombieMaps{"maps/coldstore.glb",
+                                                             "maps/depot.glb"};
+
 struct ObjectiveLayout {
     std::array<glm::vec3, 2> bases{};
     std::array<glm::vec3, 3> points{};

@@ -144,6 +144,53 @@ inside. Screen each spawn from players and leave a clear approach to
 floor. Use `arena.wallgun`, `arena.barrier`, `arena.window` and
 `arena.zombie_spawn` as in [Depot](../tools/depot.py).
 
+## Cold Store
+
+Run `fps_server --mode zombies --map maps/coldstore.glb` or choose
+Cold Store under Zombies. The team starts in Dispatch with two windows
+and an SMG on the north wall for 400 points. The first 500 points can
+instead open Sorter. Circle its conveyor bank to bring the horde into
+a line. A second, longer loop runs around the insulated bins in Freight.
+
+![Cold Store ground floor and Plant loft showing prices, board openings and exterior spawns](screenshots/coldstore-plan.png)
+
+| Area | Open from | Points | Windows | Wall weapon |
+| --- | --- | ---: | ---: | --- |
+| Dispatch | Start | 0 | 2 | SMG |
+| Sorter | Dispatch | 500 | 1 | Shotgun |
+| Freight | Sorter | 850 | 2 | LMG |
+| Brine | Sorter | 1,250 | 1 | Sniper rifle |
+| Plant and loft | Brine | 1,750 | 2 | Rocket launcher |
+
+Freight and Brine branch off Sorter independently. The Brine pumps split
+the approach to Plant. Take the stairs north to reach the loft 4.2 m above
+the plant floor. Watch the west wall on both levels. A separate exterior
+lane feeds each window, including the one on the upper walkway.
+
+These native views use `--screenshot-marker` with yaw and pitch both set to
+zero radians. Each camera faces north.
+
+| Area | Marker | Native view |
+| --- | --- | --- |
+| Dispatch | `preview_0` | [Shutters and wall weapon](screenshots/coldstore/0.webp) |
+| Sorter | `preview_1` | [Conveyor bank](screenshots/coldstore/1.webp) |
+| Freight | `preview_2` | [Insulated bins](screenshots/coldstore/2.webp) |
+| Brine | `preview_3` | [Pumps](screenshots/coldstore/3.webp) |
+| Plant | `preview_4` | [Stairs](screenshots/coldstore/4.webp) |
+| Loft | `preview_5` | [Upper landing](screenshots/coldstore/5.webp) |
+
+The east wall of the loft has space for a power switch and bench. Keep the
+outer walls of the ground-floor rooms free for machines and crate positions.
+The side aisles of the sorter and freight racks can take traps. The open
+6 × 6 m floor centred at (14, 0, −11) in north Freight is reserved for
+a landing zone. These locations have no gameplay markers yet.
+
+Run `python3 tools/gen_kit_map.py coldstore` to rebuild both files from
+[the layout](../tools/coldstore.py). Cold Store uses the existing
+[CC0 Kenney Building Kit](../tools/kits/kenney-building-kit/README.md).
+The generator pairs its stair mesh with a closed wedge, and uses cool
+point lights under fluorescent strips and amber lights over the gates.
+
 ## Depot
 
 Use `--mode zombies --map maps/depot.glb` to try the two loading bays.

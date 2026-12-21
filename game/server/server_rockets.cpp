@@ -20,8 +20,10 @@ void ServerGame::launch(std::uint8_t shooter, const InputCommand& command,
     auto& player = *players_[shooter];
     const auto eye = player.state.position + glm::vec3{0, eye_height_for(player.state), 0};
     const auto direction = shot_direction(player.loadout, command.yaw, command.pitch);
-    const auto& rocket = rockets_.emplace_back(
+    auto& rocket = rockets_.emplace_back(
         launch_rocket(shooter, command.sequence, player.team, eye, direction));
+    if (owns_weapon(player.loadout.upgrades, player.loadout.slot))
+        rocket.damage_scale = kZombieUpgradeDamage;
     FireEventMsg event;
     event.shooter = shooter;
     event.slot = player.loadout.slot;
@@ -107,11 +109,14 @@ void ServerGame::step_rockets(eng::IServerTransport& net) {
             const float amount = rocket_damage_at(gap <= kRocketRadius + 0.0001f ? 0.0f : gap);
             if (amount > 0.0f && blast_visible(world_, position, chest)) {
                 hit = true;
-                damage_zombie(z, shooter, amount * zombie_damage_scale(*zombies_[z], position),
-                              HitZone::Torso, net);
+                damage_zombie(
+                    z, shooter,
+                    amount * it->damage_scale * zombie_damage_scale(*zombies_[z], position),
+                    HitZone::Torso, net);
             }
         }
-        explode_cover(position, kRocketBlastRadius, rocket_damage_at(0.0f), kRocketRadius);
+        explode_cover(position, kRocketBlastRadius, rocket_damage_at(0.0f) * it->damage_scale,
+                      kRocketRadius);
         if (hit && phase_ == MatchPhase::Playing && players_[shooter])
             ++players_[shooter]->stats.hits;
         eng::log::debug("Rocket from {} burst at tick {} input {}", shooter, tick_,

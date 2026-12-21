@@ -131,7 +131,8 @@ speaking the same protocol.
   raises its arm and the swing misses. Revive teammates. Anyone who bleeds
   out returns next round. Earn points to buy weapons and ammo, open
   barriers and rebuild boarded windows. Dodge charges and ground slams
-  every fifth round. Public profiles rank by best round.
+  every fifth round. Power the machines in Cold Store, tune your gun
+  and try the random crate. Public profiles rank by best round.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
   Share a compressed code, send the map to a private room or publish
@@ -243,7 +244,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 50.
+  Currently protocol 51.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -537,7 +538,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,213 Catch2 test cases (1,200 with client off) + a shell test suite
+tests/            1,226 Catch2 test cases (1,213 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -789,6 +790,23 @@ boards. Each of your first ten repairs per round earns 10 points. Hold
 **Tab** to compare points on the scoreboard. On a controller, hold **X**
 to buy. A short tap reloads.
 
+In Cold Store climb to the Plant loft and press **E** at the switch to
+power the machines. Carry four perks. Going down removes the newest.
+
+| Machine | Points | Effect |
+| --- | ---: | --- |
+| Hull | 1,000 | 50 extra health |
+| Ratchet | 750 | 30% shorter reload |
+| Relay | 600 | Revive teammates twice as fast |
+| Pulse | 1,250 | 25% faster fire rate |
+| Hush | 900 | Half a second longer before zombies commit to attacking |
+
+Spend 2,500 points at the loft bench to double the held gun's damage
+and increase its magazine by half. Each gun can be upgraded once. The
+crate works before power and costs 650 per draw. It favours stronger
+guns, including the rocket launcher, and moves after four draws. Follow
+the HUD to its next dock.
+
 Runners arrive in round 2. From round 3 flank brutes to bypass their
 frontal armour. Back away from bloaters in round 4 before they burst.
 From round 5 move out of the acid pools spitters leave behind. Every fifth
@@ -1034,8 +1052,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,213 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,200, omitting the Opus and desktop transport tests.
+**1,226 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,213, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1245,7 +1263,8 @@ per extra player. Each client receives up to 48, prioritising zombies within 30 
 then the nearest within 90 m in front. A living boss always gets a slot.
 Up to 16 acid projectiles and pools can be active. Zombies has no pickups, killstreaks
 or rating. Choose Cold Store or Depot. Both maps have boarded windows
-and dedicated exterior spawns.
+and dedicated exterior spawns. Power, perks, the bench and the crate
+are available in Cold Store. Purchases last for the run.
 Points belong to the current run and cap at 9,999,999 per player.
 The run ends at round 999 or when nobody is standing.
 

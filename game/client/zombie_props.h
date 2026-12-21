@@ -13,6 +13,7 @@
 #include "game/shared/map_chunks.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
+#include "game/shared/zombie_economy.h"
 
 namespace game::zombies_ui {
 
@@ -89,6 +90,49 @@ inline bool prop_in_view(const glm::mat4& projection, const glm::mat4& model) {
     return in_view(projection * model, cube);
 }
 
+// Retain the selected skin's shading under the bench's violet finish.
+inline glm::vec3 weapon_finish(glm::vec3 base, bool upgraded) {
+    return upgraded ? glm::mix(base, glm::vec3{0.48f, 0.09f, 1.0f}, 0.45f) : base;
+}
+
+// Cabinets, lettering and collision are in the GLB. Only the indicator
+// lamps and the single crate change during a run.
+inline void submit_machines(const MapMarkers& map, const ZombieEconomy& economy, auto cube) {
+    const auto light = [&](glm::vec3 point) {
+        const auto lamp = glm::translate(glm::mat4{1}, point - glm::vec3{0, 0.43f, 0});
+        cube(glm::scale(lamp, glm::vec3{0.15f}),
+             economy.power ? glm::vec3{0.08f, 1.0f, 0.55f} : glm::vec3{1.0f, 0.08f, 0.04f});
+    };
+    if (map.power)
+        light(*map.power);
+    if (map.bench)
+        light(*map.bench);
+    for (const auto& machine : map.perk_machines)
+        light(machine.position);
+    if (economy.crate >= map.random_crates.size())
+        return;
+
+    const auto dock = glm::translate(glm::mat4{1}, map.random_crates[economy.crate]);
+    const auto box = [&](glm::vec3 offset, glm::vec3 size, glm::vec3 tint) {
+        cube(glm::scale(glm::translate(dock, offset), size), tint);
+    };
+    constexpr glm::vec3 ice{0.04f, 0.83f, 0.62f};
+    constexpr glm::vec3 alloy{0.32f, 0.42f, 0.47f};
+    constexpr glm::vec3 gold{1.0f, 0.55f, 0.04f};
+    box({0, 0, 0}, {1.92f, 0.60f, 0.28f}, {0.02f, 0.08f, 0.12f});
+    box({0, 0.215f, 0}, {1.98f, 0.16f, 0.32f}, alloy);
+    box({0, 0.105f, 0}, {1.96f, 0.055f, 0.31f}, ice);
+    for (const float side : {-1.0f, 1.0f}) {
+        box({side * 0.67f, 0, 0}, {0.14f, 0.64f, 0.35f}, gold);
+        box({side * 0.67f, 0.1f, 0}, {0.20f, 0.19f, 0.37f}, alloy);
+        box({side * 0.67f, 0.1f, 0}, {0.065f, 0.065f, 0.38f}, ice);
+    }
+    // One light below the latch per draw left before the crate moves.
+    const int left = kCrateUses - economy.crate_uses;
+    for (int i = 0; i < left; ++i)
+        box({0.18f * (static_cast<float>(i) - 1.5f), -0.15f, 0}, {0.12f, 0.08f, 0.31f}, ice);
+}
+
 // World geometry goes through the same shadow and depth passes as cover.
 // Turning a marker turns its local +Z face towards the room.
 inline void submit_props(const MapMarkers& map, const ZombieEconomy& economy, auto cube,
@@ -97,6 +141,7 @@ inline void submit_props(const MapMarkers& map, const ZombieEconomy& economy, au
         return glm::rotate(glm::translate(glm::mat4{1}, position), std::atan2(inward.x, inward.z),
                            glm::vec3{0, 1, 0});
     };
+    submit_machines(map, economy, cube);
     for (const auto& gun : map.wallguns)
         sign(glm::scale(frame(gun.position, gun.inward), {1.20f, 0.60f, 0.04f}), gun.weapon);
     for (std::size_t i = 0; i < std::min(map.windows.size(), economy.boards.size()); ++i) {

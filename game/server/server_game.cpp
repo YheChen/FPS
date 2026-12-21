@@ -329,10 +329,8 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         const glm::vec3 spawn = pick_spawn(player.team);
         player.state.position = spawn;
         objectives_.state.rungs[slot] = 0;
-        if (mode() == MatchMode::Zombies) {
-            economy_.points[slot] = kZombieStartPoints;
-            paid_repairs_[slot] = 0;
-        }
+        if (mode() == MatchMode::Zombies)
+            reset_zombie_wallet(slot, kZombieStartPoints);
         set_spawn_loadout(player, slot);
         party_join(player);
         if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup)
@@ -684,8 +682,7 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     } else {
         balance_depart(player_id);
         forfeit(player_id);
-        economy_.points[player_id] = 0;
-        paid_repairs_[player_id] = 0;
+        reset_zombie_wallet(player_id, 0);
     }
     players_[player_id].reset();
     if (phase_ == MatchPhase::Warmup && (stats_ || replay_sides_) && !free_for_all(mode()) &&
@@ -1805,7 +1802,7 @@ void ServerGame::explode_cover(glm::vec3 origin, float radius, float damage, flo
 void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& command, bool stab,
                               AimSample& sample, eng::IServerTransport& net) {
     Player& shooter = *players_[shooter_id];
-    const WeaponConfig& weapon = arsenal_.at(shooter.loadout.slot);
+    const auto weapon = effective_weapon(shooter.loadout, arsenal_, shooter.loadout.slot);
     const glm::vec3 eye =
         shooter.state.position + glm::vec3{0.0f, eye_height_for(shooter.state), 0.0f};
     const glm::vec3 aim = shot_direction(shooter.loadout, command.yaw, command.pitch);
@@ -2087,6 +2084,8 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     if (coop_mode(mode()) && victim.team == Team::A) {
         victim.down = Downed{kBleedTicks};
         victim.down_tick = tick_;
+        if (mode() == MatchMode::Zombies)
+            lose_latest_perk(victim_id, net);
     }
     if (mode() == MatchMode::KillConfirmed)
         objectives_.drop_tag(victim.team, victim.state.position);
@@ -2323,9 +2322,13 @@ void ServerGame::restrict_loadout(Player& player) const {
 void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
     player.repairing.reset();
     player.repair_ticks = 0;
+    player.loadout.zombie_perks = mode() == MatchMode::Zombies ? economy_.perks[id] : 0;
+    player.loadout.upgrades = mode() == MatchMode::Zombies ? economy_.upgrades[id] : 0;
     player.state.infected = mode() == MatchMode::Infected && player.team == Team::B;
     const float base_health = player.state.infected ? static_cast<float>(kInfectedHealth) : 100.0f;
-    player.health.max = player.health.current = base_health * rules_.health_scale;
+    player.health.max = player.health.current =
+        base_health * rules_.health_scale +
+        (has_zombie_perk(player.loadout.zombie_perks, ZombiePerk::Hull) ? kZombieHullBonus : 0.0f);
     if (player.state.infected || mode() == MatchMode::Oitc) {
         auto& loadout = player.loadout;
         loadout = {};
@@ -2368,7 +2371,8 @@ void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
     // During live Search rounds the shop supplies every item.
     if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup)
         return;
-    player.wallet.owned = class_weapons(player.selected);
+    player.wallet.owned =
+        static_cast<std::uint8_t>(class_weapons(player.selected) | player.loadout.upgrades);
     player.loadout.owned = player.wallet.owned;
     player.loadout.slot = arsenal_.clamp_slot(player.selected.primary);
     player.wallet.tactical = player.selected.tactical;
@@ -3001,8 +3005,10 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
     // Between matches, not on the first tick of round 1.
     if (mode() == MatchMode::Zombies)
         reset_zombie_economy();
-    else
+    else {
         economy_ = {};
+        perk_order_ = {};
+    }
     pickup_ticks_.assign(markers_.pickups.size(), 0);
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id]) {

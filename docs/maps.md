@@ -131,6 +131,10 @@ group. These are the complete `extras` objects for example nodes.
 | `barrier_0` | `{"price":500}` | Box centre with positive axis-aligned scale in metres, no permanent mesh | 16 |
 | `window_0` | `{"area":0}` | Floor below the opening, local −Z facing the room | 16 |
 | `zombie_spawn_0` | `{"area":0,"window":0}` | Feet outside a window in the same area | 64 |
+| `power` | Omit | Switch face | 1 |
+| `perk_hull` | Omit | Centre of the machine controls | 1 per perk |
+| `bench` | Omit | Centre of the press | 1 |
+| `randomcrate_0` | `{"room":"Dispatch"}` | Centre of the crate, long axis along X | 16 |
 
 Use the weapon name from `kWeaponNames` except for the knife. Prices are
 whole points from 1 through 9,999,999. Ammo must cost less than the gun.
@@ -143,6 +147,14 @@ inside. Screen each spawn from players and leave a clear approach to
 0.55 m outside the window. Keep the landing 1.25 m inside on a walkable
 floor. Use `arena.wallgun`, `arena.barrier`, `arena.window` and
 `arena.zombie_spawn` as in [Depot](../tools/depot.py).
+
+Use `arena.machine` for chest-height controls, just in front of the solid
+cabinet so the player can see and use them. The five perk markers are
+`perk_hull`, `perk_ratchet`, `perk_relay`, `perk_pulse` and `perk_hush`.
+Include a `power` switch if you place any perks or a bench. Place at
+least two docks for a moving crate, starting at `randomcrate_0`. The
+optional `room` label takes 1–20 printable ASCII characters. Omit the
+entire `extras` object to show the dock number on the HUD.
 
 ## Cold Store
 
@@ -160,12 +172,32 @@ a line. A second, longer loop runs around the insulated bins in Freight.
 | Sorter | Dispatch | 500 | 1 | Shotgun |
 | Freight | Sorter | 850 | 2 | LMG |
 | Brine | Sorter | 1,250 | 1 | Sniper rifle |
-| Plant and loft | Brine | 1,750 | 2 | Rocket launcher |
+| Plant and loft | Brine | 1,750 | 2 | Rifle |
 
 Freight and Brine branch off Sorter independently. The Brine pumps split
 the approach to Plant. Take the stairs north to reach the loft 4.2 m above
 the plant floor. Watch the west wall on both levels. A separate exterior
 lane feeds each window, including the one on the upper walkway.
+
+Use the switch on the east wall of the loft to turn on power for the
+whole team. The lamp below each control changes from red to green.
+Each player can own four perks. Going down costs the newest one.
+
+| Machine | Room | Points | Effect |
+| --- | --- | ---: | --- |
+| Hull | Sorter | 1,000 | 50 extra health |
+| Ratchet | Brine | 750 | 30% shorter reloads |
+| Relay | Freight | 600 | Revive an ally in 1.5 seconds |
+| Pulse | Plant | 1,250 | 25% higher fire rate |
+| Hush | Loft | 900 | Zombies wait half a second longer before attacking |
+| Bench | Loft | 2,500 | Double the held gun's damage and add 50% magazine capacity, rounded up |
+
+A violet finish marks an upgraded gun. Each gun can be upgraded once.
+The crate works even with the power off. Spend 650 points for a random
+gun, including a chance at the rocket launcher, which no wall sells.
+It starts in Dispatch (C1). After four draws across the team, the crate
+moves to another dock. Check the HUD for the room and remaining draws.
+The other docks are in Sorter (C2), Freight (C3) and Plant (C4).
 
 These native views use `--screenshot-marker` with yaw and pitch both set to
 zero radians. Each camera faces north.
@@ -179,11 +211,14 @@ zero radians. Each camera faces north.
 | Plant | `preview_4` | [Stairs](screenshots/coldstore/4.webp) |
 | Loft | `preview_5` | [Upper landing](screenshots/coldstore/5.webp) |
 
-The east wall of the loft has space for a power switch and bench. Keep the
-outer walls of the ground-floor rooms free for machines and crate positions.
+For close views use `--fixed-pitch -0.1` and `--fixed-yaw 0` with
+`preview_hull`, `preview_ratchet`, `preview_relay`, `preview_pulse`,
+`preview_hush` or `preview_crate`. Use `--fixed-yaw 1.57079633` for
+`preview_power` and `preview_bench` on the east wall of the loft.
+
 The side aisles of the sorter and freight racks can take traps. The open
 6 × 6 m floor centred at (14, 0, −11) in north Freight is reserved for
-a landing zone. These locations have no gameplay markers yet.
+a landing zone.
 
 Run `python3 tools/gen_kit_map.py coldstore` to rebuild both files from
 [the layout](../tools/coldstore.py). Cold Store uses the existing

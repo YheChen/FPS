@@ -33,6 +33,7 @@ void ServerGame::refresh_routes() {
 
 void ServerGame::reset_zombie_economy() {
     economy_ = {};
+    perk_order_ = {};
     paid_repairs_ = {};
     for (std::size_t i = 0; i < players_.size(); ++i)
         if (players_[i])
@@ -42,6 +43,29 @@ void ServerGame::reset_zombie_economy() {
     barrier_collision_.apply(world_, 0);
     refresh_routes();
     flow_.prepare(nav_);
+}
+
+void ServerGame::reset_zombie_wallet(std::uint8_t id, std::uint32_t points) {
+    economy_.points[id] = points;
+    economy_.perks[id] = 0;
+    economy_.upgrades[id] = 0;
+    paid_repairs_[id] = 0;
+    perk_order_[id].clear();
+}
+
+void ServerGame::lose_latest_perk(std::uint8_t id, eng::IServerTransport& net) {
+    auto& order = perk_order_[id];
+    if (order.empty())
+        return;
+    const auto lost = order.back();
+    order.pop_back();
+    auto& player = *players_[id];
+    auto& perks = economy_.perks[id];
+    perks = static_cast<std::uint8_t>(perks & ~zombie_perk_bit(lost));
+    player.loadout.zombie_perks = perks;
+    if (lost == ZombiePerk::Hull)
+        player.health.max -= kZombieHullBonus;
+    send_weapon_status(player, net);
 }
 
 void ServerGame::give_points(std::uint8_t id, std::uint32_t amount) {
@@ -89,7 +113,69 @@ void ServerGame::zombie_use(std::uint8_t id, bool held, eng::IServerTransport& n
     if (!player.use_pressed)
         return;
     auto& points = economy_.points[id];
-    if (target.kind == ZombieUse::Barrier) {
+    auto& loadout = player.loadout;
+    const auto available = [&](std::uint8_t slot) {
+        return slot < arsenal_.size() && owns_weapon(rules_.weapons, slot) &&
+               !arsenal_.at(slot).melee;
+    };
+    const auto refill_gun = [&](std::uint8_t slot) {
+        player.wallet.owned |= static_cast<std::uint8_t>(1u << slot);
+        loadout.owned = player.wallet.owned;
+        // Keep the draw timer, trigger state and fire cooldown intact.
+        auto& weapon = loadout.weapons[slot];
+        weapon.ammo = weapon_capacity(arsenal_.at(slot), owns_weapon(loadout.upgrades, slot));
+        weapon.reload_remaining_seconds = 0.0f;
+        send_weapon_status(player, net);
+    };
+
+    if (target.kind == ZombieUse::Power) {
+        economy_.power = true;
+    } else if (target.kind == ZombieUse::Perk) {
+        auto& order = perk_order_[id];
+        auto& perks = economy_.perks[id];
+        const auto perk = markers_.perk_machines[target.index].perk;
+        const auto price = zombie_perk_price(perk);
+        if (!economy_.power || points < price || order.size() >= 4 || has_zombie_perk(perks, perk))
+            return;
+        points -= price;
+        order.push_back(perk);
+        perks |= zombie_perk_bit(perk);
+        loadout.zombie_perks = perks;
+        if (perk == ZombiePerk::Hull) {
+            player.health.max += kZombieHullBonus;
+            player.health.current += kZombieHullBonus;
+        }
+        send_weapon_status(player, net);
+    } else if (target.kind == ZombieUse::Bench) {
+        const auto slot = loadout.slot;
+        if (!economy_.power || points < kZombieBenchPrice || !available(slot) ||
+            !owns_weapon(loadout.owned, slot) || owns_weapon(loadout.upgrades, slot))
+            return;
+        points -= kZombieBenchPrice;
+        economy_.upgrades[id] |= static_cast<std::uint8_t>(1u << slot);
+        loadout.upgrades = economy_.upgrades[id];
+        refill_gun(slot);
+    } else if (target.kind == ZombieUse::Crate) {
+        if (points < kZombieCratePrice)
+            return;
+        // Offer a new gun while there is one. A complete collection
+        // draws from the same pool for a refill, preserving upgrades.
+        std::uint8_t allowed = 0;
+        for (std::uint8_t slot = 0; slot < kMaxWeapons; ++slot)
+            if (available(slot))
+                allowed |= static_cast<std::uint8_t>(1u << slot);
+        const auto unowned = static_cast<std::uint8_t>(allowed & ~loadout.owned);
+        const auto draw = zombie_crate_draw(tick_, id, unowned ? unowned : allowed);
+        if (draw == kNoPlayer)
+            return;
+        points -= kZombieCratePrice;
+        refill_gun(draw);
+        if (++economy_.crate_uses >= kCrateUses) {
+            economy_.crate_uses = 0;
+            economy_.crate =
+                zombie_crate_move(tick_, id, economy_.crate, markers_.random_crates.size());
+        }
+    } else if (target.kind == ZombieUse::Barrier) {
         const auto price = markers_.barriers[target.index].price;
         if (points < price)
             return;
@@ -99,21 +185,16 @@ void ServerGame::zombie_use(std::uint8_t id, bool held, eng::IServerTransport& n
         refresh_routes();
     } else if (target.kind == ZombieUse::WallGun) {
         const auto& gun = markers_.wallguns[target.index];
-        if (gun.weapon >= arsenal_.size() || !owns_weapon(rules_.weapons, gun.weapon))
+        if (!available(gun.weapon))
             return;
-        const auto& config = arsenal_.at(gun.weapon);
         const bool refill = owns_weapon(player.wallet.owned, gun.weapon);
         const auto price = refill ? gun.ammo_price : gun.price;
-        auto& weapon = player.loadout.weapons[gun.weapon];
-        if (points < price || config.melee || (refill && weapon.ammo >= config.magazine_size))
+        const auto capacity =
+            weapon_capacity(arsenal_.at(gun.weapon), owns_weapon(loadout.upgrades, gun.weapon));
+        if (points < price || (refill && loadout.weapons[gun.weapon].ammo >= capacity))
             return;
         points -= price;
-        player.wallet.owned |= static_cast<std::uint8_t>(1u << gun.weapon);
-        player.loadout.owned = player.wallet.owned;
-        // Keep the draw timer, trigger state and fire cooldown intact.
-        weapon.ammo = config.magazine_size;
-        weapon.reload_remaining_seconds = 0.0f;
-        send_weapon_status(player, net);
+        refill_gun(gun.weapon);
     }
 }
 

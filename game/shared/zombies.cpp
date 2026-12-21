@@ -574,8 +574,18 @@ HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid
         const auto here = flow.distance(grid, z.cell);
         const bool close_by_path = grid.empty() || here <= 30;
         const auto& type = type_of(z.kind);
-        if (nearest && within(z.position, nearest->feet, type.reach) &&
-            (melee_attack(z.kind) ? close_by_path : clear_attack(grid, z, nearest->feet))) {
+        const bool in_reach =
+            nearest && within(z.position, nearest->feet, type.reach) &&
+            (melee_attack(z.kind) ? close_by_path : clear_attack(grid, z, nearest->feet));
+        // Hush delays committing to an attack by half a second. Keep
+        // chasing while listening, so even a lone quiet player is hunted.
+        if (!in_reach || !nearest->quiet || z.target != nearest->id)
+            z.notice_ticks = 0;
+        if (in_reach && nearest->quiet && z.notice_ticks < 30) {
+            z.target = nearest->id;
+            ++z.notice_ticks;
+        } else if (in_reach) {
+            z.notice_ticks = 0;
             z.state = ZombieState::WindUp;
             z.state_ticks = type.warning;
             z.aim = nearest->feet;

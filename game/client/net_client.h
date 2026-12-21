@@ -261,6 +261,8 @@ public:
     bool owns_slot(std::uint8_t slot) const { return owns_weapon(owned_, slot); }
     Perk perk() const { return perk_; }
     bool quickdraw() const { return quickdraw_; }
+    std::uint8_t zombie_perks() const { return zombie_perks_; }
+    std::uint8_t upgrades() const { return upgrades_; }
     bool infected() const { return match_mode_ == MatchMode::Infected && my_team_ == Team::B; }
     bool fixed_loadout() const {
         return match_mode_ == MatchMode::GunGame || match_mode_ == MatchMode::Oitc ||
@@ -440,6 +442,8 @@ private:
     std::uint8_t owned_ = 0;
     Perk perk_ = Perk::Quickdraw;
     bool quickdraw_ = false;
+    std::uint8_t zombie_perks_ = 0;
+    std::uint8_t upgrades_ = 0;
     std::uint32_t weapon_sequence_ = 0;
     ObjectiveState objectives_;
     std::vector<ObjectiveEventMsg> objective_events_;

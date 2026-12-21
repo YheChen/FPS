@@ -180,8 +180,20 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
             return;
         const auto& economy = net.economy();
         const auto points = economy.points[me];
-        bar.box(-78, 58, 156, 28, ui::panel);
-        label(0, 72, 17, 144, search_ui::kGold, std::format("{} POINTS", points));
+        const auto machines = zombies_ui::machine_line(map, economy);
+        const auto perks = zombies_ui::perk_line(loadout);
+        if (machines.empty()) {
+            bar.box(-78, 58, 156, 28, ui::panel);
+            label(0, 72, 17, 144, search_ui::kGold, std::format("{} POINTS", points));
+        } else {
+            bar.box(-174, 58, 348, 28, ui::panel);
+            label(-115, 72, 16, 105, search_ui::kGold, std::format("{} PTS", points));
+            label(55, 72, 15, 218, ui::white, machines);
+            if (!perks.empty()) {
+                bar.box(-174, 86, 348, 22, ui::panel);
+                label(0, 96, 15, 328, ui::accent, perks);
+            }
+        }
         const auto item =
             zombie_target(map, economy, player.position, forward, eye_height_for(player));
         if (!zombie_sight(world, player.position, item))
@@ -205,9 +217,13 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
     label(0, 70, 17, 325, ui::danger,
           std::format("{}   /   BLEED OUT IN {}s",
                       target == me ? "DOWNED" : net.players().at(target).name, seconds));
-    const auto hint = target == me
-                          ? std::string("WAIT FOR A TEAMMATE")
-                          : std::format("HOLD [{}] TO REVIVE   /   STAY STILL FOR 3s", key);
+    const auto hint =
+        target == me
+            ? std::string("WAIT FOR A TEAMMATE")
+            : std::format("HOLD [{}] TO REVIVE   /   STAY STILL FOR {}", key,
+                          zombies && has_zombie_perk(loadout.zombie_perks, ZombiePerk::Relay)
+                              ? "1.5s"
+                              : "3s");
     label(0, 92, 16, 325, ui::white,
           ticks ? std::format("REVIVING   {}%", 100 * ticks / kReviveTicks) : hint);
     bar.box(-174, 105, 348.0f * ticks / kReviveTicks, 4, ui::accent);

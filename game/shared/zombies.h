@@ -153,7 +153,8 @@ struct Zombie {
     glm::vec3 aim{0.0f};  // Target feet when the warning began.
     BossAction boss_action = BossAction::None;
     float speed = 1.5f;
-    std::uint8_t target = kNoPlayer;  // the player a swing is aimed at
+    std::uint8_t target = kNoPlayer;  // the player being noticed or swung at
+    std::uint8_t notice_ticks = 0;
     std::uint8_t flash = 0;
     std::uint16_t stuck_ticks = 0;
     bool counted = true;  // part of the round's total
@@ -164,6 +165,7 @@ struct Zombie {
 struct ZombiePrey {
     std::uint8_t id = kNoPlayer;
     glm::vec3 feet{0.0f};
+    bool quiet = false;
 };
 
 struct ZombieStrike {

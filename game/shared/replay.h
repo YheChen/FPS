@@ -19,8 +19,8 @@
 
 namespace game {
 
-// Version 13 simulates the round mix, boss phases, blasts and acid.
-inline constexpr std::uint16_t kReplayVersion = 13;
+// Version 14 rebuilds machine purchases, perk order and crate draws.
+inline constexpr std::uint16_t kReplayVersion = 14;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;

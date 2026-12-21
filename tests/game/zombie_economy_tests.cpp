@@ -1,12 +1,60 @@
 #include "game/shared/zombie_economy.h"
 
+#include <array>
+#include <cstdint>
+
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
 #include "engine/physics/physics_world.h"
 #include "game/shared/breakables.h"
 #include "game/shared/nav.h"
+#include "game/shared/weapon.h"
 #include "tests/game/boxes.h"
+
+TEST_CASE("weighted crate draws are reproducible and never offer a disabled gun",
+          "[zombies][crate]") {
+    using namespace game;
+    CHECK(zombie_crate_draw(0, 0, 0) == kNoPlayer);
+    CHECK(zombie_crate_draw(0, 0, 1u << kKnifeSlot) == kNoPlayer);
+    CHECK(zombie_crate_draw(0, 0, 1u << kRocketSlot) == kRocketSlot);
+    CHECK(zombie_crate_move(0, 0, 0, 1) == 0);
+    std::array<unsigned, kMaxWeapons> counts{};
+    unsigned different = 0;
+    for (std::uint32_t tick = 0; tick < 1024; ++tick) {
+        const auto slot = zombie_crate_draw(tick, 0, 0xff);
+        REQUIRE(slot < counts.size());
+        ++counts[slot];
+        CHECK(slot == zombie_crate_draw(tick, 0, 0xff));
+        if (slot != zombie_crate_draw(tick, 1, 0xff))
+            ++different;
+        const auto pad = zombie_crate_move(tick, 0, 1, 4);
+        CHECK(pad < 4);
+        CHECK(pad != 1);
+    }
+    CHECK(different > 512);
+    CHECK(counts[kKnifeSlot] == 0);
+    CHECK(counts[kLmgSlot] > counts[kPistolSlot]);
+    CHECK(counts[kRocketSlot] > counts[kRifleSlot]);
+}
+
+TEST_CASE("Use ignores inactive crates and an already lit switch", "[zombies][crate]") {
+    using namespace game;
+    MapMarkers map;
+    map.random_crates = {{0, 1, -1.8f}, {0, 1, 1.8f}};
+    map.power = glm::vec3{0, 1, -1};
+    ZombieEconomy economy;
+    const auto focus = [&] { return zombie_target(map, economy, {}, {0, 0, -1}).kind; };
+    CHECK(focus() == ZombieUse::Power);
+    economy.power = true;
+    CHECK(focus() == ZombieUse::Crate);
+    economy.crate = 1;
+    CHECK(focus() == ZombieUse::None);
+    map.bench = glm::vec3{0, 1, -1.8f};
+    CHECK(focus() == ZombieUse::Bench);
+    map.perk_machines.push_back({{0, 1, -1}, ZombiePerk::Hull});
+    CHECK(focus() == ZombieUse::Perk);
+}
 
 TEST_CASE("Zombie hit awards distinguish kills, headshots and knife kills", "[zombies]") {
     CHECK(game::zombie_award(false, true, true) == 10);

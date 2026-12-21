@@ -58,7 +58,9 @@ enum class ReviveResult { Waiting, Revived, BledOut };
 
 // Start at Downed{kBleedTicks}. On each following tick, after combat, pass
 // the same inputs to each casualty in slot order. One Use can help one ally.
+// Zombies passes the per-player perk masks so Relay doubles the helper's progress.
 ReviveResult advance_revive(Downed& down, glm::vec3 position, const Contestants& players,
-                            std::array<Interaction, kMaxPlayers>& inputs);
+                            std::array<Interaction, kMaxPlayers>& inputs,
+                            std::span<const std::uint8_t> perks = {});
 
 }  // namespace game

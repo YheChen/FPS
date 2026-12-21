@@ -20,7 +20,14 @@ GUNS = ((-14, 0, 4, 0, 1, "smg", 400),
         (-8, 0, 14, 1, 0, "shotgun", 650),
         (14, 0, -16, 0, 1, "lmg", 1200),
         (8, 0, -10, -1, 0, "sniper", 1450),
-        (-10, UPPER, -16, 0, 1, "rocket", 2000))
+        (-10, UPPER, -16, 0, 1, "rifle", 1500))
+# North-wall cabinets, then the two west-facing controls in the loft.
+# Their front markers sit 90 cm from the wall at chest height.
+STATIONS = (("hull", 5, 0, 0), ("ratchet", -6, 0, -16), ("relay", 10, 0, -16),
+            ("pulse", -10, 0, -16), ("hush", -18, UPPER, -16),
+            ("power", -8, UPPER, -10), ("bench", -8, UPPER, -6))
+CRATE_PADS = (("Dispatch", -18, 4), ("Sorter", -6, 0), ("Freight", 18, -16),
+              ("Plant", -18, -16))
 YAW = {(0, 1): 180, (0, -1): 0, (1, 0): -90, (-1, 0): 90}
 VIEWS = ((-14, 0, 13), (-2, 0, 14.5), (13, 0, 13),
          (-1, 0, -1.5), (-14, 0, 2), (-14, UPPER, 2))
@@ -207,6 +214,109 @@ def machinery(arena):
             arena.decor("box_ice", (x, UPPER + 3.53, z), (1.8, .045, .20))
 
 
+def stations(arena):
+    # A cast steel chassis, with different equipment mounted in each bay.
+    # The one solid body per machine ends behind the interaction point.
+    # Lights, stencils and levers are decorative and cannot catch grenades.
+    colors = {"hull": "coral", "ratchet": "amber", "relay": "mint",
+              "pulse": "plasma", "hush": "ice", "power": "amber",
+              "bench": "plasma", "crate": "mint"}
+    pads = [("crate", x, 0, z) for _, x, z in CRATE_PADS]
+    for i, (name, x, level, z) in enumerate(STATIONS + tuple(pads)):
+        west = name in ("bench", "power")
+        light = "box_" + colors[name]
+        width = 2.65 if name in ("bench", "crate") else 1.84
+
+        def pos(u, h, d):
+            return (x - d, level + h, z + u) if west else (x + u, level + h, z + d)
+
+        def box(material, u, h, d, w, height, depth):
+            arena.decor(material, pos(u, h, d), (w, height, depth), int(west))
+
+        def text(label, h, step):
+            # Merge adjacent pixels in each row into one bar.
+            unit = (len(label) * 6 - 1) * step
+            for column, glyph in enumerate(label):
+                for row, bits in enumerate(FONT[glyph]):
+                    start = None
+                    for bit in range(6):
+                        if bits & (32 >> (bit + 1)):
+                            if start is None:
+                                start = bit
+                        elif start is not None:
+                            u = (column * 6 + (start + bit) * .5) * step - unit * .5
+                            box(light, u, h + (3 - row) * step, .753,
+                                (bit - start) * step * .97, step * .96, .026)
+                            start = None
+
+        arena.place("box_frame", pos(0, 1.31, .45), (width, 2.62, .52), int(west))
+        box("box_blue", 0, 2.21, .72, width - .21, .52, .05)
+        text(name.upper(), 2.21, .039)
+        for side in (-1, 1):
+            edge = side * (width * .5 - .065)
+            box("box_steel", edge, 1.3, .731, .095, 2.60, .125)
+            box(light, edge, 1.6, .8, .072, 1.65, .036)
+            box("box_frame", edge, .14, .72, .20, .28, .25)
+        for n in range(3):
+            box("box_steel", 0, .26 + n * .095, .736, width - .52, .043, .048)
+        box(light, 0, 2.56, .75, width - .28, .055, .05)
+        box("box_steel", 0, .73, .739, width - .18, .11, .24)
+        box("box_blue", 0, .93, .748, .46, .24, .12)
+        if name == "hull":
+            # Nested armour plates.
+            for j in range(4):
+                box(light, 0, 1.25 + j * .16, .75, .36 + .24 * j, .113, .07)
+        elif name == "ratchet":
+            # Offset rack teeth, facing inwards.
+            for j in range(5):
+                for side in (-1, 1):
+                    box(light, side * (.25 if (j % 2) else .42), 1.2 + j * .14,
+                        .766, .34, .10, .06)
+        elif name == "relay":
+            for side in (-1, 1):
+                for h in (1.3, 1.62):
+                    box(light, side * .35, h, .753, .15, .15, .055)
+                box("box_steel", side * .35, 1.46, .74, .075, .33, .045)
+            box(light, 0, 1.46, .753, .71, .08, .06)
+            box(light, 0, 1.46, .76, .08, .64, .06)
+        elif name == "pulse":
+            for j, amp in enumerate((.09, .21, .45, .76, .57, .25, .13)):
+                box(light, (j - 3) * .18, 1.5, .76, .085, amp, .07)
+        elif name == "hush":
+            # Staggered acoustic baffles.
+            for j in range(6):
+                box(light, (j - 2.5) * .19, 1.5, .755, .055, .72 - .13 * j, .07)
+        elif name == "power":
+            for j, offset in enumerate((.14, .04, -.06, .11, .02, -.07, -.16)):
+                box(light, offset, 1.84 - j * .103, .75, .47 if j == 3 else .2, .104, .065)
+            for side in (-1, 1):
+                box("box_steel", side * .52, 1.42, .75, .065, .80, .09)
+        elif name == "bench":
+            # A clamping press and two rows of tool slots.
+            box("box_steel", 0, 1.86, .765, 1.66, .125, .10)
+            for j in (-1, 1):
+                box("box_steel", j * .77, 1.45, .77, .11, .76, .10)
+                box("box_steel", j * .41, 1.12, .76, .60, .16, .10)
+                for k in range(5):
+                    box(light, j * .98, 1.18 + k * .14, .766, .15, .045, .10)
+            box("box_steel", 0, 1.66, .757, .36, .28, .08)
+            box(light, 0, 1.48, .765, .66, .10, .1)
+        else:
+            # The client draws the shared crate only in the active dock.
+            for j in range(6):
+                box("box_blue", 0, 1.13 + j * .14, .74, 1.94, .11, .04)
+            box("box_steel", 0, 1.0, .75, 2.22, .10, .24)
+
+        if name == "crate":
+            pad = i - len(STATIONS)
+            arena.machine(f"randomcrate_{pad}", pos(0, 1.36, .90), CRATE_PADS[pad][0])
+            if pad != 0:
+                continue
+        else:
+            arena.machine(name if west else "perk_" + name, pos(0, 1.36, .90))
+        arena.marker("preview_" + name, pos(0, .01, 3.45))
+
+
 def draw_plan(path):
     p = Plan(1460, 980)
     p.text(40, 48, "COLD STORE", scale=5)
@@ -271,13 +381,23 @@ def draw_plan(path):
         box(x, z, .55 if dx else 2, 2 if dx else .55, POINT, level)
         tag(x + dx * 3.35, z + dz * 1.15, gun, POINT, level)
 
+    station_color = bytes.fromhex("f3a1fe")
+    for name, x, level, z in STATIONS:
+        west = name in ("bench", "power")
+        box(x - .4 if west else x, z if west else z + .4, .7 if west else 2,
+            2 if west else .7, station_color, level)
+        label_x = x + {"ratchet": 1.2, "pulse": -.45}.get(name, 0)
+        tag(x - 2.6 if west else label_x, z if west else z + 1.6, name.upper(), station_color, level)
+    for i, (_, x, z) in enumerate(CRATE_PADS):
+        box(x, z + .4, 2, .7, station_color)
+        tag(x, z + 1.48, "C" + str(i + 1), station_color)
     p.box(1010, 532, 2, 764, LINE)
     entries = ((TEXT, "PLAYER START  0-7"), (FLAG, "EXTERIOR SPAWN"),
                (GLASS, "BOARDED WINDOW"), (SITE, "GATE PRICE IN POINTS"),
                (POINT, "WALL WEAPON"), (COVER, "SOLID EQUIPMENT"),
-               (ROOF, "STAIRS UP"))
+               (ROOF, "STAIRS UP"), (station_color, "MACHINE OR CRATE C1-C4"))
     for i, (color, text) in enumerate(entries):
-        y = 580 + i * 45
+        y = 580 + i * 44
         p.box(1060, y, 20, 14, color)
         p.text(1095, y, text, color)
     p.box(730, 935, 1380, 2, LINE)
@@ -289,6 +409,7 @@ def draw_plan(path):
 def build(arena, plan_path):
     shell(arena)
     machinery(arena)
+    stations(arena)
     lighting(arena)
     draw_plan(plan_path)
     starts = {f"spawn_{i}": (x, .1, z) for i, (x, z) in enumerate(STARTS)}
@@ -304,7 +425,11 @@ LAYOUT = {
                  "horizon_color": [.28, .48, .65], "fog_start": 3.5, "fog_falloff": .07},
     "finishes": {"frame": ("metal", (.075, .16, .24)), "ice": ("metal", (.42, .75, .93)),
                  "amber": ("metal", (.85, .35, .08)), "steel": ("metal", (.42, .58, .65)),
-                 "blue": ("metal", (.04, .32, .52))},
+                 "blue": ("metal", (.04, .32, .52)),
+                 "coral": ("metal", (1, .16, .08)), "mint": ("metal", (.15, .98, .53)),
+                 "plasma": ("metal", (.79, .18, .92))},
     "tints": {"wall": (.48, .61, .74), "column-thin": (1, .56, .12)},
-    "emission": {"box_ice": [.19, .67, 1], "box_amber": [1, .32, .04]},
+    "emission": {"box_ice": [.19, .67, 1], "box_amber": [1, .32, .04],
+                 "box_coral": [1, .08, .04], "box_mint": [.08, .86, .5],
+                 "box_plasma": [.75, .10, .99]},
 }

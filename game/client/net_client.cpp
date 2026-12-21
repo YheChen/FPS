@@ -9,6 +9,7 @@
 #include "game/shared/box_map.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/party.h"
+#include "game/shared/weapon.h"
 #if defined(__EMSCRIPTEN__)
 #include "game/client/rtc_transport.h"
 #endif
@@ -336,6 +337,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 owned_ = spawn.owned;
                 perk_ = hello_.player_class.perk;
                 quickdraw_ = perk_ == Perk::Quickdraw;
+                zombie_perks_ = 0;
+                upgrades_ = 0;
                 self_slot_ = spawn.slot;
                 snapshots_ = {};
                 latest_server_tick_ = welcome->server_tick;
@@ -423,6 +426,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 flash_left_ = 0;
                 money_ = 0;
                 owned_ = 0;
+                zombie_perks_ = 0;
+                upgrades_ = 0;
                 objective_events_.clear();
                 pings_.clear();
                 sprays_.clear();
@@ -644,6 +649,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                         owned_ = snapshot->owned;
                         perk_ = snapshot->perk;
                         quickdraw_ = perk_ == Perk::Quickdraw;
+                        zombie_perks_ = snapshot->economy.perks[sp.player_id];
+                        upgrades_ = snapshot->economy.upgrades[sp.player_id];
                     }
                     // Pickups can restore health without a damage event.
                     // Death and respawn use the reliable channel, so a late
@@ -743,6 +750,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     flash_left_ = 0;
                     self_health_ = (infected() ? static_cast<float>(kInfectedHealth) : 100.0f) *
                                    rules_.health_scale;
+                    if (has_zombie_perk(zombie_perks_, ZombiePerk::Hull))
+                        self_health_ += kZombieHullBonus;
                     self_armor_ = 0;
                     kill_cam_.clear();
                     kill_cam_killer_ = kNoPlayer;
@@ -833,6 +842,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             if (const auto m = read_weapon_status_for_rules(reader, rules_)) {
                 owned_ = m->owned;
                 quickdraw_ = m->quickdraw;
+                zombie_perks_ = m->zombie_perks;
+                upgrades_ = m->upgrades;
                 weapon_sequence_ = m->input_sequence;
                 self_ammo_ = m->ammo;
                 self_reloading_ = m->reloading;

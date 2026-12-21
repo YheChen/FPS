@@ -159,12 +159,99 @@ TEST_CASE("the Use prompt prices guns, holstered magazines, barriers and boards"
     CHECK(prompt(ZombieUse::WallGun).text == "F: buy smg ammo for 90");
     loadout.weapons[kSmgSlot].ammo = arsenal.at(kSmgSlot).magazine_size;
     CHECK(prompt(ZombieUse::WallGun).text.contains("full"));
+    loadout.upgrades = 1u << kSmgSlot;
+    CHECK(prompt(ZombieUse::WallGun).text.contains("ammo"));
+    loadout.weapons[kSmgSlot].ammo = weapon_capacity(arsenal.at(kSmgSlot), true);
+    CHECK(prompt(ZombieUse::WallGun).text.contains("full"));
     CHECK(prompt(ZombieUse::Barrier).text == "F: open barrier for 1000");
     CHECK(prompt(ZombieUse::Barrier).unavailable);
     economy.boards[0] = 4;
     CHECK(prompt(ZombieUse::Window).text == "Hold F to repair window   /   4 of 6 boards");
     economy.boards[0] = kWindowBoards;
     CHECK(prompt(ZombieUse::Window).text.empty());
+}
+
+TEST_CASE("Machine prompts respect the team switch, individual limits and the active crate",
+          "[zombies][client]") {
+    using namespace game;
+    MapMarkers map;
+    map.power = glm::vec3{1, 0, 0};
+    map.bench = glm::vec3{2, 0, 0};
+    map.perk_machines.push_back({{}, ZombiePerk::Hull});
+    map.random_crates = {{3, 0, 0}, {4, 0, 0}};
+    map.crate_rooms = {"Sorter", "Freight"};
+    ZombieEconomy economy;
+    Loadout loadout;
+    Arsenal arsenal;
+    arsenal.weapons.resize(kMaxWeapons);
+    arsenal.weapons[kKnifeSlot].melee = true;
+    const auto prompt = [&](ZombieUse kind, std::uint32_t points = 1000,
+                            std::uint8_t allowed = 0xff) {
+        return zombies_ui::use_prompt("F", map, {kind, 0}, economy, points, loadout, arsenal,
+                                      allowed);
+    };
+    CHECK(prompt(ZombieUse::Power).text.contains("turn on power"));
+    CHECK(prompt(ZombieUse::Perk).unavailable);
+    CHECK(prompt(ZombieUse::Bench).unavailable);
+    CHECK(prompt(ZombieUse::Crate).text.contains("650"));
+    CHECK_FALSE(prompt(ZombieUse::Crate).unavailable);
+    CHECK(prompt(ZombieUse::Crate, 649).unavailable);
+    CHECK(prompt(ZombieUse::Crate, 650, 1u << kKnifeSlot).unavailable);
+    CHECK(zombies_ui::machine_line(map, economy).contains("CRATE Sorter  4/4"));
+    economy.crate = 1;
+    economy.crate_uses = 2;
+    economy.power = true;
+    CHECK(zombies_ui::machine_line(map, economy) == "POWER ON   /   CRATE Freight  2/4");
+    CHECK(prompt(ZombieUse::Crate).text.empty());
+    CHECK(prompt(ZombieUse::Power).text.empty());
+    CHECK(prompt(ZombieUse::Perk).text.contains("Hull for 1000"));
+    CHECK_FALSE(prompt(ZombieUse::Perk).unavailable);
+    CHECK(prompt(ZombieUse::Perk, 999).unavailable);
+    loadout.zombie_perks = 0b11110;
+    CHECK(prompt(ZombieUse::Perk).unavailable);
+    loadout.zombie_perks = 1;
+    CHECK(prompt(ZombieUse::Perk).text.contains("Already owned"));
+    CHECK(prompt(ZombieUse::Bench).text.contains("2500"));
+    CHECK(prompt(ZombieUse::Bench).unavailable);
+    CHECK_FALSE(prompt(ZombieUse::Bench, kZombieBenchPrice).unavailable);
+    loadout.slot = kKnifeSlot;
+    CHECK(prompt(ZombieUse::Bench, kZombieBenchPrice).unavailable);
+    loadout.slot = kRifleSlot;
+    loadout.upgrades = 1;
+    CHECK(prompt(ZombieUse::Bench, kZombieBenchPrice).unavailable);
+    CHECK(zombies_ui::perk_line(loadout) == "Hull   /   UPGRADED");
+}
+
+TEST_CASE("Cabinet lamps and the moving crate follow the confirmed economy", "[zombies][client]") {
+    using namespace game;
+    MapMarkers map;
+    map.power = glm::vec3{0, 1, 0};
+    map.random_crates = {{-10, 1, 0}, {10, 1, 0}};
+    ZombieEconomy economy;
+    const auto draw = [&] {
+        int parts = 0;
+        zombies_ui::submit_machines(map, economy, [&](const glm::mat4& model, glm::vec3 tint) {
+            const float x = model[3].x;
+            if (x == 0.0f)
+                CHECK((tint.g > tint.r) == economy.power);
+            else {
+                CHECK((x > 0.0f) == (economy.crate == 1));
+                ++parts;
+            }
+        });
+        return parts;
+    };
+    const auto full = draw();
+    CHECK(full > kCrateUses);
+    economy.power = true;
+    economy.crate_uses = 1;
+    CHECK(draw() == full - 1);
+    economy.crate = 1;
+    economy.crate_uses = 0;
+    CHECK(draw() == full);
+    const glm::vec3 base{0.3f};
+    CHECK(zombies_ui::weapon_finish(base, false) == base);
+    CHECK(zombies_ui::weapon_finish(base, true).b > base.b);
 }
 
 TEST_CASE("Cold Store draws a rail clipping the edge and skips it outside the view",

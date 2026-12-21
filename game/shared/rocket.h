@@ -24,6 +24,7 @@ struct RocketState {
     RocketView view{};
     Team team = Team::A;
     std::uint32_t ticks = 0;
+    float damage_scale = 1.0f;  // Locked at launch, independent of the shooter's next gun.
 };
 
 inline RocketState launch_rocket(std::uint8_t shooter, std::uint32_t input_sequence, Team team,

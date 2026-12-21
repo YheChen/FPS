@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -70,6 +72,37 @@ inline BossBar boss_bar(const ZombieBossView& view) {
     return {};
 }
 
+inline std::string machine_line(const MapMarkers& map, const ZombieEconomy& economy) {
+    std::string line;
+    if (map.power)
+        line = economy.power ? "POWER ON" : "POWER OFF";
+    if (economy.crate < map.random_crates.size()) {
+        if (!line.empty())
+            line += "   /   ";
+        const auto pad = economy.crate;
+        const auto room = pad < map.crate_rooms.size() && !map.crate_rooms[pad].empty()
+                              ? map.crate_rooms[pad]
+                              : std::format("C{}", pad + 1);
+        line += std::format("CRATE {}  {}/{}", room, kCrateUses - economy.crate_uses, kCrateUses);
+    }
+    return line;
+}
+
+inline std::string perk_line(const Loadout& loadout) {
+    std::string line;
+    for (const auto perk : {ZombiePerk::Hull, ZombiePerk::Ratchet, ZombiePerk::Relay,
+                            ZombiePerk::Pulse, ZombiePerk::Hush}) {
+        if (!has_zombie_perk(loadout.zombie_perks, perk))
+            continue;
+        if (!line.empty())
+            line += "   /   ";
+        line += zombie_perk_name(perk);
+    }
+    if (owns_weapon(loadout.upgrades, loadout.slot))
+        line += line.empty() ? "UPGRADED" : "   /   UPGRADED";
+    return line;
+}
+
 struct Prompt {
     std::string text;
     bool unavailable = false;
@@ -92,6 +125,48 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
     const auto action = [&] {
         return gamepad ? std::format("Hold {} to", key) : std::format("{}:", key);
     };
+    if (target.kind == ZombieUse::Power && map.power && !economy.power)
+        return {std::format("{} turn on power for the team", action())};
+    if (target.kind == ZombieUse::Perk && target.index < map.perk_machines.size()) {
+        constexpr std::array<std::string_view, 5> effects{
+            "+50 health", "Faster reload", "Faster revive", "Faster fire", "Delay attacks"};
+        const auto perk = map.perk_machines[target.index].perk;
+        const auto price = zombie_perk_price(perk);
+        const auto name = zombie_perk_name(perk);
+        if (!economy.power)
+            return {std::format("{} for {}   /   Power required", name, price), true};
+        if (has_zombie_perk(loadout.zombie_perks, perk))
+            return {std::format("{}   /   Already owned", name), true};
+        if (std::popcount(loadout.zombie_perks) >= 4)
+            return {std::format("{}   /   Four perks equipped", name), true};
+        return {std::format("{} buy {} for {}   /   {}", action(), name, price,
+                            effects.at(static_cast<std::size_t>(perk))),
+                points < price};
+    }
+    const auto available = [&](std::uint8_t slot) {
+        return owns_weapon(allowed, slot) && slot < arsenal.size() && !arsenal.at(slot).melee;
+    };
+    if (target.kind == ZombieUse::Bench && map.bench) {
+        const auto slot = loadout.slot;
+        if (!economy.power)
+            return {std::format("Upgrade for {}   /   Power required", kZombieBenchPrice), true};
+        if (!available(slot) || !owns_weapon(loadout.owned, slot))
+            return {"Equip a gun to upgrade it", true};
+        if (owns_weapon(loadout.upgrades, slot))
+            return {std::format("{}   /   Already upgraded", kWeaponNames[slot]), true};
+        return {
+            std::format("{} upgrade {} for {}", action(), kWeaponNames[slot], kZombieBenchPrice),
+            points < kZombieBenchPrice};
+    }
+    if (target.kind == ZombieUse::Crate && target.index == economy.crate &&
+        target.index < map.random_crates.size()) {
+        for (std::uint8_t slot = 0; slot < kMaxWeapons; ++slot) {
+            if (available(slot))
+                return {std::format("{} draw a random gun for {}", action(), kZombieCratePrice),
+                        points < kZombieCratePrice};
+        }
+        return {"Guns disabled by house rules", true};
+    }
     if (target.kind == ZombieUse::Barrier && target.index < map.barriers.size()) {
         const auto price = map.barriers[target.index].price;
         return {std::format("{} open barrier for {}", action(), price), points < price};
@@ -102,7 +177,9 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
             return {"Weapon disabled by house rules", true};
         const auto name = kWeaponNames[gun.weapon];
         const bool ammo = owns_weapon(loadout.owned, gun.weapon);
-        if (ammo && loadout.weapons[gun.weapon].ammo >= arsenal.at(gun.weapon).magazine_size)
+        if (ammo &&
+            loadout.weapons[gun.weapon].ammo >=
+                weapon_capacity(arsenal.at(gun.weapon), owns_weapon(loadout.upgrades, gun.weapon)))
             return {std::format("{}   /   Magazine full", name)};
         const auto price = ammo ? gun.ammo_price : gun.price;
         return {std::format("{} buy {}{} for {}", action(), name, ammo ? " ammo" : "", price),

@@ -476,6 +476,8 @@ private:
     void launch_acid(const Zombie& zombie);
     void step_acid(eng::IServerTransport& net);
     void reset_zombie_economy();
+    void reset_zombie_wallet(std::uint8_t id, std::uint32_t points);
+    void lose_latest_perk(std::uint8_t id, eng::IServerTransport& net);
     void refresh_routes();
     void zombie_use(std::uint8_t id, bool held, eng::IServerTransport& net);
     void give_points(std::uint8_t id, std::uint32_t amount);
@@ -642,6 +644,7 @@ private:
     std::vector<ZombieKind> zombie_retries_;
     FlowField flow_;
     ZombieEconomy economy_;
+    std::array<std::vector<ZombiePerk>, kMaxPlayers> perk_order_{};
     ZombieBarrierCollision barrier_collision_;
     std::array<std::uint8_t, kMaxPlayers> paid_repairs_{};
     std::uint16_t zombie_serial_ = 0;

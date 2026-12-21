@@ -292,10 +292,30 @@ WeaponTickResult update_weapon(WeaponState& state, const WeaponConfig& config, b
     return result;
 }
 
+WeaponConfig effective_weapon(const Loadout& loadout, const Arsenal& arsenal, std::uint8_t slot) {
+    auto gun = arsenal.at(slot);
+    if (gun.melee)
+        return gun;
+    if (owns_weapon(loadout.upgrades, slot)) {
+        gun.damage *= kZombieUpgradeDamage;
+        gun.magazine_size = weapon_capacity(gun, true);
+    }
+    if (has_zombie_perk(loadout.zombie_perks, ZombiePerk::Ratchet))
+        gun.reload_seconds *= 0.7f;
+    if (has_zombie_perk(loadout.zombie_perks, ZombiePerk::Pulse))
+        gun.rounds_per_minute *= 1.25f;
+    return gun;
+}
+
 void reset_loadout(Loadout& loadout, const Arsenal& arsenal) {
-    loadout = {.owned = loadout.owned, .quickdraw = loadout.quickdraw};
+    loadout = {.owned = loadout.owned,
+               .quickdraw = loadout.quickdraw,
+               .zombie_perks = loadout.zombie_perks,
+               .upgrades = loadout.upgrades};
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
-        loadout.weapons[i].ammo = i < arsenal.size() ? arsenal.weapons[i].magazine_size : 0;
+        if (i < arsenal.size())
+            loadout.weapons[i].ammo = weapon_capacity(
+                arsenal.weapons[i], owns_weapon(loadout.upgrades, static_cast<std::uint8_t>(i)));
     }
 }
 
@@ -329,7 +349,7 @@ WeaponTickResult update_loadout(Loadout& loadout, const Arsenal& arsenal, std::u
     if (!owns_weapon(loadout.owned, loadout.slot) || loadout.slot >= arsenal.size())
         return result;
     WeaponState& state = loadout.weapons[loadout.slot];
-    const WeaponConfig& config = arsenal.at(loadout.slot);
+    const auto config = effective_weapon(loadout, arsenal, loadout.slot);
     // Both buttons share the same gate. Pressing both makes one stab.
     const bool stab = config.melee && secondary_held;
     const bool trigger = fire_held || stab;

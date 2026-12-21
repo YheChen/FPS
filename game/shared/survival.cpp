@@ -112,12 +112,13 @@ std::optional<glm::vec3> survival_spawn(const eng::PhysicsWorld& world, const Na
 }
 
 ReviveResult advance_revive(Downed& down, glm::vec3 position, const Contestants& players,
-                            std::array<Interaction, kMaxPlayers>& inputs) {
+                            std::array<Interaction, kMaxPlayers>& inputs,
+                            std::span<const std::uint8_t> perks) {
     if (down.bleed_ticks == 0)
         return ReviveResult::Waiting;
 
     // As for a defuse, prefer the existing actor. Another player must
-    // start their own three seconds, even on a seamless handoff.
+    // start a fresh hold, even on a seamless handoff.
     std::uint8_t actor = kNoPlayer;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         const auto& player = players[id];
@@ -133,7 +134,9 @@ ReviveResult advance_revive(Downed& down, glm::vec3 position, const Contestants&
     }
     if (actor != kNoPlayer) {
         inputs[actor].use = false;
-        if (++down.revive_ticks == kReviveTicks) {
+        const bool relay = actor < perks.size() && has_zombie_perk(perks[actor], ZombiePerk::Relay);
+        down.revive_ticks = static_cast<std::uint16_t>(down.revive_ticks + (relay ? 2u : 1u));
+        if (down.revive_ticks >= kReviveTicks) {
             down = {};
             return ReviveResult::Revived;
         }

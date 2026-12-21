@@ -25,6 +25,7 @@
 #include "game/shared/party.h"
 #include "game/shared/series.h"
 #include "game/shared/survival.h"
+#include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
 
 namespace game {
@@ -91,6 +92,11 @@ bool valid_ownership(std::uint8_t mask, std::optional<MatchMode> mode, const Hou
             !owns_weapon(mask, kRocketSlot));
 }
 
+bool valid_zombie_loadout(std::uint8_t perks, std::uint8_t upgrades, std::uint8_t owned) {
+    return !(perks & 0xe0u) && std::popcount(perks) <= 4 && !owns_weapon(upgrades, kKnifeSlot) &&
+           (upgrades & owned) == upgrades;
+}
+
 // A delta can change a team flag while inheriting health or the private
 // inventory. Check them together after reconstructing every player row.
 bool valid_player_state(const Snapshot& m, std::uint8_t owner, const HouseRules& rules) {
@@ -99,14 +105,21 @@ bool valid_player_state(const Snapshot& m, std::uint8_t owner, const HouseRules&
     bool infected_owner = false;
     for (const auto& player : m.players) {
         const bool infected = mode == MatchMode::Infected && (player.flags & kFlagTeamB);
-        if (player.health > std::ceil((infected ? static_cast<float>(kInfectedHealth) : 100.0f) *
-                                      rules.health_scale) ||
-            (player.light_step && (infected || no_classes))) {
+        const bool hull = mode == MatchMode::Zombies &&
+                          has_zombie_perk(m.economy.perks[player.player_id], ZombiePerk::Hull);
+        const float maximum =
+            (infected ? static_cast<float>(kInfectedHealth) : 100.0f) * rules.health_scale +
+            (hull ? kZombieHullBonus : 0.0f);
+        if (player.health > std::ceil(maximum) || (player.light_step && (infected || no_classes))) {
             return false;
         }
         if (player.player_id == owner)
             infected_owner = infected;
     }
+
+    if (mode == MatchMode::Zombies && owner < kMaxPlayers &&
+        !valid_zombie_loadout(m.economy.perks[owner], m.economy.upgrades[owner], m.owned))
+        return false;
 
     if (party_mode(mode) && (!m.pickup_ticks.empty() || m.streak != 0))
         return false;
@@ -1357,6 +1370,20 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
         w.u16(m.economy.opened);
         for (auto boards : m.economy.boards)
             w.u8(boards);
+        w.u8(m.economy.power ? 1u : 0u);
+        w.u8(m.economy.crate);
+        w.u8(m.economy.crate_uses);
+        std::uint16_t modified = 0;
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+            if (m.economy.perks[id] || m.economy.upgrades[id])
+                modified |= bit(id);
+        w.u16(modified);
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (modified & bit(id)) {
+                w.u8(m.economy.perks[id]);
+                w.u8(m.economy.upgrades[id]);
+            }
+        }
     }
     if ((sections & kHazards) && m.objectives.mode == MatchMode::Zombies)
         write_hazards(w, m);
@@ -1727,6 +1754,8 @@ void write(eng::ByteWriter& w, const WeaponStatusMsg& m) {
     w.u8(static_cast<std::uint8_t>(m.tactical));
     w.u8(m.quickdraw ? 1u : 0u);
     w.u8(m.owned);
+    w.u8(m.zombie_perks);
+    w.u8(m.upgrades);
 }
 
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m) {
@@ -2293,9 +2322,6 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
             return std::nullopt;
         }
     }
-    if (!valid_player_state(m, *owner, rules)) {
-        return std::nullopt;
-    }
     if (sections & kRound) {
         if ((round_mode(mode) && !read_round(r, m, rules)) ||
             (coop_mode(mode) && !read_survival(r, m))) {
@@ -2319,6 +2345,29 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
                 return std::nullopt;
             boards = *count;
         }
+        const auto power = r.u8();
+        const auto crate = r.u8();
+        const auto uses = r.u8();
+        const auto modified = r.u16();
+        if (!power || *power > 1 || !crate || *crate >= 16 || !uses || *uses >= kCrateUses ||
+            !modified || (*modified && !*power))
+            return std::nullopt;
+        m.economy.power = *power != 0;
+        m.economy.crate = *crate;
+        m.economy.crate_uses = *uses;
+        m.economy.perks.fill(0);
+        m.economy.upgrades.fill(0);
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            if (!(*modified & bit(id)))
+                continue;
+            const auto perks = r.u8();
+            const auto upgrades = r.u8();
+            if (!perks || !upgrades || (!*perks && !*upgrades) ||
+                !valid_zombie_loadout(*perks, *upgrades, rules.weapons))
+                return std::nullopt;
+            m.economy.perks[id] = *perks;
+            m.economy.upgrades[id] = *upgrades;
+        }
     }
     if ((sections & kHazards) && mode == MatchMode::Zombies && !read_hazards(r, m))
         return std::nullopt;
@@ -2330,6 +2379,9 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
     } else if (mode != MatchMode::Zombies) {
         m.zombies.clear();
     }
+    // Health depends on Hull, including when only the economy changed.
+    if (!valid_player_state(m, *owner, rules))
+        return std::nullopt;
     if (mode == MatchMode::Zombies && !valid_boss(m))
         return std::nullopt;
     if ((coop_mode(mode) && !valid_survival_masks(m, *present)) || !r.finished()) {
@@ -2420,8 +2472,10 @@ std::optional<PlayerDamagedMsg> read_player_damaged_for_rules(eng::ByteReader& r
     const auto amount = r.f32();
     const auto zone = r.u8();
     if (!victim || *victim >= kMaxPlayers || !attacker || !valid_player_or_none(*attacker) ||
-        !health || *health < 0.0f || *health > kInfectedHealth * rules.health_scale || !amount ||
-        *amount < 0.0f || *amount > 1000.0f || !zone ||
+        !health || *health < 0.0f ||
+        *health > std::max(kInfectedHealth * rules.health_scale,
+                           100.0f * rules.health_scale + kZombieHullBonus) ||
+        !amount || *amount < 0.0f || *amount > 1000.0f || !zone ||
         *zone > static_cast<std::uint8_t>(HitZone::Leg) || !r.finished()) {
         return std::nullopt;
     }
@@ -3059,11 +3113,14 @@ std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
     const auto tactical = read_grenade_kind(r);
     const auto quickdraw = r.u8();
     const auto owned = r.u8();
+    const auto zombie_perks = r.u8();
+    const auto upgrades = r.u8();
     if (!tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
         *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !quickdraw ||
         *quickdraw > 1 || !owned || !valid_ownership(*owned, std::nullopt, rules) ||
         (!rules.grenades && (*grenades || *cooking || *tactical != GrenadeKind::Frag)) ||
-        !owns_weapon(*owned, *slot) || !r.finished()) {
+        !owns_weapon(*owned, *slot) || !zombie_perks || !upgrades ||
+        !valid_zombie_loadout(*zombie_perks, *upgrades, *owned) || !r.finished()) {
         return std::nullopt;
     }
     // Without a restricted list only Gun Game can omit the knife.
@@ -3076,6 +3133,8 @@ std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
     m.tactical = *tactical;
     m.quickdraw = *quickdraw == 1;
     m.owned = *owned;
+    m.zombie_perks = *zombie_perks;
+    m.upgrades = *upgrades;
     return m;
 }
 

@@ -3805,3 +3805,33 @@ smoke at 32.56 ms/frame. All generated sounds reproduced exactly.
 
 - M110's full minimap is still pending. The acid radar covers 16 m.
 - M131 replaces the temporary models. No flying enemies or scripted story phases.
+
+## M130 — Perks, an upgrade bench and a random weapon crate ✅
+
+Turn on power in the Plant loft, buy up to four of five perks and
+upgrade the gun in hand at the bench. The server verifies aim, reach,
+funds and eligibility. It keeps purchase order so a down costs the last
+perk. The crate runs without power and relocates after four draws.
+Its weighted pool includes the launcher, which no wall sells.
+
+Changing a magazine only on the server would make the client reload
+early. Shared weapon stats apply to both prediction and authority.
+The reliable owner update carries both masks with its input sequence
+and snapshots send sparse masks. Hull health is checked against the
+reconstructed snapshot, including when a delta drops the perk.
+Protocol 50 → 51. Replay 13 → 14 covers the machines and player state.
+
+**Measured results.** 1,213 server tests and 1,227 client-enabled checks
+including TLS passed. Both GCC scans, headers, format, WebAssembly and
+60 seconds of six-bot CTF passed. All eight kit maps and plans regenerated
+byte for byte. The optional `[campaign]` test drove two packet streams to
+round 15 on Cold Store under 10× damage for both sides. With 0 and 150 ms
+delay each way they confirmed 389 and 390 upgraded weapon updates with
+zero corrections to ammo, reload or cooldown. The separate rifle test at
+normal damage covers 50 shots and 52 reconciliations. The PR job captures
+the switch, five machines, crate and bench on a virtual display.
+
+**Not done, deliberately**
+
+- Persistent perks, exclusive guns or attachments.
+- A claim about difficulty from the scripted high-damage run.

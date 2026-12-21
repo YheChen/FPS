@@ -13,8 +13,40 @@
 #include "engine/assets/surface.h"
 #include "game/shared/breakables.h"
 #include "game/shared/nav.h"
+#include "game/shared/rng.h"
+#include "game/shared/weapon.h"
 
 namespace game {
+
+std::uint8_t zombie_crate_draw(std::uint32_t tick, std::uint8_t player, std::uint8_t allowed) {
+    // Rifle, SMG, shotgun, sniper, knife, pistol, LMG, launcher. A restricted
+    // arsenal removes its weights entirely, so a paid draw never needs retries.
+    constexpr std::array<unsigned, kMaxWeapons> weights{3, 3, 5, 4, 0, 1, 7, 6};
+    unsigned total = 0;
+    for (std::uint8_t slot = 0; slot < weights.size(); ++slot)
+        if (owns_weapon(allowed, slot))
+            total += weights[slot];
+    if (total == 0)
+        return kNoPlayer;
+    auto ticket = hash_combine(tick, player) % total;
+    for (std::uint8_t slot = 0; slot < weights.size(); ++slot) {
+        if (!owns_weapon(allowed, slot))
+            continue;
+        if (ticket < weights[slot])
+            return slot;
+        ticket -= weights[slot];
+    }
+    return kNoPlayer;
+}
+
+std::uint8_t zombie_crate_move(std::uint32_t tick, std::uint8_t player, std::uint8_t current,
+                               std::size_t count) {
+    if (count <= 1 || count > 16 || current >= count)
+        return 0;
+    // Draw from the other N-1 pads with an independent stream.
+    const auto slot = hash_combine(hash_combine(tick, player), 0xc4a7eu) % (count - 1);
+    return static_cast<std::uint8_t>(slot >= current ? slot + 1 : slot);
+}
 
 ZombieTarget zombie_target(const MapMarkers& map, const ZombieEconomy& economy, glm::vec3 feet,
                            glm::vec3 forward, float eye_height) {
@@ -54,6 +86,14 @@ ZombieTarget zombie_target(const MapMarkers& map, const ZombieEconomy& economy, 
             glm::dot(eye - window.position, window.inward) > 0.0f)
             consider(ZombieUse::Window, i, window.position + glm::vec3{0, 1.3f, 0});
     }
+    if (map.power && !economy.power)
+        consider(ZombieUse::Power, 0, *map.power);
+    if (map.bench)
+        consider(ZombieUse::Bench, 0, *map.bench);
+    for (std::size_t i = 0; i < map.perk_machines.size(); ++i)
+        consider(ZombieUse::Perk, i, map.perk_machines[i].position);
+    if (economy.crate < map.random_crates.size())
+        consider(ZombieUse::Crate, economy.crate, map.random_crates[economy.crate]);
     return result;
 }
 

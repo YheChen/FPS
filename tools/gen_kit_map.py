@@ -624,6 +624,10 @@ class Arena:
         self.marker(f"wallgun_{weapon}_{index}", position, yaw=yaw, price=price,
                     ammo_price=ammo_price)
 
+    def machine(self, name, position, room=None):
+        """Interaction point on the front plate, with a HUD label for moving crate pads."""
+        self.marker(name, position, **({"room": room} if room else {}))
+
     def barrier(self, index, center, size, price):
         self.marker(f"barrier_{index}", center, size=size, price=price)
 

@@ -21,7 +21,6 @@
 #include "game/shared/box_map.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
-#include "game/shared/zombies.h"
 
 namespace game {
 namespace {
@@ -294,10 +293,11 @@ LibraryChoice LibraryScreen::detail(const MenuPanel& p, NetClient& net, const Li
         [](const auto& player) { return !player.second.bot && !player.second.name.empty(); }));
     const bool host = net.room_owner() && net.match_phase() != MatchPhase::Playing &&
                       net.competition().stage != SeriesStage::Playing;
-    const bool available = host && (mode != MatchMode::Duel || humans <= 2) &&
-                           (mode != MatchMode::Survival || humans < kMaxPlayers) &&
-                           (mode != MatchMode::Zombies || humans <= kMaxZombiePlayers);
-    if (p.button("bots", 0, 471, half, "LEAVE & PLAY OFFLINE", false, enabled && preview)) {
+    const bool supported = mode != MatchMode::Zombies;
+    const bool available = host && supported && (mode != MatchMode::Duel || humans <= 2) &&
+                           (mode != MatchMode::Survival || humans < kMaxPlayers);
+    if (p.button("bots", 0, 471, half, "LEAVE & PLAY OFFLINE", false,
+                 enabled && preview && supported)) {
         setup_ = library_setup(item, mode, 1);
         return LibraryChoice::Bots;
     }
@@ -308,9 +308,10 @@ LibraryChoice LibraryScreen::detail(const MenuPanel& p, NetClient& net, const Li
         return LibraryChoice::Private;
     }
     p.label(0, 514, 16, w, ui::muted,
-            available ? "Private match opens in warmup. Choose Ready on the Team tab."
-            : host    ? "Too many players for this mode."
-                      : "Only the host can start a private game during warmup or intermission.");
+            !supported  ? "Zombies requires a map with boarded windows."
+            : available ? "Private match opens in warmup. Choose Ready on the Team tab."
+            : host      ? "Too many players for this mode."
+                        : "Only the host can start a private game during warmup or intermission.");
     const float stride = (w + 8) / (admin ? 3.0f : 1.0f);
     if (p.button("report", 0, 568, stride - 8, "REPORT MAP", false, enabled))
         confirm_ = LibraryAction::Report;

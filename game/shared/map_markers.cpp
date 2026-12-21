@@ -1,10 +1,14 @@
 #include "game/shared/map_markers.h"
 
+#include <yyjson.h>
+
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,6 +17,7 @@
 #include <vector>
 
 #include "engine/assets/gltf_loader.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 namespace {
@@ -66,6 +71,100 @@ bool in_pose_range(glm::vec3 value) {
     return glm::all(glm::greaterThanEqual(value, glm::vec3{-128.0f})) &&
            glm::all(glm::lessThanEqual(value, glm::vec3{32767.0f / 256.0f}));
 }
+
+// A switchable box has a positive diagonal scale and no rotation or shear.
+std::optional<glm::vec3> box_size(const glm::mat4& t) {
+    const glm::vec3 size{t[0].x, t[1].y, t[2].z};
+    const glm::vec3 center{t[3]};
+    if (t[0] != glm::vec4{size.x, 0, 0, 0} || t[1] != glm::vec4{0, size.y, 0, 0} ||
+        t[2] != glm::vec4{0, 0, size.z, 0} || t[3].w != 1.0f ||
+        glm::any(glm::lessThan(size, glm::vec3{0.001f})) || !in_pose_range(center - 0.5f * size) ||
+        !in_pose_range(center + 0.5f * size))
+        return std::nullopt;
+    return size;
+}
+
+constexpr std::size_t max_barriers = 16;
+constexpr std::size_t max_windows = ZombieEconomy{}.boards.size();
+
+struct ZombieMarkers {
+    std::vector<std::optional<WallGun>> guns;
+    std::vector<std::optional<ZombieBarrier>> barriers;
+    std::vector<std::optional<ZombieWindow>> windows;
+    std::vector<std::optional<ZombieSpawn>> spawns;
+
+    bool add(const eng::GltfNode& node) {
+        const std::string_view name = node.name;
+        const glm::vec3 position{node.transform[3]};
+        const auto split = name.rfind('_');
+        const auto kind = name.substr(0, split);
+        const auto slot = index_of(name.substr(split + 1));
+        if (!slot || !in_pose_range(position))
+            return false;
+        const auto put = [&](auto& slots, auto value, std::size_t limit) {
+            if (*slot >= limit)
+                return false;
+            if (slots.size() <= *slot)
+                slots.resize(*slot + 1);
+            if (slots[*slot])
+                return false;
+            slots[*slot] = value;
+            return true;
+        };
+
+        // Require exactly the documented fields, rejecting duplicate keys,
+        // fractional values and missing properties rather than inferring prices.
+        const std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+            yyjson_read(node.extras.data(), node.extras.size(), 0), yyjson_doc_free);
+        auto* metadata = yyjson_doc_get_root(doc.get());
+        const auto fields = yyjson_obj_size(metadata);
+        const auto number = [&](const char* key,
+                                std::uint32_t limit) -> std::optional<std::uint32_t> {
+            auto* value = yyjson_obj_get(metadata, key);
+            if (!yyjson_is_uint(value) || yyjson_get_uint(value) > limit)
+                return std::nullopt;
+            return static_cast<std::uint32_t>(yyjson_get_uint(value));
+        };
+        const auto price = number("price", kMaxZombiePoints);
+        if (kind == "barrier") {
+            const auto size = box_size(node.transform);
+            return fields == 1 && size && price && *price > 0 &&
+                   put(barriers, ZombieBarrier{position, *size, *price}, max_barriers);
+        }
+        const auto area = number("area", max_barriers);
+        if (kind == "zombie_spawn") {
+            const auto window = number("window", max_windows - 1);
+            return fields == 2 && area && window &&
+                   put(spawns,
+                       ZombieSpawn{position, static_cast<std::uint8_t>(*area),
+                                   static_cast<std::uint8_t>(*window)},
+                       64);
+        }
+        const glm::vec3 axis{-node.transform[2]};
+        const float length = std::hypot(axis.x, axis.z);
+        if (!std::isfinite(length) || length < 1e-6f || !std::isfinite(axis.y))
+            return false;
+        const glm::vec3 inward{axis.x / length, 0, axis.z / length};
+        if (kind == "window")
+            return fields == 1 && area && in_pose_range(position + 1.25f * inward) &&
+                   put(windows, ZombieWindow{position, inward, static_cast<std::uint8_t>(*area)},
+                       max_windows);
+
+        constexpr std::string_view prefix = "wallgun_";
+        if (!kind.starts_with(prefix))
+            return false;
+        const auto weapon = kind.substr(prefix.size());
+        const auto ammo = number("ammo_price", kMaxZombiePoints);
+        for (std::size_t i = 0; i < kWeaponNames.size(); ++i) {
+            if (weapon == kWeaponNames[i] && i != kKnifeSlot)
+                return fields == 2 && price && ammo && *ammo > 0 && *ammo < *price &&
+                       put(guns,
+                           WallGun{position, static_cast<std::uint8_t>(i), *price, *ammo, inward},
+                           32);
+        }
+        return false;
+    }
+};
 
 bool collect_routes(const std::vector<Route>& routes, const RouteNames& names, Traversal& traversal,
                     std::string& error) {
@@ -125,6 +224,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     std::array<std::optional<PickupSpawn>, kMaxPickups> pickups{};
     std::size_t pickup_count = 0;
     std::vector<std::optional<Breakable>> pieces;
+    ZombieMarkers zombies;
     bool has_kill_height = false;
     for (const auto& node : nodes) {
         const std::string_view name = node.name;
@@ -132,12 +232,14 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         const bool pad = name.starts_with(pad_names.prefix);
         const bool teleport = name.starts_with(teleport_names.prefix);
         const bool piece = breakable_marker(name);
+        const bool zombie = name.starts_with("wallgun_") || name.starts_with("barrier_") ||
+                            name.starts_with("window_") || name.starts_with("zombie_spawn_");
         if (piece && node.mesh != -1 && !numbered_breakable(name))
             continue;
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
             !name.starts_with("point_") && !name.starts_with("site_") &&
             !name.starts_with("pickup_") && !name.starts_with("hill_") && !pad && !teleport &&
-            !piece && !is_kill_height) {
+            !piece && !is_kill_height && !zombie) {
             continue;
         }
         const glm::vec3 position{node.transform[3]};
@@ -147,19 +249,19 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             return std::nullopt;
         }
 
-        if (piece) {
+        if (zombie) {
+            if (!zombies.add(node)) {
+                error = "invalid or duplicate Zombies marker: " + node.name;
+                return std::nullopt;
+            }
+        } else if (piece) {
             const auto index = index_of(name.substr(6));
             if (!index || *index >= kMaxBreakables) {
                 error = "invalid breakable index (expected 0-63): " + node.name;
                 return std::nullopt;
             }
-            const auto& t = node.transform;
-            const glm::vec3 size{t[0].x, t[1].y, t[2].z};
-            // Require a positive diagonal scale with no rotation or shear.
-            if (t[0] != glm::vec4{size.x, 0, 0, 0} || t[1] != glm::vec4{0, size.y, 0, 0} ||
-                t[2] != glm::vec4{0, 0, size.z, 0} || t[3].w != 1.0f ||
-                glm::any(glm::lessThan(size, glm::vec3{0.001f})) ||
-                !in_pose_range(position - 0.5f * size) || !in_pose_range(position + 0.5f * size)) {
+            const auto size = box_size(node.transform);
+            if (!size) {
                 error = "invalid breakable size or transform: " + node.name;
                 return std::nullopt;
             }
@@ -170,7 +272,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
                 return std::nullopt;
             }
             const auto kind = name.starts_with("glass_") ? BreakKind::Glass : BreakKind::Crate;
-            pieces[*index] = Breakable{kind, position, size};
+            pieces[*index] = Breakable{kind, position, *size};
         } else if (is_kill_height) {
             if (has_kill_height) {
                 error = "duplicate marker: " + node.name;
@@ -274,6 +376,10 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     if (!collect(spawns, markers.spawns, "missing spawn_") ||
         !collect(hills, markers.objectives.hills, "missing hill_") ||
         !collect(pieces, markers.breakables, "missing breakable slot ") ||
+        !collect(zombies.guns, markers.wallguns, "missing wallgun slot ") ||
+        !collect(zombies.barriers, markers.barriers, "missing barrier_") ||
+        !collect(zombies.windows, markers.windows, "missing window_") ||
+        !collect(zombies.spawns, markers.zombie_spawns, "missing zombie_spawn_") ||
         !collect_routes(pads, pad_names, markers.traversal, error) ||
         !collect_routes(teleporters, teleport_names, markers.traversal, error)) {
         return std::nullopt;
@@ -284,6 +390,19 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             return std::nullopt;
         }
         markers.pickups.push_back(*pickups[i]);
+    }
+    for (const auto& window : markers.windows) {
+        if (window.area > markers.barriers.size()) {
+            error = "Zombies window references a missing barrier";
+            return std::nullopt;
+        }
+    }
+    for (const auto& spawn : markers.zombie_spawns) {
+        if (spawn.window >= markers.windows.size() ||
+            spawn.area != markers.windows[spawn.window].area) {
+            error = "Zombies spawn needs a window in its own area";
+            return std::nullopt;
+        }
     }
     return markers;
 }
@@ -322,11 +441,17 @@ std::optional<std::string> marker_error(const MapMarkers& markers, MatchMode mod
             if (markers.objectives.hills.size() < 2)
                 append("hill_1");
             break;
+        case MatchMode::Zombies:
+            if (markers.windows.empty())
+                append("window_0");
+            if (std::none_of(markers.zombie_spawns.begin(), markers.zombie_spawns.end(),
+                             [](const ZombieSpawn& spawn) { return spawn.area == 0; }))
+                append("zombie_spawn in starting area");
+            break;
         case MatchMode::Infected:
         case MatchMode::Oitc:
         case MatchMode::Duel:
         case MatchMode::Survival:
-        case MatchMode::Zombies:
         case MatchMode::GunGame:
         case MatchMode::KillConfirmed:
         case MatchMode::Tdm:

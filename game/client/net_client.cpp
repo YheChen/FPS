@@ -412,6 +412,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 objectives_ = {};
                 round_ = {};
                 survival_ = {};
+                economy_ = {};
                 zombie_tracks_.clear();
                 grenades_.clear();
                 rockets_ = {};
@@ -581,6 +582,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             objectives_ = std::move(snapshot->objectives);
             round_ = snapshot->round;
             survival_ = snapshot->survival;
+            economy_ = snapshot->economy;
             if (objectives_.mode == MatchMode::Zombies)
                 zombie_tracks_.push(latest_server_tick_, snapshot->zombies);
             else if (zombie_tracks_.size())

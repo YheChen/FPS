@@ -440,20 +440,32 @@ struct Column {
                      std::size_t min_bots) const {
         const float top = min_bots ? 238.0f : 290.0f;
         const float step = min_bots ? 58.0f : 48.0f;
-        const auto map = std::find(maps.begin(), maps.end(), setup.map);
-        const auto index = map == maps.end() ? 0u : static_cast<std::size_t>(map - maps.begin());
-        const bool custom = setup.map.starts_with(kCustomMapPrefix);
-        const auto selected =
-            choice(top, setup.best_of ? "Warmup" : "Map",
-                   custom ? "Editor map" : std::filesystem::path(setup.map).stem().string(),
-                   custom ? maps.size() : index, maps.size() + (custom ? 1u : 0u));
-        if (selected < maps.size())
-            setup.map = maps[selected];
+        const auto choose_map = [&](const auto& options) {
+            const auto map = std::find(options.begin(), options.end(), setup.map);
+            const auto index =
+                map == options.end() ? 0u : static_cast<std::size_t>(map - options.begin());
+            const bool custom = setup.map.starts_with(kCustomMapPrefix);
+            const auto selected =
+                choice(top, setup.best_of ? "Warmup" : "Map",
+                       custom ? "Editor map" : std::filesystem::path(setup.map).stem().string(),
+                       custom ? options.size() : index, options.size() + (custom ? 1u : 0u));
+            if (selected < options.size())
+                setup.map = options[selected];
+        };
+        if (setup.mode == MatchMode::Zombies)
+            choose_map(kZombieMaps);
+        else
+            choose_map(maps);
         const auto mode = static_cast<std::size_t>(setup.mode);
         setup.mode = static_cast<MatchMode>(
             choice(top + step, "Mode", kModes[mode].menu, mode, kModes.size()));
-        if (mode != static_cast<std::size_t>(setup.mode))
+        if (mode != static_cast<std::size_t>(setup.mode)) {
             adapt_house_rules(setup.rules, setup.mode);
+            if (setup.mode == MatchMode::Zombies)
+                setup.map = kZombieMaps.front();
+            else if (static_cast<MatchMode>(mode) == MatchMode::Zombies)
+                setup.map = maps.front();
+        }
         if (!series_mode(setup.mode) || setup.map.starts_with(kCustomMapPrefix))
             setup.best_of = 0;
         if (setup.mode != MatchMode::Search)
@@ -486,9 +498,9 @@ struct Column {
                  min_bots ? "Hold out alone against the horde."
                           : "Up to eight players against the horde.",
                  kMiddle, true);
-            text(draw, at(0, info + 31), 17 * s, muted,
-                 "Each round brings a faster, tougher horde.", kMiddle);
-            text(draw, at(0, info + 57), 17 * s, muted, "Revive teammates. Stay alive together.",
+            text(draw, at(0, info + 31), 17 * s, muted, "Use points to buy guns, ammo and access.",
+                 kMiddle);
+            text(draw, at(0, info + 57), 17 * s, muted, "Hold Use to board windows or revive.",
                  kMiddle);
             return;
         }
@@ -807,7 +819,7 @@ struct Column {
         key(210, 374, TouchButton::Crouch, "Crouch / slide");
         key(0, 430, TouchButton::Reload, "Reload");
         key(210, 430, TouchButton::Cycle, "Next weapon");
-        key(0, 486, TouchButton::Use, "Hold to use");
+        key(0, 486, TouchButton::Use, "Use / buy");
         key(210, 486, TouchButton::Grenade, "Frag grenade");
         key(0, 542, TouchButton::Streak, "Use streak");
         key(210, 542, TouchButton::Scoreboard, "Scoreboard");
@@ -940,6 +952,8 @@ Menu::Menu(const std::filesystem::path& assets) {
 #endif
     // The material showcase is for practice, never a match or room vote.
     std::erase(maps_, "maps/showcase.glb");
+    for (const auto name : kZombieMaps)
+        std::erase(maps_, name);
     if (!maps_.empty())
         bots_.map = maps_.front();
     int width = 0;
@@ -1435,7 +1449,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                 feedback_ = Feedback::Ready;
             if (draft_.best_of)
                 text(draw, body.at(305, 478), 17 * s, muted, "Teams choose maps", kCenter);
-            else if (body.half_button(478, true, "SEND EDITOR MAP"))
+            else if (draft_.mode != MatchMode::Zombies &&
+                     body.half_button(478, true, "SEND EDITOR MAP"))
                 action = MenuAction::UploadMap;
             const bool restart = state.stage == SeriesStage::Finished && draft_.best_of;
             if (body.half_button(478, false,

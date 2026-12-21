@@ -110,7 +110,7 @@ built outside this list.
 | [x] | [M124 — Fuzz testing every parser in CI](#m124--fuzz-testing-every-parser-in-ci) | M | — |
 | [x] | [M125 — Downloadable releases](#m125--downloadable-releases) | M | M123 helps |
 | [x] | [M126 — Zombies: a co-op horde mode](#m126--zombies-a-co-op-horde-mode) | XL | — |
-| [ ] | [M127 — Points, wall weapons and boarded windows](#m127--points-wall-weapons-and-boarded-windows) | L | M126 |
+| [x] | [M127 — Points, wall weapons and boarded windows](#m127--points-wall-weapons-and-boarded-windows) | L | M126 |
 | [ ] | [M128 — An original zombies map](#m128--an-original-zombies-map) | L | M127 |
 | [ ] | [M129 — Special zombies and boss rounds](#m129--special-zombies-and-boss-rounds) | L | M126 |
 | [ ] | [M130 — Perks, an upgrade bench and a random weapon crate](#m130--perks-an-upgrade-bench-and-a-random-weapon-crate) | L | M127, M128 |

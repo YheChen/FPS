@@ -20,6 +20,8 @@
 #include "game/shared/box_map.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/weapon.h"
+#include "game/shared/zombie_economy.h"
 #include "tests/game/arena_markers.h"
 #include "tests/server/temp_dir.h"
 
@@ -264,6 +266,122 @@ eng::GltfNode marker(std::string name, glm::vec3 position = {}) {
     node.name = std::move(name);
     node.transform[3] = glm::vec4{position, 1.0f};
     return node;
+}
+
+TEST_CASE("Depot has two working windows and its first two starts face an affordable SMG",
+          "[markers][assets][arena][zombies]") {
+    const auto arena = test::load_arena("depot.glb");
+    REQUIRE(arena);
+    const auto& [meshes, map] = *arena;
+    CHECK_FALSE(game::marker_error(map, game::MatchMode::Zombies));
+    REQUIRE(map.spawns.size() == 8);
+    REQUIRE(map.wallguns.size() == 3);
+    CHECK(map.wallguns[0].weapon == game::kSmgSlot);
+    CHECK(map.wallguns[0].price == 400);
+    CHECK(map.wallguns[0].ammo_price == 200);
+    CHECK(map.wallguns[0].inward.z == Catch::Approx(1.0f));
+    CHECK(map.wallguns[2].weapon == game::kLmgSlot);
+    CHECK(map.wallguns[2].inward.z == Catch::Approx(-1.0f));
+    REQUIRE(map.barriers.size() == 1);
+    CHECK(map.barriers[0].price == 500);
+    CHECK(map.barriers[0].size == glm::vec3(0.32f, 4, 4));
+    REQUIRE(map.windows.size() == 2);
+    REQUIRE(map.zombie_spawns.size() == 4);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    const game::ZombieEconomy economy;
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto target = game::zombie_target(map, economy, map.spawns[i], {0, 0, -1});
+        CHECK(target.kind == game::ZombieUse::WallGun);
+        CHECK(target.index == 0);
+        CHECK(game::zombie_sight(world, map.spawns[i], target));
+        const auto& window = map.windows[i];
+        CHECK(window.area == i);
+        CHECK(window.inward.z == Catch::Approx(1.0f));
+        // A player clip covers the opening. Shots travel through.
+        const auto eye = window.position + window.inward + glm::vec3{0, 1.6f, 0};
+        CHECK(world.movement_raycast(eye, -window.inward, 2.0f));
+        CHECK_FALSE(world.raycast(eye, -window.inward, 2.0f));
+    }
+    for (const auto& spawn : map.zombie_spawns) {
+        REQUIRE(spawn.window < map.windows.size());
+        const auto& window = map.windows[spawn.window];
+        CHECK(spawn.area == window.area);
+        const auto chest = spawn.position + glm::vec3{0, 1, 0};
+        const auto lane = window.position - 0.55f * window.inward + glm::vec3{0, 1, 0} - chest;
+        CHECK_FALSE(world.raycast(chest, glm::normalize(lane), glm::length(lane)));
+        for (const auto& start : map.spawns) {
+            const auto eye = start + glm::vec3{0, game::kMove.eye_height, 0};
+            const auto ray = chest - eye;
+            CHECK(world.raycast(eye, glm::normalize(ray), glm::length(ray)));
+        }
+    }
+}
+
+TEST_CASE("Zombies requires an active entrance and resolves area links in any node order",
+          "[markers][zombies]") {
+    std::string error;
+    std::vector<eng::GltfNode> nodes{marker("spawn_0")};
+    const auto base = game::parse_map_markers(nodes, error);
+    REQUIRE(base);
+    REQUIRE(game::marker_error(*base, game::MatchMode::Zombies));
+    CHECK_FALSE(game::marker_error(*base, game::MatchMode::Survival));
+    nodes.push_back(marker("zombie_spawn_0"));
+    nodes.back().extras = R"({"area":1,"window":0})";
+    nodes.push_back(marker("window_0"));
+    nodes.back().extras = R"({"area":1})";
+    CHECK_FALSE(game::parse_map_markers(nodes, error));  // missing barrier
+    nodes.push_back(marker("barrier_0"));
+    nodes.back().extras = R"({"price":90000})";
+    const auto locked = game::parse_map_markers(nodes, error);
+    REQUIRE(locked);
+    CHECK(game::marker_error(*locked, game::MatchMode::Zombies));
+    nodes.push_back(marker("zombie_spawn_1"));
+    nodes.back().extras = R"({"area":0,"window":0})";
+    CHECK_FALSE(game::parse_map_markers(nodes, error));  // wrong area
+    nodes.back().extras = R"({"area":0,"window":1})";
+    CHECK_FALSE(game::parse_map_markers(nodes, error));  // missing window
+    nodes.push_back(marker("window_1"));
+    nodes.back().extras = R"({"area":0})";
+    nodes.back().transform[2] = {-4, 0, 0, 0};
+    const auto parsed = game::parse_map_markers(nodes, error);
+    REQUIRE(parsed);
+    CHECK_FALSE(game::marker_error(*parsed, game::MatchMode::Zombies));
+    CHECK(parsed->windows[1].inward == glm::vec3(1, 0, 0));
+    CHECK(parsed->barriers.front().price == 90000);
+}
+
+TEST_CASE("Zombies rejects malformed metadata, weapons, slot numbers and transforms",
+          "[markers][zombies]") {
+    std::string error;
+    auto gun = marker("wallgun_smg_0");
+    for (const auto* bad :
+         {"", "null", "{}", R"({"price":1,"ammo_price":1})", R"({"price":25,"ammo_price":0})",
+          R"({"price":2.5,"ammo_price":1})", R"({"price":20,"price":2,"ammo_price":1})",
+          R"({"price":10000000,"ammo_price":5})"}) {
+        CAPTURE(bad);
+        gun.extras = bad;
+        CHECK_FALSE(game::parse_map_markers(std::array{gun}, error));
+    }
+    gun.extras = R"({"price":75,"ammo_price":5})";
+    for (const auto* name : {"wallgun_0", "wallgun_smg_1", "wallgun_knife_0", "wallgun_foo_0",
+                             "wallgun_lmg_00", "wallgun_shotgun_32"}) {
+        gun.name = name;
+        CHECK_FALSE(game::parse_map_markers(std::array{gun}, error));
+    }
+    gun.name = "wallgun_rifle_0";
+    REQUIRE(game::parse_map_markers(std::array{gun}, error));
+    auto duplicate = gun;
+    duplicate.name = "wallgun_pistol_0";
+    CHECK_FALSE(game::parse_map_markers(std::array{gun, duplicate}, error));
+    auto window = marker("window_0");
+    window.extras = R"({"area":0})";
+    window.transform[2] = {0, 1, 0, 0};
+    CHECK_FALSE(game::parse_map_markers(std::array{window}, error));
+    auto barrier = marker("barrier_0");
+    barrier.extras = R"({"price":100})";
+    barrier.transform[0].y = 0.25f;
+    CHECK_FALSE(game::parse_map_markers(std::array{barrier}, error));
 }
 
 TEST_CASE("markers use world transforms and numeric indices, independent of node order",

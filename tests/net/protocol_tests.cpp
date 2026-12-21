@@ -4306,6 +4306,46 @@ TEST_CASE("the zombie section round-trips in full and as per-serial deltas",
     CHECK(got->survival == next.survival);
 }
 
+TEST_CASE("Zombie points, barriers and boards replace one independent snapshot section",
+          "[protocol][zombies][snapshot]") {
+    auto base = zombies_snapshot();
+    base.economy.points[0] = game::kMaxZombiePoints;
+    base.economy.opened = 0x8001;
+    base.economy.boards.back() = game::kWindowBoards;
+    base.zombies[0].state = game::ZombieState::Climb;
+    base.zombies[1].state = game::ZombieState::Tear;
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    CHECK(full->economy == base.economy);
+    CHECK(full->zombies == base.zombies);
+    auto next = base;
+    next.server_tick += 3;
+    const auto read = [&] {
+        return receive_snapshot(snapshot_bytes(next, 0, &base), 0, {&*full, 1});
+    };
+    REQUIRE(read());
+    CHECK(read()->economy == base.economy);
+    next.economy = {};
+    next.economy.points[5] = 70000;
+    const auto delta = snapshot_bytes(next, 0, &base);
+    REQUIRE(delta.size() == 20 + 82);
+    const auto changed = read();
+    REQUIRE(changed);
+    CHECK(changed->economy == next.economy);
+    CHECK(changed->zombies == base.zombies);
+    auto wrong_mode = *full;
+    wrong_mode.objectives.mode = game::MatchMode::Survival;
+    CHECK_FALSE(receive_snapshot(delta, 0, {&wrong_mode, 1}));
+    SECTION("invalid board count") {
+        next.economy.boards.front() = game::kWindowBoards + 1;
+    }
+    SECTION("points over the cap") {
+        next.economy.points.back() = game::kMaxZombiePoints + 1;
+    }
+    CHECK_FALSE(read());
+    CHECK_FALSE(receive_snapshot(snapshot_bytes(next, 0), 0));
+}
+
 TEST_CASE("malformed zombie sections are rejected", "[protocol][zombies][snapshot]") {
     auto frame = zombies_snapshot();
     const auto read = [&] { return receive_snapshot(snapshot_bytes(frame, 0), 0); };
@@ -4320,7 +4360,7 @@ TEST_CASE("malformed zombie sections are rejected", "[protocol][zombies][snapsho
         copy[at] = value;
         return receive_snapshot(copy, 0);
     };
-    CHECK_FALSE(tampered(last, 5));        // no such state
+    CHECK_FALSE(tampered(last, 7));        // no such state
     CHECK_FALSE(tampered(last, 1u << 3));  // no such kind
     CHECK_FALSE(tampered(last, 1u << 7));  // a delta row with no baseline row
     CHECK_FALSE(tampered(last + 2, 0));    // serial 260 becomes 4, out of order

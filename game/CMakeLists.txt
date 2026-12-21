@@ -22,6 +22,8 @@ add_library(game_shared STATIC
     shared/traversal.h
     shared/survival.cpp
     shared/survival.h
+    shared/zombie_economy.cpp
+    shared/zombie_economy.h
     shared/zombies.cpp
     shared/zombies.h
     shared/surface.cpp
@@ -104,6 +106,7 @@ add_library(game_server STATIC
     server/replay_archive.cpp
     server/replay_archive.h
     server/server_survival.cpp
+    server/server_zombie_economy.cpp
     server/server_zombies.cpp
     server/server_modes.cpp
     server/server_bots.cpp

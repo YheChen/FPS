@@ -98,6 +98,8 @@ void ServerGame::expire_reservations() {
         if (entry.saved && tick_ - entry.since >= static_cast<std::uint32_t>(60 * kTickRate)) {
             balance_depart(id);
             forfeit(id);
+            economy_.points[id] = 0;
+            paid_repairs_[id] = 0;
             entry = {};
         }
     }

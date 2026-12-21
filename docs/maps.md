@@ -118,6 +118,45 @@ are visual. A closed wedge handles movement and shots. A wall measures
 The perimeter has both physical walls and continuous clips. Kill height
 is −6 m. Register any new map in the marker, nav and bot suites.
 
+## Zombies markers
+
+Zombies needs player starts, at least one window and at least one horde
+spawn in area 0. Use empty glTF nodes in the kit builder. Each group has
+its own consecutive indices from 0, shared by all guns in the wall weapon
+group. These are the complete `extras` objects for example nodes.
+
+| Node | Example `extras` | Placement | Limit |
+| --- | --- | --- | ---: |
+| `wallgun_smg_0` | `{"price":400,"ammo_price":200}` | Centre of the outline, slightly in front of the wall, local −Z facing the room | 32 |
+| `barrier_0` | `{"price":500}` | Box centre with positive axis-aligned scale in metres, no permanent mesh | 16 |
+| `window_0` | `{"area":0}` | Floor below the opening, local −Z facing the room | 16 |
+| `zombie_spawn_0` | `{"area":0,"window":0}` | Feet outside a window in the same area | 64 |
+
+Use the weapon name from `kWeaponNames` except for the knife. Prices are
+whole points from 1 through 9,999,999. Ammo must cost less than the gun.
+Area 0 is active from the start. Opening `barrier_N` activates the spawns
+in area N + 1. The `window` field always refers to the window's own index.
+
+Leave 1.8 m of width and an opening 0.8–2.4 m above the floor for the
+boards. Cover it with a player clip so players can shoot through but stay
+inside. Screen each spawn from players and leave a clear approach to
+0.55 m outside the window. Keep the landing 1.25 m inside on a walkable
+floor. Use `arena.wallgun`, `arena.barrier`, `arena.window` and
+`arena.zombie_spawn` as in [Depot](../tools/depot.py).
+
+## Depot
+
+Use `--mode zombies --map maps/depot.glb` to try the two loading bays.
+Dispatch has an SMG for 400 and a shotgun for 500. Open the gate for 500
+to reach the LMG in Storage for 1,200. Each wall refills that weapon for
+half its purchase price. The gate also brings a second window into play.
+
+![Depot with its eight starts, wall weapons and two loading bays](screenshots/depot-plan.png)
+
+Run `python3 tools/gen_kit_map.py depot` to regenerate the GLB and plan.
+The walls, lamps, floors and service units use the
+[CC0 Kenney Building Kit](../tools/kits/kenney-building-kit/README.md).
+
 ## Breakwater
 
 The east and west stairs rise 4.2 m to the central platform. The amber

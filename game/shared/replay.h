@@ -19,8 +19,8 @@
 
 namespace game {
 
-// Version 11 retains house rules and records the starting round and measurement crowd in Zombies.
-inline constexpr std::uint16_t kReplayVersion = 11;
+// Version 12 reconstructs wall purchases, barriers and window repairs from Use inputs.
+inline constexpr std::uint16_t kReplayVersion = 12;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;

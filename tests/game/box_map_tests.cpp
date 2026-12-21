@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "game/shared/protocol.h"
+
 TEST_CASE("editor maps round-trip names, modes, non-grid boxes and markers", "[editor][boxmap]") {
     auto map = game::starter_box_map();
     map.name = "Café \"Yard\"";
@@ -22,6 +24,21 @@ TEST_CASE("editor maps round-trip names, modes, non-grid boxes and markers", "[e
     CHECK(copy->boxes.back().rotation == map.boxes.back().rotation);
     CHECK(copy->markers.front().yaw == map.markers.front().yaw);
     CHECK(game::write_box_map(*copy) == json);
+}
+
+TEST_CASE("M126 starter maps retain their playable modes when read from the library",
+          "[editor][boxmap]") {
+    auto map = game::starter_box_map();
+    const auto current = map.modes;
+    map.modes.push_back(game::MatchMode::Zombies);
+    std::string error;
+    const auto loaded = game::read_box_map(game::write_box_map(map), error);
+    REQUIRE(loaded);
+    CHECK(loaded->modes == current);
+    map.modes = {game::MatchMode::Zombies};
+    const auto draft = game::read_box_map(game::write_box_map(map), error);
+    REQUIRE(draft);
+    CHECK(draft->modes == map.modes);
 }
 
 TEST_CASE("bounded map reader rejects malformed JSON without touching physics",

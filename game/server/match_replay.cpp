@@ -41,6 +41,8 @@ void MatchReplay::restart() {
         p.state.position = seat.spawn;
         p.controller = std::make_unique<eng::CharacterController>(g.world_, seat.spawn);
         g.set_spawn_loadout(p, seat.id);
+        if (g.mode() == MatchMode::Zombies)
+            g.economy_.points[seat.id] = kZombieStartPoints;
         if (g.mode() == MatchMode::Search && !replay_.warmup)
             g.prepare_search_player(p, false);
     }

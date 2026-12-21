@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 48, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 49, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -375,7 +375,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 11 replay. The replay stores
+the settings in a room reply and a version 12 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -546,7 +546,7 @@ acknowledges a partially decoded frame.
 | recipient | u8 | player ID 0–15 required in the presence mask, or 255 for spectators |
 | present | u16 | bit i set when slot i is visible now |
 | changed | u16 | deltas only, a subset of present including every newly visible slot |
-| sections | u16 | deltas only, bits 0–6 select replacement sections below, bit 7 replaces broken, bit 8 the zombies (M126), bits 9–15 zero |
+| sections | u16 | deltas only, bits 0–6 select replacement sections below, bit 7 replaces broken, bit 8 the zombies (M126), bit 9 the Zombies economy (M127), bits 10–15 zero |
 | broken | 2 × u32 | full frames and deltas with bit 7 set, low word first, before player rows |
 
 The complete header including message type is 24 bytes for a full frame
@@ -598,7 +598,7 @@ pose components and everything else unchanged takes 324 bytes.
 A set bit replaces the entire section, including its counts. Zero counts
 clear previous lists. An unset bit retains the baseline's section. The
 mode cannot change in a delta. Only Search & Destroy, Duel, Survival and Zombies use
-bit 6, and only Zombies uses bit 8.
+bit 6, and only Zombies uses bits 8 and 9.
 
 | Mask bit | Section | Contents in wire order |
 |---|---|---|
@@ -609,6 +609,7 @@ bit 6, and only Zombies uses bit 8.
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
 | 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 12 + 4·downed B in Survival and Zombies |
+| 9 | Zombies economy | 82 B, written before the horde |
 | 8 | zombies | u8 count 0–48, then 7 or 10 bytes per zombie (below), written after every other section |
 
 With unrestricted gear, the owner's class mask has exactly one primary, one secondary and the knife.
@@ -736,7 +737,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 11 uses
+team flags even when a delta inherits those fields. Replay version 12 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -814,7 +815,7 @@ Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
 
-### Zombies (M126, protocol 48)
+### Zombies (M126–127, protocol 49)
 
 Up to eight players join team A. The server maintains the horde in its
 own pool of 64 entities. Team A's `MatchState` score is the round reached
@@ -826,7 +827,15 @@ Section 6 uses the Survival layout. `wave` is the round
 eight-player total for that round, or 64 if that is larger, since a server
 measuring with `--zombie-crowd` keeps up to 64 up), `break_ticks` is 0–600, `boss_mask` is
 zero, and the down mask may name only team A players. Money keeps its
-Survival limit and stays at zero during M126.
+Survival limit and stays at zero. Zombies uses a separate points balance.
+
+Section 9 comes after the wave and before the horde. It contains sixteen
+u32 points totals in player ID order (0–9,999,999), a u16 mask of open
+barriers (bit N opens barrier N), then sixteen u8 board counts in window
+order (0–6). Unused slots start at zero. A changed section replaces the
+entire previous one, so spending the last point or losing the last board
+clears it even on a delta. Use is still an input button. The server resolves
+the target, price and award using the map and the player's current pose.
 
 Section 8 prioritizes zombies within 30 m,
 then those within 90 m that sit inside a 150° cone ahead of the viewer,
@@ -834,7 +843,7 @@ nearest first, at most 48. Rows arrive in strictly ascending serial order.
 
 | Field in wire order | Type | Validation |
 |---|---|---|
-| head | u8 | bits 0–2 state (0 rising, 1 chasing, 2 winding up, 3 recovering, 4 dying), bits 3–5 kind (0 walker), bit 6 hit flash, bit 7 delta |
+| head | u8 | bits 0–2 state (0 rising, 1 chasing, 2 winding up, 3 recovering, 4 dying, 5 climbing, 6 tearing boards), bits 3–5 kind (0 walker), bit 6 hit flash, bit 7 delta |
 | serial | u16 | the zombie's id, nonzero and above the previous row's |
 | position | 3 × i8 or 3 × i16 | feet in 1/64 m. With the delta bit, the change from the baseline row with the same serial; without it, absolute. A delta row needs a baseline row and must land inside ±512 m. |
 | yaw | u8 | heading in 1/256 turns |
@@ -848,10 +857,12 @@ their predicted shots against the same capsules.
 `FireEvent` rays and `HitConfirm` name 254 for a zombie hit. A death caused
 by a zombie's swing reports kill source 5 and killer 255.
 
-Replay version 11 writes the starting round (u16, 1–999) and optional
+Replay version 12 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
 weapon count. Other modes require 1 and 0 respectively. House rules
-remain part of the recording.
+remain part of the recording. Version 12 replays the Use edges and holds
+from inputs. Ownership, ammo, points, barriers, window boards, repair
+progress, credit and the zombie's assigned window enter the checksum.
 
 ## Versioning
 

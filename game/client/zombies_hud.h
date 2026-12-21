@@ -5,8 +5,12 @@
 #include <cstdint>
 #include <format>
 #include <string>
+#include <string_view>
 
+#include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
+#include "game/shared/weapon.h"
+#include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
 
 // Zombies (M126): the text of the top bar, free of ImGui so the tests can
@@ -41,6 +45,47 @@ inline TopBar top_bar(std::uint16_t round, const SurvivalView& view, std::size_t
     bar.fill = total ? static_cast<float>(remaining) / static_cast<float>(total) : 0.0f;
     bar.alert = remaining != 0 && remaining <= 3;
     return bar;
+}
+
+struct Prompt {
+    std::string text;
+    bool unavailable = false;
+};
+
+// The server chooses a target again when it consumes the Use command.
+// Describe the last confirmed wallet and the predicted magazine, even when
+// the player is holding another weapon.
+inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const ZombieTarget& target,
+                         const ZombieEconomy& economy, std::uint32_t points, const Loadout& loadout,
+                         const Arsenal& arsenal, std::uint8_t allowed, bool gamepad = false) {
+    if (target.kind == ZombieUse::Window && target.index < economy.boards.size()) {
+        const auto count = economy.boards[target.index];
+        if (count < kWindowBoards)
+            return {std::format("Hold {} to repair window   /   {} of {} boards", key, count,
+                                kWindowBoards)};
+    }
+    // The controller shares a button with reload, so a purchase starts at
+    // the hold threshold. Keyboard and touch Use can be a single tap.
+    const auto action = [&] {
+        return gamepad ? std::format("Hold {} to", key) : std::format("{}:", key);
+    };
+    if (target.kind == ZombieUse::Barrier && target.index < map.barriers.size()) {
+        const auto price = map.barriers[target.index].price;
+        return {std::format("{} open barrier for {}", action(), price), points < price};
+    }
+    if (target.kind == ZombieUse::WallGun && target.index < map.wallguns.size()) {
+        const auto& gun = map.wallguns[target.index];
+        if (!owns_weapon(allowed, gun.weapon) || gun.weapon >= arsenal.size())
+            return {"Weapon disabled by house rules", true};
+        const auto name = kWeaponNames[gun.weapon];
+        const bool ammo = owns_weapon(loadout.owned, gun.weapon);
+        if (ammo && loadout.weapons[gun.weapon].ammo >= arsenal.at(gun.weapon).magazine_size)
+            return {std::format("{}   /   Magazine full", name)};
+        const auto price = ammo ? gun.ammo_price : gun.price;
+        return {std::format("{} buy {}{} for {}", action(), name, ammo ? " ammo" : "", price),
+                points < price};
+    }
+    return {};
 }
 
 // Shown to a player who bled out and waits for the next round.

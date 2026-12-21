@@ -76,8 +76,8 @@ struct ServerArgs {
     std::optional<std::filesystem::path> replay_dir;
     std::optional<std::filesystem::path> balance_dir;
     std::size_t max_rooms = 4;
-    int bots = 0;                          // --bots N: fill N slots with AI
-    std::string map = "maps/arena01.glb";  // --map: which arena to host
+    int bots = 0;     // --bots N: fill N slots with AI
+    std::string map;  // --map: which arena to host
     // --maps a.glb,b.glb: rotate at match end. The first entry is where the
     // server starts; --map is ignored when this is given.
     game::MatchMode mode = game::MatchMode::Tdm;
@@ -248,6 +248,9 @@ ServerArgs parse_args(int argc, char** argv) {
         }
     }
     if (args.map_rotation.empty()) {
+        if (args.map.empty())
+            args.map =
+                args.mode == game::MatchMode::Zombies ? "maps/depot.glb" : "maps/arena01.glb";
         args.map_rotation.push_back({args.map, args.mode});
     }
     return args;

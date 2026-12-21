@@ -909,8 +909,9 @@ constexpr std::uint16_t kRockets = 1u << 5;
 constexpr std::uint16_t kRound = 1u << 6;
 constexpr std::uint16_t kBroken = 1u << 7;
 constexpr std::uint16_t kZombies = 1u << 8;
+constexpr std::uint16_t kEconomy = 1u << 9;
 constexpr std::uint16_t kAllSections = kObjectives | kPickups | kInventory | kStrikes | kSentries |
-                                       kRockets | kRound | kBroken | kZombies;
+                                       kRockets | kRound | kBroken | kZombies | kEconomy;
 
 constexpr bool has_round_section(MatchMode mode) {
     return round_mode(mode) || coop_mode(mode);
@@ -945,6 +946,8 @@ std::uint16_t changed_sections(const Snapshot& m, const Snapshot& old) {
     }
     if (m.objectives.mode == MatchMode::Zombies && m.zombies != old.zombies)
         mask |= kZombies;
+    if (m.objectives.mode == MatchMode::Zombies && m.economy != old.economy)
+        mask |= kEconomy;
     return mask;
 }
 
@@ -1254,6 +1257,13 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
         write_round(w, m);
     } else if ((sections & kRound) && coop_mode(m.objectives.mode)) {
         write_survival(w, m);
+    }
+    if ((sections & kEconomy) && m.objectives.mode == MatchMode::Zombies) {
+        for (auto points : m.economy.points)
+            w.u32(points);
+        w.u16(m.economy.opened);
+        for (auto boards : m.economy.boards)
+            w.u8(boards);
     }
     if ((sections & kZombies) && m.objectives.mode == MatchMode::Zombies) {
         write_zombies(w, m.zombies,
@@ -2086,7 +2096,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         if (*base_tick >= *tick || base == history.end() || !index_players(*base, old) ||
             !players || (*players & ~*present) || !mask || (*mask & ~kAllSections) ||
             ((*mask & kRound) && !has_round_section(base->objectives.mode)) ||
-            ((*mask & kZombies) && base->objectives.mode != MatchMode::Zombies)) {
+            ((*mask & (kZombies | kEconomy)) && base->objectives.mode != MatchMode::Zombies)) {
             return std::nullopt;
         }
         changed = *players;
@@ -2194,6 +2204,24 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         if ((round_mode(mode) && !read_round(r, m, rules)) ||
             (coop_mode(mode) && !read_survival(r, m))) {
             return std::nullopt;
+        }
+    }
+    if ((sections & kEconomy) && mode == MatchMode::Zombies) {
+        for (auto& points : m.economy.points) {
+            const auto value = r.u32();
+            if (!value || *value > kMaxZombiePoints)
+                return std::nullopt;
+            points = *value;
+        }
+        const auto opened = r.u16();
+        if (!opened)
+            return std::nullopt;
+        m.economy.opened = *opened;
+        for (auto& boards : m.economy.boards) {
+            const auto count = r.u8();
+            if (!count || *count > kWindowBoards)
+                return std::nullopt;
+            boards = *count;
         }
     }
     if ((sections & kZombies) && mode == MatchMode::Zombies) {

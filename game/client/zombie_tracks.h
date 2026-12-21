@@ -151,6 +151,8 @@ inline ZombiePose zombie_pose(const Zombie& zombie) {
         pose.state_age = static_cast<double>(kZombieWindUpTicks - zombie.state_ticks);
     else if (zombie.state == ZombieState::Recover)
         pose.state_age = static_cast<double>(kZombieRecoverTicks - zombie.state_ticks);
+    else if (zombie.state == ZombieState::Tear)
+        pose.state_age = static_cast<double>(kZombieTearTicks - zombie.state_ticks);
     return pose;
 }
 
@@ -163,6 +165,12 @@ inline glm::vec3 zombie_tint(const ZombiePose& pose) {
 // lunging as the swing lands.
 inline float zombie_lean(const ZombiePose& pose) {
     constexpr float kHunch = 0.22f;
+    if (pose.state == ZombieState::Climb)
+        return kHunch + 0.13f;
+    if (pose.state == ZombieState::Tear) {
+        const float cycle = static_cast<float>(pose.state_age) / kZombieTearTicks;
+        return kHunch + 0.18f * std::cos(2.0f * std::numbers::pi_v<float> * cycle);
+    }
     if (pose.state == ZombieState::WindUp) {
         const float progress =
             std::clamp(static_cast<float>(pose.state_age) / kZombieWindUpTicks, 0.0f, 1.0f);

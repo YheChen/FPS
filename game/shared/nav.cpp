@@ -364,8 +364,10 @@ NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params)
     return grid;
 }
 
-void NavGrid::block_breakables(std::span<const Breakable> pieces, std::uint64_t broken) {
-    if (walkable_.empty() || (pieces.empty() && permanent_walkable_.empty()))
+void NavGrid::block_breakables(std::span<const Breakable> pieces, std::uint64_t broken,
+                               std::span<const Breakable> closed_barriers) {
+    if (walkable_.empty() ||
+        (pieces.empty() && closed_barriers.empty() && permanent_walkable_.empty()))
         return;
 
     // Start with the permanent map each time. Overlapping clearance bands
@@ -374,10 +376,7 @@ void NavGrid::block_breakables(std::span<const Breakable> pieces, std::uint64_t 
         permanent_walkable_ = walkable_;
     else
         walkable_ = permanent_walkable_;
-    for (std::size_t i = 0; i < std::min(pieces.size(), kMaxBreakables); ++i) {
-        if (broken & (std::uint64_t{1} << i))
-            continue;
-        const auto& piece = pieces[i];
+    const auto block = [&](const Breakable& piece) {
         const glm::vec3 half =
             0.5f * piece.size + glm::vec3{params_.agent_radius, 0.0f, params_.agent_radius};
         const glm::vec3 lo = piece.center - half;
@@ -397,7 +396,13 @@ void NavGrid::block_breakables(std::span<const Breakable> pieces, std::uint64_t 
                 }
             }
         }
+    };
+    for (std::size_t i = 0; i < std::min(pieces.size(), kMaxBreakables); ++i) {
+        if ((broken & (std::uint64_t{1} << i)) == 0)
+            block(pieces[i]);
     }
+    for (const auto& barrier : closed_barriers)
+        block(barrier);
     rebuild_regions();
     rebuild_links();
 }

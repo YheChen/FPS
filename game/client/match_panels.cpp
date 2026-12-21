@@ -20,6 +20,7 @@
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/scoreboard.h"
+#include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
 #include "game/shared/cosmetics.h"
@@ -169,7 +170,9 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
     const float kills = right - 90 * s;
     const auto stat = mode_display(net.match_mode()).stat;
     const float objective = kills - 64 * s;
-    const float voice = objective - (stat.empty() ? 0.0f : 64.0f * s);
+    const bool zombies = net.match_mode() == MatchMode::Zombies;
+    const float points = objective - 72 * s;
+    const float voice = zombies ? points - 87 * s : objective - (stat.empty() ? 0.0f : 64.0f * s);
     const float deaths = right - 14 * s;
     float y = origin.y;
     for (const Team team : {net.my_team(), other_team(net.my_team())}) {
@@ -202,6 +205,8 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
         }
         ui::text(draw, {voice, mid}, 14 * s, ui::muted, net.spectator() ? "WATCH" : "MUTE",
                  {1, 0.5f}, true);
+        if (zombies)
+            ui::text(draw, {points, mid}, 14 * s, search_ui::kGold, "POINTS", {1, 0.5f}, true);
         if (!stat.empty())
             ui::text(draw, {objective, mid}, 14 * s, ui::accent, stat, {1, 0.5f}, true);
         ui::text(draw, {kills, mid}, 14 * s, ui::muted, "KILLS", {1, 0.5f}, true);
@@ -256,6 +261,9 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
             draw_name_card(draw, {x + 58 * s, cy}, space, s,
                            it == net.players().end() ? NameCard{} : it->second.name_card(),
                            net.player_name(id), mine);
+            if (zombies && id < kMaxPlayers)
+                cell(draw, {points, cy}, 78 * s, 19 * s, search_ui::kGold,
+                     std::to_string(net.economy().points[id]), true, true);
             if (!stat.empty()) {
                 const auto value =
                     live_objective_score(net.match_mode(), net.objectives(), id, score.deaths);
@@ -560,6 +568,7 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
         std::any_of(net.players().begin(), net.players().end(),
                     [](const auto& entry) { return entry.second.equipped.emblem != 0; });
     const float roster_width = (mode_display(net.match_mode()).stat.empty() ? 470.0f : 534.0f) +
+                               (net.match_mode() == MatchMode::Zombies ? 95.0f : 0.0f) +
                                (ranks ? 58.0f : 0.0f) + (titles ? 58.0f : 0.0f) +
                                (emblems ? 23.0f : 0.0f);
     const bool survival = coop_mode(net.match_mode());

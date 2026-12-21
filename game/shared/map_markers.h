@@ -46,7 +46,36 @@ constexpr bool breakable_marker(std::string_view name) {
 // permanent meshes named e.g. crate_a:metal.
 bool numbered_breakable(std::string_view name);
 
-// World-space feet positions except for breakables, which use box centres.
+// Wall weapons are at the centre of the outline. Local -Z points into the room.
+struct WallGun {
+    glm::vec3 position;
+    std::uint8_t weapon;
+    std::uint32_t price;
+    std::uint32_t ammo_price;
+    glm::vec3 inward{0, 0, 1};
+};
+
+struct ZombieBarrier {
+    glm::vec3 center;
+    glm::vec3 size;
+    std::uint32_t price;
+};
+
+// Feet at the sill, local -Z into the room. Area zero is always open.
+// Opening barrier N activates area N + 1.
+struct ZombieWindow {
+    glm::vec3 position;
+    glm::vec3 inward;
+    std::uint8_t area;
+};
+
+struct ZombieSpawn {
+    glm::vec3 position;
+    std::uint8_t area;
+    std::uint8_t window;
+};
+
+// World-space feet positions except for wall weapons and box centres.
 // A marker at the origin is valid, so track presence explicitly. A map can
 // support a subset of the match modes.
 struct MapMarkers {
@@ -59,6 +88,10 @@ struct MapMarkers {
     std::vector<PickupSpawn> pickups;  // global numeric suffix = snapshot slot
     Traversal traversal;
     std::vector<Breakable> breakables;  // Glass and crates share snapshot bit indices.
+    std::vector<WallGun> wallguns;
+    std::vector<ZombieBarrier> barriers;
+    std::vector<ZombieWindow> windows;
+    std::vector<ZombieSpawn> zombie_spawns;
 };
 
 // Parse once per map. Reject malformed marker nodes independently of the

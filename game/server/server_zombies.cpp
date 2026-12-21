@@ -55,7 +55,7 @@ std::size_t ServerGame::live_zombies() const {
 void ServerGame::clear_zombies() {
     for (auto& zombie : zombies_)
         zombie.reset();
-    // The cached steps stay: only a new map or broken cover changes them.
+    // The cached steps stay until collision changes.
     flow_.clear();
     zombie_queue_ = 0;
     zombie_serial_ = 0;
@@ -83,6 +83,7 @@ void ServerGame::start_zombie_round(eng::IServerTransport& net) {
     balance_objective("round_started", kNoPlayer, Team::A, survival_.wave);
     survival_.remaining =
         std::max<std::uint16_t>(zombie_round_total(survival_.wave, zombie_team()), zombie_crowd_);
+    paid_repairs_ = {};
     zombie_queue_ = survival_.remaining;
     // A breath before the first one rises.
     next_zombie_tick_ = tick_ + 60;
@@ -127,18 +128,8 @@ bool ServerGame::spawn_zombie() {
                                    [](const std::optional<Zombie>& z) { return !z.has_value(); });
     if (free == zombies_.end())
         return false;
-    std::vector<glm::vec3> humans;
-    for (const auto& p : players_)
-        if (p && p->team == Team::A && (p->alive || p->down.bleed_ticks))
-            humans.push_back(p->state.position);
-    std::vector<glm::vec3> horde;
-    for (const auto& z : zombies_)
-        if (z)
-            horde.push_back(z->position);
-    const auto spawn =
-        survival_spawn(world_, nav_, markers_.spawns, humans, horde,
-                       hash_combine(hash_combine(survival_.wave, tick_), zombie_serial_), move_);
-    if (!spawn)
+    const auto& spawns = markers_.zombie_spawns;
+    if (spawns.empty())
         return false;
     // Serials only need to be unique among the living. After 65535 zombies
     // in one run they wrap, skipping zero and any still standing.
@@ -149,18 +140,47 @@ bool ServerGame::spawn_zombie() {
                                         [serial](const std::optional<Zombie>& z) {
                                             return z && z->serial == serial;
                                         }));
-    auto zombie = make_zombie(nav_, serial, survival_.wave, *spawn);
-    if (!zombie)
-        return false;
-    zombie_serial_ = serial;
-    zombie->history.push(tick_, zombie_body(*zombie));
-    *free = std::move(*zombie);
-    --zombie_queue_;
-    return true;
+    const auto first = hash_combine(hash_combine(survival_.wave, tick_), serial) % spawns.size();
+    for (std::size_t i = 0; i < spawns.size(); ++i) {
+        const auto& spawn = spawns[(first + i) % spawns.size()];
+        if (spawn.window >= markers_.windows.size() || spawn.window >= economy_.boards.size() ||
+            spawn.area > 16 || (spawn.area && !(economy_.opened & (1u << (spawn.area - 1u)))))
+            continue;
+        if (std::any_of(zombies_.begin(), zombies_.end(), [&](const auto& z) {
+                return z && glm::distance(z->position, spawn.position) < 2.0f * kZombieRadius;
+            }))
+            continue;
+        // Each exterior lane has its own screen. Don't let a player who
+        // has found an angle on the lane see a new zombie appear there.
+        const auto chest = spawn.position + glm::vec3{0, 1, 0};
+        if (std::any_of(players_.begin(), players_.end(), [&](const auto& p) {
+                if (!p || (!p->alive && !p->down.bleed_ticks))
+                    return false;
+                const auto eye = p->state.position + glm::vec3{0, eye_height_for(p->state), 0};
+                const auto ray = chest - eye;
+                const auto distance = glm::length(ray);
+                return distance < 0.01f || !world_.raycast(eye, ray / distance, distance);
+            }))
+            continue;
+        const auto& window = markers_.windows[spawn.window];
+        auto zombie =
+            make_zombie(nav_, serial, survival_.wave, window.position + 1.25f * window.inward);
+        if (!zombie || glm::dot(zombie->position - window.position, window.inward) <= 0.0f)
+            continue;
+        zombie->window = spawn.window;
+        zombie->landing = zombie->position;
+        zombie->position = spawn.position;
+        zombie_serial_ = serial;
+        zombie->history.push(tick_, zombie_body(*zombie));
+        *free = std::move(*zombie);
+        --zombie_queue_;
+        return true;
+    }
+    return false;
 }
 
 void ServerGame::damage_zombie(std::size_t index, std::uint8_t attacker, float amount, HitZone zone,
-                               eng::IServerTransport& net) {
+                               eng::IServerTransport& net, bool knife) {
     auto& slot = zombies_[index];
     if (!slot || slot->state == ZombieState::Dying || !(amount > 0.0f))
         return;
@@ -171,8 +191,10 @@ void ServerGame::damage_zombie(std::size_t index, std::uint8_t attacker, float a
     zombie.flash = kZombieFlashTicks;
     const bool died = zombie.health <= 0.0f;
     Player* shooter = attacker < kMaxPlayers && players_[attacker] ? &*players_[attacker] : nullptr;
-    if (shooter && phase_ == MatchPhase::Playing)
+    if (shooter && phase_ == MatchPhase::Playing) {
         shooter->damage_dealt += std::min(before, amount);
+        give_points(attacker, zombie_award(died, zone == HitZone::Head, knife));
+    }
     if (shooter && !shooter->is_bot) {
         const auto kind = died                    ? HitKind::Kill
                           : zone == HitZone::Head ? HitKind::Headshot
@@ -269,8 +291,14 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
             revive(id, net);
         }
     }
-    for (auto& p : players_) {
-        if (p && p->alive)
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        auto& p = players_[id];
+        if (!p)
+            continue;
+        // Revives consume Use first. An input can never pay for a wall
+        // weapon and start a revive at the same time.
+        zombie_use(id, inputs[id].use, net);
+        if (p->alive)
             p->health.current =
                 zombie_regen(p->health.current, p->health.max, tick_ - p->hurt_tick);
     }
@@ -298,7 +326,8 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
             flow_.build(nav_, goals, needed);
         }
     }
-    const auto horde = step_horde(zombies_, nav_, flow_, prey, kTickSeconds);
+    const auto horde =
+        step_horde(zombies_, nav_, flow_, prey, kTickSeconds, markers_.windows, economy_.boards);
     for (const auto& strike : horde.strikes) {
         if (strike.player < kMaxPlayers && players_[strike.player] &&
             players_[strike.player]->alive)

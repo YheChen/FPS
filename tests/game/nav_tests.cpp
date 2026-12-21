@@ -23,6 +23,7 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
+#include "game/shared/zombie_economy.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
@@ -758,6 +759,37 @@ TEST_CASE("kit maps keep walkable cells behind a continuous perimeter of player 
     require_enclosed_arena("drydock.glb", {38.0f, 30.0f});
     require_enclosed_arena("dust2.glb", {42.0f, 40.32f});
     require_enclosed_arena("mirage.glb", {46.2f, 40.04f});
+    require_enclosed_arena("depot.glb", {12.0f, 8.0f});
+}
+
+TEST_CASE("The Depot gate connects both window landings to the eight player starts",
+          "[nav][assets][arena][zombies]") {
+    const auto arena = test::load_arena("depot.glb");
+    REQUIRE(arena);
+    const auto& [meshes, map] = *arena;
+    auto grid = game::build_nav_grid(meshes);
+    const auto standing = [&](glm::vec3 feet) {
+        const auto cell = grid.cell_of(feet);
+        REQUIRE(cell);
+        CHECK(grid.walkable(*cell));
+        CHECK(grid.floor_height(*cell) == Approx(0.0f).margin(0.01f));
+    };
+    for (const auto& spawn : map.zombie_spawns)
+        standing(spawn.position);
+    for (const auto& start : map.spawns)
+        standing(start);
+    for (const auto& window : map.windows) {
+        const auto landing = window.position + 1.25f * window.inward;
+        standing(landing);
+        game::block_zombie_routes(grid, map, 0, 0);
+        CHECK(game::find_path(grid, landing, map.spawns.front()).empty() == (window.area != 0));
+        game::block_zombie_routes(grid, map, 0, 1);
+        for (const auto& start : map.spawns) {
+            const auto route = game::find_path(grid, landing, start);
+            REQUIRE_FALSE(route.empty());
+            require_legs_walkable(grid, landing, route);
+        }
+    }
 }
 
 TEST_CASE("Nuketown clips follow the angled yards and the end of the street",

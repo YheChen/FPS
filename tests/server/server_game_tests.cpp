@@ -3403,6 +3403,8 @@ namespace {
 game::MapGeometry zombie_room(std::vector<glm::vec3> spawns = default_spawns()) {
     auto room = box_map(flat_floor(50), std::move(spawns));
     room.mode = game::MatchMode::Zombies;
+    room.markers.windows = {{{0, 0, 19}, {0, 0, -1}, 0}};
+    room.markers.zombie_spawns = {{{0, 0, 22}, 0, 0}};
     return room;
 }
 
@@ -3423,6 +3425,188 @@ std::uint32_t snapshot_tick(const test::Sent& message) {
 }
 
 }  // namespace
+
+TEST_CASE("a Zombies wall purchase requires reach, sight, funds and a new Use press",
+          "[server][zombies][economy]") {
+    auto map = zombie_room({{0, 1, 0}});
+    map.markers.wallguns = {{{0, 1.5f, -2}, game::kSmgSlot, 300, 75}};
+    auto use = game::InputCommand{};
+    game::set_button(use, game::Button::Use, true);
+    game::HouseRules rules;
+    bool allowed = false;
+    SECTION("too expensive") {
+        map.markers.wallguns[0].price = game::kZombieStartPoints + 1u;
+    }
+    SECTION("too far") {
+        map.markers.wallguns[0].position.z = -3.0f;
+    }
+    SECTION("wrong way") {
+        use.yaw = 3.14f;
+    }
+    SECTION("through a wall") {
+        map.meshes.push_back(test::box({0, 1.5f, -1}, {3, 3, 0.2f}));
+    }
+    SECTION("weapon disabled by house rules") {
+        rules.weapons = 1u << game::kRifleSlot;
+    }
+    SECTION("a gun then a discounted refill") {
+        allowed = true;
+    }
+    Harness h(map, test_arsenal(), false, rules);
+    REQUIRE(h.join(1, "buyer") == 0);
+    h.tick(30);
+    h.net.clear();
+    h.drive_tick(1, use);
+    if (!allowed) {
+        CHECK(h.game.economy().points[0] == game::kZombieStartPoints);
+        CHECK(h.net.count(MsgType::WeaponStatus) == 0);
+        return;
+    }
+    REQUIRE(h.game.economy().points[0] == 200);
+    auto status = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(status.empty());
+    REQUIRE(game::owns_weapon(status.back().owned, game::kSmgSlot));
+    // Holding Use while firing cannot buy ammo.
+    use.weapon_slot = game::kSmgSlot;
+    game::set_button(use, game::Button::Fire, true);
+    h.drive(1, use, 45);
+    status = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(status.empty());
+    REQUIRE(status.back().slot == game::kSmgSlot);
+    REQUIRE(status.back().ammo < status.back().magazine);
+    CHECK(h.game.economy().points[0] == 200);
+    game::set_button(use, game::Button::Fire, false);
+    auto release = use;
+    game::set_button(release, game::Button::Use, false);
+    h.drive_tick(1, release);
+    h.drive_tick(1, use);
+    status = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(status.empty());
+    CHECK(status.back().ammo == status.back().magazine);
+    CHECK(h.game.economy().points[0] == 125);
+    h.drive_tick(1, release);
+    h.drive_tick(1, use);  // Full magazine.
+    CHECK(h.game.economy().points[0] == 125);
+}
+
+TEST_CASE("buying a barrier opens the same route for clients, collision and zombies",
+          "[server][zombies][economy]") {
+    auto map = zombie_room({{-1, 1, 0}, {1, 1, 0}});
+    map.markers.barriers = {{{0, 1.5f, -2}, {100, 3, 0.5f}, 250}};
+    Harness h(map);
+    REQUIRE(h.join(1, "buyer") == 0);
+    REQUIRE(h.join(2, "ally") == 1);
+    h.tick(30);
+    REQUIRE(h.game.add_zombie({-1, 0, -5}));
+    auto walk = game::InputCommand{};
+    game::set_button(walk, game::Button::Forward, true);
+    h.drive(2, walk, 120);
+    REQUIRE(h.observed(2, 1));
+    CHECK(h.observed(2, 1)->position.z > -1.75f);
+    REQUIRE(first_zombie(h.game));
+    CHECK(first_zombie(h.game)->position.z < -2.25f);
+    // Move the ally back so the zombie has to cross the old gate to reach
+    // either player, instead of swinging at the threshold.
+    auto back = game::InputCommand{};
+    game::set_button(back, game::Button::Back, true);
+    h.drive(2, back, 24);
+    h.drive(2, {}, 12);
+    h.net.clear();
+    auto use = game::InputCommand{};
+    game::set_button(use, game::Button::Use, true);
+    h.drive(1, use, 3);
+    for (const auto peer : {1u, 2u}) {
+        const auto snapshots = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(snapshots.empty());
+        const auto& economy = snapshots.back().economy;
+        REQUIRE(economy.opened == 1);
+        CHECK(economy.points[0] == 250);
+        CHECK(economy.points[1] == 500);
+    }
+    SECTION("a teammate walks through") {
+        h.drive(2, walk, 60);
+        REQUIRE(h.observed(2, 1));
+        CHECK(h.observed(2, 1)->position.z < -3.0f);
+    }
+    SECTION("a zombie chases through the opened gap") {
+        h.drive(2, {}, 230);
+        REQUIRE(first_zombie(h.game));
+        CHECK(first_zombie(h.game)->position.z > -2.0f);
+    }
+}
+
+TEST_CASE("an unopened area never sends a zombie, opening its barrier wakes its lane",
+          "[server][zombies][economy]") {
+    // The permanent screen hides only the second lane. The starting lane
+    // remains visible, so nothing may spawn until the barrier opens.
+    auto map = zombie_room({{0, 1, 0}});
+    map.markers.barriers = {{{0, 1.5f, -2}, {2, 3, 0.5f}, 250}};
+    map.markers.windows.push_back({{6, 0, -2}, {0, 0, 1}, 1});
+    map.markers.zombie_spawns.push_back({{6, 0, -4}, 1, 1});
+    map.meshes.push_back(test::box({3, 1.5f, -2}, {1, 3, 0.2f}));
+    Harness h(map);
+    REQUIRE(h.join(1, "buyer") == 0);
+    h.tick(180);
+    REQUIRE_FALSE(first_zombie(h.game));
+    auto use = game::InputCommand{};
+    game::set_button(use, game::Button::Use, true);
+    h.drive_tick(1, use);
+    h.tick(30);
+    REQUIRE(first_zombie(h.game));
+    CHECK(first_zombie(h.game)->window == 1);
+}
+
+TEST_CASE("window damage, repairs and purchases replay from inputs",
+          "[server][zombies][economy][replay]") {
+    auto map = zombie_room({{0, 1, 0}});
+    map.markers.wallguns = {{{1.8f, 1.5f, 0}, game::kSmgSlot, 300, 75, {-1, 0, 0}}};
+    map.markers.windows = {{{0, 0, -2}, {0, 0, 1}, 0}};
+    map.markers.zombie_spawns = {{{2, 0, -4}, 0, 0}};
+    map.meshes.push_back(test::box({1, 1.5f, -2}, {0.6f, 3, 0.25f}));
+    Harness h(map);
+    TempDir dir;
+    const auto file = dir.file("windows.replay");
+    h.game.start_recording(file);
+    REQUIRE(h.join(1, "repairer") == 0);
+    h.tick(30);
+    auto use = game::InputCommand{};
+    game::set_button(use, game::Button::Use, true);
+    use.yaw = 1.57f;
+    h.drive_tick(1, use);
+    REQUIRE(h.game.economy().points[0] == 200);
+    REQUIRE(h.game.economy().boards[0] == game::kWindowBoards);
+    for (int i = 0; i < 400 && h.game.economy().boards[0] == game::kWindowBoards; ++i)
+        h.drive_tick(1, {});
+    REQUIRE(h.game.economy().boards[0] == 5);
+    REQUIRE(first_zombie(h.game));
+    REQUIRE(first_zombie(h.game)->state == game::ZombieState::Tear);
+    use.yaw = 0.0f;
+    h.drive(1, use, 44);
+    CHECK(h.game.economy().boards[0] == 5);
+    h.drive_tick(1, use);
+    CHECK(h.game.economy().boards[0] == 6);
+    CHECK(h.game.economy().points[0] == 210);
+    // A player can keep replacing boards after their paid quota runs out.
+    h.drive(1, use, 12 * game::kZombieTearTicks);
+    CHECK(h.game.economy().points[0] == 300);
+    CHECK(h.game.economy().boards[0] == 6);
+    h.drive(1, {}, 6 * game::kZombieTearTicks - 45);
+    REQUIRE(h.game.economy().boards[0] == 0);
+    REQUIRE(first_zombie(h.game));
+    CHECK(first_zombie(h.game)->state == game::ZombieState::Climb);
+    h.drive(1, {}, game::kZombieClimbTicks);
+    REQUIRE(first_zombie(h.game));
+    CHECK(first_zombie(h.game)->state == game::ZombieState::Chasing);
+    CHECK(first_zombie(h.game)->position.z > -2.0f);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(file);
+    REQUIRE(replay);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.game().economy() == h.game.economy());
+    CHECK(playback.checksum() == replay->checksum);
+}
 
 TEST_CASE("a shot at a zombie is resolved where the shooter saw it", "[server][zombies]") {
     Harness h(zombie_room());
@@ -3467,6 +3651,7 @@ TEST_CASE("a shot at a zombie is resolved where the shooter saw it", "[server][z
     REQUIRE(confirms.size() == 1);
     CHECK(confirms[0].victim == game::kZombieTarget);
     CHECK(first_zombie(h.game)->health == before - 25.0f);
+    CHECK(h.game.economy().points[0] == game::kZombieStartPoints + 10u);
     const auto fired = decode_to(h.net.sent, 1, MsgType::FireEvent, game::read_fire_event);
     REQUIRE(fired.size() == 1);
     REQUIRE(fired[0].rays.size() == 1);
@@ -3626,6 +3811,8 @@ TEST_CASE("a recorded Zombies run replays the horde exactly", "[server][zombies]
     meshes.push_back(test::box({9.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 10.0f}));
     auto map = box_map(std::move(meshes), {{0.0f, 1.0f, 0.0f}});
     map.mode = game::MatchMode::Zombies;
+    map.markers.windows = {{{0, 0, -9}, {0, 0, 1}, 0}};
+    map.markers.zombie_spawns = {{{0, 0, -12}, 0, 0}};
     Harness h(map, test_arsenal(), true);
     // Playback has to start from the same round with the same crowd.
     h.game.set_zombie_start_round(2);

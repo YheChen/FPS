@@ -10,6 +10,7 @@
 #include <glm/glm.hpp>
 
 #include "game/shared/lag_comp.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/nav.h"
 #include "game/shared/protocol.h"
 
@@ -32,6 +33,8 @@ inline constexpr float kZombieRadius = 0.4f;
 inline constexpr float kZombieHeight = 1.7f;
 inline constexpr std::uint16_t kZombieBreakTicks = 10 * 60;
 inline constexpr std::uint16_t kZombieRiseTicks = 60;
+inline constexpr std::uint16_t kZombieTearTicks = 60;
+inline constexpr std::uint16_t kZombieClimbTicks = 36;
 inline constexpr std::uint16_t kZombieWindUpTicks = 36;
 inline constexpr std::uint16_t kZombieRecoverTicks = 30;
 inline constexpr std::uint16_t kZombieDyingTicks = 45;
@@ -124,6 +127,10 @@ struct Zombie {
     std::uint16_t state_ticks = kZombieRiseTicks;  // left in a timed state
     glm::vec3 position{0.0f};                      // feet, over `cell`
     NavCell cell{};
+    // Outside zombies reserve a legal landing cell. They join the flow
+    // field only when the climb through their assigned window finishes.
+    std::optional<std::uint8_t> window;
+    glm::vec3 landing{0.0f};
     float yaw = 0.0f;
     float health = 100.0f;
     float speed = 1.5f;
@@ -162,7 +169,9 @@ void slide_on_grid(const NavGrid& grid, Zombie& zombie, glm::vec2 step);
 // One tick for the whole pool, in pool order: timers, swings, movement.
 // Removes zombies whose dying animation has finished.
 HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid,
-                     const FlowField& flow, std::span<const ZombiePrey> prey, float dt);
+                     const FlowField& flow, std::span<const ZombiePrey> prey, float dt,
+                     std::span<const ZombieWindow> windows = {},
+                     std::span<std::uint8_t> boards = {});
 
 // Where the body stands: a rising zombie climbs out of the floor, so its
 // feet start a full height down. Hits, blasts, the lag-compensation history

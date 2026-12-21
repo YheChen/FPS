@@ -3426,6 +3426,55 @@ std::uint32_t snapshot_tick(const test::Sent& message) {
 
 }  // namespace
 
+TEST_CASE("the first Cold Store horde breaks into Dispatch while the paid rooms stay quiet",
+          "[server][arena][zombies][coldstore]") {
+    auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    auto& [meshes, markers] = *arena;
+    Harness h(game::MapGeometry{"maps/coldstore.glb", std::move(meshes), markers,
+                                game::MatchMode::Zombies},
+              shipped_arsenal());
+    REQUIRE(h.join(1, "west") == 0);
+    REQUIRE(h.join(2, "east") == 1);
+
+    // Let the real round scheduler pick lanes, break boards and bring the
+    // first attacker indoors. Neither player spends their starting points.
+    for (int i = 0; i < 30 * 60; ++i) {
+        h.tick();
+        if (std::any_of(h.game.zombies().begin(), h.game.zombies().end(), [](const auto& zombie) {
+                return zombie && !zombie->window && zombie->state == game::ZombieState::Chasing;
+            }))
+            break;
+    }
+    REQUIRE(h.game.zombie_round() == 1);
+    h.net.clear();
+    h.tick(game::kSnapshotDivisor);
+    for (const auto peer : {1u, 2u}) {
+        const auto frames = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        const auto& frame = frames.back();
+        CHECK(frame.objectives.mode == game::MatchMode::Zombies);
+        CHECK(frame.survival.remaining == game::zombie_round_total(1, 2));
+        CHECK(frame.economy.opened == 0);
+        CHECK(frame.economy.points[0] == game::kZombieStartPoints);
+        CHECK(frame.economy.points[1] == game::kZombieStartPoints);
+        bool breached = false;
+        REQUIRE(markers.windows.size() <= frame.economy.boards.size());
+        for (std::size_t i = 0; i < markers.windows.size(); ++i) {
+            if (markers.windows[i].area == 0)
+                breached = breached || frame.economy.boards[i] == 0;
+            else
+                CHECK(frame.economy.boards[i] == game::kWindowBoards);
+        }
+        CHECK(breached);
+        CHECK(std::any_of(frame.zombies.begin(), frame.zombies.end(), [](const auto& zombie) {
+            const auto feet = game::zombie_feet(zombie);
+            return zombie.state == game::ZombieState::Chasing && feet.x > -20.0f &&
+                   feet.x < -8.0f && feet.z > 4.0f && feet.z < 16.0f;
+        }));
+    }
+}
+
 TEST_CASE("a Zombies wall purchase requires reach, sight, funds and a new Use press",
           "[server][zombies][economy]") {
     auto map = zombie_room({{0, 1, 0}});

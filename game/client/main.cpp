@@ -400,6 +400,7 @@ enum class DrawKind : std::uint8_t {
     Crate,      // unit cube with the shared wood texture
     Fragment,   // tapered debris from broken glass or wood
     Cube,       // the unit cube (targets)
+    Barricade,  // a boarded window, paid shutter or loose rail
     WallGun,    // a plaque with the side profile of weapon slot mesh
     Character,  // the skinned figure, posed by `joint_offset`
     Weapon,     // a weapon in a character's hand, `mesh` is its arsenal slot
@@ -2128,7 +2129,7 @@ int main(int argc, char** argv) {
                                                       args.fixed_yaw.value_or(0.0f),
                                                       args.fixed_pitch.value_or(0.0f));
         if (!preview) {
-            eng::log::error("No spawn or objective '{}' in '{}'", *args.screenshot_marker,
+            eng::log::error("No preview, spawn or objective '{}' in '{}'", *args.screenshot_marker,
                             map_path);
             return 1;
         }
@@ -4140,7 +4141,7 @@ int main(int argc, char** argv) {
             game::zombies_ui::submit_props(
                 arena_markers, economy,
                 [&](const glm::mat4& model, glm::vec3 tint) {
-                    draw_items.push_back({model, DrawKind::Cube, -1, tint});
+                    draw_items.push_back({model, DrawKind::Barricade, -1, tint});
                 },
                 [&](const glm::mat4& model, std::uint8_t slot) {
                     const auto* source = weapon_model_for(slot);
@@ -4155,7 +4156,11 @@ int main(int argc, char** argv) {
                 });
         };
         ++zombie_frame;
-        if (online && !showing_highlight && net->match_mode() == game::MatchMode::Zombies) {
+        if (mode == Mode::MapPreview && !arena_markers.windows.empty()) {
+            game::ZombieEconomy preview;
+            preview.boards.fill(game::kWindowBoards);
+            draw_props(preview);
+        } else if (online && !showing_highlight && net->match_mode() == game::MatchMode::Zombies) {
             draw_props(net->economy());
             for (const auto& pose : net->zombie_tracks().sample(remote_render_tick))
                 draw_zombie(pose);
@@ -4299,6 +4304,9 @@ int main(int argc, char** argv) {
                 draw_calls += map_renderer.depth(*depth_shader, *masked_depth, depth_matrix, white,
                                                  cull_front);
             for (const DrawItem& item : draw_items) {
+                if ((item.kind == DrawKind::Barricade || item.kind == DrawKind::WallGun) &&
+                    !game::zombies_ui::prop_in_view(depth_matrix, item.model))
+                    continue;
                 depth_shader->set_mat4("u_model", item.model);
                 bind_joints(*depth_shader, item);
                 switch (item.kind) {
@@ -4310,6 +4318,7 @@ int main(int argc, char** argv) {
                         cover.draw_fragment();
                         ++draw_calls;
                         break;
+                    case DrawKind::Barricade:
                     case DrawKind::WallGun:
                     case DrawKind::Crate:
                     case DrawKind::Cube:
@@ -4405,6 +4414,9 @@ int main(int argc, char** argv) {
         lit_shader->set_vec3("u_emissive", glm::vec3{0.0f});
 
         for (const DrawItem& item : draw_items) {
+            if ((item.kind == DrawKind::Barricade || item.kind == DrawKind::WallGun) &&
+                !game::zombies_ui::prop_in_view(view_projection, item.model))
+                continue;
             lit_shader->set_mat4("u_model", item.model);
             lit_shader->set_mat3("u_normal_matrix",
                                  glm::mat3(glm::transpose(glm::inverse(item.model))));

@@ -9,6 +9,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "engine/rendering/light.h"
+#include "game/shared/map_chunks.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
 
@@ -80,6 +82,13 @@ inline std::vector<std::uint8_t> wall_stencil(const auto& boxes) {
     return pixels;
 }
 
+// Cold Store can have 48 boards up at once, plus shutters and debris.
+// Check each oriented box in local space, separately for camera and sun.
+inline bool prop_in_view(const glm::mat4& projection, const glm::mat4& model) {
+    constexpr eng::Bounds cube{glm::vec3{-0.5f}, glm::vec3{0.5f}};
+    return in_view(projection * model, cube);
+}
+
 // World geometry goes through the same shadow and depth passes as cover.
 // Turning a marker turns its local +Z face towards the room.
 inline void submit_props(const MapMarkers& map, const ZombieEconomy& economy, auto cube,
@@ -108,6 +117,27 @@ inline void submit_props(const MapMarkers& map, const ZombieEconomy& economy, au
         const auto& barrier = map.barriers[i];
         const auto panel = glm::scale(glm::translate(glm::mat4{1}, barrier.center), barrier.size);
         cube(panel, glm::vec3{0.10f, 0.14f, 0.16f});
+        // Broken pallet rails wedged against the shutter. Attach them to the
+        // paid barrier so clearing either side removes all the debris.
+        const bool along_x = barrier.size.x >= barrier.size.z;
+        const auto frame_yaw = along_x ? 0.0f : glm::radians(90.0f);
+        const float width = std::max(barrier.size.x, barrier.size.z);
+        const float face = std::min(barrier.size.x, barrier.size.z) * 0.5f;
+        const auto rails = glm::rotate(glm::translate(glm::mat4{1}, barrier.center), frame_yaw,
+                                       glm::vec3{0, 1, 0});
+        for (const float side : {-1.0f, 1.0f}) {
+            const auto debris = [&](float x, float y, float z, float length, float angle,
+                                    glm::vec3 color) {
+                const auto piece = glm::translate(
+                    rails, {width * x, y - barrier.size.y * 0.5f, (face + z) * side});
+                cube(glm::scale(glm::rotate(piece, angle, {0, 0, 1}),
+                                {length * width, 0.17f, 0.075f}),
+                     color);
+            };
+            debris(0.08f, 0.26f, 0.04f, 0.75f, -0.09f, {0.31f, 0.18f, 0.08f});
+            debris(-0.20f, 0.40f, 0.12f, 0.54f, 0.24f, {0.55f, 0.31f, 0.13f});
+            debris(0.23f, 0.41f, 0.12f, 0.37f, -0.39f, {0.38f, 0.24f, 0.11f});
+        }
         // Bright bands on both sides, even if the opening runs north-south.
         for (int stripe = -1; stripe <= 1; stripe += 2) {
             const auto band = glm::translate(panel, {0, 0.30f * static_cast<float>(stripe), 0});

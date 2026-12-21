@@ -6,6 +6,7 @@
 #include "engine/core/log.h"
 #include "game/client/mode_display.h"
 #include "game/client/server_address.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
 

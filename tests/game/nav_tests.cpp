@@ -24,6 +24,7 @@
 #include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
 #include "game/shared/zombie_economy.h"
+#include "game/shared/zombies.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 
@@ -685,9 +686,9 @@ TEST_CASE("triangle_intersects_box", "[nav]") {
                                               {0.0f, 0.0f, 3.2f}, center, half));
 }
 
-constexpr const char* kArenas[] = {"arena01.glb",    "arena02.glb",  "arena03.glb", "arena04.glb",
-                                   "breakwater.glb", "twinspan.glb", "drydock.glb", "dust2.glb",
-                                   "nuketown.glb",   "mirage.glb",   "pool.glb"};
+constexpr const char* kArenas[] = {
+    "arena01.glb", "arena02.glb", "arena03.glb",  "arena04.glb", "breakwater.glb", "twinspan.glb",
+    "drydock.glb", "dust2.glb",   "nuketown.glb", "mirage.glb",  "pool.glb",       "coldstore.glb"};
 
 TEST_CASE("every shipped spawn has a floor and room for a standing player",
           "[nav][assets][arena][movement]") {
@@ -760,6 +761,7 @@ TEST_CASE("kit maps keep walkable cells behind a continuous perimeter of player 
     require_enclosed_arena("dust2.glb", {42.0f, 40.32f});
     require_enclosed_arena("mirage.glb", {46.2f, 40.04f});
     require_enclosed_arena("depot.glb", {12.0f, 8.0f});
+    require_enclosed_arena("coldstore.glb", {24.0f, 20.0f});
 }
 
 TEST_CASE("The Depot gate connects both window landings to the eight player starts",
@@ -790,6 +792,103 @@ TEST_CASE("The Depot gate connects both window landings to the eight player star
             require_legs_walkable(grid, landing, route);
         }
     }
+}
+
+TEST_CASE("each Cold Store window joins the start room only through its paid route",
+          "[nav][assets][arena][zombies][coldstore]") {
+    const auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    const auto& [meshes, map] = *arena;
+    REQUIRE_FALSE(map.spawns.empty());
+    REQUIRE(map.barriers.size() == 4);
+    REQUIRE_FALSE(map.windows.empty());
+    auto grid = game::build_nav_grid(meshes);
+    const auto start = grid.cell_of(map.spawns.front());
+    REQUIRE(start);
+
+    // Dispatch opens into Sorter. Freight and Brine branch off Sorter
+    // independently, and Brine leads to Plant and its upper storey.
+    constexpr std::array<std::uint16_t, 5> needed{0, 1, 3, 5, 13};
+    for (std::uint16_t mask = 0; mask < 16; ++mask) {
+        CAPTURE(mask);
+        game::block_zombie_routes(grid, map, 0, mask);
+        const auto origin = grid.region(*start);
+        REQUIRE(origin != 0);
+        for (const auto& spawn : map.spawns) {
+            const auto cell = grid.cell_of(spawn);
+            REQUIRE(cell);
+            REQUIRE(grid.region(*cell) == origin);
+        }
+        for (const auto& window : map.windows) {
+            CAPTURE(window.area, window.position.x, window.position.y, window.position.z);
+            REQUIRE(window.area < needed.size());
+            const auto landing = window.position + 1.25f * window.inward;
+            const auto cell = grid.cell_of(landing);
+            REQUIRE(cell);
+            REQUIRE(grid.walkable(*cell));
+            CHECK(grid.floor_height(*cell) == Approx(landing.y).margin(0.01f));
+            const auto gates = needed[window.area];
+            const bool connected = (mask & gates) == gates;
+            CHECK((grid.region(*cell) == origin) == connected);
+            const auto route = game::find_path(grid, landing, map.spawns.front());
+            REQUIRE(route.empty() == !connected);
+            if (connected)
+                require_legs_walkable(grid, landing, route);
+        }
+    }
+}
+
+TEST_CASE("Cold Store gates can be bought in sequence and both packing lines have loops",
+          "[nav][assets][arena][zombies][coldstore]") {
+    const auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    const auto& [meshes, map] = *arena;
+    REQUIRE(map.barriers.size() == 4);
+    REQUIRE_FALSE(map.spawns.empty());
+    auto grid = game::build_nav_grid(meshes);
+    const auto start = grid.cell_of(map.spawns.front());
+    REQUIRE(start);
+
+    eng::PhysicsWorld world;
+    game::ZombieBarrierCollision gates;
+    gates.install(world, map);
+    game::add_map_collision(world, meshes);
+    game::ZombieEconomy economy;
+    economy.boards.fill(game::kWindowBoards);
+    for (std::size_t i = 0; i < map.barriers.size(); ++i) {
+        CAPTURE(i);
+        game::block_zombie_routes(grid, map, 0, economy.opened);
+        const auto reachable = grid.region_cells(grid.region(*start));
+        REQUIRE(std::any_of(reachable.begin(), reachable.end(), [&](std::size_t index) {
+            const auto at = grid.center_of(grid.cell_at_index(index));
+            const auto target = game::zombie_target(map, economy, at, map.barriers[i].center - at);
+            return target.kind == game::ZombieUse::Barrier && target.index == i &&
+                   game::zombie_sight(world, at, target);
+        }));
+        economy.opened |= static_cast<std::uint16_t>(1u << i);
+        gates.apply(world, economy.opened);
+    }
+    game::block_zombie_routes(grid, map, 0, economy.opened);
+
+    // Four clear sides around a solid island give the horde two ways
+    // around it, even if the player stops in the opposite corner.
+    const auto loop = [&](float left, float right, float north, float south) {
+        const glm::vec3 corners[] = {
+            {left, 0, north}, {right, 0, north}, {right, 0, south}, {left, 0, south}};
+        std::array<game::NavCell, 4> cells;
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            const auto cell = grid.cell_of(corners[i]);
+            REQUIRE(cell);
+            REQUIRE(grid.region(*cell) == grid.region(*start));
+            cells[i] = *cell;
+        }
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            CHECK(game::straight_walk_clear(grid, cells[i], cells[(i + 1) % cells.size()]));
+            CHECK_FALSE(game::straight_walk_clear(grid, cells[i], cells[(i + 2) % cells.size()]));
+        }
+    };
+    loop(-5, 5, 4, 12);   // Sorter
+    loop(10, 18, -8, 6);  // Freight
 }
 
 TEST_CASE("Nuketown clips follow the angled yards and the end of the street",
@@ -967,9 +1066,9 @@ TEST_CASE("a player can walk out of either end of Pool's deep basin without jump
     }
 }
 
-TEST_CASE("both storeys are reachable where they overlap on Twinspan, Drydock and Dust II",
+TEST_CASE("both storeys are reachable where they overlap on the two-storey kit maps",
           "[nav][assets][arena]") {
-    for (const std::string name : {"twinspan.glb", "drydock.glb", "dust2.glb"}) {
+    for (const std::string name : {"twinspan.glb", "drydock.glb", "dust2.glb", "coldstore.glb"}) {
         INFO(name);
         const auto arena = test::load_arena(name);
         REQUIRE(arena);
@@ -1161,7 +1260,10 @@ TEST_CASE("every spawn can reach every objective on the shipped arenas",
         check_goals(markers.objectives.bases, markers.flags_present);
         check_goals(markers.objectives.points, markers.points_present);
         check_goals(markers.sites, markers.sites_present);
-        REQUIRE(markers.objectives.hills.size() >= 2);
+        if (name == "coldstore.glb")
+            REQUIRE(markers.objectives.hills.empty());
+        else
+            REQUIRE(markers.objectives.hills.size() >= 2);
         for (const auto& hill : markers.objectives.hills)
             check_goal(hill);
     }
@@ -1174,7 +1276,8 @@ TEST_CASE("every spawn of every shipped arena can reach every other", "[nav][ass
         REQUIRE(arena);
         const auto& [meshes, markers] = *arena;
         const auto& spawns = markers.spawns;
-        REQUIRE(spawns.size() == game::kMaxPlayers);
+        const auto seats = name == "coldstore.glb" ? game::kMaxZombiePlayers : game::kMaxPlayers;
+        REQUIRE(spawns.size() == seats);
         const game::NavGrid grid = game::build_nav_grid(meshes);
         REQUIRE_FALSE(grid.empty());
         // Most of the arena is floor: a grid that eroded it all away would

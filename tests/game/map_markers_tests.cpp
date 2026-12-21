@@ -19,6 +19,7 @@
 #include "engine/assets/paths.h"
 #include "game/shared/box_map.h"
 #include "game/shared/map_geometry.h"
+#include "game/shared/nav.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/weapon.h"
 #include "game/shared/zombie_economy.h"
@@ -314,6 +315,91 @@ TEST_CASE("Depot has two working windows and its first two starts face an afford
             const auto eye = start + glm::vec3{0, game::kMove.eye_height, 0};
             const auto ray = chest - eye;
             CHECK(world.raycast(eye, glm::normalize(ray), glm::length(ray)));
+        }
+    }
+}
+
+TEST_CASE("Cold Store has a starting weapon, four paid rooms and screened exterior spawns",
+          "[markers][arena][assets][zombies][coldstore]") {
+    const auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    const auto& [meshes, map] = *arena;
+    REQUIRE_FALSE(game::marker_error(map, game::MatchMode::Zombies));
+    REQUIRE_FALSE(map.spawns.empty());
+    REQUIRE(map.barriers.size() == 4);
+    CHECK(map.barriers.front().price == game::kZombieStartPoints);
+    for (std::size_t i = 1; i < map.barriers.size(); ++i)
+        CHECK(map.barriers[i].price > map.barriers[i - 1].price);
+
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    auto grid = game::build_nav_grid(meshes);
+    game::block_zombie_routes(grid, map, 0, 0);
+    const auto start = grid.cell_of(map.spawns.front());
+    REQUIRE(start);
+    const auto dispatch = grid.region(*start);
+    REQUIRE(dispatch != 0);
+    game::ZombieEconomy initial;
+    initial.boards.fill(game::kWindowBoards);
+    CHECK(std::any_of(map.wallguns.begin(), map.wallguns.end(), [&](const auto& gun) {
+        if (gun.price > game::kZombieStartPoints)
+            return false;
+        const auto feet = gun.position + 1.5f * gun.inward;
+        const auto cell = grid.cell_of(feet);
+        if (!cell || grid.region(*cell) != dispatch)
+            return false;
+        const auto at = grid.center_of(*cell);
+        const auto target = game::zombie_target(map, initial, at, -gun.inward);
+        return target.kind == game::ZombieUse::WallGun && &map.wallguns[target.index] == &gun &&
+               game::zombie_sight(world, at, target);
+    }));
+
+    std::array<int, 5> windows{};
+    bool upstairs = false;
+    for (std::size_t i = 0; i < map.windows.size(); ++i) {
+        const auto& window = map.windows[i];
+        CAPTURE(i, window.area);
+        REQUIRE(window.area < windows.size());
+        ++windows[window.area];
+        if (window.position.y > 4.0f)
+            upstairs = true;
+        REQUIRE(std::any_of(map.zombie_spawns.begin(), map.zombie_spawns.end(),
+                            [i](const auto& spawn) { return spawn.window == i; }));
+        const auto eye = window.position + window.inward + glm::vec3{0, 1.6f, 0};
+        CHECK(world.movement_raycast(eye, -window.inward, 2.0f));
+        CHECK_FALSE(world.raycast(eye, -window.inward, 2.0f));
+    }
+    CHECK(windows[0] == 2);
+    CHECK(std::all_of(windows.begin(), windows.end(), [](int count) { return count > 0; }));
+    CHECK(upstairs);
+
+    for (const auto& spawn : map.zombie_spawns) {
+        CAPTURE(spawn.area, spawn.window, spawn.position.x, spawn.position.y, spawn.position.z);
+        REQUIRE(spawn.window < map.windows.size());
+        const auto& window = map.windows[spawn.window];
+        CHECK(spawn.area == window.area);
+        CHECK(glm::dot(spawn.position - window.position, window.inward) < 0.0f);
+        const auto outside = grid.cell_of(spawn.position);
+        REQUIRE(outside);
+        CHECK(grid.walkable(*outside));
+        CHECK(grid.floor_height(*outside) == Catch::Approx(window.position.y).margin(0.01f));
+        const auto chest = spawn.position + glm::vec3{0, 1, 0};
+        const auto lane = window.position - 0.55f * window.inward + glm::vec3{0, 1, 0} - chest;
+        CHECK_FALSE(world.raycast(chest, glm::normalize(lane), glm::length(lane)));
+
+        // The server defers a visible spawn. Test its chest ray from every
+        // walkable cell on the room side, including the sides of the opening.
+        const auto landing = grid.cell_of(window.position + 1.25f * window.inward);
+        REQUIRE(landing);
+        const auto room = grid.region(*landing);
+        REQUIRE(room != 0);
+        CHECK(grid.region(*outside) != room);
+        for (const auto index : grid.region_cells(room)) {
+            const auto at = grid.center_of(grid.cell_at_index(index));
+            const auto eye = at + glm::vec3{0, game::kMove.eye_height, 0};
+            const auto ray = chest - eye;
+            CAPTURE(eye.x, eye.y, eye.z);
+            REQUIRE(world.raycast(eye, glm::normalize(ray), glm::length(ray)));
         }
     }
 }

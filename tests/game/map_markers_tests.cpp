@@ -404,6 +404,92 @@ TEST_CASE("Cold Store has a starting weapon, four paid rooms and screened exteri
     }
 }
 
+TEST_CASE("Cold Store has a reachable switch, bench, five perks and four crate docks",
+          "[markers][arena][assets][zombies][coldstore]") {
+    const auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    const auto& [meshes, map] = *arena;
+    REQUIRE(map.power);
+    REQUIRE(map.bench);
+    CHECK(map.power->y > 4.2f);
+    REQUIRE(map.perk_machines.size() == 5);
+    REQUIRE(map.random_crates.size() == 4);
+    REQUIRE(map.crate_rooms.size() == map.random_crates.size());
+    CHECK(map.crate_rooms.front() == "Dispatch");
+    for (const auto& gun : map.wallguns)
+        CHECK(gun.weapon != game::kRocketSlot);
+
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    auto grid = game::build_nav_grid(meshes);
+    game::ZombieEconomy state;
+    state.opened = 15;
+    state.boards.fill(game::kWindowBoards);
+    game::block_zombie_routes(grid, map, 0, state.opened);
+    REQUIRE_FALSE(map.spawns.empty());
+    const auto start = grid.cell_of(map.spawns.front());
+    REQUIRE(start);
+    const auto check = [&](glm::vec3 point, glm::vec3 forward, game::ZombieUse kind,
+                           std::size_t index) {
+        CAPTURE(index, point.x, point.y, point.z);
+        const auto feet = point - forward * 1.65f - glm::vec3{0, 1.36f, 0};
+        const auto cell = grid.cell_of(feet);
+        REQUIRE(cell);
+        REQUIRE(grid.walkable(*cell));
+        CHECK(grid.region(*cell) == grid.region(*start));
+        const auto at = grid.center_of(*cell);
+        const auto target = game::zombie_target(map, state, at, forward);
+        REQUIRE(target.kind == kind);
+        CHECK(target.index == index);
+        CHECK(game::zombie_sight(world, at, target));
+    };
+    check(*map.power, {1, 0, 0}, game::ZombieUse::Power, 0);
+    state.power = true;
+    check(*map.bench, {1, 0, 0}, game::ZombieUse::Bench, 0);
+    for (std::size_t i = 0; i < map.perk_machines.size(); ++i)
+        check(map.perk_machines[i].position, {0, 0, -1}, game::ZombieUse::Perk, i);
+    for (std::size_t i = 0; i < map.random_crates.size(); ++i) {
+        state.crate = static_cast<std::uint8_t>(i);
+        CHECK_FALSE(map.crate_rooms[i].empty());
+        check(map.random_crates[i], {0, 0, -1}, game::ZombieUse::Crate, i);
+    }
+}
+
+TEST_CASE("Zombies validates powered stations and indexed room labels", "[markers][zombies]") {
+    std::string error;
+    std::vector<eng::GltfNode> nodes{marker("spawn_0"), marker("perk_hush"), marker("bench")};
+    CHECK_FALSE(game::parse_map_markers(nodes, error));
+    nodes.push_back(marker("power"));
+    nodes.push_back(marker("randomcrate_1", {1, 1, 0}));
+    nodes.back().extras = R"({"room":"Loft"})";
+    nodes.push_back(marker("randomcrate_0"));
+    const auto valid = game::parse_map_markers(nodes, error);
+    REQUIRE(valid);
+    REQUIRE(valid->perk_machines.size() == 1);
+    CHECK(valid->perk_machines[0].perk == game::ZombiePerk::Hush);
+    REQUIRE(valid->crate_rooms.size() == 2);
+    CHECK(valid->crate_rooms[0].empty());
+    CHECK(valid->crate_rooms[1] == "Loft");
+    CHECK(valid->random_crates[1] == glm::vec3(1, 1, 0));
+
+    for (const auto* name : {"power", "bench", "perk_unknown", "perk_hush", "randomcrate_0",
+                             "randomcrate_01", "randomcrate_3", "randomcrate_16"}) {
+        CAPTURE(name);
+        nodes.push_back(marker(name));
+        CHECK_FALSE(game::parse_map_markers(nodes, error));
+        nodes.pop_back();
+    }
+    for (const auto* bad : {"{}", R"({"room":1})", R"({"room":""})", R"({"room":"A\nB"})",
+                            R"({"room":"123456789012345678901"})"}) {
+        CAPTURE(bad);
+        nodes.back().extras = bad;
+        CHECK_FALSE(game::parse_map_markers(nodes, error));
+    }
+    nodes.pop_back();
+    nodes.back().name = "randomcrate_0";
+    CHECK_FALSE(game::parse_map_markers(nodes, error));
+}
+
 TEST_CASE("Zombies requires an active entrance and resolves area links in any node order",
           "[markers][zombies]") {
     std::string error;

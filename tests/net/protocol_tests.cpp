@@ -1229,7 +1229,7 @@ TEST_CASE("inputs and owner corrections support all eight weapon slots", "[proto
                            ? game::class_weapons({game::kRifleSlot, game::kRocketSlot})
                            : std::uint8_t{0x7f};  // Search wallet with every purchasable slot
         const auto bytes = encode(status);
-        CHECK(bytes.size() == 116);
+        CHECK(bytes.size() == 118);
         const auto correction =
             decode(bytes, game::MessageType::WeaponStatus, game::read_weapon_status);
         REQUIRE(correction);
@@ -3109,6 +3109,32 @@ TEST_CASE("WeaponStatus carries the whole loadout and the input it is current to
     }
 }
 
+TEST_CASE("owner weapon corrections carry reload, cadence and upgrade masks",
+          "[protocol][zombies]") {
+    auto status = full_status();
+    status.zombie_perks = 0x0f;
+    status.upgrades = 1u << game::kSmgSlot;
+    const auto read = [&] {
+        return decode(encode(status), game::MessageType::WeaponStatus, game::read_weapon_status);
+    };
+    REQUIRE(read());
+    CHECK(read()->zombie_perks == status.zombie_perks);
+    CHECK(read()->upgrades == status.upgrades);
+    SECTION("unknown machine") {
+        status.zombie_perks = 0x20;
+    }
+    SECTION("perk limit") {
+        status.zombie_perks = 0x1f;
+    }
+    SECTION("unowned weapon") {
+        status.upgrades = 1u << game::kRifleSlot;
+    }
+    SECTION("melee") {
+        status.upgrades = 1u << game::kKnifeSlot;
+    }
+    CHECK_FALSE(read());
+}
+
 TEST_CASE("owner corrections reject forged Quickdraw and impossible weapon masks",
           "[protocol][class]") {
     const auto read = [](const std::vector<std::uint8_t>& bytes) {
@@ -3116,7 +3142,7 @@ TEST_CASE("owner corrections reject forged Quickdraw and impossible weapon masks
     };
     auto status = full_status();
     auto bytes = encode(status);
-    bytes.at(bytes.size() - 2) = 2;
+    bytes.at(bytes.size() - 4) = 2;
     CHECK_FALSE(read(bytes));
     status.owned = 255;  // Survival launcher class plus every purchase
     REQUIRE(read(encode(status)));
@@ -4328,7 +4354,7 @@ TEST_CASE("Zombie points, barriers and boards replace one independent snapshot s
     next.economy = {};
     next.economy.points[5] = 70000;
     const auto delta = snapshot_bytes(next, 0, &base);
-    REQUIRE(delta.size() == 20 + 82);
+    REQUIRE(delta.size() == 20 + 87);
     const auto changed = read();
     REQUIRE(changed);
     CHECK(changed->economy == next.economy);
@@ -4341,6 +4367,62 @@ TEST_CASE("Zombie points, barriers and boards replace one independent snapshot s
     }
     SECTION("points over the cap") {
         next.economy.points.back() = game::kMaxZombiePoints + 1;
+    }
+    CHECK_FALSE(read());
+    CHECK_FALSE(receive_snapshot(snapshot_bytes(next, 0), 0));
+}
+
+TEST_CASE("Powered machines and the crate round-trip and validate inherited upgrades",
+          "[protocol][zombies][snapshot]") {
+    auto base = zombies_snapshot();
+    base.economy.power = true;
+    base.economy.perks[0] = 0x0f;
+    base.economy.upgrades[0] = 1u << game::kRifleSlot;
+    base.economy.perks[5] = 0x10;
+    base.economy.crate = 15;
+    base.economy.crate_uses = 3;
+    base.players.front().health = 150;
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    CHECK(full->economy == base.economy);
+    auto next = base;
+    next.server_tick += 3;
+    const auto read = [&] {
+        return receive_snapshot(snapshot_bytes(next, 0, &base), 0, {&*full, 1});
+    };
+    SECTION("a new run clears perks and upgrades") {
+        next.economy = {};
+        next.players.front().health = 100;
+        REQUIRE(read());
+        CHECK(read()->economy == next.economy);
+        return;
+    }
+    SECTION("does not inherit high health without Hull") {
+        next.economy.perks[0] = 0x0e;
+    }
+    SECTION("overhealed") {
+        next.players.front().health = 151;
+    }
+    SECTION("unpowered") {
+        next.economy.power = false;
+    }
+    SECTION("no such pad") {
+        next.economy.crate = 16;
+    }
+    SECTION("crate should have moved") {
+        next.economy.crate_uses = 4;
+    }
+    SECTION("all five perks") {
+        next.economy.perks[0] = 0x1f;
+    }
+    SECTION("reserved perk") {
+        next.economy.perks[5] = 0x40;
+    }
+    SECTION("another player's melee weapon") {
+        next.economy.upgrades[5] = 1u << game::kKnifeSlot;
+    }
+    SECTION("inherited upgrade without ownership") {
+        next.owned = game::class_weapons({game::kSmgSlot, game::kPistolSlot});
     }
     CHECK_FALSE(read());
     CHECK_FALSE(receive_snapshot(snapshot_bytes(next, 0), 0));

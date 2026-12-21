@@ -54,12 +54,15 @@
 #include "game/shared/replay.h"
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
+#include "game/shared/survival.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
 #include "tests/server/fake_transport.h"
 #include "tests/server/temp_dir.h"
+#include "tests/server/zombie_campaign.h"
 
 // Tests for the authoritative server's rules: who gets in, who gets refused,
 // what a shot does, what a death costs, when the match turns over, and what
@@ -3426,6 +3429,73 @@ std::uint32_t snapshot_tick(const test::Sent& message) {
 
 }  // namespace
 
+// Opt-in, like the horde timing benchmark. Two command streams, a real
+// Cold Store run and nine ticks of delay in each direction on the second.
+TEST_CASE("two Cold Store survivors reach round fifteen with upgraded weapons",
+          "[.][server][zombies][campaign]") {
+    using namespace game;
+    auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    auto& [meshes, markers] = *arena;
+    REQUIRE(markers.power);
+    REQUIRE(markers.bench);
+    eng::PhysicsWorld world;
+    add_map_collision(world, meshes);
+    world.optimize();
+    const auto arsenal = shipped_arsenal();
+    HouseRules rules;
+    rules.damage_scale = 10.0f;  // private high-damage room, on both sides
+    Harness h(MapGeometry{"maps/coldstore.glb", std::move(meshes), markers, MatchMode::Zombies},
+              arsenal, false, rules);
+    PlayerClass choice;
+    choice.primary = kLmgSlot;
+    REQUIRE(h.join(1, "West", {}, choice) == 0);
+    REQUIRE(h.join(2, "East", {}, choice) == 1);
+    std::array<test::CampaignSurvivor, 2> team{{{0, 0}, {1, 9}}};
+    for (std::uint32_t tick = 1; tick <= 60 * 60 * 40 && h.game.phase() == MatchPhase::Playing;
+         ++tick) {
+        for (auto& survivor : team) {
+            survivor.replies.emplace_back();
+            for (auto& msg : h.net.sent)
+                if (msg.peer == survivor.id + 1u)
+                    survivor.replies.back().push_back(std::move(msg));
+            for (const auto& msg : survivor.replies.front()) {
+                eng::ByteReader r{msg.data};
+                const auto type = read_message_type(r);
+                if (type == MessageType::Snapshot) {
+                    auto snapshot = read_snapshot_delta(r, {}, survivor.id, rules);
+                    REQUIRE(snapshot);
+                    survivor.view = std::move(*snapshot);
+                } else if (type == MessageType::WeaponStatus) {
+                    const auto status = read_weapon_status_for_rules(r, rules);
+                    REQUIRE(status);
+                    survivor.status(*status, arsenal);
+                }
+            }
+            survivor.replies.pop_front();
+            survivor.input(h.net, arsenal, markers, world, tick);
+        }
+        if (team.back().view.survival.wave >= 15)
+            break;
+        h.net.clear();
+        h.pump();
+        h.tick();
+    }
+    for (const auto& survivor : team) {
+        const auto& view = survivor.view;
+        CAPTURE(survivor.id, survivor.waypoint, view.survival.wave, view.economy.opened,
+                view.economy.points[0], view.economy.points[1], survivor.confirmed,
+                survivor.corrections);
+        for (const auto& pose : view.players)
+            INFO(pose.player_id << " at " << pose.position.x << ", " << pose.position.z);
+        CHECK(view.survival.wave >= 15);
+        CHECK(view.economy.power);
+        CHECK(owns_weapon(view.economy.upgrades[survivor.id], kLmgSlot));
+        CHECK(survivor.confirmed > 100);
+        CHECK(survivor.corrections == 0);
+    }
+}
+
 TEST_CASE("the first Cold Store horde breaks into Dispatch while the paid rooms stay quiet",
           "[server][arena][zombies][coldstore]") {
     auto arena = test::load_arena("coldstore.glb");
@@ -3655,6 +3725,224 @@ TEST_CASE("window damage, repairs and purchases replay from inputs",
         playback.step();
     CHECK(playback.game().economy() == h.game.economy());
     CHECK(playback.checksum() == replay->checksum);
+}
+
+namespace {
+
+// One distant lane and a low-damage, fast-firing rifle let the actual
+// round scheduler and hit awards fund the purchases, including on replay.
+game::MapGeometry machine_room() {
+    auto map = zombie_room({{0, 1, 0}});
+    map.markers.windows = {{{0, 0, -30}, {0, 0, 1}, 0}};
+    map.markers.zombie_spawns = {{{2, 0, -32}, 0, 0}};
+    map.meshes.push_back(test::box({1, 1.5f, -16}, {0.6f, 3, 0.25f}));
+    map.markers.power = glm::vec3{0, 1.5f, 2};
+    return map;
+}
+
+game::Arsenal machine_arsenal() {
+    auto arsenal = test_arsenal();
+    auto& rifle = arsenal.weapons[game::kRifleSlot];
+    rifle.damage = 0.125f;
+    rifle.rounds_per_minute = 3600.0f;
+    rifle.magazine_size = 100;
+    rifle.reload_seconds = 0.05f;
+    return arsenal;
+}
+
+void earn_points(Harness& h) {
+    h.tick(30);
+    for (int i = 0; i < 1300 && h.game.economy().points[0] < 6800; ++i) {
+        const auto* z = first_zombie(h.game);
+        if (z && (z->state == game::ZombieState::Tear || z->state == game::ZombieState::Chasing))
+            h.drive_tick(1, aim_at({}, z->position, true));
+        else
+            h.drive_tick(1, {});
+        h.net.clear();
+    }
+    REQUIRE(h.game.economy().points[0] == 6800);
+}
+
+game::InputCommand use_machine(glm::vec3 panel) {
+    auto use = aim_at({}, panel, false, 0.0f);
+    game::set_button(use, game::Button::Use, true);
+    return use;
+}
+
+void press_machine(Harness& h, glm::vec3 panel) {
+    h.drive_tick(1, {});
+    h.drive_tick(1, use_machine(panel));
+}
+
+}  // namespace
+
+TEST_CASE("power gates upgrades and perks while crate draws and relocations replay from inputs",
+          "[server][zombies][machines][replay]") {
+    auto map = machine_room();
+    auto& markers = map.markers;
+    markers.bench = glm::vec3{2, 1.5f, 0};
+    markers.perk_machines = {{{0, 1.5f, -2}, game::ZombiePerk::Hull}};
+    markers.random_crates = {{-2, 1.5f, 0}, {10, 1.5f, 0}, {20, 1.5f, 0}};
+    Harness h(map, machine_arsenal());
+    TempDir dir;
+    const auto file = dir.file("machines.replay");
+    h.game.set_zombie_crowd(1);
+    h.game.start_recording(file);
+    REQUIRE(h.join(1, "buyer") == 0);
+    const auto& wallet = h.game.economy();
+    press_machine(h, markers.random_crates[0]);
+    CHECK(wallet.crate_uses == 0);
+    CHECK(wallet.points[0] == game::kZombieStartPoints);
+    earn_points(h);
+
+    const auto hull = markers.perk_machines[0].position;
+    press_machine(h, *markers.bench);
+    press_machine(h, hull);
+    CHECK_FALSE(wallet.power);
+    CHECK(wallet.points[0] == 6800);
+    CHECK(wallet.upgrades[0] == 0);
+    CHECK(wallet.perks[0] == 0);
+
+    // The first crate works without power. Even holding Use until the
+    // next snapshot can spend only once.
+    const auto draw = [&](std::uint8_t owned) {
+        h.net.clear();
+        const auto balance = wallet.points[0];
+        press_machine(h, markers.random_crates[0]);
+        const auto slot =
+            game::zombie_crate_draw(h.game.current_tick(), 0, static_cast<std::uint8_t>(~owned));
+        REQUIRE(slot != game::kNoPlayer);
+        const auto expected = static_cast<std::uint8_t>(owned | (1u << slot));
+        const auto statuses =
+            decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+        REQUIRE_FALSE(statuses.empty());
+        CHECK(statuses.back().owned == expected);
+        CHECK(wallet.points[0] == balance - game::kZombieCratePrice);
+        return expected;
+    };
+    auto owned = draw(game::class_weapons({}));
+    h.drive(1, use_machine(markers.random_crates[0]), 4);
+    REQUIRE(wallet.crate_uses == 1);
+
+    press_machine(h, *markers.power);
+    REQUIRE(wallet.power);
+    press_machine(h, hull);
+    press_machine(h, hull);
+    CHECK(wallet.points[0] ==
+          6800 - game::kZombieCratePrice - game::zombie_perk_price(game::ZombiePerk::Hull));
+    REQUIRE(game::has_zombie_perk(wallet.perks[0], game::ZombiePerk::Hull));
+    h.drive(1, {}, game::kSnapshotDivisor);
+    const auto buyer = h.observed(1, 0);
+    REQUIRE(buyer);
+    CHECK(buyer->health == 150);
+    const auto before = wallet.points[0];
+    h.net.clear();
+    press_machine(h, *markers.bench);
+    press_machine(h, *markers.bench);
+    CHECK(wallet.points[0] == before - game::kZombieBenchPrice);
+    REQUIRE(game::owns_weapon(wallet.upgrades[0], game::kRifleSlot));
+    const auto upgraded = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE_FALSE(upgraded.empty());
+    CHECK(upgraded.back().ammo == 150);
+    CHECK(upgraded.back().magazine == 150);
+    CHECK(upgraded.back().upgrades == wallet.upgrades[0]);
+    CHECK(upgraded.back().zombie_perks == wallet.perks[0]);
+
+    REQUIRE(first_zombie(h.game));
+    const auto health = first_zombie(h.game)->health;
+    h.drive_tick(1, aim_at({}, first_zombie(h.game)->position, true));
+    CHECK(first_zombie(h.game)->health == health - 0.25f);
+
+    for (std::uint8_t count = 1; count < game::kCrateUses; ++count) {
+        REQUIRE(wallet.crate == 0);
+        REQUIRE(wallet.crate_uses == count);
+        owned = draw(owned);
+    }
+    CHECK(wallet.crate_uses == 0);
+    CHECK(wallet.crate != 0);
+    CHECK(wallet.crate ==
+          game::zombie_crate_move(h.game.current_tick(), 0, 0, markers.random_crates.size()));
+    const auto balance = wallet.points[0];
+    REQUIRE(balance >= game::kZombieCratePrice);
+    press_machine(h, markers.random_crates[0]);
+    CHECK(wallet.points[0] == balance);
+
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(file);
+    REQUIRE(replay);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.game().economy() == wallet);
+    CHECK(playback.checksum() == replay->checksum);
+}
+
+TEST_CASE("four perks fit and a down takes the last purchase, independent of perk id",
+          "[server][zombies][machines]") {
+    auto map = machine_room();
+    using enum game::ZombiePerk;
+    map.markers.perk_machines = {{{1.73f, 1.5f, 1}, Pulse},
+                                 {{1.73f, 1.5f, -1}, Hush},
+                                 {{0, 1.5f, -2}, Ratchet},
+                                 {{-1.73f, 1.5f, -1}, Hull},
+                                 {{-1.73f, 1.5f, 1}, Relay}};
+    Harness h(map, machine_arsenal());
+    h.game.set_zombie_crowd(1);
+    REQUIRE(h.join(1, "collector") == 0);
+    earn_points(h);
+    press_machine(h, *map.markers.power);
+    const auto& wallet = h.game.economy();
+    for (const auto& machine : map.markers.perk_machines) {
+        const auto balance = wallet.points[0];
+        press_machine(h, machine.position);
+        if (machine.perk == Relay) {
+            REQUIRE(balance >= game::zombie_perk_price(Relay));
+            CHECK(wallet.points[0] == balance);
+            CHECK_FALSE(game::has_zombie_perk(wallet.perks[0], Relay));
+        } else {
+            CHECK(wallet.points[0] == balance - game::zombie_perk_price(machine.perk));
+            REQUIRE(game::has_zombie_perk(wallet.perks[0], machine.perk));
+        }
+    }
+    REQUIRE(h.game.add_zombie({0, 0, -1}));
+    int noticed = 0;
+    for (int i = 0; i < 600 && game::has_zombie_perk(wallet.perks[0], Hull); ++i) {
+        h.tick();
+        const auto& attacker = h.game.zombies()[1];
+        if (attacker && attacker->notice_ticks)
+            ++noticed;
+        if (attacker && attacker->state == game::ZombieState::WindUp &&
+            attacker->state_ticks == game::kZombieWindUpTicks) {
+            CHECK(noticed == 30);
+            noticed = 0;
+        }
+    }
+    CHECK(h.net.count(MsgType::PlayerDied) == 1);
+    CHECK_FALSE(game::has_zombie_perk(wallet.perks[0], Hull));
+    CHECK(game::has_zombie_perk(wallet.perks[0], Ratchet));
+    CHECK(game::has_zombie_perk(wallet.perks[0], Pulse));
+    CHECK(game::has_zombie_perk(wallet.perks[0], Hush));
+}
+
+TEST_CASE("Relay halves the reviver's uninterrupted hold for a teammate",
+          "[server][zombies][machines]") {
+    auto map = machine_room();
+    map.markers.perk_machines = {{{0, 1.5f, -2}, game::ZombiePerk::Relay}};
+    Harness h(map, machine_arsenal());
+    h.game.set_zombie_crowd(1);
+    REQUIRE(h.join(1, "medic") == 0);
+    earn_points(h);
+    press_machine(h, *map.markers.power);
+    press_machine(h, map.markers.perk_machines[0].position);
+    REQUIRE(game::has_zombie_perk(h.game.economy().perks[0], game::ZombiePerk::Relay));
+    REQUIRE(h.join(2, "scout") == 1);
+    REQUIRE(h.drive_until(2, grenade_command(true), MsgType::PlayerDied, 240) > 0);
+    h.net.clear();
+    const auto help = use_machine(map.markers.perk_machines[0].position);
+    h.drive(1, help, game::kReviveTicks / 2 - 1);
+    CHECK(h.net.count(MsgType::PlayerRespawned) == 0);
+    h.drive_tick(1, help);
+    CHECK(h.net.count(MsgType::PlayerRespawned) == 2);
 }
 
 TEST_CASE("a bloater warns, bursts and hurts both sides with grenade falloff",

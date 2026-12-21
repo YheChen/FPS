@@ -51,9 +51,11 @@ WeaponStatusMsg describe_loadout(const Loadout& loadout, const Arsenal& arsenal,
     status.ammo = static_cast<std::uint8_t>(raised.ammo);
     status.reloading = raised.reloading();
     status.slot = loadout.slot;
-    status.magazine = loadout.chamber && loadout.slot == kPistolSlot
-                          ? std::uint8_t{1}
-                          : static_cast<std::uint8_t>(arsenal.at(loadout.slot).magazine_size);
+    status.magazine =
+        loadout.chamber && loadout.slot == kPistolSlot
+            ? std::uint8_t{1}
+            : static_cast<std::uint8_t>(weapon_capacity(
+                  arsenal.at(loadout.slot), owns_weapon(loadout.upgrades, loadout.slot)));
     status.switching = loadout.switch_remaining_seconds > 0.0f;
     status.input_sequence = sequence;
     status.switch_remaining_seconds = loadout.switch_remaining_seconds;
@@ -61,6 +63,8 @@ WeaponStatusMsg describe_loadout(const Loadout& loadout, const Arsenal& arsenal,
     status.ads_fraction = loadout.ads_fraction;
     status.owned = loadout.owned;
     status.quickdraw = loadout.quickdraw;
+    status.zombie_perks = loadout.zombie_perks;
+    status.upgrades = loadout.upgrades;
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
         const WeaponState& w = loadout.weapons[i];
         status.weapons[i] = {static_cast<std::uint8_t>(w.ammo), w.cooldown_seconds,
@@ -77,6 +81,8 @@ std::size_t reconcile_loadout(Loadout& loadout, const Arsenal& arsenal,
     loadout.ads_fraction = status.ads_fraction;
     loadout.owned = status.owned;
     loadout.quickdraw = status.quickdraw;
+    loadout.zombie_perks = status.zombie_perks;
+    loadout.upgrades = status.upgrades;
     for (std::size_t i = 0; i < kMaxWeapons; ++i) {
         const WeaponSlotStatus& s = status.weapons[i];
         loadout.weapons[i] =

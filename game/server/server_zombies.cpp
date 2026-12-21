@@ -18,6 +18,7 @@
 #include "game/shared/penetration.h"
 #include "game/shared/rng.h"
 #include "game/shared/survival.h"
+#include "game/shared/weapon.h"
 #include "game/shared/zombies.h"
 
 // Zombies (M126): the server half. The rules and the horde's movement are
@@ -312,8 +313,8 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
             continue;
         auto& casualty = *players_[id];
         const auto helper = casualty.down.reviver;
-        if (advance_revive(casualty.down, casualty.state.position, roster, inputs) ==
-            ReviveResult::Revived) {
+        if (advance_revive(casualty.down, casualty.state.position, roster, inputs,
+                           economy_.perks) == ReviveResult::Revived) {
             if (helper < kMaxPlayers && players_[helper])
                 ++players_[helper]->stats.objectives;
             balance_objective("revive", helper, Team::A, survival_.wave);
@@ -339,7 +340,8 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         const auto& p = players_[id];
         if (p && p->team == Team::A && p->alive)
-            prey.push_back({id, p->state.position});
+            prey.push_back(
+                {id, p->state.position, has_zombie_perk(economy_.perks[id], ZombiePerk::Hush)});
     }
     if ((tick_ % kZombieFlowTicks == 0 || flow_.empty()) && !nav_.empty()) {
         // The search ends once every zombie's cell is settled, so a horde

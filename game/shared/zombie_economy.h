@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 #include <glm/glm.hpp>
 
@@ -10,6 +11,7 @@
 #include "game/shared/map_markers.h"
 #include "game/shared/move_config.h"
 #include "game/shared/protocol.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 
@@ -19,7 +21,22 @@ constexpr std::uint32_t zombie_award(bool kill, bool headshot, bool knife) {
     return !kill ? 10u : knife ? 130u : headshot ? 100u : 60u;
 }
 
-enum class ZombieUse { None, WallGun, Barrier, Window };
+inline constexpr std::uint32_t kZombieBenchPrice = 2500;
+inline constexpr std::uint32_t kZombieCratePrice = 650;
+inline constexpr std::uint8_t kCrateUses = 4;
+constexpr std::string_view zombie_perk_name(ZombiePerk perk) {
+    constexpr std::array<std::string_view, 5> names{"Hull", "Ratchet", "Relay", "Pulse", "Hush"};
+    return names.at(static_cast<std::size_t>(perk));
+}
+constexpr std::uint32_t zombie_perk_price(ZombiePerk perk) {
+    constexpr std::array<std::uint32_t, 5> prices{1000, 750, 600, 1250, 900};
+    return prices.at(static_cast<std::size_t>(perk));
+}
+std::uint8_t zombie_crate_draw(std::uint32_t tick, std::uint8_t player, std::uint8_t allowed);
+std::uint8_t zombie_crate_move(std::uint32_t tick, std::uint8_t player, std::uint8_t current,
+                               std::size_t count);
+
+enum class ZombieUse { None, WallGun, Barrier, Window, Power, Perk, Bench, Crate };
 struct ZombieTarget {
     ZombieUse kind = ZombieUse::None;
     std::size_t index = 0;

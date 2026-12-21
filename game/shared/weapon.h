@@ -35,6 +35,22 @@ constexpr bool owns_weapon(std::uint8_t owned, std::uint8_t slot) {
     return slot < kMaxWeapons && (owned & (1u << slot)) != 0;
 }
 
+// Independent of class perks. Bit positions are shared by the snapshots,
+// reliable weapon status and the server's purchase history.
+enum class ZombiePerk : std::uint8_t { Hull, Ratchet, Relay, Pulse, Hush };
+
+constexpr std::uint8_t zombie_perk_bit(ZombiePerk perk) {
+    return perk <= ZombiePerk::Hush ? static_cast<std::uint8_t>(1u << static_cast<unsigned>(perk))
+                                    : std::uint8_t{0};
+}
+
+constexpr bool has_zombie_perk(std::uint8_t mask, ZombiePerk perk) {
+    return (mask & zombie_perk_bit(perk)) != 0;
+}
+
+inline constexpr float kZombieHullBonus = 50.0f;
+inline constexpr float kZombieUpgradeDamage = 2.0f;
+
 struct WeaponConfig {
     std::string name = "rifle";
     float damage = 25.0f;
@@ -200,6 +216,8 @@ struct Loadout {
     std::uint8_t owned = 0xff;
     bool quickdraw = false;
     bool chamber = false;  // Only a kill or a new life can replenish the pistol.
+    std::uint8_t zombie_perks = 0;
+    std::uint8_t upgrades = 0;  // per weapon, in slot order
 };
 
 // The weapons available in a match, in slot order.
@@ -214,7 +232,19 @@ struct Arsenal {
     std::size_t size() const { return weapons.size(); }
 };
 
-// Refills magazines and resets the weapon state, retaining ownership and perk.
+// Always derive from the match's base stats so repeated reconciliations
+// cannot stack an upgrade. The reliable ammo count fits in one byte.
+constexpr int weapon_capacity(const WeaponConfig& base, bool upgraded) {
+    if (!upgraded || base.melee)
+        return base.magazine_size;
+    // Round 1.5x up so even a single-shot launcher gains a round.
+    const int rounds = std::clamp(base.magazine_size, 0, 255);
+    return std::min(255, (rounds * 3 + 1) / 2);
+}
+
+WeaponConfig effective_weapon(const Loadout& loadout, const Arsenal& arsenal, std::uint8_t slot);
+
+// Refill magazines, retaining ownership, perks and upgrades.
 void reset_loadout(Loadout& loadout, const Arsenal& arsenal);
 
 // Advances the held weapon, handling switches. `desired_slot` is the client's

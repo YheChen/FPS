@@ -1,6 +1,7 @@
 #include "game/server/server_game.h"
 
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <format>
@@ -227,6 +228,19 @@ void ServerGame::finish_replay_tick() {
             mix(drop.view.landed ? 1u : 0u);
         }
         mix(economy_.opened);
+        mix(economy_.power ? 1u : 0u);
+        mix(economy_.crate);
+        mix(economy_.crate_uses);
+        for (std::size_t id = 0; id < perk_order_.size(); ++id) {
+            mix(economy_.perks[id]);
+            mix(economy_.upgrades[id]);
+            // Equal perk masks can produce different losses on a down.
+            mix(static_cast<std::uint32_t>(perk_order_[id].size()));
+            for (const auto perk : perk_order_[id])
+                mix(static_cast<std::uint32_t>(perk));
+        }
+        for (const auto& rocket : rockets_)
+            scalar(rocket.damage_scale);
         for (const auto points : economy_.points)
             mix(points);
         for (const auto boards : economy_.boards)
@@ -248,6 +262,7 @@ void ServerGame::finish_replay_tick() {
         scalar(zombie->aim.z);
         scalar(zombie->health_max);
         mix(zombie->target);
+        mix(zombie->notice_ticks);
         mix(zombie->window.value_or(kNoPlayer));
         scalar(zombie->health);
         scalar(zombie->position.x);

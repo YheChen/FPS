@@ -22,6 +22,46 @@ game::WeaponConfig test_config() {
     return config;
 }
 
+TEST_CASE("Zombie upgrades affect only the chosen gun and stack with firing perks",
+          "[weapon][zombies]") {
+    game::Arsenal arsenal;
+    arsenal.weapons.resize(game::kMaxWeapons, test_config());
+    arsenal.weapons[game::kKnifeSlot].melee = true;
+    arsenal.weapons[game::kKnifeSlot].magazine_size = 0;
+    arsenal.weapons[game::kRocketSlot].rocket = true;
+    arsenal.weapons[game::kRocketSlot].magazine_size = 1;
+    arsenal.weapons[game::kLmgSlot].magazine_size = 200;
+    game::Loadout player;
+    player.upgrades = (1u << game::kRifleSlot) | (1u << game::kRocketSlot) | (1u << game::kLmgSlot);
+    player.zombie_perks = game::zombie_perk_bit(game::ZombiePerk::Ratchet) |
+                          game::zombie_perk_bit(game::ZombiePerk::Pulse);
+    game::reset_loadout(player, arsenal);
+
+    const auto rifle = game::effective_weapon(player, arsenal, game::kRifleSlot);
+    CHECK(rifle.damage == 50.0f);
+    CHECK(rifle.magazine_size == 8);
+    CHECK(rifle.rounds_per_minute == 750.0f);
+    CHECK(rifle.reload_seconds == Approx(0.35f));
+    CHECK(player.weapons[game::kRifleSlot].ammo == 8);
+    CHECK(player.weapons[game::kRocketSlot].ammo == 2);
+    CHECK(player.weapons[game::kLmgSlot].ammo == 255);
+    const auto pistol = game::effective_weapon(player, arsenal, game::kPistolSlot);
+    CHECK(pistol.damage == 25.0f);
+    CHECK(pistol.magazine_size == 5);
+    CHECK(pistol.rounds_per_minute == rifle.rounds_per_minute);
+    CHECK(pistol.reload_seconds == rifle.reload_seconds);
+    const auto knife = game::effective_weapon(player, arsenal, game::kKnifeSlot);
+    CHECK(knife.rounds_per_minute == 600.0f);
+    CHECK(knife.magazine_size == 0);
+
+    // The same arsenal is still usable by a player with no purchases.
+    const auto stock = game::effective_weapon({}, arsenal, game::kRifleSlot);
+    CHECK(stock.damage == 25.0f);
+    CHECK(stock.magazine_size == 5);
+    CHECK(stock.reload_seconds == 0.5f);
+    CHECK(stock.rounds_per_minute == 600.0f);
+}
+
 TEST_CASE("weapon config parses a full file", "[weapon]") {
     const auto config = game::parse_weapon_config(R"(# test weapon
 name=blaster

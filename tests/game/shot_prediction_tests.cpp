@@ -7,6 +7,7 @@
 #include <deque>
 #include <utility>
 
+#include "engine/net/byte_buffer.h"
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 
@@ -44,6 +45,8 @@ void require_same(const game::Loadout& a, const game::Loadout& b) {
     REQUIRE(a.slot == b.slot);
     REQUIRE(a.owned == b.owned);
     REQUIRE(a.quickdraw == b.quickdraw);
+    REQUIRE(a.zombie_perks == b.zombie_perks);
+    REQUIRE(a.upgrades == b.upgrades);
     REQUIRE(a.switch_remaining_seconds == b.switch_remaining_seconds);
     REQUIRE(a.ads_fraction == b.ads_fraction);
     REQUIRE(a.recoil.yaw == b.recoil.yaw);
@@ -318,6 +321,75 @@ TEST_CASE("reconciling a prediction that was right changes nothing", "[shot_pred
     CHECK(reloads_started >= 2);
     CHECK(reloads_finished >= 2);
     CHECK(switches >= 4);
+}
+
+TEST_CASE("An upgraded rifle predicts every shot and reload with 150 ms of latency each way",
+          "[shot_prediction][zombies]") {
+    const auto arsenal = two_guns();
+    game::Loadout server;
+    server.upgrades = 1u << game::kRifleSlot;
+    server.zombie_perks = game::zombie_perk_bit(game::ZombiePerk::Ratchet) |
+                          game::zombie_perk_bit(game::ZombiePerk::Pulse);
+    game::reset_loadout(server, arsenal);
+    game::WeaponInputHistory history;
+    game::Loadout client;
+    const auto purchase = game::describe_loadout(server, arsenal, 0);
+    REQUIRE(purchase.magazine == 45);
+    game::reconcile_loadout(client, arsenal, purchase, history);
+    require_same(client, server);
+
+    // At 60 Hz a command and its acknowledgement travel nine ticks each.
+    constexpr std::uint32_t kRoundTrip = 18;
+    std::deque<game::WeaponStatusMsg> pending;
+    int shots = 0;
+    int reconciles = 0;
+    constexpr std::uint32_t kFireTicks = 325;
+    for (std::uint32_t seq = 1; seq <= kFireTicks + kRoundTrip; ++seq) {
+        CAPTURE(seq);
+        const bool fire = seq <= kFireTicks;
+        history.record({seq, game::kRifleSlot, fire});
+        const auto prediction = game::update_loadout(client, arsenal, game::kRifleSlot, fire, false,
+                                                     game::kTickSeconds);
+        const auto result = game::update_loadout(server, arsenal, game::kRifleSlot, fire, false,
+                                                 game::kTickSeconds);
+        REQUIRE(prediction.fired == result.fired);
+        REQUIRE(client.weapons[game::kRifleSlot].ammo == server.weapons[game::kRifleSlot].ammo);
+        if (result.fired)
+            ++shots;
+        if (result.fired || result.reload_started || result.reload_finished) {
+            eng::ByteWriter bytes;
+            game::write(bytes, game::describe_loadout(server, arsenal, seq));
+            eng::ByteReader reader{bytes.data()};
+            REQUIRE(game::read_message_type(reader) == game::MessageType::WeaponStatus);
+            auto status = game::read_weapon_status(reader);
+            REQUIRE(status);
+            REQUIRE(status->magazine == 45);
+            pending.push_back(*status);
+        }
+        if (seq == kRoundTrip) {
+            // A late purchase must install the upgrades before replaying
+            // shots sent while the player still had the stock rifle.
+            game::Loadout late;
+            game::reset_loadout(late, arsenal);
+            REQUIRE(game::reconcile_loadout(late, arsenal, purchase, history) == kRoundTrip);
+            require_same(late, server);
+        }
+        if (!pending.empty() && pending.front().input_sequence + kRoundTrip == seq) {
+            const auto& status = pending.front();
+            history.acknowledge(status.input_sequence);
+            const auto before = client;
+            REQUIRE(game::reconcile_loadout(client, arsenal, status, history) == kRoundTrip);
+            require_same(client, before);
+            pending.pop_front();
+            ++reconciles;
+        }
+    }
+    // 750 RPM fires every five ticks. After 45 shots, a dry fire at tick
+    // 226 starts a 76-tick reload and the next shots fall on 303..323.
+    CHECK(shots == 50);
+    CHECK(reconciles == 52);
+    CHECK(pending.empty());
+    require_same(client, server);
 }
 
 TEST_CASE("a shot the server refused is taken back, and later shots are kept",

@@ -25,6 +25,7 @@
 #include "game/shared/objectives.h"
 #include "game/shared/player_color.h"
 #include "game/shared/series.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 namespace {
@@ -95,7 +96,9 @@ NetClient::Scores local_scores(const NetClient& net) {
 void draw_health(const Block& b, const NetClient* net) {
     const float health = net ? net->self_health() : 100.0f;
     const float base = net && net->infected() ? static_cast<float>(kInfectedHealth) : 100.0f;
-    const float maximum = net ? base * net->rules().health_scale : base;
+    const float bonus =
+        net && has_zombie_perk(net->zombie_perks(), ZombiePerk::Hull) ? kZombieHullBonus : 0.0f;
+    const float maximum = net ? base * net->rules().health_scale + bonus : base;
     const bool low = health <= maximum * 0.25f;
     const ImU32 color = low ? ui::danger : ui::accent;
     const float w = net ? 216.0f : 126.0f;
@@ -740,7 +743,8 @@ void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Ar
         draw_practice({draw, {cx, 13 * s}, s}, practice_kills, practice_deaths);
     }
     draw_health({draw, {22 * s, y}, s}, net);
-    draw_inventory({draw, {display.x - 238 * s, y}, s}, arsenal.at(loadout.slot), loadout, net);
+    draw_inventory({draw, {display.x - 238 * s, y}, s},
+                   effective_weapon(loadout, arsenal, loadout.slot), loadout, net);
     const float slots_y = w < kStackSlotsBelow ? y - 34 * s : bottom - 30 * s;
     draw_slots({draw, {cx, slots_y}, s}, arsenal, loadout.slot, w, movement_label(player), net);
 }

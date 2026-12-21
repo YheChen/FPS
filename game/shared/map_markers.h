@@ -14,6 +14,7 @@
 #include "game/shared/breakables.h"
 #include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
+#include "game/shared/weapon.h"
 
 namespace eng {
 struct GltfNode;
@@ -80,7 +81,12 @@ struct ZombieSpawn {
     std::uint8_t window;
 };
 
-// World-space feet positions except for wall weapons and box centres.
+struct PerkMachine {
+    glm::vec3 position;
+    ZombiePerk perk;
+};
+
+// World-space feet positions except for interaction panels and box centres.
 // A marker at the origin is valid, so track presence explicitly. A map can
 // support a subset of the match modes.
 struct MapMarkers {
@@ -97,6 +103,11 @@ struct MapMarkers {
     std::vector<ZombieBarrier> barriers;
     std::vector<ZombieWindow> windows;
     std::vector<ZombieSpawn> zombie_spawns;
+    std::optional<glm::vec3> power;
+    std::optional<glm::vec3> bench;
+    std::vector<PerkMachine> perk_machines;
+    std::vector<glm::vec3> random_crates;
+    std::vector<std::string> crate_rooms;  // Optional HUD label per numbered crate pad.
 };
 
 // Parse once per map. Reject malformed marker nodes independently of the

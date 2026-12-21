@@ -13,6 +13,7 @@
 #include "engine/net/byte_buffer.h"
 #include "game/shared/rng.h"
 #include "game/shared/survival.h"
+#include "game/shared/weapon.h"
 
 namespace game {
 namespace {
@@ -116,6 +117,8 @@ void ServerGame::revive(std::uint8_t id, eng::IServerTransport& net) {
     p.alive = true;
     p.health = {};
     p.health.max *= rules_.health_scale;
+    if (has_zombie_perk(p.loadout.zombie_perks, ZombiePerk::Hull))
+        p.health.max += kZombieHullBonus;
     p.health.current = p.health.max * 0.5f;
     p.assists = {};
     p.history = {};

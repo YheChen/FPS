@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 50, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 51, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -37,7 +37,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
-| 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 116 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw and weapon mask |
+| 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 118 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw, ownership, Zombies perks and upgrades |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 3 + 34·rows B, ≤ 10 rows per list | career records and tiers, ordered by kills, waves or rounds and separately by rating |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
@@ -375,7 +375,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 13 replay. The replay stores
+the settings in a room reply and a version 14 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -577,7 +577,7 @@ zero. Each update gives an absolute replacement value.
 | 7 | pitch | radians within ±π/2 |
 | 8 | state flags | u8, bit 0 on ground, 1 alive, 2 crouching, 3 team B, 4 sprinting, 5 Light Step, other bits zero |
 | 9 | movement | slide ticks (u8, 0–36), slide cooldown (u8, 0–90), mantle ticks (u8, 0–12), packed jump and teleport state (u8, bit 0 jump held, bits 1–5 teleport cooldown 0–30, bits 6–7 zero), then a finite 3×f32 target only while mantling |
-| 10 | health | u8, maximum 150 for team B in Infected and 100 otherwise, scaled by the announced rules |
+| 10 | health | u8, maximum 150 for team B in Infected and 100 otherwise, scaled by the announced rules, plus 50 for Hull in Zombies |
 | 11 | armor | u8, 0–100 |
 
 For the recipient, bits 0–7 carry finite f32 values for exact reconciliation.
@@ -609,7 +609,7 @@ bit 6, and only Zombies uses bits 8–10.
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
 | 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 12 + 4·downed B in Survival and Zombies |
-| 9 | Zombies economy | 82 B, written before the horde |
+| 9 | Zombies economy | 87 B plus 2 B per player with perks or upgrades, before hazards |
 | 10 | boss and acid | 1 B plus 6 B for a live boss and 8 B per acid projectile or patch |
 | 8 | zombies | u8 count 0–48, then 7 or 10 bytes per zombie (below), written after every other section |
 
@@ -738,7 +738,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 13 uses
+team flags even when a delta inherits those fields. Replay version 14 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -816,7 +816,7 @@ Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
 
-### Zombies (M126–129, protocol 50)
+### Zombies (M126–130, protocol 51)
 
 Up to eight players join team A. The server maintains the horde in its
 own pool of 64 entities. Team A's `MatchState` score is the round reached
@@ -837,6 +837,17 @@ order (0–6). Unused slots start at zero. A changed section replaces the
 entire previous one, so spending the last point or losing the last board
 clears it even on a delta. Use is still an input button. The server resolves
 the target, price and award using the map and the player's current pose.
+
+Protocol 51 extends section 9 after the board counts with power (u8, 0 or
+1), the active crate pad (u8, 0–15), paid draws at that pad (u8, 0–3)
+and a u16 mask of modified player slots. Each set bit, in ascending order,
+adds the player's u8 perk mask and u8 upgrade mask. Unlisted slots reset
+both masks. At least one mask must be nonzero for each listed player,
+and no players are listed while power is off. Hull, Ratchet, Relay, Pulse
+and Hush occupy bits 0–4 in order. At most four may be set. Upgrades use
+weapon slot bits, exclude the knife and must be allowed by the rules.
+The recipient must own each of their upgrades. Validate health against the
+reconstructed perks, even when a delta changes only one of the two.
 
 Section 10 replaces the boss and acid list. The high bit of the first
 byte signals a live boss. The low seven bits count acid rows (0–16).
@@ -873,13 +884,14 @@ their predicted shots against the same capsules.
 by a zombie, a bloater blast or acid reports kill source 5 and killer
 255. A bloater burst uses GrenadeExploded with thrower 255.
 
-Replay version 13 writes the starting round (u16, 1–999) and optional
+Replay version 14 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
 weapon count. Other modes require 1 and 0 respectively. House rules
-remain part of the recording. Version 13 replays the Use edges and holds
+remain part of the recording. Version 14 replays the Use edges and holds
 from inputs. Ownership, ammo, points, barriers, window boards, repair
 progress, credit and the zombie's assigned window enter the checksum together with
-kind, boss state, attack targets and active acid.
+kind, boss state, attack targets, active acid, power, perk purchase order,
+upgrades and crate state.
 
 ## Versioning
 
@@ -995,6 +1007,12 @@ transition on the next input.
 | tactical | u8 | 0 empty, 1 smoke, 2 flash |
 | quickdraw | u8 | 0 or 1 |
 | owned | u8 | any valid Snapshot weapon mask, must include the raised slot |
+| zombie_perks | u8 | bits 0–4, up to four, zero outside Zombies |
+| upgrades | u8 | owned slots except the knife, zero outside Zombies |
+
+The last two bytes in protocol 51 let an owner replay inputs using the new
+magazine capacity, reload time and fire rate when a purchase confirmation
+arrives before its corresponding snapshot.
 
 Protocol 29 includes Quickdraw and weapon ownership in the reliable
 correction so the client can replay pending inputs with the right switch

@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 50;
+inline constexpr std::uint16_t kProtocolVersion = 51;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -923,6 +923,11 @@ struct ZombieEconomy {
     std::array<std::uint32_t, kMaxPlayers> points{};
     std::uint16_t opened = 0;
     std::array<std::uint8_t, 16> boards{};
+    bool power = false;
+    std::uint8_t crate = 0;
+    std::uint8_t crate_uses = 0;
+    std::array<std::uint8_t, kMaxPlayers> perks{};
+    std::array<std::uint8_t, kMaxPlayers> upgrades{};
     bool operator==(const ZombieEconomy&) const = default;
 };
 
@@ -1128,6 +1133,8 @@ struct WeaponStatusMsg {
     // Resume weapon prediction even if the new life's snapshot has not arrived.
     bool quickdraw = false;
     std::uint8_t owned = class_weapons(PlayerClass{});
+    std::uint8_t zombie_perks = 0;
+    std::uint8_t upgrades = 0;
 };
 
 // Where the live grenades are. Sent at the snapshot rate, unreliably: a

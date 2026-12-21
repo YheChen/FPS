@@ -419,6 +419,7 @@ struct DrawItem {
     int joint_offset = -1;
     int joint_count = 0;
     std::uint8_t weapon_skin = 0;
+    bool upgraded = false;
 };
 
 // Shortest signed step from `from` to `to`, in (-pi, pi]. bot.h has the
@@ -2592,6 +2593,8 @@ int main(int argc, char** argv) {
             // on a fresh magazine rather than the dead life's.
             loadout.owned = net->owned();
             loadout.quickdraw = net->quickdraw();
+            loadout.zombie_perks = net->zombie_perks();
+            loadout.upgrades = net->upgrades();
             if (net->match_mode() == game::MatchMode::Survival && net->buy_phase()) {
                 // The wave refill supersedes shots sent in flight when the
                 // last enemy fell. No combat commands run during the break.
@@ -2624,12 +2627,14 @@ int main(int argc, char** argv) {
                 // MatchState. One in the Chamber overrides the stock capacity.
                 const bool single = slot == game::kPistolSlot &&
                                     status->owned == game::kChamberWeapons && status->magazine == 1;
+                const int expected_magazine = game::weapon_capacity(
+                    arsenal.at(slot), game::owns_weapon(status->upgrades, slot));
                 if (shot_prediction_enabled && !single && status->magazine != 0 &&
-                    status->magazine != arsenal.at(slot).magazine_size) {
+                    status->magazine != expected_magazine) {
                     eng::log::warn(
                         "Server magazine for slot {} is {}, this build's is {}: shots will not "
                         "be predicted (weapon configs differ)",
-                        slot, status->magazine, arsenal.at(slot).magazine_size);
+                        slot, status->magazine, expected_magazine);
                     shot_prediction_enabled = false;
                 }
                 weapon_history.acknowledge(status->input_sequence);
@@ -3003,7 +3008,8 @@ int main(int argc, char** argv) {
                     sound("dry.wav", 0.7f);
                 }
                 if (shot.fired) {
-                    const game::WeaponConfig& weapon_config = arsenal.at(loadout.slot);
+                    const auto weapon_config =
+                        game::effective_weapon(loadout, arsenal, loadout.slot);
                     sound(fire_sound_for(loadout.slot), 0.9f);
                     fire_viewmodel(viewmodel, weapon_config, shot.stab);
                     muzzle_flash_armed = !weapon_config.melee;
@@ -3721,7 +3727,7 @@ int main(int argc, char** argv) {
         const auto viewmodel_skin = skin_for(showing_highlight ? highlight.hero_id()
                                              : online          ? net->my_id()
                                                                : game::kNoPlayer);
-        const game::WeaponConfig& viewmodel_config = arsenal.at(viewmodel_slot);
+        const auto viewmodel_config = game::effective_weapon(equipped, arsenal, viewmodel_slot);
         if (mode != Mode::Editor)
             camera.fov_y_degrees =
                 settings.fov_degrees * game::ads_lerp(viewmodel_config.ads_fov_scale, view_ads);
@@ -3941,9 +3947,12 @@ int main(int argc, char** argv) {
                 const int offset = append_character_pose(animation, joint_pool, hand);
                 draw_items.push_back({model, DrawKind::Character, -1, color, offset,
                                       static_cast<int>(character_skeleton->joint_count())});
-                draw_items.push_back({model * hand * grip_offset, DrawKind::Weapon,
-                                      static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
-                                      -1, 0, skin_for(id)});
+                draw_items.push_back(
+                    {model * hand * grip_offset, DrawKind::Weapon,
+                     static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f}, -1, 0,
+                     skin_for(id),
+                     playback && !showing_highlight &&
+                         game::owns_weapon(playback->actors[id].loadout.upgrades, slot)});
             };
             for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
                 if (showing_highlight) {
@@ -4012,7 +4021,8 @@ int main(int argc, char** argv) {
                 // Keep the weapon attached as the arm moves.
                 draw_items.push_back({model * hand * grip_offset, DrawKind::Weapon,
                                       static_cast<int>(loadout.slot), glm::vec3{1.0f}, -1, 0,
-                                      skin_for(net->my_id())});
+                                      skin_for(net->my_id()),
+                                      game::owns_weapon(loadout.upgrades, loadout.slot)});
             }
         }
 
@@ -4116,7 +4126,9 @@ int main(int argc, char** argv) {
                 const glm::mat4 weapon_model = model * hand * grip_offset;
                 draw_items.push_back({weapon_model, DrawKind::Weapon,
                                       static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
-                                      -1, 0, remote.equipped.skin});
+                                      -1, 0, remote.equipped.skin,
+                                      id < game::kMaxPlayers &&
+                                          game::owns_weapon(net->economy().upgrades[id], slot)});
                 // Kept for the NEXT frame's fire events, which are drained
                 // before this list exists.
                 remote_hand_transforms[id] = weapon_model;
@@ -4456,7 +4468,9 @@ int main(int argc, char** argv) {
                                              glm::mat3(glm::transpose(glm::inverse(model))));
                         const RenderPrimitive& primitive =
                             weapon->primitives[static_cast<std::size_t>(box.primitive)];
-                        lit_shader->set_vec3("u_tint", primitive.colors[item.weapon_skin]);
+                        lit_shader->set_vec3(
+                            "u_tint", game::zombies_ui::weapon_finish(
+                                          primitive.colors[item.weapon_skin], item.upgraded));
                         primitive.gpu.draw();
                         ++draw_calls;
                     }
@@ -4610,7 +4624,11 @@ int main(int argc, char** argv) {
                 lit_shader->set_mat3("u_normal_matrix",
                                      glm::mat3(glm::transpose(glm::inverse(model))));
                 const auto& primitive = held->primitives[static_cast<std::size_t>(box.primitive)];
-                lit_shader->set_vec3("u_tint", primitive.colors[viewmodel_skin]);
+                lit_shader->set_vec3("u_tint",
+                                     game::zombies_ui::weapon_finish(
+                                         primitive.colors[viewmodel_skin],
+                                         !showing_highlight &&
+                                             game::owns_weapon(equipped.upgrades, viewmodel_slot)));
                 primitive.gpu.draw();
                 ++draw_calls;
             }

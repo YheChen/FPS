@@ -87,11 +87,68 @@ std::optional<glm::vec3> box_size(const glm::mat4& t) {
 constexpr std::size_t max_barriers = 16;
 constexpr std::size_t max_windows = ZombieEconomy{}.boards.size();
 
+constexpr std::array<std::string_view, 5> perk_names{"perk_hull", "perk_ratchet", "perk_relay",
+                                                     "perk_pulse", "perk_hush"};
+
 struct ZombieMarkers {
     std::vector<std::optional<WallGun>> guns;
     std::vector<std::optional<ZombieBarrier>> barriers;
     std::vector<std::optional<ZombieWindow>> windows;
     std::vector<std::optional<ZombieSpawn>> spawns;
+    std::vector<std::optional<glm::vec3>> crates;
+
+    bool machine(MapMarkers& map, const eng::GltfNode& node) {
+        const std::string_view name = node.name;
+        const glm::vec3 position{node.transform[3]};
+        if (!in_pose_range(position))
+            return false;
+        if (name == "power" || name == "bench") {
+            auto& control = name == "power" ? map.power : map.bench;
+            if (control)
+                return false;
+            control = position;
+            return true;
+        }
+        constexpr std::string_view prefix = "randomcrate_";
+        if (name.starts_with(prefix)) {
+            const auto slot = index_of(name.substr(prefix.size()));
+            if (!slot || *slot >= 16)
+                return false;
+            if (*slot >= crates.size()) {
+                crates.resize(*slot + 1);
+                map.crate_rooms.resize(*slot + 1);
+            }
+            if (crates[*slot])
+                return false;
+            crates[*slot] = position;
+            if (!node.extras.empty()) {
+                const std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+                    yyjson_read(node.extras.data(), node.extras.size(), 0), yyjson_doc_free);
+                auto* fields = yyjson_doc_get_root(doc.get());
+                auto* label = yyjson_obj_get(fields, "room");
+                if (yyjson_obj_size(fields) != 1 || !yyjson_is_str(label))
+                    return false;
+                const std::string_view room{yyjson_get_str(label), yyjson_get_len(label)};
+                if (room.empty() || room.size() > 20 ||
+                    std::any_of(room.begin(), room.end(),
+                                [](char c) { return c < ' ' || c > '~'; }))
+                    return false;
+                map.crate_rooms[*slot] = room;
+            }
+            return true;
+        }
+        for (std::size_t i = 0; i < perk_names.size(); ++i) {
+            if (name != perk_names[i])
+                continue;
+            const auto perk = static_cast<ZombiePerk>(i);
+            if (std::any_of(map.perk_machines.begin(), map.perk_machines.end(),
+                            [perk](const auto& machine) { return machine.perk == perk; }))
+                return false;
+            map.perk_machines.push_back({position, perk});
+            return true;
+        }
+        return false;
+    }
 
     bool add(const eng::GltfNode& node) {
         const std::string_view name = node.name;
@@ -232,8 +289,11 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         const bool pad = name.starts_with(pad_names.prefix);
         const bool teleport = name.starts_with(teleport_names.prefix);
         const bool piece = breakable_marker(name);
-        const bool zombie = name.starts_with("wallgun_") || name.starts_with("barrier_") ||
-                            name.starts_with("window_") || name.starts_with("zombie_spawn_");
+        const bool machine = name == "power" || name == "bench" || name.starts_with("perk_") ||
+                             name.starts_with("randomcrate_");
+        const bool zombie = machine || name.starts_with("wallgun_") ||
+                            name.starts_with("barrier_") || name.starts_with("window_") ||
+                            name.starts_with("zombie_spawn_");
         if (piece && node.mesh != -1 && !numbered_breakable(name))
             continue;
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
@@ -250,7 +310,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         }
 
         if (zombie) {
-            if (!zombies.add(node)) {
+            if (!(machine ? zombies.machine(markers, node) : zombies.add(node))) {
                 error = "invalid or duplicate Zombies marker: " + node.name;
                 return std::nullopt;
             }
@@ -376,6 +436,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     if (!collect(spawns, markers.spawns, "missing spawn_") ||
         !collect(hills, markers.objectives.hills, "missing hill_") ||
         !collect(pieces, markers.breakables, "missing breakable slot ") ||
+        !collect(zombies.crates, markers.random_crates, "missing randomcrate_") ||
         !collect(zombies.guns, markers.wallguns, "missing wallgun slot ") ||
         !collect(zombies.barriers, markers.barriers, "missing barrier_") ||
         !collect(zombies.windows, markers.windows, "missing window_") ||
@@ -390,6 +451,14 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             return std::nullopt;
         }
         markers.pickups.push_back(*pickups[i]);
+    }
+    if ((markers.bench || !markers.perk_machines.empty()) && !markers.power) {
+        error = "missing power for perk machine or bench";
+        return std::nullopt;
+    }
+    if (markers.random_crates.size() == 1) {
+        error = "moving crate needs at least two positions";
+        return std::nullopt;
     }
     for (const auto& window : markers.windows) {
         if (window.area > markers.barriers.size()) {

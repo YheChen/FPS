@@ -697,12 +697,53 @@ def zombie_sounds(root):
               normalize(fade_out(attack_ramp(growl, 0.008), 0.04), 0.78))
 
 
+def zombie_warnings(root):
+    # M129. A different attack rhythm as well as a different register,
+    # so even a filtered cue behind a wall is recognisable. Keep the
+    # generators independent of all earlier sound banks.
+    rng = random.Random(129)
+    def cue(name, *layers):
+        out = soft_clip(mix(*layers), 1.5)
+        write_wav(root / ("zombie_" + name + ".wav"),
+                  normalize(fade_out(attack_ramp(out, .005), .034), .8))
+
+    # Runner: a pair of short, climbing shrieks.
+    cue("runner", sweep(.17, 440, 1450, 6, .47),
+        delayed(sweep(.22, 720, 2200, 5, .54), .12),
+        band_pass(noise_burst(.31, 5, rng=rng), 800, 3100))
+
+    # Brute: two heavy impacts into a rattling plate.
+    rattle = scatter(band_pass(noise_burst(.30, 17, rng=rng), 1200, 4500), 8, .13, rng)
+    cue("brute", sweep(.34, 215, 58, 9, .7), rattle,
+        delayed(sweep(.45, 155, 41, 5, .77), .25),
+        delayed(tone(.48, 1055, 990, 6, .18), .25))
+
+    # Bloater: the pressure hiss rises as the pitch of the sac falls.
+    hiss = high_pass(white_noise(.55, rng), 3800)
+    cue("bloater", sweep(.55, 330, 74, 2, .53),
+        [s * (.07 + .62 * (i / len(hiss))**2) for i, s in enumerate(hiss)])
+
+    # Spitter: bubbles rise to the surface in accelerating groups.
+    cue("spitter", band_pass(noise_burst(.74, 2.8, rng=rng), 210, 760),
+        *(delayed(sweep(.14, 220 + 66 * i, 900 + 133 * i, 22, .58), t)
+          for i, t in enumerate([0, .18, .33, .45, .54, .60])))
+
+    # Charge and slam use opposite pitch contours. These fill the
+    # server's one-second and 0.8-second warning windows respectively.
+    cue("charge", sweep(1, 62, 250, .3, .48), sweep(1, 93, 375, .5, .38),
+        *(delayed(band_pass(noise_burst(.13, 16, rng=rng), 200, 1500), t)
+          for t in [0, .29, .52, .70, .84]))
+    cue("slam", sweep(.8, 300, 46, .25, .61), sweep(.8, 450, 69, .3, .31),
+        delayed(low_pass(noise_burst(.36, 5, rng=rng), 1700, 260), .44))
+
+
 def main():
     root = Path(__file__).resolve().parent.parent / "assets" / "sounds"
     rng = random.Random(42)
     break_sounds(root)
     traversal_sounds(root)
     zombie_sounds(root)
+    zombie_warnings(root)
 
     # Per-weapon fire. Each owns its RNG seed, so re-cutting one gun cannot
     # change another gun's bytes.

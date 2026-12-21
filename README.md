@@ -130,7 +130,8 @@ speaking the same protocol.
   grows every round. Headshots do double damage. Step back when a zombie
   raises its arm and the swing misses. Revive teammates. Anyone who bleeds
   out returns next round. Earn points to buy weapons and ammo, open
-  barriers and rebuild boarded windows. Public profiles rank by best round.
+  barriers and rebuild boarded windows. Dodge charges and ground slams
+  every fifth round. Public profiles rank by best round.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
   Share a compressed code, send the map to a private room or publish
@@ -242,7 +243,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 49.
+  Currently protocol 50.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -536,7 +537,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,196 Catch2 test cases (1,183 with client off) + a shell test suite
+tests/            1,213 Catch2 test cases (1,200 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -788,6 +789,20 @@ boards. Each of your first ten repairs per round earns 10 points. Hold
 **Tab** to compare points on the scoreboard. On a controller, hold **X**
 to buy. A short tap reloads.
 
+Runners arrive in round 2. From round 3 flank brutes to bypass their
+frontal armour. Back away from bloaters in round 4 before they burst.
+From round 5 move out of the acid pools spitters leave behind. Every fifth
+round brings a boss. Sidestep the charge, clear the ground slam and attack
+while the boss is exposed for 1.5 seconds. The team shares a boss bar.
+
+| [Walker](docs/screenshots/m129/walker.webp) | [Runner](docs/screenshots/m129/runner.webp) | [Brute](docs/screenshots/m129/brute.webp) | [Bloater](docs/screenshots/m129/bloater.webp) | [Spitter](docs/screenshots/m129/spitter.webp) | [Boss](docs/screenshots/m129/boss.webp) |
+| --- | --- | --- | --- | --- | --- |
+| Step back | Make space | Flank | Keep away | Leave the pool | Dodge then fire |
+
+To capture a wind-up pose offline run
+`fps_client --map maps/coldstore.glb --screenshot-marker preview_0 --screenshot-zombie runner --fixed-yaw 0 --fixed-pitch -0.15 --screenshot runner.png --run-seconds 3`.
+Use the lowercase name of any kind above.
+
 Open MAP EDITOR from the lobby, run `fps_client --editor`, or add
 `--map maps/arena01.json` to start with an exported layout. Right-drag
 to look around and fly with WASD and Space/Shift. Click to select or
@@ -1019,8 +1034,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,196 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,183, omitting the Opus and desktop transport tests.
+**1,213 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,200, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1225,9 +1240,10 @@ Regroup on small maps if enemies cannot spawn unseen at least 15 m away.
 Local play and private rooms do not update the public leaderboard.
 
 Zombies seats one team of up to eight humans, with no bots yet. The horde
-has 64 slots, and up to 20 zombies are up at once for one player, plus six
+shares 64 slots across six kinds, and up to 20 zombies are up at once for one player, plus six
 per extra player. Each client receives up to 48, prioritising zombies within 30 m,
-then the nearest within 90 m in front. Zombies has no pickups, killstreaks
+then the nearest within 90 m in front. A living boss always gets a slot.
+Up to 16 acid projectiles and pools can be active. Zombies has no pickups, killstreaks
 or rating. Choose Cold Store or Depot. Both maps have boarded windows
 and dedicated exterior spawns.
 Points belong to the current run and cap at 9,999,999 per player.

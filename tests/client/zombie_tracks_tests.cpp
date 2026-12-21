@@ -5,11 +5,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <set>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
+#include "engine/rendering/camera.h"
+#include "game/client/map_preview.h"
+#include "game/client/zombie_hazards.h"
 #include "game/client/zombie_props.h"
 #include "game/client/zombies_hud.h"
 #include "game/shared/map_markers.h"
@@ -220,6 +225,124 @@ TEST_CASE("a wall stencil outlines projected weapon boxes", "[zombies][client]")
     // than the weapon or its backing, even after the stencil is mipmapped.
     CHECK(plate[center + 49 * 4] > plate[center]);
     CHECK(plate[center + 49 * 4] > plate[center + 53 * 4]);
+}
+
+TEST_CASE("the special previews use distinct cues and the authoritative hit dimensions",
+          "[zombies][client]") {
+    const eng::Camera camera{};
+    std::set<std::string_view> sounds;
+    std::vector<glm::vec3> colors;
+    for (const auto name : {"walker", "runner", "brute", "bloater", "spitter", "boss"}) {
+        const auto kind = game::preview_kind(name);
+        REQUIRE(kind);
+        const auto pose = game::preview_zombie(camera, *kind);
+        const auto color = game::zombie_tint(pose);
+        for (auto previous : colors)
+            CHECK(glm::distance(previous, color) > 0.1f);
+        colors.push_back(color);
+        const auto size = game::zombie_scale(*kind);
+        CHECK(std::abs(size.x * game::kZombieRadius - game::zombie_radius(*kind)) < 0.001f);
+        CHECK(std::abs(size.y * game::kZombieHeight - game::zombie_height(*kind)) < 0.001f);
+        CHECK(sounds.insert(game::ZombieWindup{pose.feet, *kind, pose.action}.sound()).second);
+    }
+    CHECK_FALSE(game::preview_kind("unknown"));
+}
+
+TEST_CASE("a boss attack has one sound and keeps its warning across interpolation",
+          "[zombies][client]") {
+    game::ZombieTracks tracks;
+    auto view = view_at(1, 0, 0, 0, game::ZombieState::WindUp);
+    view.kind = game::ZombieKind::Boss;
+    game::ZombieBossView boss{1, 670, game::BossAction::Slam, 48};
+    tracks.push(30, std::array{view}, boss);
+    tracks.push(33, std::array{view}, boss);
+    auto warnings = tracks.take_windups();
+    REQUIRE(warnings.size() == 1);
+    CHECK(std::string_view(warnings.front().sound()) == "zombie_slam.wav");
+    const auto slam = game::zombies_ui::boss_bar(boss);
+    CHECK_FALSE(slam.open);
+    CHECK(slam.fill == 0.67f);
+    CHECK(slam.warning.starts_with("SLAM"));
+    view.state = game::ZombieState::Recover;
+    boss.action = game::BossAction::Open;
+    tracks.push(78, std::array{view}, boss);
+    REQUIRE(tracks.sample(74).size() == 1);
+    CHECK(tracks.sample(74).front().action == game::BossAction::Slam);
+    REQUIRE(tracks.sample(78).size() == 1);
+    CHECK(tracks.sample(78).front().action == game::BossAction::Open);
+    CHECK(game::zombies_ui::boss_bar(boss).open);
+    CHECK(game::zombies_ui::boss_bar({}).warning.empty());
+    view.state = game::ZombieState::WindUp;
+    boss.action = game::BossAction::Charge;
+    tracks.push(210, std::array{view}, boss);
+    warnings = tracks.take_windups();
+    REQUIRE(warnings.size() == 1);
+    CHECK(std::string_view(warnings.front().sound()) == "zombie_charge.wav");
+    CHECK(game::zombies_ui::boss_bar(boss).warning.starts_with("CHARGE"));
+}
+
+TEST_CASE("windup marks the boss attack radius or charge corridor, recovery clears both",
+          "[zombies][client]") {
+    using game::zombies_ui::Hazard;
+    game::ZombiePose pose;
+    pose.kind = game::ZombieKind::Boss;
+    pose.state = game::ZombieState::WindUp;
+    pose.action = game::BossAction::Slam;
+    const auto mesh = game::zombies_ui::hazard_disc(true);
+    REQUIRE_FALSE(mesh.vertices.empty());
+    for (const auto index : mesh.indices)
+        REQUIRE(index < mesh.vertices.size());
+    int rings = 0;
+    int boxes = 0;
+    const auto count = [&](Hazard type, const glm::mat4& model, glm::vec3) {
+        if (type == Hazard::Ring) {
+            if (rings++ == 0)
+                CHECK(model[0].x == game::kBossSlamRadius);
+        } else if (type == Hazard::Box) {
+            if (boxes++ == 0)
+                CHECK(std::abs(model[3].x) == game::kBossChargeRadius);
+        }
+    };
+    game::zombies_ui::submit_boss_warning(pose, count);
+    CHECK(rings == 2);
+    CHECK(boxes == 0);
+    pose.action = game::BossAction::Charge;
+    game::zombies_ui::submit_boss_warning(pose, count);
+    CHECK(boxes == 4);
+    pose.state = game::ZombieState::Recover;
+    game::zombies_ui::submit_boss_warning(pose, count);
+    CHECK(boxes == 4);
+    CHECK(rings == 2);
+}
+
+TEST_CASE("acid changes from a projectile to a floor patch and rotating radar blip",
+          "[zombies][client]") {
+    using game::zombies_ui::Hazard;
+    game::AcidView spit{{3, 0, 0}, 25, false};
+    int pools = 0;
+    int boxes = 0;
+    const auto check = [&](Hazard type, const glm::mat4& matrix, glm::vec3) {
+        if (type == Hazard::Pool) {
+            ++pools;
+            CHECK(matrix[0].x == game::kAcidRadius);
+            CHECK(matrix[2].z == game::kAcidRadius);
+        } else if (type == Hazard::Box)
+            ++boxes;
+    };
+    game::zombies_ui::submit_acid(std::array{spit}, check);
+    CHECK(boxes == 1);
+    CHECK(pools == 0);
+    CHECK_FALSE(game::zombies_ui::acid_blip(spit, {}, 0));
+    spit.landed = true;
+    spit.ticks = game::kAcidTicks;
+    game::zombies_ui::submit_acid(std::array{spit}, check);
+    CHECK(pools == 1);
+    const auto ahead = game::zombies_ui::acid_blip(spit, {}, std::numbers::pi_v<float> / 2);
+    REQUIRE(ahead);
+    CHECK(std::abs(ahead->x) < 0.001f);
+    CHECK(ahead->y == -3.0f);
+    CHECK_FALSE(game::zombies_ui::acid_blip(spit, {0, 4.2f, 0}, 0));
+    CHECK_FALSE(game::zombies_ui::acid_blip(spit, {0, 0, 30}, 0));
 }
 
 }  // namespace

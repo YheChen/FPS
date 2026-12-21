@@ -210,6 +210,22 @@ void ServerGame::finish_replay_tick() {
         scalar(p.state.velocity.z);
     }
     if (mode() == MatchMode::Zombies) {
+        mix(static_cast<std::uint32_t>(zombie_round_team_));
+        mix(static_cast<std::uint32_t>(zombie_ordinal_));
+        mix(static_cast<std::uint32_t>(zombie_retries_.size()));
+        for (const auto kind : zombie_retries_)
+            mix(static_cast<std::uint32_t>(kind));
+        mix(static_cast<std::uint32_t>(acid_.size()));
+        for (const auto& drop : acid_) {
+            scalar(drop.view.position.x);
+            scalar(drop.view.position.y);
+            scalar(drop.view.position.z);
+            scalar(drop.velocity.x);
+            scalar(drop.velocity.y);
+            scalar(drop.velocity.z);
+            mix(drop.view.ticks);
+            mix(drop.view.landed ? 1u : 0u);
+        }
         mix(economy_.opened);
         for (const auto points : economy_.points)
             mix(points);
@@ -225,6 +241,12 @@ void ServerGame::finish_replay_tick() {
         mix(zombie->serial);
         mix(static_cast<std::uint32_t>(zombie->state) |
             (static_cast<std::uint32_t>(zombie->state_ticks) << 8u));
+        mix(static_cast<std::uint32_t>(zombie->kind));
+        mix(static_cast<std::uint32_t>(zombie->boss_action));
+        scalar(zombie->aim.x);
+        scalar(zombie->aim.y);
+        scalar(zombie->aim.z);
+        scalar(zombie->health_max);
         mix(zombie->target);
         mix(zombie->window.value_or(kNoPlayer));
         scalar(zombie->health);

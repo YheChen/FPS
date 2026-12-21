@@ -3657,6 +3657,231 @@ TEST_CASE("window damage, repairs and purchases replay from inputs",
     CHECK(playback.checksum() == replay->checksum);
 }
 
+TEST_CASE("a bloater warns, bursts and hurts both sides with grenade falloff",
+          "[server][zombies][special]") {
+    Harness h(zombie_room({{0, 1, 0}}));
+    REQUIRE(h.join(1, "bait") == 0);
+    h.tick(30);
+    REQUIRE(h.game.add_zombie({0, 0, -1.5f}, game::ZombieKind::Bloater));
+    REQUIRE(h.game.add_zombie({2.4f, 0, -1.5f}));
+    h.tick(game::kZombieRiseTicks + 1);
+    REQUIRE(first_zombie(h.game));
+    REQUIRE(first_zombie(h.game)->state == game::ZombieState::WindUp);
+    h.net.clear();
+    h.tick(game::zombie_windup_ticks(game::ZombieKind::Bloater) - 1);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    h.tick();
+    const auto blasts =
+        decode_to(h.net.sent, 1, MsgType::GrenadeExploded, game::read_grenade_exploded);
+    REQUIRE(blasts.size() == 1);
+    CHECK(blasts.front().thrower == game::kNoPlayer);
+    const auto hits = decode_to(h.net.sent, 1, MsgType::PlayerDamaged, game::read_player_damaged);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].attacker == game::kNoPlayer);
+    const float distance =
+        glm::distance(blasts[0].position, glm::vec3{0, game::kMove.eye_height * 0.6f, 0});
+    CHECK(std::abs(hits[0].amount - game::grenade_damage_at(distance)) < 0.05f);
+    const auto horde = h.game.zombies();
+    REQUIRE(horde[0]);
+    CHECK(horde[0]->state == game::ZombieState::Dying);
+    REQUIRE(horde[1]);
+    CHECK(horde[1]->health < horde[1]->health_max);
+    CHECK(horde[1]->health > 0.0f);
+}
+
+TEST_CASE("shooting a bloater can set off a second one while walls stop the blast",
+          "[server][zombies][special]") {
+    auto map = zombie_room({{0, 1, 0}});
+    map.meshes.push_back(test::box({1.6f, 1, -8}, {0.2f, 2, 4}));
+    auto arsenal = test_arsenal();
+    arsenal.weapons[game::kRifleSlot].damage = 200.0f;
+    Harness h(map, arsenal);
+    REQUIRE(h.join(1, "shooter") == 0);
+    h.tick(30);
+    REQUIRE(h.game.add_zombie({0, 0, -8}, game::ZombieKind::Bloater));
+    REQUIRE(h.game.add_zombie({0.8f, 0, -8}, game::ZombieKind::Bloater));
+    REQUIRE(h.game.add_zombie({3, 0, -8}));
+    h.tick(game::kZombieRiseTicks);
+    h.net.clear();
+    h.drive_tick(1, aim_at({}, {0, 0, -8}, true));
+    const auto blasts =
+        decode_to(h.net.sent, 1, MsgType::GrenadeExploded, game::read_grenade_exploded);
+    REQUIRE(blasts.size() == 2);
+    CHECK(blasts[0].id != blasts[1].id);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    const auto horde = h.game.zombies();
+    REQUIRE(horde[2]);
+    CHECK(horde[2]->health == horde[2]->health_max);
+    const auto scores = decode_to(h.net.sent, 1, MsgType::ScoreUpdate, game::read_score_update);
+    REQUIRE_FALSE(scores.empty());
+    CHECK(scores.back().kills == 2);
+}
+
+TEST_CASE("brute armour faces the nearest player and leaves the rear exposed",
+          "[server][zombies][special]") {
+    Harness h(zombie_room({{0, 1, 0}, {0, 1, -7}}));
+    REQUIRE(h.join(1, "front") == 0);
+    REQUIRE(h.join(2, "rear") == 1);
+    h.tick(30);
+    REQUIRE(h.game.add_zombie({0, 0, -1.4f}, game::ZombieKind::Brute));
+    h.tick(game::kZombieRiseTicks + 1);
+    const auto* brute = first_zombie(h.game);
+    REQUIRE(brute);
+    REQUIRE(brute->state == game::ZombieState::WindUp);
+    const auto front = h.observed(1, 0);
+    const auto rear = h.observed(2, 1);
+    REQUIRE(front);
+    REQUIRE(rear);
+    const float before = brute->health;
+    h.drive_tick(1, aim_at(front->position, brute->position, true));
+    const float armour = before - brute->health;
+    REQUIRE(armour > 0.0f);
+    const float after = brute->health;
+    h.drive_tick(2, aim_at(rear->position, brute->position, true));
+    CHECK(after - brute->health > 4.0f * armour);
+}
+
+TEST_CASE("acid arrives as a projectile and only hurts players inside the live pool",
+          "[server][zombies][special]") {
+    auto arsenal = test_arsenal();
+    arsenal.weapons[game::kRifleSlot].damage = 200.0f;
+    Harness h(zombie_room({{0, 1, 0}, {4, 1, 0}}), arsenal);
+    REQUIRE(h.join(1, "target") == 0);
+    REQUIRE(h.join(2, "outside") == 1);
+    h.tick(30);
+    REQUIRE(h.game.add_zombie({0, 0, -8}, game::ZombieKind::Spitter));
+    h.tick(game::kZombieRiseTicks + 1);
+    REQUIRE(first_zombie(h.game));
+    REQUIRE(first_zombie(h.game)->state == game::ZombieState::WindUp);
+    h.tick(game::zombie_windup_ticks(game::ZombieKind::Spitter));
+    REQUIRE(h.game.acid().size() == 1);
+    CHECK_FALSE(h.game.acid().front().landed);
+    // The airborne glob persists independently of the spitter.
+    h.drive_tick(1, aim_at({}, {0, 0, -8}, true));
+    REQUIRE(first_zombie(h.game)->state == game::ZombieState::Dying);
+    for (int i = 0; i < 120 && !h.game.acid().empty() && !h.game.acid().front().landed; ++i)
+        h.tick();
+    const auto pools = h.game.acid();
+    REQUIRE(pools.size() == 1);
+    REQUIRE(pools[0].landed);
+    CHECK(pools[0].ticks == game::kAcidTicks);
+    CHECK(glm::length(pools[0].position) < 0.3f);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    h.net.clear();
+    h.tick(game::kAcidTicks - 1);
+    REQUIRE(h.game.acid().size() == 1);
+    CHECK(h.game.acid().front().ticks == 1);
+    h.tick();
+    CHECK(h.game.acid().empty());
+    const auto hits = decode_to(h.net.sent, 1, MsgType::PlayerDamaged, game::read_player_damaged);
+    REQUIRE(hits.size() == 8);
+    for (const auto& hit : hits) {
+        CHECK(hit.victim == 0);
+        CHECK(hit.amount == 8.0f);
+    }
+    h.net.clear();
+    h.tick(60);
+    CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    REQUIRE(h.observed(2, 1));
+    CHECK(h.observed(2, 1)->health == 100);
+}
+
+TEST_CASE("the boss commits to a charge lane and is vulnerable when it stops",
+          "[server][zombies][special]") {
+    Harness h(zombie_room({{0, 1, 0}}));
+    h.game.set_zombie_start_round(5);
+    REQUIRE(h.join(1, "bait") == 0);
+    h.tick(30);
+    REQUIRE(h.game.add_zombie({0, 0, -7}, game::ZombieKind::Boss));
+    h.tick(game::kZombieRiseTicks + 1);
+    REQUIRE(h.game.boss().action == game::BossAction::Charge);
+    h.net.clear();
+    SECTION("step sideways during the warning") {
+        game::InputCommand right;
+        game::set_button(right, game::Button::Right, true);
+        h.drive(1, right, game::kBossChargeWindUpTicks);
+        REQUIRE(first_zombie(h.game)->state == game::ZombieState::Charging);
+        h.drive(1, {}, game::kBossChargeTicks);
+        CHECK(h.net.count(MsgType::PlayerDamaged) == 0);
+    }
+    SECTION("stay in the lane") {
+        h.tick(game::kBossChargeWindUpTicks + game::kBossChargeTicks);
+        CHECK(h.net.count(MsgType::PlayerDamaged) == 1);
+    }
+    CHECK(h.game.boss().action == game::BossAction::Open);
+    CHECK(h.game.boss().ticks > 0);
+    const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(frames.empty());
+    CHECK(frames.front().boss.action == game::BossAction::Charge);
+    CHECK(frames.front().boss.health == 1000);
+    CHECK(frames.front().boss.serial == h.game.boss().serial);
+}
+
+TEST_CASE("the boss stays on every client's bar even beyond the normal horde cutoff",
+          "[server][zombies][special]") {
+    Harness h(zombie_room({{0, 1, 0}, {2, 1, 0}}));
+    h.game.set_zombie_start_round(5);
+    REQUIRE(h.join(1, "one") == 0);
+    REQUIRE(h.join(2, "two") == 1);
+    h.tick(30);
+    for (std::size_t i = 0; i < game::kMaxZombieViews; ++i)
+        REQUIRE(h.game.add_zombie({0, 0, -8}));
+    REQUIRE(h.game.add_zombie({0, 0, 40}, game::ZombieKind::Boss));
+    h.net.clear();
+    h.tick(3);
+    for (const auto peer : {1u, 2u}) {
+        const auto frames = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE(frames.size() == 1);
+        const auto& frame = frames.front();
+        REQUIRE(frame.zombies.size() == game::kMaxZombieViews);
+        CHECK(frame.boss.serial == h.game.boss().serial);
+        CHECK(frame.boss.health == 1000);
+        CHECK(frame.zombies.back().kind == game::ZombieKind::Boss);
+        CHECK(frame.zombies.back().serial == frame.boss.serial);
+    }
+}
+
+TEST_CASE("a fifth round replays every kind with the same special attacks",
+          "[server][zombies][special][replay]") {
+    auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    auto& [meshes, markers] = *arena;
+    const game::MapGeometry map{"maps/coldstore.glb", std::move(meshes), markers,
+                                game::MatchMode::Zombies};
+    Harness h(map, shipped_arsenal());
+    TempDir dir;
+    const auto file = dir.file("specials.replay");
+    h.game.set_zombie_start_round(5);
+    h.game.set_zombie_crowd(24);
+    h.game.start_recording(file);
+    REQUIRE(h.join(1, "first") == 0);
+    REQUIRE(h.join(2, "second") == 1);
+    std::set<game::ZombieKind> seen;
+    bool attack = false;
+    for (int i = 0; i < 1500 && h.game.phase() == game::MatchPhase::Playing; ++i) {
+        h.drive_tick(1, {});
+        h.net.clear();
+        for (const auto& zombie : h.game.zombies())
+            if (zombie)
+                seen.insert(zombie->kind);
+        attack = attack || h.game.boss().action == game::BossAction::Charge ||
+                 h.game.boss().action == game::BossAction::Slam;
+        if (seen.size() == 6 && attack)
+            break;
+    }
+    REQUIRE(seen.size() == 6);
+    REQUIRE(attack);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(file);
+    REQUIRE(replay);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.game().boss() == h.game.boss());
+    CHECK(playback.game().acid() == h.game.acid());
+    CHECK(playback.checksum() == replay->checksum);
+}
+
 TEST_CASE("a shot at a zombie is resolved where the shooter saw it", "[server][zombies]") {
     Harness h(zombie_room());
     // A late round, so the zombie covers ground: serial 1 walks at 4 m/s.
@@ -3918,15 +4143,22 @@ TEST_CASE("a recorded Zombies run replays the horde exactly", "[server][zombies]
 // acknowledging every snapshot before the next, like the M87 measurement.
 TEST_CASE("zombie horde tick cost and snapshot bytes", "[.][zombies][bench]") {
     double baseline = 0.0;
-    for (const std::size_t horde : {std::size_t{0}, std::size_t{24}, std::size_t{48}}) {
+    for (const std::size_t horde :
+         {std::size_t{0}, std::size_t{24}, std::size_t{48}, game::kMaxZombies}) {
         Harness h(zombie_room({{0.0f, 1.0f, 0.0f}, {2.0f, 1.0f, 0.0f}}));
+        const bool boss_round = horde == game::kMaxZombies;
+        if (boss_round)
+            h.game.set_zombie_start_round(5);
         REQUIRE(h.join(1, "one") == 0);
         REQUIRE(h.join(2, "two") == 1);
         h.tick(30);
         for (std::size_t i = 0; i < horde; ++i) {
             const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(horde);
-            const float radius = 11.0f + 2.0f * static_cast<float>(i % 4);
-            REQUIRE(h.game.add_zombie({radius * std::cos(angle), 0.0f, radius * std::sin(angle)}));
+            const float radius = (boss_round ? 22.0f : 11.0f) + 2.0f * static_cast<float>(i % 4);
+            const auto kind =
+                boss_round ? game::zombie_round_kind(5, 2, i) : game::ZombieKind::Walker;
+            REQUIRE(h.game.add_zombie({radius * std::cos(angle), 0.0f, radius * std::sin(angle)},
+                                      kind));
         }
         std::array<std::uint32_t, 3> acked{};
         std::size_t bytes = 0;
@@ -3964,6 +4196,8 @@ TEST_CASE("zombie horde tick cost and snapshot bytes", "[.][zombies][bench]") {
         for (const auto& zombie : h.game.zombies())
             live += zombie.has_value() ? 1u : 0u;
         CHECK(live == horde);
+        if (boss_round)
+            CHECK(h.game.boss().serial != 0);
         double mean = 0.0;
         for (const double ms : ticks)
             mean += ms;

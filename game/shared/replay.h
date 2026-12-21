@@ -19,8 +19,8 @@
 
 namespace game {
 
-// Version 12 reconstructs wall purchases, barriers and window repairs from Use inputs.
-inline constexpr std::uint16_t kReplayVersion = 12;
+// Version 13 simulates the round mix, boss phases, blasts and acid.
+inline constexpr std::uint16_t kReplayVersion = 13;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;

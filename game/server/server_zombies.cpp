@@ -15,6 +15,7 @@
 #include "engine/net/byte_buffer.h"
 #include "game/server/server_game.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/penetration.h"
 #include "game/shared/rng.h"
 #include "game/shared/survival.h"
 #include "game/shared/zombies.h"
@@ -57,18 +58,23 @@ void ServerGame::clear_zombies() {
         zombie.reset();
     // The cached steps stay until collision changes.
     flow_.clear();
+    acid_.clear();
+    bursts_.clear();
+    zombie_retries_.clear();
+    zombie_ordinal_ = 0;
+    zombie_round_team_ = 0;
     zombie_queue_ = 0;
     zombie_serial_ = 0;
     next_zombie_tick_ = 0;
 }
 
-bool ServerGame::add_zombie(glm::vec3 feet) {
+bool ServerGame::add_zombie(glm::vec3 feet, ZombieKind kind) {
     const auto free = std::find_if(zombies_.begin(), zombies_.end(),
                                    [](const std::optional<Zombie>& z) { return !z.has_value(); });
     if (free == zombies_.end())
         return false;
-    auto zombie =
-        make_zombie(nav_, ++zombie_serial_, std::max<std::uint16_t>(survival_.wave, 1), feet);
+    auto zombie = make_zombie(nav_, ++zombie_serial_, std::max<std::uint16_t>(survival_.wave, 1),
+                              feet, kind, zombie_team());
     if (!zombie)
         return false;
     zombie->counted = false;
@@ -81,8 +87,11 @@ void ServerGame::start_zombie_round(eng::IServerTransport& net) {
     survival_.wave =
         survival_.wave == 0 ? zombie_start_round_ : static_cast<std::uint16_t>(survival_.wave + 1);
     balance_objective("round_started", kNoPlayer, Team::A, survival_.wave);
-    survival_.remaining =
-        std::max<std::uint16_t>(zombie_round_total(survival_.wave, zombie_team()), zombie_crowd_);
+    zombie_round_team_ = zombie_team();
+    zombie_ordinal_ = 0;
+    zombie_retries_.clear();
+    survival_.remaining = std::max<std::uint16_t>(
+        zombie_round_total(survival_.wave, zombie_round_team_), zombie_crowd_);
     paid_repairs_ = {};
     zombie_queue_ = survival_.remaining;
     // A breath before the first one rises.
@@ -140,6 +149,9 @@ bool ServerGame::spawn_zombie() {
                                         [serial](const std::optional<Zombie>& z) {
                                             return z && z->serial == serial;
                                         }));
+    const auto kind = zombie_retries_.empty()
+                          ? zombie_round_kind(survival_.wave, zombie_round_team_, zombie_ordinal_)
+                          : zombie_retries_.back();
     const auto first = hash_combine(hash_combine(survival_.wave, tick_), serial) % spawns.size();
     for (std::size_t i = 0; i < spawns.size(); ++i) {
         const auto& spawn = spawns[(first + i) % spawns.size()];
@@ -147,7 +159,8 @@ bool ServerGame::spawn_zombie() {
             spawn.area > 16 || (spawn.area && !(economy_.opened & (1u << (spawn.area - 1u)))))
             continue;
         if (std::any_of(zombies_.begin(), zombies_.end(), [&](const auto& z) {
-                return z && glm::distance(z->position, spawn.position) < 2.0f * kZombieRadius;
+                return z && glm::distance(z->position, spawn.position) <
+                                zombie_radius(z->kind) + zombie_radius(kind);
             }))
             continue;
         // Each exterior lane has its own screen. Don't let a player who
@@ -164,7 +177,8 @@ bool ServerGame::spawn_zombie() {
             continue;
         const auto& window = markers_.windows[spawn.window];
         auto zombie =
-            make_zombie(nav_, serial, survival_.wave, window.position + 1.25f * window.inward);
+            make_zombie(nav_, serial, survival_.wave, window.position + 1.25f * window.inward, kind,
+                        zombie_round_team_);
         if (!zombie || glm::dot(zombie->position - window.position, window.inward) <= 0.0f)
             continue;
         zombie->window = spawn.window;
@@ -173,6 +187,10 @@ bool ServerGame::spawn_zombie() {
         zombie_serial_ = serial;
         zombie->history.push(tick_, zombie_body(*zombie));
         *free = std::move(*zombie);
+        if (zombie_retries_.empty())
+            ++zombie_ordinal_;
+        else
+            zombie_retries_.pop_back();
         --zombie_queue_;
         return true;
     }
@@ -202,19 +220,27 @@ void ServerGame::damage_zombie(std::size_t index, std::uint8_t attacker, float a
         net.send(shooter->peer, reliable_bytes(HitConfirmMsg{kind, kZombieTarget}),
                  eng::NetChannel::Reliable, true);
     }
-    if (!died)
-        return;
+    if (died)
+        kill_zombie(index, attacker, net);
+}
+
+void ServerGame::kill_zombie(std::size_t index, std::uint8_t attacker, eng::IServerTransport& net) {
+    auto& zombie = *zombies_[index];
+    const auto origin = zombie_body(zombie) + glm::vec3{0, 0.6f * zombie_height(zombie.kind), 0};
     zombie.health = 0.0f;
     zombie.state = ZombieState::Dying;
     zombie.state_ticks = kZombieDyingTicks;
     if (zombie.counted && survival_.remaining)
         --survival_.remaining;
-    if (shooter && phase_ == MatchPhase::Playing) {
+    if (attacker < kMaxPlayers && players_[attacker] && phase_ == MatchPhase::Playing) {
+        auto* shooter = &*players_[attacker];
         ++shooter->stats.kills;
         broadcast_reliable(
             reliable_bytes(ScoreUpdateMsg{attacker, shooter->stats.kills, shooter->stats.deaths}),
             net);
     }
+    if (zombie.kind == ZombieKind::Bloater)
+        burst_bloater(origin, attacker, net);
 }
 
 std::vector<ZombieView> ServerGame::zombie_views(std::uint8_t viewer) const {
@@ -233,7 +259,10 @@ std::vector<ZombieView> ServerGame::zombie_views(std::uint8_t viewer) const {
             continue;
         const auto& zombie = *zombies_[i];
         float distance = 0.0f;
-        if (eye) {
+        if (zombie.kind == ZombieKind::Boss && zombie.state != ZombieState::Dying) {
+            // The team-wide bar always has a matching pose and attack heading.
+            distance = -1.0f;
+        } else if (eye) {
             const auto gap = zombie.position - eye->state.position;
             distance = glm::length(gap);
             const glm::vec2 flat{gap.x, gap.z};
@@ -303,6 +332,7 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
                 zombie_regen(p->health.current, p->health.max, tick_ - p->hurt_tick);
     }
 
+    step_acid(net);
     // The horde moves every tick, between rounds too, so the last few
     // finish falling before the next round's first rise.
     std::vector<ZombiePrey> prey;
@@ -328,10 +358,23 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
     }
     const auto horde =
         step_horde(zombies_, nav_, flow_, prey, kTickSeconds, markers_.windows, economy_.boards);
+    for (const auto index : horde.bursts) {
+        if (zombies_[index] && zombies_[index]->state != ZombieState::Dying)
+            kill_zombie(index, kNoPlayer, net);
+    }
+    for (const auto index : horde.spits) {
+        if (zombies_[index] && zombies_[index]->state != ZombieState::Dying)
+            launch_acid(*zombies_[index]);
+    }
     for (const auto& strike : horde.strikes) {
-        if (strike.player < kMaxPlayers && players_[strike.player] &&
-            players_[strike.player]->alive)
-            damage_player(strike.player, kNoPlayer, kZombieStrikeDamage, HitZone::Torso, net,
+        const auto& zombie = zombies_[strike.zombie];
+        if (!zombie || zombie->state == ZombieState::Dying || strike.player >= kMaxPlayers ||
+            !players_[strike.player] || !players_[strike.player]->alive)
+            continue;
+        const auto chest = glm::vec3{0, 0.9f, 0};
+        if (blast_visible(world_, zombie->position + chest,
+                          players_[strike.player]->state.position + chest))
+            damage_player(strike.player, kNoPlayer, strike.damage, HitZone::Torso, net,
                           KillSource::Zombie);
     }
     // The swing that downs the last player standing ends the run at once.
@@ -344,8 +387,10 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
     for (const auto index : horde.lost) {
         // Stranded on a ledge or behind a closed route: try again elsewhere.
         if (zombies_[index] && zombies_[index]->state != ZombieState::Dying) {
-            if (zombies_[index]->counted)
+            if (zombies_[index]->counted) {
                 ++zombie_queue_;
+                zombie_retries_.push_back(zombies_[index]->kind);
+            }
             zombies_[index].reset();
         }
     }

@@ -152,7 +152,9 @@ public:
     }
     // Places one rising zombie at the walkable cell nearest `feet`, outside
     // the round's count. Tests and benchmarks only.
-    bool add_zombie(glm::vec3 feet);
+    bool add_zombie(glm::vec3 feet, ZombieKind kind = ZombieKind::Walker);
+    std::vector<AcidView> acid() const;
+    ZombieBossView boss() const;
 
     // Adds a bot in a normal player slot. Returns false when the server is
     // full. Bots are ordinary players whose commands are synthesized, so
@@ -469,6 +471,10 @@ private:
     void clear_zombies();
     void damage_zombie(std::size_t index, std::uint8_t attacker, float amount, HitZone zone,
                        eng::IServerTransport& net, bool knife = false);
+    void kill_zombie(std::size_t index, std::uint8_t attacker, eng::IServerTransport& net);
+    void burst_bloater(glm::vec3 origin, std::uint8_t attacker, eng::IServerTransport& net);
+    void launch_acid(const Zombie& zombie);
+    void step_acid(eng::IServerTransport& net);
     void reset_zombie_economy();
     void refresh_routes();
     void zombie_use(std::uint8_t id, bool held, eng::IServerTransport& net);
@@ -503,6 +509,8 @@ private:
     void step_grenades(eng::IServerTransport& net);
     void detonate(const GrenadeState& grenade, eng::IServerTransport& net,
                   KillSource source = KillSource::Grenade);
+    void frag_blast(glm::vec3 origin, std::uint8_t attacker, Team team, KillSource source,
+                    eng::IServerTransport& net);
     Contestants contestants() const;
     void activate_reward(std::uint8_t id, const InputCommand& command);
     void step_rewards(eng::IServerTransport& net);
@@ -621,6 +629,17 @@ private:
     std::uint16_t spawned_ = 0;
     std::uint32_t next_invader_tick_ = 0;
     std::array<std::optional<Zombie>, kMaxZombies> zombies_{};
+    struct Acid {
+        AcidView view;
+        glm::vec3 velocity{};
+    };
+    std::vector<Acid> acid_;
+    std::vector<glm::vec3> bursts_;
+    // Freeze the schedule at the start of the round. A stranded zombie
+    // rejoins its own queue so the boss cannot vanish or be drawn twice.
+    std::size_t zombie_round_team_ = 0;
+    std::size_t zombie_ordinal_ = 0;
+    std::vector<ZombieKind> zombie_retries_;
     FlowField flow_;
     ZombieEconomy economy_;
     ZombieBarrierCollision barrier_collision_;

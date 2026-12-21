@@ -106,6 +106,7 @@ add_library(game_server STATIC
     server/replay_archive.cpp
     server/replay_archive.h
     server/server_survival.cpp
+    server/server_zombie_attacks.cpp
     server/server_zombie_economy.cpp
     server/server_zombies.cpp
     server/server_modes.cpp

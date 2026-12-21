@@ -109,6 +109,7 @@
 #include "game/client/weapon_controls.h"
 #include "game/client/weapon_effects.h"
 #include "game/client/web_maps.h"
+#include "game/client/zombie_hazards.h"
 #include "game/client/zombie_props.h"
 #include "game/client/zombie_tracks.h"
 #include "game/shared/bot.h"
@@ -401,6 +402,7 @@ enum class DrawKind : std::uint8_t {
     Fragment,   // tapered debris from broken glass or wood
     Cube,       // the unit cube (targets)
     Barricade,  // a boarded window, paid shutter or loose rail
+    Hazard,     // pool, ring or emitting warning geometry
     WallGun,    // a plaque with the side profile of weapon slot mesh
     Character,  // the skinned figure, posed by `joint_offset`
     Weapon,     // a weapon in a character's hand, `mesh` is its arsenal slot
@@ -1269,6 +1271,12 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto args = game::parse_client_args(argc, argv);
+    const auto preview_kind = game::preview_kind(args.screenshot_zombie.value_or(""));
+    if (args.screenshot_zombie && (!args.screenshot_marker || !preview_kind || args.watch)) {
+        eng::log::error(
+            "--screenshot-zombie requires a valid kind and an offline --screenshot-marker");
+        return 1;
+    }
     if (args.screenshot_marker &&
         (!args.screenshot || !args.run_seconds || args.bots || args.editor || args.connect_host ||
          args.replay_path || args.create_private || args.room || args.tutorial_capture)) {
@@ -1370,6 +1378,8 @@ int main(int argc, char** argv) {
     const eng::Texture2D flat_normal =
         eng::Texture2D::from_pixels(1, 1, kFlatNormalTexel, /*srgb=*/false);
     const eng::GpuMesh cube = eng::GpuMesh::upload(eng::MeshData::unit_cube());
+    const auto pool_mesh = eng::GpuMesh::upload(game::zombies_ui::hazard_disc(false));
+    const auto ring_mesh = eng::GpuMesh::upload(game::zombies_ui::hazard_disc(true));
 
     // --- skinned character -------------------------------------------------
     // One mesh, one skeleton, shared by every figure on screen: only the
@@ -3079,7 +3089,8 @@ int main(int argc, char** argv) {
                             if (zombie.state == game::ZombieState::Dying)
                                 continue;
                             const auto t = game::ray_vertical_capsule(
-                                eye, dir, zombie.feet, game::kZombieRadius, game::kZombieHeight);
+                                eye, dir, zombie.feet, game::zombie_radius(zombie.kind),
+                                game::zombie_height(zombie.kind));
                             if (t && *t < hit_t) {
                                 hit_t = *t;
                                 hit_player = true;
@@ -3429,9 +3440,10 @@ int main(int argc, char** argv) {
             }
             // A zombie's wind-up is heard as well as seen: the swing lands
             // only on a player still in reach when it ends.
-            for (const auto& feet : net->zombie_tracks().take_windups())
-                sound_at("zombie_swing.wav", feet + glm::vec3{0.0f, 1.5f, 0.0f}, 0.9f, 1.0f,
-                         eng::SoundKind::Other, 30.0f);
+            for (const auto& warning : net->zombie_tracks().take_windups())
+                sound_at(warning.sound(), warning.feet + glm::vec3{0.0f, 1.5f, 0.0f}, 0.9f, 1.0f,
+                         eng::SoundKind::Other,
+                         warning.kind == game::ZombieKind::Boss ? 60.0f : 30.0f);
             for (auto& line : net->take_chat_lines()) {
                 const bool mine = !observing() && line.sender == net->my_id();
                 chat_log.push_back({std::move(line.name), std::move(line.text), sim_time, mine,
@@ -4114,7 +4126,12 @@ int main(int argc, char** argv) {
         // Zombies (M126): the generated character, hunched and tinted, drawn
         // where it was at the render tick -- the tick the server rewinds a
         // shot to. A placeholder until M131 brings models.
+        const auto hazard = [&](game::zombies_ui::Hazard shape, const glm::mat4& model,
+                                const glm::vec3& tint) {
+            draw_items.push_back({model, DrawKind::Hazard, static_cast<int>(shape), tint});
+        };
         const auto draw_zombie = [&](const game::ZombiePose& pose) {
+            game::zombies_ui::submit_boss_warning(pose, hazard);
             ZombieFigure& figure = zombie_figures[pose.serial];
             figure.frame = zombie_frame;
             update_character_animation(figure.animation,
@@ -4132,6 +4149,7 @@ int main(int argc, char** argv) {
             // toward -Z, the way the figure faces.
             if (!dead)
                 model = glm::rotate(model, -game::zombie_lean(pose), glm::vec3{1.0f, 0.0f, 0.0f});
+            model = glm::scale(model, game::zombie_scale(pose.kind));
             glm::mat4 hand{1.0f};
             const int offset = append_character_pose(figure.animation, joint_pool, hand);
             draw_items.push_back({model, DrawKind::Character, -1, game::zombie_tint(pose), offset,
@@ -4156,18 +4174,23 @@ int main(int argc, char** argv) {
                 });
         };
         ++zombie_frame;
-        if (mode == Mode::MapPreview && !arena_markers.windows.empty()) {
+        if (mode == Mode::MapPreview && (!arena_markers.windows.empty() || preview_kind)) {
             game::ZombieEconomy preview;
             preview.boards.fill(game::kWindowBoards);
             draw_props(preview);
+            if (preview_kind)
+                draw_zombie(game::preview_zombie(camera, *preview_kind));
         } else if (online && !showing_highlight && net->match_mode() == game::MatchMode::Zombies) {
             draw_props(net->economy());
+            game::zombies_ui::submit_acid(net->acid(), hazard);
             for (const auto& pose : net->zombie_tracks().sample(remote_render_tick))
                 draw_zombie(pose);
         } else if (mode == Mode::Replay && playback && !showing_highlight) {
             // Replays re-run the server, horde included.
-            if (playback->replay.mode == game::MatchMode::Zombies)
+            if (playback->replay.mode == game::MatchMode::Zombies) {
                 draw_props(playback->cursor.game().economy());
+                game::zombies_ui::submit_acid(playback->cursor.game().acid(), hazard);
+            }
             for (const auto& zombie : playback->cursor.game().zombies())
                 if (zombie)
                     draw_zombie(game::zombie_pose(*zombie));
@@ -4318,6 +4341,8 @@ int main(int argc, char** argv) {
                         cover.draw_fragment();
                         ++draw_calls;
                         break;
+                    case DrawKind::Hazard:
+                        break;  // a glowing warning casts no shadow
                     case DrawKind::Barricade:
                     case DrawKind::WallGun:
                     case DrawKind::Crate:
@@ -4441,6 +4466,14 @@ int main(int argc, char** argv) {
             lit_shader->set_vec3("u_tint", item.tint);
             if (item.kind == DrawKind::Character) {
                 character_mesh.draw();
+            } else if (item.kind == DrawKind::Hazard) {
+                lit_shader->set_vec3("u_emissive", item.tint);
+                const auto shape = static_cast<game::zombies_ui::Hazard>(item.mesh);
+                const auto& mesh = shape == game::zombies_ui::Hazard::Pool   ? pool_mesh
+                                   : shape == game::zombies_ui::Hazard::Ring ? ring_mesh
+                                                                             : cube;
+                mesh.draw();
+                lit_shader->set_vec3("u_emissive", glm::vec3{0.0f});
             } else if (item.kind == DrawKind::WallGun) {
                 wall_signs[static_cast<std::size_t>(item.mesh)]->bind(0);
                 cube.draw();
@@ -4935,6 +4968,9 @@ int main(int argc, char** argv) {
         if (showing_highlight && !in_menu) {
             highlight.draw_card();
         } else if (online && !in_menu) {
+            if (!scores_open && net->match_mode() == game::MatchMode::Zombies)
+                game::draw_zombie_hazards(
+                    *net, camera.position - glm::vec3{0, movement.eye_height, 0}, camera.yaw);
             if (!scores_open && observing()) {
                 game::draw_spectator_hud(*net, spectator, settings);
                 game::draw_nameplates(*net, camera, world, remote_render_tick, watching);

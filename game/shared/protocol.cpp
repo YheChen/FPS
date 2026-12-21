@@ -672,6 +672,96 @@ bool read_zombies(eng::ByteReader& r, std::vector<ZombieView>& zombies,
     return true;
 }
 
+// The hazard section is independent of the horde. A stationary spitter
+// need not be resent just because the projectile moved.
+void write_hazards(eng::ByteWriter& w, const Snapshot& frame) {
+    const auto& boss = frame.boss;
+    const auto count = std::min(frame.acid.size(), kMaxAcid);
+    w.u8(static_cast<std::uint8_t>(count | (boss.serial ? 0x80u : 0u)));
+    if (boss.serial) {
+        w.u16(boss.serial);
+        w.u16(boss.health);
+        w.u8(static_cast<std::uint8_t>(boss.action));
+        w.u8(boss.ticks);
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& acid = frame.acid[i];
+        for (int axis = 0; axis < 3; ++axis) {
+            const float units = acid.position[axis] * kZombieUnitsPerMetre;
+            w.u16(static_cast<std::uint16_t>(std::lround(std::clamp(units, -32768.0f, 32767.0f))));
+        }
+        w.u16(static_cast<std::uint16_t>(acid.ticks | (acid.landed ? 0x8000u : 0u)));
+    }
+}
+
+bool read_hazards(eng::ByteReader& r, Snapshot& frame) {
+    const auto head = r.u8();
+    if (!head || (*head & 0x7fu) > kMaxAcid)
+        return false;
+    frame.boss = {};
+    if (*head & 0x80u) {
+        const auto serial = r.u16();
+        const auto health = r.u16();
+        const auto action = r.u8();
+        const auto ticks = r.u8();
+        if (!serial || !*serial || !health || !*health || *health > 1000 || !action ||
+            *action > static_cast<unsigned>(BossAction::Open) || !ticks ||
+            ((*action == 0) != (*ticks == 0)))
+            return false;
+        frame.boss = {*serial, *health, static_cast<BossAction>(*action), *ticks};
+    }
+    frame.acid.clear();
+    for (unsigned i = 0; i < (*head & 0x7fu); ++i) {
+        AcidView acid;
+        for (int axis = 0; axis < 3; ++axis) {
+            const auto word = r.u16();
+            if (!word)
+                return false;
+            acid.position[axis] =
+                static_cast<float>(static_cast<std::int16_t>(*word)) / kZombieUnitsPerMetre;
+        }
+        const auto time = r.u16();
+        if (!time)
+            return false;
+        acid.landed = (*time & 0x8000u) != 0;
+        acid.ticks = static_cast<std::uint16_t>(*time & 0x7fffu);
+        if (!acid.ticks || acid.ticks > (acid.landed ? kAcidTicks : 120u))
+            return false;
+        frame.acid.push_back(acid);
+    }
+    return true;
+}
+
+// Validate the merged state, including when only one section was replaced.
+bool valid_boss(const Snapshot& frame) {
+    std::uint16_t active = 0;
+    for (const auto& row : frame.zombies) {
+        if (row.state == ZombieState::Charging && row.kind != ZombieKind::Boss)
+            return false;
+        if (row.kind == ZombieKind::Boss && row.state != ZombieState::Dying) {
+            if (active)
+                return false;
+            const auto action = frame.boss.action;
+            const auto ticks = frame.boss.ticks;
+            if (row.state == ZombieState::Charging) {
+                if (action != BossAction::Charge || ticks > kBossChargeTicks)
+                    return false;
+            } else if (row.state == ZombieState::WindUp) {
+                if (!((action == BossAction::Charge && ticks <= kBossChargeWindUpTicks) ||
+                      (action == BossAction::Slam && ticks <= kBossSlamWindUpTicks)))
+                    return false;
+            } else if (row.state == ZombieState::Recover) {
+                if (action != BossAction::Open || ticks > kBossOpenTicks)
+                    return false;
+            } else if (action != BossAction::None) {
+                return false;
+            }
+            active = row.serial;
+        }
+    }
+    return active == frame.boss.serial;
+}
+
 using PlayerIndex = std::array<const SnapshotPlayer*, kMaxPlayers>;
 
 bool index_players(const Snapshot& snapshot, PlayerIndex& index) {
@@ -910,8 +1000,9 @@ constexpr std::uint16_t kRound = 1u << 6;
 constexpr std::uint16_t kBroken = 1u << 7;
 constexpr std::uint16_t kZombies = 1u << 8;
 constexpr std::uint16_t kEconomy = 1u << 9;
+constexpr std::uint16_t kHazards = 1u << 10;
 constexpr std::uint16_t kAllSections = kObjectives | kPickups | kInventory | kStrikes | kSentries |
-                                       kRockets | kRound | kBroken | kZombies | kEconomy;
+                                       kRockets | kRound | kBroken | kZombies | kEconomy | kHazards;
 
 constexpr bool has_round_section(MatchMode mode) {
     return round_mode(mode) || coop_mode(mode);
@@ -948,6 +1039,8 @@ std::uint16_t changed_sections(const Snapshot& m, const Snapshot& old) {
         mask |= kZombies;
     if (m.objectives.mode == MatchMode::Zombies && m.economy != old.economy)
         mask |= kEconomy;
+    if (m.objectives.mode == MatchMode::Zombies && (m.boss != old.boss || m.acid != old.acid))
+        mask |= kHazards;
     return mask;
 }
 
@@ -1265,6 +1358,8 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
         for (auto boards : m.economy.boards)
             w.u8(boards);
     }
+    if ((sections & kHazards) && m.objectives.mode == MatchMode::Zombies)
+        write_hazards(w, m);
     if ((sections & kZombies) && m.objectives.mode == MatchMode::Zombies) {
         write_zombies(w, m.zombies,
                       baseline ? std::span<const ZombieView>{baseline->zombies}
@@ -2096,7 +2191,8 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         if (*base_tick >= *tick || base == history.end() || !index_players(*base, old) ||
             !players || (*players & ~*present) || !mask || (*mask & ~kAllSections) ||
             ((*mask & kRound) && !has_round_section(base->objectives.mode)) ||
-            ((*mask & (kZombies | kEconomy)) && base->objectives.mode != MatchMode::Zombies)) {
+            ((*mask & (kZombies | kEconomy | kHazards)) &&
+             base->objectives.mode != MatchMode::Zombies)) {
             return std::nullopt;
         }
         changed = *players;
@@ -2224,6 +2320,8 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
             boards = *count;
         }
     }
+    if ((sections & kHazards) && mode == MatchMode::Zombies && !read_hazards(r, m))
+        return std::nullopt;
     if ((sections & kZombies) && mode == MatchMode::Zombies) {
         // The baseline's rows are the only ones a delta row can move.
         const auto previous = std::move(m.zombies);
@@ -2232,6 +2330,8 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
     } else if (mode != MatchMode::Zombies) {
         m.zombies.clear();
     }
+    if (mode == MatchMode::Zombies && !valid_boss(m))
+        return std::nullopt;
     if ((coop_mode(mode) && !valid_survival_masks(m, *present)) || !r.finished()) {
         return std::nullopt;
     }

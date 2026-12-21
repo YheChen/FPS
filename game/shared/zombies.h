@@ -45,6 +45,13 @@ inline constexpr float kZombieReach = 1.3f;
 inline constexpr float kZombieStrikeReach = 1.7f;
 inline constexpr float kZombieStrikeHeight = 1.5f;
 inline constexpr float kZombieStrikeDamage = 40.0f;
+inline constexpr std::uint16_t kBossChargeWindUpTicks = 60;
+inline constexpr std::uint16_t kBossSlamWindUpTicks = 48;
+inline constexpr std::uint16_t kBossChargeTicks = 45;
+inline constexpr std::uint16_t kBossOpenTicks = 90;
+inline constexpr float kBossChargeSpeed = 12.0f;
+inline constexpr float kBossChargeRadius = 1.0f;
+inline constexpr float kBossSlamRadius = 3.6f;
 // The flow field is rebuilt four times a second.
 inline constexpr std::uint32_t kZombieFlowTicks = 15;
 // A zombie that cannot get anywhere for this long is sent back to the queue.
@@ -59,7 +66,16 @@ inline constexpr float kZombieRegenPerTick = 30.0f / 60.0f;
 
 // How many zombies the round sends in all.
 std::uint16_t zombie_round_total(std::uint16_t round, std::size_t players);
-// Every zombie of a round starts with the same health.
+// Pick a kind by zero-based spawn order. Freeze the team size at the
+// beginning of a round, including when a lost zombie has to be requeued.
+ZombieKind zombie_round_kind(std::uint16_t round, std::size_t players, std::size_t ordinal);
+// Both the server and the predicting client use these capsule dimensions.
+float zombie_height(ZombieKind kind);
+float zombie_radius(ZombieKind kind);
+std::uint16_t zombie_windup_ticks(ZombieKind kind);
+std::uint16_t zombie_recovery_ticks(ZombieKind kind);
+
+// Walkers set the base health for every other kind.
 float zombie_health(std::uint16_t round);
 // Each zombie's own pace in m/s, between the round's slowest and fastest.
 float zombie_speed(std::uint16_t round, std::uint16_t serial);
@@ -133,6 +149,9 @@ struct Zombie {
     glm::vec3 landing{0.0f};
     float yaw = 0.0f;
     float health = 100.0f;
+    float health_max = 100.0f;
+    glm::vec3 aim{0.0f};  // Target feet when the warning began.
+    BossAction boss_action = BossAction::None;
     float speed = 1.5f;
     std::uint8_t target = kNoPlayer;  // the player a swing is aimed at
     std::uint8_t flash = 0;
@@ -150,17 +169,25 @@ struct ZombiePrey {
 struct ZombieStrike {
     std::size_t zombie = 0;  // pool index
     std::uint8_t player = kNoPlayer;
+    float damage = kZombieStrikeDamage;
 };
 
 struct HordeTick {
     std::vector<ZombieStrike> strikes;
-    std::vector<std::size_t> lost;  // pool indices to send back to the queue
+    std::vector<std::size_t> bursts;  // bloater pool indices
+    std::vector<std::size_t> spits;   // spitter pool indices, lob at aim
+    std::vector<std::size_t> lost;    // pool indices to send back to the queue
 };
 
 // A fresh zombie rising at the walkable cell nearest `position`. Nothing if
 // there is no walkable cell within two metres.
 std::optional<Zombie> make_zombie(const NavGrid& grid, std::uint16_t serial, std::uint16_t round,
-                                  glm::vec3 position);
+                                  glm::vec3 position, ZombieKind kind = ZombieKind::Walker,
+                                  std::size_t players = 1);
+
+// Applied after the normal hit-zone multiplier.
+float zombie_damage_scale(const Zombie& zombie, glm::vec3 source);
+ZombieBossView zombie_boss_view(const Zombie& zombie);
 
 // Moves feet by `step` across the grid, sliding along a blocked axis. The
 // zombie never enters a cell it cannot step to from the one it is in.

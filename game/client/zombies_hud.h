@@ -47,6 +47,29 @@ inline TopBar top_bar(std::uint16_t round, const SurvivalView& view, std::size_t
     return bar;
 }
 
+struct BossBar {
+    std::string_view warning;
+    float fill = 0.0f;
+    bool open = false;
+};
+
+inline BossBar boss_bar(const ZombieBossView& view) {
+    if (!view.serial)
+        return {};
+    const float fill = static_cast<float>(view.health) / 1000.0f;
+    switch (view.action) {
+        case BossAction::Charge:
+            return {"CHARGE   /   SIDESTEP", fill, false};
+        case BossAction::Slam:
+            return {"SLAM   /   GET CLEAR", fill, false};
+        case BossAction::Open:
+            return {"EXPOSED   /   FIRE", fill, true};
+        case BossAction::None:
+            return {"ARMORED", fill, false};
+    }
+    return {};
+}
+
 struct Prompt {
     std::string text;
     bool unavailable = false;

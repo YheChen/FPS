@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 49;
+inline constexpr std::uint16_t kProtocolVersion = 50;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -873,10 +873,37 @@ struct SurvivalView {
 // Zombies (M126) are not players: they live in their own pool on the server
 // and cross the wire in serial order after selecting the nearest, at most
 // kMaxZombieViews to each recipient.
-enum class ZombieState : std::uint8_t { Rising, Chasing, WindUp, Recover, Dying, Climb, Tear };
-inline constexpr ZombieState kLastZombieState = ZombieState::Tear;
-enum class ZombieKind : std::uint8_t { Walker };
-inline constexpr ZombieKind kLastZombieKind = ZombieKind::Walker;
+enum class ZombieState : std::uint8_t {
+    Rising,
+    Chasing,
+    WindUp,
+    Recover,
+    Dying,
+    Climb,
+    Tear,
+    Charging
+};
+inline constexpr ZombieState kLastZombieState = ZombieState::Charging;
+enum class ZombieKind : std::uint8_t { Walker, Runner, Brute, Bloater, Spitter, Boss };
+inline constexpr ZombieKind kLastZombieKind = ZombieKind::Boss;
+enum class BossAction : std::uint8_t { None, Charge, Slam, Open };
+struct ZombieBossView {
+    std::uint16_t serial = 0;
+    std::uint16_t health = 0;  // per mille, zero when absent
+    BossAction action = BossAction::None;
+    std::uint8_t ticks = 0;
+    bool operator==(const ZombieBossView&) const = default;
+};
+
+inline constexpr std::size_t kMaxAcid = 16;
+inline constexpr std::uint16_t kAcidTicks = 240;
+inline constexpr float kAcidRadius = 2.4f;
+struct AcidView {
+    glm::vec3 position{};
+    std::uint16_t ticks = 0;
+    bool landed = false;
+    bool operator==(const AcidView&) const = default;
+};
 inline constexpr std::size_t kMaxZombieViews = 48;
 // Kept as integers so a delta against the acknowledged baseline is exact.
 inline constexpr float kZombieUnitsPerMetre = 64.0f;
@@ -935,6 +962,8 @@ struct Snapshot {
     // Zombies only. The recipient's nearest zombies, sorted by serial.
     std::vector<ZombieView> zombies;
     ZombieEconomy economy{};
+    ZombieBossView boss{};
+    std::vector<AcidView> acid;
 };
 
 // One ray of a shot. hit_player == kNoPlayer means it hit world geometry or

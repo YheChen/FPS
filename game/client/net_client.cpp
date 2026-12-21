@@ -413,6 +413,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 round_ = {};
                 survival_ = {};
                 economy_ = {};
+                zombie_boss_ = {};
+                acid_.clear();
                 zombie_tracks_.clear();
                 grenades_.clear();
                 rockets_ = {};
@@ -583,8 +585,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             round_ = snapshot->round;
             survival_ = snapshot->survival;
             economy_ = snapshot->economy;
+            zombie_boss_ = snapshot->boss;
+            acid_ = std::move(snapshot->acid);
             if (objectives_.mode == MatchMode::Zombies)
-                zombie_tracks_.push(latest_server_tick_, snapshot->zombies);
+                zombie_tracks_.push(latest_server_tick_, snapshot->zombies, zombie_boss_);
             else if (zombie_tracks_.size())
                 zombie_tracks_.clear();
             std::erase_if(smoke_clouds_, [&](const SmokeCloud& cloud) {
@@ -775,6 +779,9 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     // A reset discards projectiles without a blast event.
                     grenades_.clear();
                     rockets_ = {};
+                    zombie_boss_ = {};
+                    acid_.clear();
+                    zombie_tracks_.clear();
                     smoke_clouds_.clear();
                     flash_left_ = 0;
                 }

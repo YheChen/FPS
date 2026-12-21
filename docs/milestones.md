@@ -3770,3 +3770,38 @@ checks, six-bot CTF, native screenshots and browser smoke.
 - No new third-party pieces. All geometry uses the existing kit and generator.
 - Machines, power, traps and extraction remain for M130 and M133.
 - The scripted runs measure progression. Human play balance is unmeasured.
+
+## M129 — Special zombies and boss rounds ✅
+
+Each round deals a repeatable mix of eight-slot groups. Runners join in
+round two, front-armoured brutes in three, explosive bloaters in four and
+spitters in five. Bloaters share frag falloff and cover tests. A queue
+processes chain explosions after marking each casualty. Spit follows an
+arc, then pulses for eight damage twice a second for four seconds.
+
+One large boss leads every fifth round. Health scales with team size.
+A charge commits to its heading for a 9 m run. The 3.6 m slam gives
+48 ticks of warning. After either attack the boss takes double damage
+for 90 ticks. Protocol 50 reserves its row and sends the health bar,
+attack timer and up to sixteen acid hazards independently of horde motion.
+Replay 13 rebuilds the mix and attacks. Six new sounds and distinct tints
+announce the attacks. A local radar shows acid on the player's floor.
+
+The first pair of automated clients stood in the charge and fell before
+the first spitter arrived. Sidestepping on the warning let both observe
+all six kinds. The [six offline views](../README.md#readme) use the same
+wind-up poses. The Linux desktop PR job now captures these and a match
+on a muted virtual display.
+
+**Measured results.** Two scripted ENet clients started at round one, observed the
+same boss warning with 59 ticks left and saw all six kinds in 185.883 s.
+The 64-zombie round-five benchmark averaged 0.393 ms per tick, 1.319 ms
+at the 95th percentile on snapshot ticks and 7,144.5 bytes/s per client.
+1,200 headless and 1,214 client-enabled tests passed, plus GCC in both
+builds, header and format checks, 60 seconds with six CTF bots and Chrome
+smoke at 32.56 ms/frame. All generated sounds reproduced exactly.
+
+**Not done, deliberately**
+
+- M110's full minimap is still pending. The acid radar covers 16 m.
+- M131 replaces the temporary models. No flying enemies or scripted story phases.

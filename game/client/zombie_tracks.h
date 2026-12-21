@@ -32,8 +32,33 @@ struct ZombiePose {
     glm::vec3 feet{0.0f};
     glm::vec3 velocity{0.0f};  // estimated from the track, for animation
     float yaw = 0.0f;
+    BossAction action = BossAction::None;
     // Render ticks since the zombie entered `state`, for rises and swings.
     double state_age = 0.0;
+};
+
+struct ZombieWindup {
+    glm::vec3 feet;
+    ZombieKind kind;
+    BossAction action;
+
+    const char* sound() const {
+        switch (kind) {
+            case ZombieKind::Runner:
+                return "zombie_runner.wav";
+            case ZombieKind::Brute:
+                return "zombie_brute.wav";
+            case ZombieKind::Bloater:
+                return "zombie_bloater.wav";
+            case ZombieKind::Spitter:
+                return "zombie_spitter.wav";
+            case ZombieKind::Boss:
+                return action == BossAction::Slam ? "zombie_slam.wav" : "zombie_charge.wav";
+            case ZombieKind::Walker:
+                return "zombie_swing.wav";
+        }
+        return "zombie_swing.wav";
+    }
 };
 
 class ZombieTracks {
@@ -43,7 +68,8 @@ public:
     // Swings heard per frame, at most; the rest are drowned out anyway.
     static constexpr std::size_t kMaxWindups = 8;
 
-    void push(std::uint32_t tick, std::span<const ZombieView> zombies) {
+    void push(std::uint32_t tick, std::span<const ZombieView> zombies,
+              const ZombieBossView& boss = {}) {
         if (tick <= latest_ && !tracks_.empty())
             return;
         latest_ = tick;
@@ -51,12 +77,18 @@ public:
             auto& track = tracks_[view.serial];
             const bool entered =
                 track.samples.empty() || track.samples.back().view.state != view.state;
-            if (entered && view.state == ZombieState::WindUp && windups_.size() < kMaxWindups)
-                windups_.push_back(zombie_feet(view));
+            const auto action = boss.serial == view.serial ? boss.action : BossAction::None;
+            if (entered && view.state == ZombieState::WindUp) {
+                const ZombieWindup warning{zombie_feet(view), view.kind, action};
+                if (windups_.size() < kMaxWindups)
+                    windups_.push_back(warning);
+                else if (view.kind == ZombieKind::Boss)
+                    windups_.back() = warning;
+            }
             // Keep the start time on each sample. A later transition can have
             // arrived while the render tick is still showing the wind-up.
             const auto state_tick = entered ? tick : track.samples.back().state_tick;
-            track.samples.push_back({tick, state_tick, view});
+            track.samples.push_back({tick, state_tick, view, action});
             track.last_seen = tick;
             while (track.samples.size() > 2 && track.samples[1].tick + kKeepTicks < tick)
                 track.samples.pop_front();
@@ -92,6 +124,7 @@ public:
             ZombiePose pose;
             pose.serial = serial;
             pose.kind = a.view.kind;
+            pose.action = a.action;
             pose.state = a.view.state;
             pose.flash = a.view.flash;
             const auto from = zombie_feet(a.view);
@@ -110,7 +143,7 @@ public:
     }
 
     // Positions of zombies that began a swing since the last call.
-    std::vector<glm::vec3> take_windups() { return std::exchange(windups_, {}); }
+    std::vector<ZombieWindup> take_windups() { return std::exchange(windups_, {}); }
 
     void clear() {
         tracks_.clear();
@@ -125,15 +158,22 @@ private:
         std::uint32_t tick = 0;
         std::uint32_t state_tick = 0;
         ZombieView view;
+        BossAction action = BossAction::None;
     };
     struct Track {
         std::deque<Sample> samples;
         std::uint32_t last_seen = 0;
     };
     std::map<std::uint16_t, Track> tracks_;
-    std::vector<glm::vec3> windups_;
+    std::vector<ZombieWindup> windups_;
     std::uint32_t latest_ = 0;
 };
+
+inline std::uint16_t windup_duration(const ZombiePose& pose) {
+    if (pose.kind == ZombieKind::Boss)
+        return pose.action == BossAction::Slam ? kBossSlamWindUpTicks : kBossChargeWindUpTicks;
+    return zombie_windup_ticks(pose.kind);
+}
 
 // The same pose from the server's own record, for replays, which re-run the
 // server rather than read snapshots. Speed stands in for the velocity.
@@ -141,30 +181,67 @@ inline ZombiePose zombie_pose(const Zombie& zombie) {
     ZombiePose pose;
     pose.serial = zombie.serial;
     pose.kind = zombie.kind;
+    pose.action = zombie.boss_action;
     pose.state = zombie.state;
     pose.flash = zombie.flash > 0;
     pose.feet = zombie_body(zombie);
     pose.yaw = zombie.yaw;
-    if (zombie.state == ZombieState::Chasing)
-        pose.velocity = glm::vec3{std::sin(zombie.yaw), 0.0f, -std::cos(zombie.yaw)} * zombie.speed;
+    if (zombie.state == ZombieState::Chasing || zombie.state == ZombieState::Charging) {
+        const float speed = zombie.state == ZombieState::Charging ? kBossChargeSpeed : zombie.speed;
+        pose.velocity = glm::vec3{std::sin(zombie.yaw), 0.0f, -std::cos(zombie.yaw)} * speed;
+    }
     if (zombie.state == ZombieState::WindUp)
-        pose.state_age = static_cast<double>(kZombieWindUpTicks - zombie.state_ticks);
+        pose.state_age = static_cast<double>(windup_duration(pose) - zombie.state_ticks);
     else if (zombie.state == ZombieState::Recover)
-        pose.state_age = static_cast<double>(kZombieRecoverTicks - zombie.state_ticks);
+        pose.state_age = static_cast<double>(zombie_recovery_ticks(pose.kind) - zombie.state_ticks);
     else if (zombie.state == ZombieState::Tear)
         pose.state_age = static_cast<double>(kZombieTearTicks - zombie.state_ticks);
     return pose;
 }
 
-// Hunched, grey-green, and briefly pale when hit.
+// Keep the model and the local hit prediction on the server's dimensions.
+inline glm::vec3 zombie_scale(ZombieKind kind) {
+    const float width = zombie_radius(kind) / kZombieRadius;
+    return {width, zombie_height(kind) / kZombieHeight, width};
+}
+
 inline glm::vec3 zombie_tint(const ZombiePose& pose) {
-    return pose.flash ? glm::vec3{0.95f, 0.55f, 0.5f} : glm::vec3{0.36f, 0.47f, 0.31f};
+    if (pose.flash)
+        return {1.6f, 0.76f, 0.61f};
+    glm::vec3 tint{0.36f, 0.47f, 0.31f};
+    switch (pose.kind) {
+        case ZombieKind::Walker:
+            break;
+        case ZombieKind::Runner:
+            tint = {1.0f, 0.18f, 0.09f};
+            break;
+        case ZombieKind::Brute:
+            tint = {0.16f, 0.44f, 0.92f};
+            break;
+        case ZombieKind::Bloater:
+            tint = {1.0f, 0.55f, 0.055f};
+            break;
+        case ZombieKind::Spitter:
+            tint = {0.43f, 0.98f, 0.07f};
+            break;
+        case ZombieKind::Boss:
+            tint = pose.action == BossAction::Open ? glm::vec3{0.2f, 1.0f, 0.95f}
+                                                   : glm::vec3{0.82f, 0.09f, 0.85f};
+            break;
+    }
+    if (pose.state == ZombieState::WindUp) {
+        const float age = static_cast<float>(pose.state_age);
+        tint *= 1.65f + 0.55f * std::cos(age * 0.45f);
+    }
+    return tint;
 }
 
 // Forward lean in radians: a hunch, rearing back through the wind-up and
 // lunging as the swing lands.
 inline float zombie_lean(const ZombiePose& pose) {
     constexpr float kHunch = 0.22f;
+    if (pose.state == ZombieState::Charging)
+        return 0.42f;
     if (pose.state == ZombieState::Climb)
         return kHunch + 0.13f;
     if (pose.state == ZombieState::Tear) {
@@ -173,12 +250,12 @@ inline float zombie_lean(const ZombiePose& pose) {
     }
     if (pose.state == ZombieState::WindUp) {
         const float progress =
-            std::clamp(static_cast<float>(pose.state_age) / kZombieWindUpTicks, 0.0f, 1.0f);
+            std::clamp(static_cast<float>(pose.state_age) / windup_duration(pose), 0.0f, 1.0f);
         return kHunch - 0.5f * progress;
     }
     if (pose.state == ZombieState::Recover) {
-        const float progress =
-            std::clamp(static_cast<float>(pose.state_age) / kZombieRecoverTicks, 0.0f, 1.0f);
+        const float progress = std::clamp(
+            static_cast<float>(pose.state_age) / zombie_recovery_ticks(pose.kind), 0.0f, 1.0f);
         return kHunch + 0.45f * (1.0f - progress);
     }
     return kHunch;

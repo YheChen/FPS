@@ -4346,6 +4346,107 @@ TEST_CASE("Zombie points, barriers and boards replace one independent snapshot s
     CHECK_FALSE(receive_snapshot(snapshot_bytes(next, 0), 0));
 }
 
+TEST_CASE("Boss telegraphs and acid replace their own bounded section",
+          "[protocol][snapshot][zombies]") {
+    auto base = zombies_snapshot();
+    base.zombies[0].kind = game::ZombieKind::Runner;
+    base.zombies[1].kind = game::ZombieKind::Spitter;
+    base.zombies[2].kind = game::ZombieKind::Boss;
+    base.boss = {260, 1000, game::BossAction::Charge, 60};
+    base.acid = {{{1.5f, 0.0f, -2.25f}, game::kAcidTicks, true}, {{-2, 4, 0}, 120, false}};
+    check_framing(base, game::MessageType::Snapshot, game::read_snapshot);
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    CHECK(full->boss == base.boss);
+    CHECK(full->acid == base.acid);
+    CHECK(full->zombies == base.zombies);
+    auto next = base;
+    next.server_tick += 3;
+    const auto read = [&] {
+        return receive_snapshot(snapshot_bytes(next, 0, &base), 0, {&*full, 1});
+    };
+    REQUIRE(read());
+    CHECK(read()->acid == base.acid);
+    SECTION("only hazard timers changed") {
+        next.boss.ticks -= 3;
+        next.acid[0].ticks -= 3;
+        const auto delta = snapshot_bytes(next, 0, &base);
+        CHECK(delta.size() == 20 + 1 + 6 + 2 * 8);
+        const auto got = read();
+        REQUIRE(got);
+        CHECK(got->boss == next.boss);
+        CHECK(got->acid == next.acid);
+        auto other = *full;
+        other.objectives.mode = game::MatchMode::Survival;
+        CHECK_FALSE(receive_snapshot(delta, 0, {&other, 1}));
+        return;
+    }
+    SECTION("a charge and then a dead boss") {
+        next.zombies[2].state = game::ZombieState::Charging;
+        next.boss.ticks = 45;
+        next.zombies[0].kind = game::ZombieKind::Bloater;
+        next.zombies[1].kind = game::ZombieKind::Brute;
+        REQUIRE(read());
+        CHECK(read()->zombies == next.zombies);
+        next.zombies[2].state = game::ZombieState::Dying;
+        next.boss = {};
+        next.acid.clear();
+        REQUIRE(read());
+        CHECK(read()->boss.serial == 0);
+        CHECK(read()->acid.empty());
+        return;
+    }
+    SECTION("warning too long") {
+        ++next.boss.ticks;
+    }
+    SECTION("wrong action for the pose") {
+        next.boss.action = game::BossAction::Open;
+    }
+    SECTION("missing boss row") {
+        next.zombies.pop_back();
+    }
+    SECTION("second live boss") {
+        next.zombies[0].kind = game::ZombieKind::Boss;
+    }
+    SECTION("wrong serial") {
+        ++next.boss.serial;
+    }
+    SECTION("missing health") {
+        next.boss.health = 0;
+    }
+    SECTION("overfull health") {
+        next.boss.health = 1001;
+    }
+    SECTION("unknown warning") {
+        next.boss.action = static_cast<game::BossAction>(4);
+    }
+    SECTION("warning with no duration") {
+        next.boss.ticks = 0;
+    }
+    SECTION("timer without a warning") {
+        next.boss.action = game::BossAction::None;
+    }
+    SECTION("expired acid") {
+        next.acid[0].ticks = 0;
+    }
+    SECTION("patch lives too long") {
+        ++next.acid[0].ticks;
+    }
+    SECTION("projectile lives too long") {
+        ++next.acid[1].ticks;
+    }
+    SECTION("too many projectiles") {
+        next.acid.clear();
+        auto bytes = snapshot_bytes(next, 0, &base);
+        REQUIRE(bytes.at(20) == 0x80);
+        bytes[20] = 0x91;
+        CHECK_FALSE(receive_snapshot(bytes, 0, {&*full, 1}));
+        return;
+    }
+    CHECK_FALSE(read());
+    CHECK_FALSE(receive_snapshot(snapshot_bytes(next, 0), 0));
+}
+
 TEST_CASE("malformed zombie sections are rejected", "[protocol][zombies][snapshot]") {
     auto frame = zombies_snapshot();
     const auto read = [&] { return receive_snapshot(snapshot_bytes(frame, 0), 0); };
@@ -4360,8 +4461,8 @@ TEST_CASE("malformed zombie sections are rejected", "[protocol][zombies][snapsho
         copy[at] = value;
         return receive_snapshot(copy, 0);
     };
-    CHECK_FALSE(tampered(last, 7));        // no such state
-    CHECK_FALSE(tampered(last, 1u << 3));  // no such kind
+    CHECK_FALSE(tampered(last, 7));        // walker cannot charge
+    CHECK_FALSE(tampered(last, 6u << 3));  // no such kind
     CHECK_FALSE(tampered(last, 1u << 7));  // a delta row with no baseline row
     CHECK_FALSE(tampered(last + 2, 0));    // serial 260 becomes 4, out of order
     CHECK_FALSE(tampered(count, static_cast<std::uint8_t>(game::kMaxZombieViews + 1)));

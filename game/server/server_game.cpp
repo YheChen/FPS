@@ -1231,6 +1231,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         if (mode() == MatchMode::Zombies) {
             all.zombies = zombie_views(kNoPlayer);
             all.economy = economy_;
+            all.acid = acid();
+            all.boss = boss();
         }
         for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
             if (!players_[id])
@@ -1318,6 +1320,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         if (mode() == MatchMode::Zombies) {
             snapshot.zombies = zombie_views(source);
             snapshot.economy = economy_;
+            snapshot.acid = acid();
+            snapshot.boss = boss();
         }
         if (mode() == MatchMode::KillConfirmed || mode() == MatchMode::Hardpoint ||
             coop_mode(mode())) {
@@ -1715,13 +1719,21 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
         return;
     }
 
+    frag_blast(grenade.position, grenade.thrower, grenade.team, source, net);
+}
+
+// Bloaters use the same falloff, cover rays and breakable damage as a frag.
+// Credit a chain reaction to its initiator, but a player caught in a
+// bloater burst is always a casualty of the horde.
+void ServerGame::frag_blast(glm::vec3 origin, std::uint8_t attacker, Team team, KillSource source,
+                            eng::IServerTransport& net) {
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id] || !players_[id]->alive) {
             continue;
         }
         Player& victim = *players_[id];
-        if (!free_for_all(mode()) &&
-            !blast_can_damage(grenade.thrower, grenade.team, id, victim.team)) {
+        if (source != KillSource::Zombie && !free_for_all(mode()) &&
+            !blast_can_damage(attacker, team, id, victim.team)) {
             continue;
         }
         // Measured to the CHEST, not the feet: a blast at head height beside a
@@ -1729,28 +1741,31 @@ void ServerGame::detonate(const GrenadeState& grenade, eng::IServerTransport& ne
         // a grenade that visibly went off in someone's face for half damage.
         const glm::vec3 chest =
             victim.state.position + glm::vec3{0.0f, eye_height_for(victim.state) * 0.6f, 0.0f};
-        const float amount = grenade_damage_at(glm::distance(chest, grenade.position));
-        if (amount > 0.0f && blast_visible(world_, grenade.position, chest)) {
-            damage_player(id, grenade.thrower, amount, HitZone::Torso, net, source);
+        const float amount = grenade_damage_at(glm::distance(chest, origin));
+        if (amount > 0.0f && blast_visible(world_, origin, chest)) {
+            damage_player(id, source == KillSource::Zombie ? kNoPlayer : attacker, amount,
+                          HitZone::Torso, net, source);
         }
     }
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
-        if (!sentries_[id] || (!free_for_all(mode()) && sentries_[id]->team == grenade.team))
+        if (!sentries_[id] || (!free_for_all(mode()) && sentries_[id]->team == team))
             continue;
         const auto target = sentries_[id]->view.position;
-        const auto amount = grenade_damage_at(glm::distance(grenade.position, target));
-        if (amount > 0 && blast_visible(world_, grenade.position, target))
+        const auto amount = grenade_damage_at(glm::distance(origin, target));
+        if (amount > 0 && blast_visible(world_, origin, target))
             damage_sentry(id, amount);
     }
     for (std::size_t z = 0; z < zombies_.size(); ++z) {
         if (!zombies_[z] || zombies_[z]->state == ZombieState::Dying)
             continue;
-        const glm::vec3 chest = zombie_body(*zombies_[z]) + glm::vec3{0, 0.6f * kZombieHeight, 0};
-        const float amount = grenade_damage_at(glm::distance(chest, grenade.position));
-        if (amount > 0.0f && blast_visible(world_, grenade.position, chest))
-            damage_zombie(z, grenade.thrower, amount, HitZone::Torso, net);
+        const glm::vec3 chest =
+            zombie_body(*zombies_[z]) + glm::vec3{0, 0.6f * zombie_height(zombies_[z]->kind), 0};
+        const float amount = grenade_damage_at(glm::distance(chest, origin));
+        if (amount > 0.0f && blast_visible(world_, origin, chest))
+            damage_zombie(z, attacker, amount * zombie_damage_scale(*zombies_[z], origin),
+                          HitZone::Torso, net);
     }
-    explode_cover(grenade.position, kGrenadeBlastRadius, kGrenadeDamage, kGrenadeRadius);
+    explode_cover(origin, kGrenadeBlastRadius, kGrenadeDamage, kGrenadeRadius);
 }
 
 void ServerGame::sync_cover(std::uint64_t previous) {
@@ -1900,15 +1915,17 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
                 continue;
             const glm::vec3 feet =
                 zombies_[z]->history.at(rewind_tick).value_or(zombie_body(*zombies_[z]));
-            const auto t = ray_vertical_capsule(eye, dir, feet, kZombieRadius, kZombieHeight);
+            const auto kind = zombies_[z]->kind;
+            const auto t =
+                ray_vertical_capsule(eye, dir, feet, zombie_radius(kind), zombie_height(kind));
             if (t && *t < hit_t) {
                 hit_t = *t;
                 zombie = z;
                 turret = kNoPlayer;
                 hit_id = kNoPlayer;
                 hit_feet = feet;
-                hit_radius = kZombieRadius;
-                hit_height = kZombieHeight;
+                hit_radius = zombie_radius(kind);
+                hit_height = zombie_height(kind);
             }
         }
         if (turret != kNoPlayer)
@@ -1922,9 +1939,9 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
         if (zombie != kMaxZombies) {
             const HitZone zone =
                 classify_hit_zone(impact, eye, dir, hit_feet, hit_radius, hit_height);
-            damage_by_zombie[zombie] += damage_at_distance(weapon, hit_t, stab) *
-                                        zone_damage_multiplier(weapon, zone) *
-                                        trace.multiplier(hit_t);
+            damage_by_zombie[zombie] +=
+                damage_at_distance(weapon, hit_t, stab) * zone_damage_multiplier(weapon, zone) *
+                trace.multiplier(hit_t) * zombie_damage_scale(*zombies_[zombie], eye);
             if (!zombie_hit[zombie] || zone_rank(zone) > zone_rank(zone_by_zombie[zombie]))
                 zone_by_zombie[zombie] = zone;
             zombie_hit[zombie] = true;

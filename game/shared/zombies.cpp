@@ -24,6 +24,30 @@ std::size_t team_size(std::size_t players) {
     return std::clamp<std::size_t>(players, 1, kMaxZombiePlayers);
 }
 
+// Health and speed are relative to this round's walker. Use the same
+// dimensions to place the head and limb bands on the server and the client.
+struct ZombieType {
+    float health, speed;
+    float radius, height;
+    float reach, damage;
+    std::uint16_t warning, recovery;
+};
+
+constexpr std::array kTypes{
+    ZombieType{1.0f, 1.0f, kZombieRadius, kZombieHeight, kZombieReach, kZombieStrikeDamage,
+               kZombieWindUpTicks, kZombieRecoverTicks},
+    ZombieType{0.55f, 1.8f, 0.33f, 1.55f, 1.25f, 25.0f, 24, 28},  // runner
+    ZombieType{1.5f, 0.7f, 0.52f, 1.95f, 1.55f, 60.0f, 48, 48},   // brute
+    ZombieType{0.9f, 0.95f, 0.51f, 1.75f, 2.0f, 0.0f, 42, 30},    // bloater, blast
+    ZombieType{0.8f, 0.95f, 0.37f, 1.65f, 12.0f, 0.0f, 45, 135},  // spitter, acid
+    ZombieType{6.0f, 0.9f, 0.68f, 2.35f, 9.0f, 65.0f, kBossChargeWindUpTicks, kBossOpenTicks},
+};
+static_assert(kTypes.size() == static_cast<std::size_t>(kLastZombieKind) + 1);
+
+const ZombieType& type_of(ZombieKind kind) {
+    return kTypes[static_cast<std::size_t>(kind)];
+}
+
 // Matches view_direction(): x = sin(yaw), z = -cos(yaw).
 float face(glm::vec2 direction) {
     return std::atan2(direction.x, -direction.y);
@@ -58,6 +82,41 @@ std::uint16_t zombie_round_total(std::uint16_t round, std::size_t players) {
     const double scale = 1.0 + 0.5 * static_cast<double>(team_size(players) - 1);
     const double total = std::floor(base * scale);
     return static_cast<std::uint16_t>(std::min<double>(total, kMaxZombieRoundSize));
+}
+
+ZombieKind zombie_round_kind(std::uint16_t round, std::size_t players, std::size_t ordinal) {
+    if (round < 2)
+        return ZombieKind::Walker;
+    if (round % 5 == 0) {
+        if (ordinal == 0)
+            return ZombieKind::Boss;
+        --ordinal;
+    }
+    // Deal eight slots at a time. An odd stride permutes all eight slots,
+    // so even a solo round includes every kind unlocked so far. Hash each
+    // group independently so consecutive packs arrive in different orders.
+    const auto seed = hash_combine(round, static_cast<std::uint32_t>(team_size(players)));
+    const auto group = hash_combine(seed, static_cast<std::uint32_t>(ordinal / 8));
+    const auto slot = ((group | 1u) * static_cast<std::uint32_t>(ordinal % 8) + (group >> 8u)) & 7u;
+    constexpr std::array specials{ZombieKind::Runner, ZombieKind::Brute, ZombieKind::Bloater,
+                                  ZombieKind::Spitter};
+    return slot < specials.size() && slot + 2 <= round ? specials[slot] : ZombieKind::Walker;
+}
+
+float zombie_radius(ZombieKind kind) {
+    return type_of(kind).radius;
+}
+
+float zombie_height(ZombieKind kind) {
+    return type_of(kind).height;
+}
+
+std::uint16_t zombie_windup_ticks(ZombieKind kind) {
+    return type_of(kind).warning;
+}
+
+std::uint16_t zombie_recovery_ticks(ZombieKind kind) {
+    return type_of(kind).recovery;
 }
 
 float zombie_health(std::uint16_t round) {
@@ -219,11 +278,16 @@ std::optional<NavCell> FlowField::next(const NavGrid& grid, NavCell from) const 
 }
 
 std::optional<Zombie> make_zombie(const NavGrid& grid, std::uint16_t serial, std::uint16_t round,
-                                  glm::vec3 position) {
+                                  glm::vec3 position, ZombieKind kind, std::size_t players) {
     Zombie zombie;
     zombie.serial = serial;
-    zombie.health = zombie_health(round);
-    zombie.speed = zombie_speed(round, serial);
+    zombie.kind = kind;
+    const auto& type = type_of(kind);
+    const float extra =
+        kind == ZombieKind::Boss ? 3.0f * static_cast<float>(team_size(players) - 1) : 0.0f;
+    zombie.health_max = std::min(8'000'000.0f, zombie_health(round) * (type.health + extra));
+    zombie.health = zombie.health_max;
+    zombie.speed = zombie_speed(round, serial) * type.speed;
     zombie.yaw = kTau * hash_float01(hash_combine(serial, 0xfaceu));
     zombie.position = position;
     if (!grid.empty()) {
@@ -237,6 +301,32 @@ std::optional<Zombie> make_zombie(const NavGrid& grid, std::uint16_t serial, std
         zombie.position.y = grid.floor_height(*cell);
     }
     return zombie;
+}
+
+float zombie_damage_scale(const Zombie& zombie, glm::vec3 source) {
+    if (zombie.kind == ZombieKind::Boss)
+        return zombie.boss_action == BossAction::Open ? 2.0f : 0.25f;
+    if (zombie.kind != ZombieKind::Brute)
+        return 1.0f;
+    const glm::vec2 facing{std::sin(zombie.yaw), -std::cos(zombie.yaw)};
+    const float dot = glm::dot(facing, flat(source - zombie.position));
+    if (dot > 0.0f)
+        return 0.25f;
+    return dot < 0.0f ? 1.5f : 1.0f;
+}
+
+ZombieBossView zombie_boss_view(const Zombie& zombie) {
+    if (zombie.kind != ZombieKind::Boss || zombie.state == ZombieState::Dying ||
+        zombie.health <= 0.0f)
+        return {};
+    ZombieBossView view;
+    view.serial = zombie.serial;
+    const auto permille = std::round(1000.0f * zombie.health / zombie.health_max);
+    view.health = static_cast<std::uint16_t>(std::clamp(permille, 1.0f, 1000.0f));
+    view.action = zombie.boss_action;
+    if (view.action != BossAction::None)
+        view.ticks = static_cast<std::uint8_t>(zombie.state_ticks);
+    return view;
 }
 
 namespace {
@@ -283,6 +373,81 @@ void slide_on_grid(const NavGrid& grid, Zombie& zombie, glm::vec2 step) {
 }
 
 namespace {
+
+bool melee_attack(ZombieKind kind) {
+    return kind == ZombieKind::Walker || kind == ZombieKind::Runner || kind == ZombieKind::Brute;
+}
+
+bool clear_attack(const NavGrid& grid, const Zombie& zombie, glm::vec3 target) {
+    if (grid.empty())
+        return true;
+    const auto goal = nearest_walkable(grid, target);
+    return goal && straight_walk_clear(grid, zombie.cell, *goal);
+}
+
+void recover(Zombie& zombie) {
+    zombie.state = ZombieState::Recover;
+    zombie.state_ticks = zombie_recovery_ticks(zombie.kind);
+    if (zombie.kind == ZombieKind::Boss)
+        zombie.boss_action = BossAction::Open;
+}
+
+void charge(const NavGrid& grid, Zombie& zombie, std::size_t index,
+            std::span<const ZombiePrey> prey, float dt, HordeTick& result) {
+    // A sidestep during the warning must work. Keep the original heading
+    // and stop at the first solid cell or player instead of sliding.
+    const glm::vec2 direction{std::sin(zombie.yaw), -std::cos(zombie.yaw)};
+    const auto step = direction * kBossChargeSpeed * dt;
+    if (grid.empty())
+        zombie.position += glm::vec3{step.x, 0.0f, step.y};
+    else if (!try_step(grid, zombie, step)) {
+        recover(zombie);
+        return;
+    }
+    for (const auto& player : prey) {
+        if (within(zombie.position, player.feet, kBossChargeRadius) &&
+            clear_attack(grid, zombie, player.feet)) {
+            result.strikes.push_back({index, player.id, type_of(zombie.kind).damage});
+            recover(zombie);
+            return;
+        }
+    }
+    if (--zombie.state_ticks == 0)
+        recover(zombie);
+}
+
+void wind_up(const NavGrid& grid, Zombie& zombie, std::size_t index,
+             std::span<const ZombiePrey> prey, HordeTick& result) {
+    const auto kind = zombie.kind;
+    const auto target = std::find_if(prey.begin(), prey.end(), [&](const ZombiePrey& player) {
+        return player.id == zombie.target;
+    });
+    if (melee_attack(kind) && target != prey.end()) {
+        const auto direction = flat(target->feet - zombie.position);
+        if (direction != glm::vec2{0.0f})
+            zombie.yaw = face(direction);
+    }
+    if (--zombie.state_ticks != 0)
+        return;
+    if (zombie.boss_action == BossAction::Charge) {
+        zombie.state = ZombieState::Charging;
+        zombie.state_ticks = kBossChargeTicks;
+        return;
+    }
+    if (zombie.boss_action == BossAction::Slam) {
+        for (const auto& player : prey)
+            if (within(zombie.position, player.feet, kBossSlamRadius) &&
+                clear_attack(grid, zombie, player.feet))
+                result.strikes.push_back({index, player.id, 55.0f});
+    } else if (kind == ZombieKind::Bloater) {
+        result.bursts.push_back(index);
+    } else if (kind == ZombieKind::Spitter) {
+        result.spits.push_back(index);
+    } else if (target != prey.end() && within(zombie.position, target->feet, kZombieStrikeReach)) {
+        result.strikes.push_back({index, zombie.target, type_of(kind).damage});
+    }
+    recover(zombie);
+}
 
 // Exterior marker lanes have no walkable route through the player clip.
 // Walk down the lane, strip boards at the sill, then vault onto the grid.
@@ -353,12 +518,6 @@ HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid
             solid[i] = 1;
         }
     }
-    const auto find_prey = [&](std::uint8_t id) -> const ZombiePrey* {
-        for (const auto& p : prey)
-            if (p.id == id)
-                return &p;
-        return nullptr;
-    };
 
     for (std::size_t i = 0; i < horde.size(); ++i) {
         if (!horde[i])
@@ -385,22 +544,18 @@ HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid
             continue;
         }
         if (z.state == ZombieState::WindUp) {
-            const auto* target = find_prey(z.target);
-            if (target && flat(target->feet - z.position) != glm::vec2{0.0f})
-                z.yaw = face(flat(target->feet - z.position));
-            if (--z.state_ticks == 0) {
-                // The player sees and hears the wind-up. Out of reach by
-                // the time it lands, they take nothing.
-                if (target && within(z.position, target->feet, kZombieStrikeReach))
-                    result.strikes.push_back({i, z.target});
-                z.state = ZombieState::Recover;
-                z.state_ticks = kZombieRecoverTicks;
-            }
+            wind_up(grid, z, i, prey, result);
+            continue;
+        }
+        if (z.state == ZombieState::Charging) {
+            charge(grid, z, i, prey, dt, result);
             continue;
         }
         if (z.state == ZombieState::Recover) {
-            if (--z.state_ticks == 0)
+            if (--z.state_ticks == 0) {
                 z.state = ZombieState::Chasing;
+                z.boss_action = BossAction::None;
+            }
             continue;
         }
 
@@ -418,9 +573,20 @@ HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid
         // A wall between them is not reach: the path must be short too.
         const auto here = flow.distance(grid, z.cell);
         const bool close_by_path = grid.empty() || here <= 30;
-        if (nearest && close_by_path && within(z.position, nearest->feet, kZombieReach)) {
+        const auto& type = type_of(z.kind);
+        if (nearest && within(z.position, nearest->feet, type.reach) &&
+            (melee_attack(z.kind) ? close_by_path : clear_attack(grid, z, nearest->feet))) {
             z.state = ZombieState::WindUp;
-            z.state_ticks = kZombieWindUpTicks;
+            z.state_ticks = type.warning;
+            z.aim = nearest->feet;
+            if (z.kind == ZombieKind::Boss) {
+                if (within(z.position, nearest->feet, kBossSlamRadius)) {
+                    z.boss_action = BossAction::Slam;
+                    z.state_ticks = kBossSlamWindUpTicks;
+                } else {
+                    z.boss_action = BossAction::Charge;
+                }
+            }
             z.target = nearest->id;
             z.stuck_ticks = 0;
             if (nearest_gap > 1e-8f)
@@ -439,13 +605,15 @@ HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid
         }
 
         glm::vec2 push{0.0f};
-        constexpr float kSpacing = 2.0f * kZombieRadius;
+        const float player_spacing = type.radius + kZombieRadius;
         for (std::size_t j = 0; j < horde.size(); ++j) {
-            if (j == i || !solid[j])
+            if (j == i || !solid[j] ||
+                std::abs(z.position.y - horde[j]->position.y) >= kZombieStrikeHeight)
                 continue;
+            const float spacing = type.radius + zombie_radius(horde[j]->kind);
             auto gap = start[i] - start[j];
             const float d = glm::length(gap);
-            if (d >= kSpacing)
+            if (d >= spacing)
                 continue;
             if (d < 1e-4f) {
                 // Two at one point split along a direction both agree on.
@@ -456,14 +624,15 @@ HordeTick step_horde(std::span<std::optional<Zombie>> horde, const NavGrid& grid
             } else {
                 gap /= d;
             }
-            push += gap * ((kSpacing - d) / kSpacing);
+            push += gap * ((spacing - d) / spacing);
         }
         // Players are not in the pool, but nobody walks through them either.
         for (const auto& p : prey) {
             const auto gap = flat(z.position - p.feet);
             const float d = glm::length(gap);
-            if (d < kSpacing && d > 1e-4f)
-                push += gap / d * ((kSpacing - d) / kSpacing);
+            if (d < player_spacing && d > 1e-4f &&
+                std::abs(z.position.y - p.feet.y) < kZombieStrikeHeight)
+                push += gap / d * ((player_spacing - d) / player_spacing);
         }
 
         glm::vec2 move = heading + 1.5f * push;
@@ -493,7 +662,7 @@ glm::vec3 zombie_body(const Zombie& zombie) {
         return zombie.position;
     const float left = static_cast<float>(std::min(zombie.state_ticks, kZombieRiseTicks)) /
                        static_cast<float>(kZombieRiseTicks);
-    return zombie.position - glm::vec3{0.0f, left * kZombieHeight, 0.0f};
+    return zombie.position - glm::vec3{0.0f, left * zombie_height(zombie.kind), 0.0f};
 }
 
 ZombieView zombie_view(const Zombie& zombie) {

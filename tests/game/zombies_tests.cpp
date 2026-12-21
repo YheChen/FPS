@@ -86,6 +86,181 @@ TEST_CASE("rounds grow in number, health and pace, and scale with the team", "[z
     CHECK(game::zombie_spawn_gap(200) == 15);
 }
 
+TEST_CASE("each round has a repeatable team mix and every fifth opens with exactly one boss",
+          "[zombies][specials]") {
+    using Kind = game::ZombieKind;
+    CHECK(game::zombie_round_kind(0, 1, 0) == Kind::Walker);
+    bool team_matters = false;
+    for (const std::size_t team : std::array<std::size_t, 3>{1, 2, game::kMaxZombiePlayers}) {
+        for (std::uint16_t wave = 1; wave <= 15; ++wave) {
+            CAPTURE(team, wave);
+            std::array<std::size_t, 6> counts{};
+            for (std::size_t i = 0; i < game::zombie_round_total(wave, team); ++i) {
+                const auto kind = game::zombie_round_kind(wave, team, i);
+                CHECK(kind == game::zombie_round_kind(wave, team, i));
+                if (kind != game::zombie_round_kind(wave, 1, i))
+                    team_matters = true;
+                ++counts.at(static_cast<std::size_t>(kind));
+            }
+            CHECK(counts[0] > 0);
+            CHECK((counts[1] > 0) == (wave >= 2));
+            CHECK((counts[2] > 0) == (wave >= 3));
+            CHECK((counts[3] > 0) == (wave >= 4));
+            CHECK((counts[4] > 0) == (wave >= 5));
+            CHECK(counts[5] == (wave % 5 == 0 ? 1u : 0u));
+            CHECK((game::zombie_round_kind(wave, team, 0) == Kind::Boss) == (wave % 5 == 0));
+        }
+    }
+    CHECK(team_matters);
+}
+
+TEST_CASE("specials change pace, hit volumes and armour relative to a walker",
+          "[zombies][specials]") {
+    using Kind = game::ZombieKind;
+    const game::NavGrid grid;
+    const auto walker = game::make_zombie(grid, 3, 5, {});
+    const auto runner = game::make_zombie(grid, 3, 5, {}, Kind::Runner);
+    auto brute = game::make_zombie(grid, 3, 5, {}, Kind::Brute);
+    REQUIRE(walker);
+    REQUIRE(runner);
+    REQUIRE(brute);
+    CHECK(runner->health < walker->health);
+    CHECK(runner->speed > walker->speed);
+    CHECK(brute->speed < walker->speed);
+    CHECK(game::zombie_radius(Kind::Brute) > game::zombie_radius(Kind::Runner));
+    CHECK(game::zombie_height(Kind::Boss) > game::zombie_height(Kind::Walker));
+    brute->yaw = 0.0f;
+    CHECK(game::zombie_damage_scale(*brute, {0, 1, -2}) == 0.25f);
+    CHECK(game::zombie_damage_scale(*brute, {0, 1, 2}) == 1.5f);
+    brute->yaw = std::numbers::pi_v<float>;
+    CHECK(game::zombie_damage_scale(*brute, {0, 1, 2}) == 0.25f);
+    CHECK(game::zombie_boss_view(*brute) == game::ZombieBossView{});
+}
+
+TEST_CASE("spitters commit their aim and bloaters commit their blast at the warning",
+          "[zombies][specials]") {
+    using Kind = game::ZombieKind;
+    const auto grid = game::build_nav_grid(test::floor(12.0f));
+    const game::FlowField flow;
+    for (const auto kind : {Kind::Bloater, Kind::Spitter}) {
+        CAPTURE(kind);
+        Horde horde;
+        horde[2] = game::make_zombie(grid, 7, 5, {}, kind);
+        REQUIRE(horde[2]);
+        horde[2]->state = game::ZombieState::Chasing;
+        const glm::vec3 original{0, 0, kind == Kind::Bloater ? -1.9f : -8.0f};
+        std::array prey{game::ZombiePrey{0, original}};
+        const auto step = [&] { return game::step_horde(horde, grid, flow, prey, kDt); };
+        step();
+        REQUIRE(horde[2]->state == game::ZombieState::WindUp);
+        prey.front().feet.x = 6.0f;
+        for (int tick = 1; tick < game::zombie_windup_ticks(kind); ++tick) {
+            const auto events = step();
+            CHECK(events.bursts.empty());
+            CHECK(events.spits.empty());
+        }
+        const auto release = step();
+        CHECK(release.strikes.empty());
+        CHECK(horde[2]->aim == original);
+        CHECK(horde[2]->state == game::ZombieState::Recover);
+        if (kind == Kind::Bloater) {
+            CHECK(release.bursts == std::vector<std::size_t>{2});
+            CHECK(release.spits.empty());
+        } else {
+            CHECK(release.spits == std::vector<std::size_t>{2});
+            CHECK(release.bursts.empty());
+        }
+    }
+}
+
+TEST_CASE("a boss charge commits to a lane, then exposes the boss even on a miss",
+          "[zombies][specials][boss]") {
+    using game::BossAction;
+    using game::ZombieKind;
+    using game::ZombieState;
+    const auto grid = game::build_nav_grid(test::floor(14.0f));
+    game::FlowField flow;
+    Horde horde;
+    auto& boss = horde[0];
+    boss = game::make_zombie(grid, 9, 5, {}, ZombieKind::Boss, 2);
+    const auto solo = game::make_zombie(grid, 9, 5, {}, ZombieKind::Boss, 1);
+    REQUIRE(boss);
+    REQUIRE(solo);
+    CHECK(boss->health > solo->health);
+    CHECK(game::zombie_boss_view(*boss).health == 1000);
+    boss->health *= 0.5f;
+    boss->state = ZombieState::Chasing;
+    std::array prey{game::ZombiePrey{3, {0, 0, -6}}};
+    const auto step = [&] { return game::step_horde(horde, grid, flow, prey, kDt); };
+    step();
+    REQUIRE(boss->state == ZombieState::WindUp);
+    const auto warning = game::zombie_boss_view(*boss);
+    CHECK(warning.health == 500);
+    CHECK(warning.action == BossAction::Charge);
+    CHECK(warning.ticks == game::kBossChargeWindUpTicks);
+    CHECK(game::zombie_damage_scale(*boss, {}) == 0.25f);
+    bool dodged = false;
+    SECTION("sidestep during the warning") {
+        prey.front().feet.x = 2.0f;
+        dodged = true;
+    }
+    SECTION("remain in the lane") {}
+    for (int tick = 0; tick < game::kBossChargeWindUpTicks; ++tick)
+        CHECK(step().strikes.empty());
+    REQUIRE(boss->state == ZombieState::Charging);
+    int hits = 0;
+    for (int tick = 0; tick < game::kBossChargeTicks && boss->state == ZombieState::Charging;
+         ++tick) {
+        const auto result = step();
+        for (const auto& hit : result.strikes) {
+            ++hits;
+            CHECK(hit.player == 3);
+            CHECK(hit.damage == 65.0f);
+        }
+    }
+    CHECK(hits == (dodged ? 0 : 1));
+    CHECK(std::abs(boss->position.x) < 0.001f);
+    CHECK(boss->position.z < -4.9f);
+    REQUIRE(boss->state == ZombieState::Recover);
+    CHECK(game::zombie_boss_view(*boss).action == BossAction::Open);
+    CHECK(game::zombie_damage_scale(*boss, {}) == 2.0f);
+    for (int tick = 0; tick < game::kBossOpenTicks; ++tick)
+        step();
+    CHECK(game::zombie_boss_view(*boss).action == BossAction::None);
+    CHECK(game::zombie_boss_view(*boss).ticks == 0);
+    CHECK(game::zombie_damage_scale(*boss, {}) == 0.25f);
+    boss->health = 0.01f;
+    CHECK(game::zombie_boss_view(*boss).health == 1);
+    boss->state = ZombieState::Dying;
+    CHECK(game::zombie_boss_view(*boss) == game::ZombieBossView{});
+}
+
+TEST_CASE("a warned slam reaches the players still nearby on the same side of a wall",
+          "[zombies][specials][boss]") {
+    using game::ZombieState;
+    const auto grid = walled_grid();
+    game::FlowField flow;
+    Horde horde;
+    horde[0] = game::make_zombie(grid, 7, 5, {-1.5f, 0, 0}, game::ZombieKind::Boss);
+    REQUIRE(horde[0]);
+    horde[0]->state = ZombieState::Chasing;
+    std::array prey{game::ZombiePrey{0, {-1.5f, 0, 1}}, game::ZombiePrey{1, {-1.5f, 0, -2}},
+                    game::ZombiePrey{2, {1.5f, 0, 0}}, game::ZombiePrey{3, {-1.5f, 0, 2.5f}}};
+    const auto step = [&] { return game::step_horde(horde, grid, flow, prey, kDt); };
+    step();
+    REQUIRE(horde[0]->state == ZombieState::WindUp);
+    CHECK(game::zombie_boss_view(*horde[0]).action == game::BossAction::Slam);
+    prey[3].feet.z = game::kBossSlamRadius + 0.1f;
+    for (int tick = 1; tick < game::kBossSlamWindUpTicks; ++tick)
+        CHECK(step().strikes.empty());
+    const auto slam = step();
+    REQUIRE(slam.strikes.size() == 2);
+    CHECK(slam.strikes[0].player == 0);
+    CHECK(slam.strikes[1].player == 1);
+    CHECK(slam.strikes[0].damage == 55.0f);
+    CHECK(game::zombie_boss_view(*horde[0]).action == game::BossAction::Open);
+}
+
 TEST_CASE("each zombie keeps its own pace inside the round's range", "[zombies]") {
     for (const std::uint16_t round : std::array<std::uint16_t, 3>{1, 5, 20}) {
         float slowest = 100.0f;

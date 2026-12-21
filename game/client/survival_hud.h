@@ -16,6 +16,7 @@
 #include "game/client/settings.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/client/zombie_hazards.h"
 #include "game/client/zombies_hud.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
@@ -25,6 +26,54 @@
 #include "game/shared/zombie_economy.h"
 
 namespace game {
+
+// Share the boss warning with spectators and bled-out players. Keep it
+// below the space reserved for a revive, even while the target changes.
+inline void draw_zombie_hazards(const NetClient& net, glm::vec3 feet, float yaw) {
+    const auto screen = ImGui::GetIO().DisplaySize;
+    const float s = ShopControls::scale(screen.x, screen.y);
+    if (s <= 0.0f)
+        return;
+    auto* draw = ImGui::GetBackgroundDrawList();
+    const auto& boss = net.zombie_boss();
+    if (boss.serial) {
+        const auto info = zombies_ui::boss_bar(boss);
+        const search_ui::Panel bar{draw, {screen.x * 0.5f, 126 * s}, s};
+        const ImU32 color = info.open ? IM_COL32(65, 250, 221, 255) : IM_COL32(255, 116, 78, 255);
+        bar.box(-174, 0, 348, 36, ui::panel);
+        ui::text(draw, bar.point(-160, 15), 18 * s, color, "BOSS", {0, 0.5f}, true);
+        ui::text(draw, bar.point(0, 15), 16 * s, ui::white, info.warning, {0.5f, 0.5f}, true);
+        ui::text(draw, bar.point(160, 15), 16 * s, color,
+                 std::format("{}%", (boss.health + 9) / 10), {1, 0.5f}, true);
+        bar.box(-174, 31, 348 * info.fill, 5, color);
+    }
+
+    // When there is a nearby pool show its extent relative to the player,
+    // including pools behind them. Ignore acid on the loft overhead.
+    const float radius = 52 * s;
+    const ImVec2 at{70 * s, (screen.x < 660 * s ? 222.0f : 77.0f) * s};
+    constexpr ImU32 green = IM_COL32(186, 248, 60, 255);
+    const float scale = radius / (zombies_ui::kAcidRange + kAcidRadius);
+    bool visible = false;
+    for (const auto& patch : net.acid()) {
+        const auto offset = zombies_ui::acid_blip(patch, feet, yaw);
+        if (!offset)
+            continue;
+        if (!visible) {
+            draw->AddCircleFilled(at, radius, ui::panel, 36);
+            draw->AddCircle(at, radius, green, 36);
+            visible = true;
+        }
+        const ImVec2 center{at.x + scale * offset->x, at.y + scale * offset->y};
+        draw->AddCircleFilled(center, kAcidRadius * scale, IM_COL32(186, 248, 60, 138), 20);
+        draw->AddCircle(center, kAcidRadius * scale, green, 20);
+    }
+    if (visible) {
+        draw->AddTriangleFilled({at.x, at.y - 6 * s}, {at.x - 4 * s, at.y + 4 * s},
+                                {at.x + 4 * s, at.y + 4 * s}, ui::white);
+        ui::text(draw, {at.x, at.y + 36 * s}, 13 * s, ui::white, "ACID", {0.5f, 0.5f}, true);
+    }
+}
 
 inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const Settings& settings,
                               bool touch, bool gamepad, const MapMarkers& map,

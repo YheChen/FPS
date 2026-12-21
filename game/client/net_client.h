@@ -254,6 +254,8 @@ public:
     const RoundView& round() const { return round_; }
     const SurvivalView& survival() const { return survival_; }
     const ZombieEconomy& economy() const { return economy_; }
+    const ZombieBossView& zombie_boss() const { return zombie_boss_; }
+    const std::vector<AcidView>& acid() const { return acid_; }
     std::uint16_t money() const { return money_; }
     std::uint8_t owned() const { return owned_; }
     bool owns_slot(std::uint8_t slot) const { return owns_weapon(owned_, slot); }
@@ -431,6 +433,8 @@ private:
     RoundView round_;
     SurvivalView survival_;
     ZombieEconomy economy_;
+    ZombieBossView zombie_boss_;
+    std::vector<AcidView> acid_;
     ZombieTracks zombie_tracks_;
     std::uint16_t money_ = 0;
     std::uint8_t owned_ = 0;

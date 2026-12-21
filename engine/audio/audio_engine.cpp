@@ -38,6 +38,7 @@ EM_JS(int, fps_audio_running, (int index), {
 #include <vector>
 
 #include "engine/audio/audio_listener.h"
+#include "engine/audio/nearest_sounds.h"
 #include "engine/audio/occlusion.h"
 #include "engine/core/log.h"
 
@@ -452,11 +453,21 @@ void AudioEngine::update(const PhysicsWorld& world, float dt) {
     for (auto& [id, voice] : impl_->voices)
         voice.filter.update(voice.sound, world, listener, dt);
 
+    // Rank against this frame's ears before starting any positioned
+    // samples. Expired voices and those outside their own hearing range
+    // cannot displace a new call. Other effects and speech are independent.
+    NearestSounds<const OneShot*> horde;
+    for (const auto& instance : impl_->playing)
+        if (instance->kind == SoundKind::Zombie && !ma_sound_at_end(&instance->sound))
+            horde.consider(instance.get(), instance->filter->position - listener,
+                           instance->hearing_range);
+
     const float master = ma_engine_get_volume(&impl_->engine) *
                          (1.0f - 0.8f * impl_->muffle.load(std::memory_order_relaxed));
     std::erase_if(impl_->playing, [&](const std::unique_ptr<OneShot>& instance) {
         auto& sound = instance->sound;
-        if (ma_sound_at_end(&sound))
+        if (ma_sound_at_end(&sound) ||
+            (instance->kind == SoundKind::Zombie && !horde.contains(instance.get())))
             return true;
         if (!instance->filter)
             return false;

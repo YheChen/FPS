@@ -24,6 +24,9 @@ namespace eng {
 class JointTexture {
 public:
     static std::optional<JointTexture> create(std::size_t max_joints);
+    // A crowd uses one row per instance. A complete pose and instance data
+    // fit side by side so no rig spans rows or relies on a tall texture.
+    static std::optional<JointTexture> atlas(std::size_t matrices_per_row, std::size_t rows);
 
     ~JointTexture();
     JointTexture(JointTexture&& other) noexcept;
@@ -31,7 +34,8 @@ public:
     JointTexture(const JointTexture&) = delete;
     JointTexture& operator=(const JointTexture&) = delete;
 
-    // Uploads `matrices` (clamped to capacity) and binds to `unit`.
+    void bind(std::uint32_t unit) const;
+    // Uploads complete rows (clamped to capacity) and binds to `unit`.
     void upload_and_bind(std::span<const glm::mat4> matrices, std::uint32_t unit) const;
 
     std::size_t capacity() const { return capacity_; }
@@ -41,6 +45,7 @@ private:
 
     std::uint32_t texture_ = 0;
     std::size_t capacity_ = 0;
+    std::size_t columns_ = 1;
 };
 
 }  // namespace eng

@@ -14,6 +14,7 @@
 
 #include "engine/rendering/camera.h"
 #include "game/client/map_preview.h"
+#include "game/client/zombie_audio.h"
 #include "game/client/zombie_hazards.h"
 #include "game/client/zombie_props.h"
 #include "game/client/zombies_hud.h"
@@ -91,9 +92,9 @@ TEST_CASE("the heading turns the short way and a swing is announced once", "[zom
     REQUIRE(mid.size() == 1);
     constexpr float tau = 2.0f * std::numbers::pi_v<float>;
     CHECK(std::abs(std::remainder(mid[0].yaw, tau)) < tau / 256.0f + 1e-4f);
-    const auto windups = tracks.take_windups();
+    const auto windups = tracks.take_sounds();
     CHECK(windups.size() == 1);
-    CHECK(tracks.take_windups().empty());
+    CHECK(tracks.take_sounds().empty());
     // The swing's age counts from the snapshot that began it.
     const auto swinging = tracks.sample(36.0);
     REQUIRE(swinging.size() == 1);
@@ -330,7 +331,7 @@ TEST_CASE("the special previews use distinct cues and the authoritative hit dime
         const auto size = game::zombie_scale(*kind);
         CHECK(std::abs(size.x * game::kZombieRadius - game::zombie_radius(*kind)) < 0.001f);
         CHECK(std::abs(size.y * game::kZombieHeight - game::zombie_height(*kind)) < 0.001f);
-        CHECK(sounds.insert(game::ZombieWindup{pose.feet, *kind, pose.action}.sound()).second);
+        CHECK(sounds.insert(game::zombie_warning(*kind, pose.action)).second);
     }
     CHECK_FALSE(game::preview_kind("unknown"));
 }
@@ -343,9 +344,9 @@ TEST_CASE("a boss attack has one sound and keeps its warning across interpolatio
     game::ZombieBossView boss{1, 670, game::BossAction::Slam, 48};
     tracks.push(30, std::array{view}, boss);
     tracks.push(33, std::array{view}, boss);
-    auto warnings = tracks.take_windups();
+    auto warnings = tracks.take_sounds();
     REQUIRE(warnings.size() == 1);
-    CHECK(std::string_view(warnings.front().sound()) == "zombie_slam.wav");
+    CHECK(std::string_view(warnings.front().file) == "zombie_slam.wav");
     const auto slam = game::zombies_ui::boss_bar(boss);
     CHECK_FALSE(slam.open);
     CHECK(slam.fill == 0.67f);
@@ -362,9 +363,9 @@ TEST_CASE("a boss attack has one sound and keeps its warning across interpolatio
     view.state = game::ZombieState::WindUp;
     boss.action = game::BossAction::Charge;
     tracks.push(210, std::array{view}, boss);
-    warnings = tracks.take_windups();
+    warnings = tracks.take_sounds();
     REQUIRE(warnings.size() == 1);
-    CHECK(std::string_view(warnings.front().sound()) == "zombie_charge.wav");
+    CHECK(std::string_view(warnings.front().file) == "zombie_charge.wav");
     CHECK(game::zombies_ui::boss_bar(boss).warning.starts_with("CHARGE"));
 }
 

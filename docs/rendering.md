@@ -223,6 +223,34 @@ Everything here is **render-clock cosmetic** and must never feed the fixed
 tick — the same rule particles follow. Recoil deliberately does not move the
 camera: aim punch would change where bullets go, which is simulation.
 
+## Animated horde (M131)
+
+The horde uses the [Quaternius model](../assets/models/zombie/) and the
+engine's glTF skin loader. All six kinds share a mesh. A snapshot selects
+the clip and the server's wind-up determines the time to contact. The punch
+reaches forward halfway through its clip. A climb supplies the limb motion
+while the server supplies the arc over the sill. The last third of a death
+uses ordered coverage to fade out before the slot is freed.
+
+`HordeBatch` packs one visible actor per RGBA32F texture row. Four texels
+hold the model matrix. The next four hold the normal matrix, with tint and
+opacity in its free fourth column. The remaining 108 texels hold 27 joint
+matrices. The full 48-actor view uploads 89,088 bytes once. The vertex
+shader reads the row indexed by `gl_InstanceID`. One instanced draw serves
+the entire horde in each enabled pass.
+
+Actors outside the camera bounds skip animation and drawing. Rows within
+26 metres come first so the shadow pass uses a shorter instance count.
+Beyond that distance poses refresh at 12 Hz or when the clip changes.
+Positions and facing still interpolate every frame.
+
+The Linux PR jobs compare the original generated character and per-actor
+draws with the new model and instancing. Both runs frame 48 actors in an
+enclosed courtyard without intervening cover. This measures the cost of
+the complete change, including the extra mesh detail. Browser timings
+come from the smoke test's eight-second sample. Native timings skip the
+first twelve frames with vertical sync disabled.
+
 ## Ambient occlusion and shadows (M13, M88)
 
 All three geometry passes share a `DrawItem` list and joint poses for

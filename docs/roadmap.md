@@ -114,7 +114,7 @@ built outside this list.
 | [x] | [M128 — An original zombies map](#m128--an-original-zombies-map) | L | M127 |
 | [x] | [M129 — Special zombies and boss rounds](#m129--special-zombies-and-boss-rounds) | L | M126 |
 | [x] | [M130 — Perks, an upgrade bench and a random weapon crate](#m130--perks-an-upgrade-bench-and-a-random-weapon-crate) | L | M127, M128 |
-| [ ] | [M131 — Zombie models, animations and sounds](#m131--zombie-models-animations-and-sounds) | L | M109, M126, M114 helps |
+| [x] | [M131 — Zombie models, animations and sounds](#m131--zombie-models-animations-and-sounds) | L | M109, M126, M114 helps |
 | [ ] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
 | [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
 | [x] | [M134 — Nuketown](#m134--nuketown) | L | M107, M108 |

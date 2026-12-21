@@ -132,7 +132,8 @@ speaking the same protocol.
   out returns next round. Earn points to buy weapons and ammo, open
   barriers and rebuild boarded windows. Dodge charges and ground slams
   every fifth round. Power the machines in Cold Store, tune your gun
-  and try the random crate. Public profiles rank by best round.
+  and try the random crate. Read an attacker's wind-up and listen for
+  boards breaking at the next window. Public profiles rank by best round.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
   Share a compressed code, send the map to a private room or publish
@@ -538,7 +539,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,226 Catch2 test cases (1,213 with client off) + a shell test suite
+tests/            1,239 Catch2 test cases (1,226 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -758,7 +759,8 @@ together without overwriting your saved graphics settings.
 
 Enable **Settings → Display → Visual sound cues** or launch with
 `--sound-cues`. The top of the screen means ahead. Gold strokes mark
-gunfire, paired cyan strokes mark footsteps and landings. Use
+gunfire, paired cyan strokes mark footsteps and landings, and three
+lime strokes point to sounds from the horde. Use
 `--audio-trace` to inspect the wall test, cutoff and gain.
 
 Try `--map maps/arena03.glb`. Step onto an amber plate to launch. Release
@@ -819,7 +821,11 @@ while the boss is exposed for 1.5 seconds. The team shares a boss bar.
 
 To capture a wind-up pose offline run
 `fps_client --map maps/coldstore.glb --screenshot-marker preview_0 --screenshot-zombie runner --fixed-yaw 0 --fixed-pitch -0.15 --screenshot runner.png --run-seconds 3`.
-Use the lowercase name of any kind above.
+Use the lowercase name of any kind above. The PR checks capture each
+kind and compare frame times at all three quality levels. The benchmark
+uses `--horde-benchmark baseline` or `--horde-benchmark instanced` with
+`--run-seconds` to show 48 actors from one camera in an empty courtyard.
+The browser smoke test takes `--horde baseline` or `--horde instanced`.
 
 Open MAP EDITOR from the lobby, run `fps_client --editor`, or add
 `--map maps/arena01.json` to start with an exported layout. Right-drag
@@ -1052,8 +1058,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,226 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,213, omitting the Opus and desktop transport tests.
+**1,239 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,226, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1145,6 +1151,11 @@ the code most:
   publishes each finished GLB as a separate download.
 
 ## Credits
+
+Zombies uses [Quaternius’s animated zombie](https://poly.pizza/m/VlXjG0N8Eg)
+from the [Zombie Apocalypse Kit](https://quaternius.com/packs/zombieapocalypsekit.html).
+The [model notes](assets/models/zombie/) include the CC0 licence and
+conversion details.
 
 Breakwater, Twinspan, Drydock, Dust II, Nuketown and Mirage use
 [Kenney's Building Kit 1.0](https://kenney.nl/assets/building-kit)
@@ -1261,6 +1272,8 @@ Zombies seats one team of up to eight humans, with no bots yet. The horde
 shares 64 slots across six kinds, and up to 20 zombies are up at once for one player, plus six
 per extra player. Each client receives up to 48, prioritising zombies within 30 m,
 then the nearest within 90 m in front. A living boss always gets a slot.
+The horde shares one rig and one instanced draw per pass. Beyond 26 m
+zombies cast no shadow and pose updates run at up to 12 Hz.
 Up to 16 acid projectiles and pools can be active. Zombies has no pickups, killstreaks
 or rating. Choose Cold Store or Depot. Both maps have boarded windows
 and dedicated exterior spawns. Power, perks, the bench and the crate
@@ -1272,7 +1285,8 @@ Jump pads and teleporters are map features. Both the local and remote
 servers simulate them, and bots can route through them in one direction.
 
 Sound cues show the direction and relative strength of audible gunfire,
-steps and landings during play. The client discards cues as soon as
+steps, landings and nearby zombies. Up to four creature sounds play
+at once, with the nearest taking priority. The client discards cues as soon as
 playback ends and never draws a marker for voice chat.
 
 Graphics quality is local to each player. Desktop defaults to High.

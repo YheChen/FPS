@@ -1,6 +1,7 @@
 #include "engine/assets/gltf_loader.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -15,6 +16,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
+#include "engine/animation/skeleton.h"
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
 #include "game/shared/map_markers.h"
@@ -31,6 +33,75 @@ const eng::GltfModel* load_arena() {
 
 std::span<const std::uint8_t> gltf_bytes(std::string_view text) {
     return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+TEST_CASE("the horde uses one textured skin and six playable clips", "[gltf][zombies]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    eng::AssetCache cache{*root};
+    const auto* model = cache.model("models/zombie/zombie.glb");
+    REQUIRE(model);
+    REQUIRE(model->skins.size() == 1);
+    REQUIRE(model->meshes.size() == 1);
+    REQUIRE(model->meshes.front().primitives.size() == 1);
+    const auto& part = model->meshes.front().primitives.front();
+    REQUIRE(part.material == 0);
+    REQUIRE(model->materials.size() == 1);
+    REQUIRE(model->materials.front().base_color_image == 0);
+    REQUIRE(model->images.size() == 1);
+    CHECK(model->images.front().valid());
+
+    const auto rig = eng::Skeleton::from_gltf(*model, model->skins.front());
+    REQUIRE(rig);
+    REQUIRE(rig->joint_count() <= 32);
+    const auto& vertices = part.mesh.vertices;
+    REQUIRE_FALSE(vertices.empty());
+    CHECK(vertices.size() <= 1500);
+    CHECK(part.mesh.indices.size() <= 2000 * 3);
+    // The fast skinning path can stop reading influences at the first zero.
+    REQUIRE(std::all_of(vertices.begin(), vertices.end(), [&](const eng::Vertex& v) {
+        return v.weights.x >= v.weights.y && v.weights.y >= v.weights.z &&
+               v.weights.z >= v.weights.w && v.weights.w >= 0.0f &&
+               std::abs(glm::dot(v.weights, glm::vec4{1.0f}) - 1.0f) < 0.0001f &&
+               std::max({v.joints.x, v.joints.y, v.joints.z, v.joints.w}) < rig->joint_count();
+    }));
+
+    const auto clips = eng::build_clips(*model, *rig);
+    REQUIRE(clips.size() == 6);
+    for (const std::string_view name : {"walk", "run", "attack", "hit", "death", "climb"}) {
+        CAPTURE(name);
+        const auto* clip = eng::find_clip(clips, name);
+        REQUIRE(clip);
+        REQUIRE(clip->duration_seconds > 0.0f);
+        REQUIRE_FALSE(clip->channels.empty());
+        // Exercise the same skin matrices as the shaders. In particular a
+        // missed FBX axis or unit conversion can still yield a valid GLB.
+        eng::Pose pose;
+        eng::sample_clip(*rig, *clip, clip->duration_seconds * (name == "death" ? 1.0f : 0.5f),
+                         false, pose);
+        std::vector<glm::mat4> matrices;
+        eng::pose_to_joint_matrices(*rig, pose, matrices);
+        float top = -10.0f;
+        float front = 10.0f;
+        for (const auto& v : vertices) {
+            glm::vec4 p{0.0f};
+            for (int i = 0; i < 4; ++i)
+                p += v.weights[i] * (matrices[v.joints[i]] * glm::vec4{v.position, 1.0f});
+            top = std::max(top, p.y);
+            front = std::min(front, p.z);
+        }
+        if (name == "walk")
+            CHECK(top == Catch::Approx(1.8f).margin(0.08f));
+        if (name == "attack")
+            CHECK(front < -0.8f);
+        if (name == "death")
+            CHECK(top < 0.9f);
+        if (name == "climb") {
+            // The server adds the metre-high arc through the window.
+            CHECK(top > 0.85f);
+            CHECK(top < 1.4f);
+        }
+    }
 }
 
 TEST_CASE("glTF reads the same binary arena from a file and an unaligned span", "[gltf][memory]") {

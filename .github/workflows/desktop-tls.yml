@@ -84,6 +84,17 @@ jobs:
             capture "$kind" --screenshot-marker preview_0 --fixed-pitch -0.15 --screenshot-zombie "$kind"
           done
 
+          for quality in off low high; do
+            for renderer in baseline instanced; do
+              log="$RUNNER_TEMP/horde-$renderer-$quality.log"
+              echo "Benchmark $quality $renderer"
+              xvfb-run -a ./build/game/fps_client --horde-benchmark "$renderer" --quality "$quality" \
+                --no-vsync --run-seconds 9 --screenshot "$RUNNER_TEMP/horde/$renderer-$quality.png" 2>&1 | tee "$log"
+              grep -F "Horde $renderer actors=48" "$log"
+              grep -E "Horde [0-9]+ frames, [0-9.]+ ms/frame" "$log"
+            done
+          done
+
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         with:

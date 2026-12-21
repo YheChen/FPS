@@ -227,6 +227,7 @@ add_executable(fps_client
     client/map_editor.cpp
     client/map_editor.h
     client/main.cpp
+    client/zombie_renderer.cpp
     client/client_args.cpp
     client/client_args.h
     client/local_match.cpp
@@ -397,6 +398,7 @@ if(EMSCRIPTEN)
     set_target_properties(fps_client PROPERTIES SUFFIX ".html")
     # Changes to the shell and preloaded UI assets also require a relink.
     file(GLOB weapon_files CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/assets/models/zombie/*"
         "${CMAKE_SOURCE_DIR}/assets/weapons/*.glb"
         "${CMAKE_SOURCE_DIR}/assets/weapons/*.cfg"
         "${CMAKE_SOURCE_DIR}/assets/sounds/fire_*.wav"

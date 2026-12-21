@@ -21,15 +21,15 @@ struct SoundCue {
     eng::SoundKind kind = eng::SoundKind::Other;
 };
 inline constexpr std::size_t kCueSectors = 24;
-using SoundCues = std::array<SoundCue, kCueSectors * 2>;
+using SoundCues = std::array<SoundCue, kCueSectors * 3>;
 
 inline SoundCues sound_cues(std::span<const eng::PlayingSound> playing, const glm::vec3& listener,
                             float yaw) {
     SoundCues cues{};
     constexpr float circle = 2.0f * std::numbers::pi_v<float>;
     for (const auto& source : playing) {
-        if ((source.kind != eng::SoundKind::Footstep && source.kind != eng::SoundKind::Gunfire) ||
-            !(source.loudness > 0.0f) || !(source.hearing_range > 0.0f))
+        if (source.kind == eng::SoundKind::Other || !(source.loudness > 0.0f) ||
+            !(source.hearing_range > 0.0f))
             continue;
         const glm::vec3 delta = source.position - listener;
         if (glm::length(delta) > source.hearing_range || (delta.x == 0.0f && delta.z == 0.0f))
@@ -40,7 +40,10 @@ inline SoundCues sound_cues(std::span<const eng::PlayingSound> playing, const gl
         const auto sector = static_cast<std::size_t>(std::round((bearing / circle + 1.0f) *
                                                                 static_cast<float>(kCueSectors))) %
                             kCueSectors;
-        auto& cue = cues[sector + (source.kind == eng::SoundKind::Gunfire ? kCueSectors : 0)];
+        const std::size_t track = source.kind == eng::SoundKind::Zombie    ? 2u
+                                  : source.kind == eng::SoundKind::Gunfire ? 1u
+                                                                           : 0u;
+        auto& cue = cues[sector + track * kCueSectors];
         if (source.loudness > cue.loudness)
             cue = {bearing, std::min(1.0f, source.loudness), source.kind};
     }

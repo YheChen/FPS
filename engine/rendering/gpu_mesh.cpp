@@ -96,4 +96,13 @@ void GpuMesh::draw() const {
     glBindVertexArray(0);
 }
 
+void GpuMesh::draw_instanced(std::uint32_t instances) const {
+    if (instances == 0)
+        return;
+    glBindVertexArray(vao_);
+    glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(index_count_), GL_UNSIGNED_INT,
+                            nullptr, static_cast<GLsizei>(instances));
+    glBindVertexArray(0);
+}
+
 }  // namespace eng

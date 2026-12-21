@@ -34,6 +34,7 @@
 //   --measure      measure first and repeat visits to the lobby.
 //   --delay-ms N   add N ms before each HTTP response with --measure.
 //   --pwa          also verify installation, offline play and updates.
+//   --horde PATH   benchmark 48 actors in the courtyard (baseline or instanced).
 //   --quality Q    override AO, shadows and fog together (off, low, high).
 //   --bots N       start a local TDM match and check that the player joins.
 //   --full-match   wait for the authoritative scoreboard with --bots.
@@ -97,6 +98,11 @@ const DELAY_MS = Number(flag('--delay-ms', has('--delay-ms') ? NaN : 0));
 const UI = has('--ui') || PWA;
 // Optional practice-map benchmark. Keep the published page and regular CI run untouched.
 const MAP = flag('--map');
+const HORDE = flag('--horde');
+if (has('--horde') && (!['baseline', 'instanced'].includes(HORDE) ||
+                       MAP || UI || has('--connect') || has('--bots'))) {
+    throw new Error('Use --horde baseline|instanced on its own with --quality');
+}
 // --connect HOST:PORT joins a running server instead of a local view, and
 // --settle-ms waits before the frame-rate window (e.g. for a horde to gather).
 const CONNECT = flag('--connect');
@@ -165,9 +171,10 @@ function startFileServer(root) {
             // Keep the worker's unmodified, integrity-checked HTML at its
             // original URL. Only the benchmark navigation gets custom argv.
             const query = new URL(req.url, 'http://localhost').searchParams;
-            if (rel === PAGE && ((MAP && query.has('benchmark')) || (YAW && query.has('connect')))) {
+            if (rel === PAGE && (((MAP || HORDE) && query.has('benchmark')) || (YAW && query.has('connect')))) {
                 // Set argv before the generated Emscripten loader consumes Module.
-                const argv = MAP ? ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300']
+                const argv = HORDE ? ['--horde-benchmark', HORDE, '--run-seconds', '300']
+                                 : MAP ? ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300']
                                  : ['--fixed-yaw', YAW];
                 body = Buffer.from(body.toString().replace(
                     /<script\b[^>]*src=["']?fps_client\.js[^>]*>/i,
@@ -628,13 +635,13 @@ async function main() {
             if (!['off', 'low', 'high'].includes(quality)) throw new Error('Invalid --quality');
             page.searchParams.set('quality', quality);
         }
-        if (MAP) page.searchParams.set('benchmark', '1');
+        if (MAP || HORDE) page.searchParams.set('benchmark', '1');
         if (CONNECT) {
             page.searchParams.set('connect', CONNECT);
             page.searchParams.set('name', 'smoke');
         }
         const url = page.href;
-        if (MAP || CONNECT) {
+        if (MAP || HORDE || CONNECT) {
             await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
                 source: `
                     window.webglDraws = 0;
@@ -763,6 +770,14 @@ async function main() {
             const dSeconds = after.seconds - before.seconds;
             const fps = dSeconds > 0 ? dFrames / dSeconds : 0;
             log(`fps:     ${fps.toFixed(1)} (${dFrames} frames in ${dSeconds.toFixed(1)}s)`);
+            if (HORDE) {
+                if (after.ui !== 'horde' || !consoleLines.some(l => l.text.includes(`Horde ${HORDE} actors=48`)) ||
+                    !(after.draws > before.draws && dFrames > 0)) {
+                    throw new Error('Incomplete horde benchmark');
+                }
+                const draws = (after.draws - before.draws) / dFrames;
+                log(`Horde ${HORDE} ${flag('--quality')} 48 actors, ${draws.toFixed(1)} draws/frame, ${(1000 / fps).toFixed(2)} ms/frame`);
+            }
             if (MAP) {
                 if ((!bots && after.ui !== 'practice') ||
                     !consoleLines.some((line) => line.text.includes(`Map: ${MAP}`)) ||

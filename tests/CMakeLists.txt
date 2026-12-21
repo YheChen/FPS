@@ -27,6 +27,8 @@ add_executable(engine_tests
     client/mode_display_tests.cpp
     client/duel_hud_tests.cpp
     client/zombie_tracks_tests.cpp
+    client/zombie_animation_tests.cpp
+    client/horde_batch_tests.cpp
     client/settings_tests.cpp
     client/tutorial_tests.cpp
     client/update_retry_tests.cpp

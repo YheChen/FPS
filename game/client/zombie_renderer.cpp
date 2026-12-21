@@ -27,9 +27,9 @@ namespace game {
 
 namespace {
 
-// The first two matrices of a row carry model, normal and tint. The rig's
+// The first matrix of a row carries normal correction and tint. The rig's
 // palette follows. Avoid texture reads for unused skin influences.
-static_assert(HordeBatch::kHeader == 2);
+static_assert(HordeBatch::kHeader == 1);
 constexpr auto kVertex = R"(
 layout(location = 0) in vec3 a_position;
 layout(location = 3) in uvec4 a_joints;
@@ -40,11 +40,9 @@ flat out vec4 v_skin;
 #ifndef DEPTH
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-layout(location = 5) in vec4 a_tangent;
 out vec3 v_world_pos;
 out vec3 v_normal;
 out vec2 v_uv;
-out vec4 v_tangent;
 #endif
 
 mat4 matrix_at(int column) {
@@ -55,7 +53,7 @@ mat4 matrix_at(int column) {
                 texelFetch(u_joint_texture, ivec2(column + 3, row), 0));
 }
 mat4 joint(uint index) {
-    return matrix_at(8 + int(index) * 4);
+    return matrix_at(4 + int(index) * 4);
 }
 void main() {
     mat4 skin = a_weights.x * joint(a_joints.x);
@@ -63,16 +61,15 @@ void main() {
     if (a_weights.z > 0.0) skin += a_weights.z * joint(a_joints.z);
     if (a_weights.w > 0.0) skin += a_weights.w * joint(a_joints.w);
     skin /= max(dot(a_weights, vec4(1.0)), 0.00001);
-    vec4 world = matrix_at(0) * (skin * vec4(a_position, 1.0));
+    vec4 world = skin * vec4(a_position, 1.0);
     gl_Position = u_view_projection * world;
 #ifdef DEPTH
-    v_skin = texelFetch(u_joint_texture, ivec2(7, gl_InstanceID), 0);
+    v_skin = texelFetch(u_joint_texture, ivec2(3, gl_InstanceID), 0);
 #else
-    mat4 appearance = matrix_at(4);
+    mat4 appearance = matrix_at(0);
     v_skin = appearance[3];
     v_world_pos = world.xyz;
     v_normal = mat3(appearance) * (mat3(skin) * a_normal);
-    v_tangent = vec4(mat3(appearance) * (mat3(skin) * a_tangent.xyz), a_tangent.w);
     v_uv = a_uv;
 #endif
 }
@@ -213,7 +210,6 @@ int ZombieRenderer::draw_lit() const {
     lit_->set_int("u_blend", 0);
     lit_->set_vec2("u_coverage", {1, 0});
     lit_->set_vec3("u_emissive", glm::vec3{0.0f});
-    lit_->set_float("u_normal_strength", 0.0f);
     atlas_.bind(2);
     palette_.bind(0);
     mesh_.draw_instanced(static_cast<std::uint32_t>(size()));

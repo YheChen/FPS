@@ -29,14 +29,14 @@ inline bool visible_zombie(const glm::mat4& view_projection, glm::vec3 feet, flo
                    eng::Bounds{feet - glm::vec3{height, 0.4f, height}, feet + extent});
 }
 
-// Each texture row holds the model matrix, inverse transpose (with tint
-// and opacity in its spare fourth column), then all the skinning matrices.
+// Each row starts with the world normal correction, tint and opacity.
+// Bake the model into each joint once instead of fetching it per vertex.
 // Rows casting shadows form a prefix. gl_InstanceID can then address the
 // same data from either depth pass and the lit pass with one upload.
 class HordeBatch {
 public:
     static constexpr std::size_t kMaxJoints = 128;
-    static constexpr std::size_t kHeader = 2;
+    static constexpr std::size_t kHeader = 1;
 
     explicit HordeBatch(std::size_t joints) : joints_(joints <= kMaxJoints ? joints : 0) {
         if (joints <= kMaxJoints)
@@ -53,11 +53,14 @@ public:
         if (joints_ == 0 || pose.size() != joints_ || size() == kMaxZombies)
             return false;
         const auto old_count = size();
-        data_.push_back(model);
-        glm::mat4 normals{glm::transpose(glm::inverse(glm::mat3{model}))};
+        // A skinned direction now includes M. For nonuniformly scaled
+        // kinds, M^-T M^-1 (M d) gives the desired normal M^-T d.
+        const auto inverse = glm::inverse(glm::mat3{model});
+        glm::mat4 normals{glm::transpose(inverse) * inverse};
         normals[3] = color;
         data_.push_back(normals);
-        data_.insert(data_.end(), pose.begin(), pose.end());
+        for (const auto& joint : pose)
+            data_.push_back(model * joint);
         if (shadow) {
             if (shadows_ != old_count) {
                 auto* first_far = data_.data() + shadows_ * stride();

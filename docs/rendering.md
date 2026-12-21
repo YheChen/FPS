@@ -233,9 +233,10 @@ while the server supplies the arc over the sill. The last third of a death
 uses ordered coverage to fade out before the slot is freed.
 
 `HordeBatch` packs one visible actor per RGBA32F texture row. Four texels
-hold the model matrix. The next four hold the normal matrix, with tint and
-opacity in its free fourth column. The remaining 108 texels hold 27 joint
-matrices. The full 48-actor view uploads 89,088 bytes once. The vertex
+hold the normal correction, tint and opacity. The remaining 108 texels
+hold 27 joint matrices, each pre-multiplied by the model transform to
+save four texture reads per vertex per pass. The full 48-actor view
+uploads 86,016 bytes once. The vertex
 shader reads the row indexed by `gl_InstanceID`. One instanced draw serves
 the entire horde in each enabled pass.
 

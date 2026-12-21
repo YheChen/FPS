@@ -266,7 +266,9 @@ constexpr std::string_view kLitFragmentSource = R"(
 in vec3 v_world_pos;
 in vec3 v_normal;
 in vec2 v_uv;
+#ifndef HORDE
 in vec4 v_tangent;
+#endif
 uniform sampler2D u_base_color;
 uniform sampler2D u_normal_map;
 uniform float u_normal_strength;   // 0 disables the map without a rebind
@@ -297,6 +299,7 @@ out vec4 o_color;
 // "this mesh has no tangents at all" (zero) and "interpolation left the
 // tangent parallel to the normal" (also zero after projection). Normalizing
 // either would produce a NaN and paint the surface black.
+#ifndef HORDE
 vec3 shading_normal(vec3 n) {
     // Sampled BEFORE the guard, deliberately. texture() picks its mip level
     // from screen-space derivatives, and GLSL ES 3.00 leaves those undefined
@@ -318,6 +321,7 @@ vec3 shading_normal(vec3 n) {
     tangent_normal.xy *= u_normal_strength;
     return normalize(mat3(t, b, n) * tangent_normal);
 }
+#endif
 
 void main() {
     vec4 texel = texture(u_base_color, v_uv);
@@ -332,7 +336,11 @@ void main() {
     vec3 albedo = texel.rgb * u_tint;
 #endif
     vec3 geometric = normalize(v_normal);
+#ifdef HORDE
+    vec3 n = geometric;
+#else
     vec3 n = shading_normal(geometric);
+#endif
     vec3 l = normalize(-u_light_direction);
     float n_dot_l = max(dot(n, l), 0.0);
     vec3 view_dir = normalize(u_camera_pos - v_world_pos);

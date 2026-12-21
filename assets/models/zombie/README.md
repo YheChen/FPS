@@ -8,7 +8,7 @@ the repository root to regenerate `zombie.glb` offline.
 
 The converter merges the two primitives, embeds the original colour atlas
 and maps the kit's Z-up rig to metres with Y up and −Z forward. The skin
-has 27 joints, 1,305 vertices and 1,720 triangles. The client varies the
+has 27 joints, 739 vertices and 858 triangles. The client varies the
 tint and proportions per instance.
 
 Walk, Run_Arms, Punch, HitReact and Death supply five game clips. The

@@ -23,15 +23,16 @@ TEST_CASE("a horde shares one atlas and shadow draws read only its near prefix",
     REQUIRE(batch.size() == 2);
     REQUIRE(batch.shadows() == 1);
     const auto data = batch.matrices();
-    REQUIRE(data.size() == 8);
-    CHECK(data[0] == model);
-    CHECK(data[1][0][0] == 0.5f);
-    CHECK(data[1][2][2] == 0.25f);
-    CHECK(data[1][3] == tint);
-    CHECK(data[2] == pose[0]);
-    CHECK(data[3] == pose[1]);
-    CHECK(data[4] == glm::mat4{1.0f});
-    CHECK(data[5][3] == glm::vec4{1.0f});
+    REQUIRE(data.size() == 6);
+    CHECK(data[0][3] == tint);
+    CHECK(data[1] == model * pose[0]);
+    CHECK(data[2] == model * pose[1]);
+    const glm::vec3 normal{1.0f, 1.0f, 1.0f};
+    const auto expected =
+        glm::transpose(glm::inverse(glm::mat3{model})) * (glm::mat3{pose[0]} * normal);
+    CHECK(glm::mat3{data[0]} * (glm::mat3{data[1]} * normal) == expected);
+    CHECK(data[3][3] == glm::vec4{1.0f});
+    CHECK(data[4] == pose[0]);
 }
 
 TEST_CASE("the last actor fits and oversized rigs or incomplete rows never reach GL",

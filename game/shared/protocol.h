@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 51;
+inline constexpr std::uint16_t kProtocolVersion = 52;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -690,14 +690,15 @@ struct LibraryResultMsg {
 
 struct ChallengeProgressMsg {
     ChallengeProgress progress{};
-    // Newly completed only. Bits 0–5 are challenges, 6–45 are achievements.
+    // Newly completed only. Bits 0–5 are challenges, 6–49 are achievements.
     std::uint64_t completed = 0;
 };
 
 // Stats v5 shares the counters and dates, without the transient notices.
 // Only a stored profile can have an empty, undated state.
 void write_challenge_state(eng::ByteWriter& w, const ChallengeProgress& state);
-std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r);
+std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r,
+                                                      std::size_t achievements = kAchievementCount);
 
 // The seconds before a death, from the killer's eyes. Samples are oldest
 // first at the snapshot rate. Empty when the killer is gone or the death had

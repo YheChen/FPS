@@ -195,6 +195,11 @@ void ServerGame::finish_replay_tick() {
         mix(p.stats.objectives);
         mix(p.loadout.slot);
         if (mode() == MatchMode::Zombies) {
+            mix(p.is_bot ? 1u : 0u);
+            mix(p.observing ? 1u : 0u);
+            mix(p.down.bleed_ticks);
+            mix(p.down.revive_ticks);
+            mix(p.down.reviver);
             mix(p.loadout.owned);
             for (const auto& weapon : p.loadout.weapons)
                 mix(static_cast<std::uint32_t>(weapon.ammo));
@@ -211,6 +216,7 @@ void ServerGame::finish_replay_tick() {
         scalar(p.state.velocity.z);
     }
     if (mode() == MatchMode::Zombies) {
+        mix(zombie_self_revive_spent_ ? 1u : 0u);
         mix(static_cast<std::uint32_t>(zombie_round_team_));
         mix(static_cast<std::uint32_t>(zombie_ordinal_));
         mix(static_cast<std::uint32_t>(zombie_retries_.size()));

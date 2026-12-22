@@ -331,7 +331,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
         (settings.mode == MatchMode::Survival &&
          (room.peers.size() >= kMaxPlayers || settings.bots != 0)) ||
         (settings.mode == MatchMode::Zombies &&
-         (room.peers.size() > kMaxZombiePlayers || settings.bots != 0)) ||
+         (room.code.empty() || room.peers.size() + settings.bots > kMaxZombiePlayers ||
+          settings.bots > kMaxZombieBots)) ||
         room.peers.size() + settings.bots > kMaxPlayers)
         return false;
     MapGeometry geometry;
@@ -375,7 +376,14 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     replacement->set_competition(settings);
     replacement->hold_intermission(settings.best_of != 0);
     replacement->set_bot_config(bot_config_for(static_cast<BotSkill>(settings.skill)));
-    add_bots(*replacement, settings.bots);
+    if (settings.mode == MatchMode::Zombies) {
+        replacement->allow_zombie_teammates();
+        for (int i = 0; i < settings.bots; ++i)
+            if (!replacement->add_bot("bot" + std::to_string(i + 1)))
+                return false;
+    } else {
+        add_bots(*replacement, settings.bots);
+    }
     // Reliable order makes the new geometry available before its welcome.
     room.game->flush_review();
     room.custom_json = std::move(json);

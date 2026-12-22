@@ -79,4 +79,8 @@ constexpr ChallengeDefinition kAchievements[] = {
     {Metric::Win, 10, 300, "Victory Lap", "Win 10 matches."},
     {Metric::Win, 50, 750, "Proven Winner", "Win 50 matches."},
     {Metric::FlawlessWin, 1, 500, "Flawless", "Win with at least one kill and no deaths."},
+    {Metric::ZombieRound, 10, 300, "Night Shift", "Reach round 10 in Zombies."},
+    {Metric::ZombieRound, 20, 600, "Overtime", "Reach round 20 in Zombies."},
+    {Metric::ZombieRound, 30, 1000, "Daybreak", "Reach round 30 in Zombies."},
+    {Metric::ZombieRevive, 5, 350, "First Response", "Revive 5 teammates in Zombies."},
 };

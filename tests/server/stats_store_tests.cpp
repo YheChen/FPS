@@ -25,14 +25,25 @@ namespace {
 
 using test::TempDir;
 
-// v5 appends 1 day, 6 + 40 counts and 40 dates to each profile.
-constexpr std::size_t kChallengeStateBytes = 256;
+// A u32 day, six u16 goals, and parallel u16 counters and u32 dates.
+constexpr std::size_t kChallengeStateBytes = 16 + game::kAchievementCount * 6;
 // v6 adds a u16 ownership mask and three equipped IDs after the challenges.
 constexpr std::size_t kCosmeticBytes = 5;
 // v7 adds a u16 best Zombies round after equipment.
 constexpr std::size_t kBestRoundBytes = 2;
 constexpr std::size_t kAfterChallenges = kCosmeticBytes + kBestRoundBytes;
 constexpr std::size_t kAfterRating = kChallengeStateBytes + kAfterChallenges;
+
+// All compatibility fixtures below have exactly one profile. Versions 5–7
+// stored forty counters followed by forty dates, then any newer fields.
+void legacy_achievements(std::vector<std::uint8_t>& bytes) {
+    const auto start = bytes.size() - kAfterRating + 16;
+    const auto dates = start + 2 * game::kAchievementCount;
+    bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(dates + 40 * 4),
+                bytes.end() - kAfterChallenges);
+    bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(start + 40 * 2),
+                bytes.begin() + static_cast<std::ptrdiff_t>(dates));
+}
 
 void write_bytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -193,7 +204,7 @@ TEST_CASE("v3 profiles start placements from zero and preserve exact skill acros
     CHECK(player->xp == 500);
     CHECK(player->best_wave == 11);
     CHECK(player->rating == rating);
-    CHECK(loaded.serialize()[8] == 7);
+    CHECK(loaded.serialize()[8] == 8);
 
     bytes.back() = 0xff;
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
@@ -221,6 +232,29 @@ TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats
     CHECK(loaded->serialize() == store.serialize());
 }
 
+TEST_CASE("v7 progress preserves a dated last achievement and starts all Zombie goals empty",
+          "[stats][zombies]") {
+    const auto profile = eng::sha1_hex("old guard");
+    game::StatsStore store;
+    store.record_match("old guard", profile, 900, 12, 22);
+    game::ChallengeProgress state;
+    state.day = 20804;
+    state.achievements[39] = game::achievement_definition(39).goal;
+    state.earned[39] = state.day - 1;
+    store.apply_challenges("old guard", profile, state, 100);
+    auto bytes = store.serialize();
+    legacy_achievements(bytes);
+    bytes[8] = 7;
+    const auto loaded = game::StatsStore::deserialize(bytes);
+    REQUIRE(loaded);
+    const auto* player = loaded->find_profile(profile);
+    REQUIRE(player);
+    CHECK(player->best_round == 22);
+    CHECK(player->xp == 1000);
+    CHECK(player->challenges == state);
+    CHECK(loaded->serialize() == store.serialize());
+}
+
 TEST_CASE("v6 profiles keep equipment and start with no Zombies round", "[stats][zombies]") {
     const auto profile = eng::sha1_hex("survivor");
     game::StatsStore store;
@@ -231,6 +265,7 @@ TEST_CASE("v6 profiles keep equipment and start with no Zombies round", "[stats]
     // A one-profile v6 file ends immediately after its equipment.
     auto bytes = store.serialize();
     REQUIRE(bytes.size() > kBestRoundBytes);
+    legacy_achievements(bytes);
     bytes.resize(bytes.size() - kBestRoundBytes);
     bytes[8] = 6;
     const auto loaded = game::StatsStore::deserialize(bytes);
@@ -297,6 +332,7 @@ TEST_CASE("v5 profiles unlock cosmetics from past XP and keep equipped art after
     original.apply_challenges("veteran", profile, state, 100);
     auto bytes = original.serialize();
     REQUIRE(bytes.size() > kAfterChallenges);
+    legacy_achievements(bytes);
     bytes.resize(bytes.size() - kAfterChallenges);
     bytes[8] = 5;
     TempDir dir;
@@ -364,8 +400,8 @@ TEST_CASE("challenge rewards survive restart, pay once and saturate career XP",
     state.day = 20'000;
     state.challenges[1] = 1;
     state.challenges[5] = 1;
-    state.achievements[39] = game::achievement_definition(39).goal;
-    state.earned[39] = state.day;
+    state.achievements[43] = game::achievement_definition(43).goal;
+    state.earned[43] = state.day;
     store.apply_challenges("renamed", profile, state, 200);
     REQUIRE(store.save());
 

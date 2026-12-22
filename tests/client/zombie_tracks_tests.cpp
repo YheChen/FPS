@@ -13,10 +13,12 @@
 #include <glm/glm.hpp>
 
 #include "engine/rendering/camera.h"
+#include "game/client/client_args.h"
 #include "game/client/map_preview.h"
 #include "game/client/zombie_audio.h"
 #include "game/client/zombie_hazards.h"
 #include "game/client/zombie_props.h"
+#include "game/client/zombie_setup.h"
 #include "game/client/zombies_hud.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
@@ -35,6 +37,53 @@ game::ZombieView view_at(std::uint16_t serial, float x, float z, std::uint8_t ya
                      static_cast<std::int16_t>(z * game::kZombieUnitsPerMetre)};
     view.yaw = yaw;
     return view;
+}
+
+TEST_CASE("zero bot allies launches solo Zombies without hijacking joins or replays",
+          "[zombies][client][setup]") {
+    game::ClientArgs args;
+    CHECK_FALSE(args.start_local_match());
+    args.bot_mode = game::MatchMode::Zombies;
+    CHECK(args.start_local_match());
+    args.connect_host = "127.0.0.1";
+    CHECK_FALSE(args.start_local_match());
+    args.connect_host.reset();
+    args.room = "ABCD";
+    CHECK_FALSE(args.start_local_match());
+    args.room.reset();
+    args.replay_path = "coldstore.replay";
+    CHECK_FALSE(args.start_local_match());
+    args.replay_path.reset();
+    args.bots = 3;
+    CHECK(args.start_local_match());
+}
+
+TEST_CASE("private zombie allied bot choices reserve all occupied human seats",
+          "[zombies][client][setup]") {
+    using namespace game;
+    CHECK(zombie_bot_limit(1) == 3);
+    CHECK(zombie_bot_limit(5) == 3);
+    CHECK(zombie_bot_limit(6) == 2);
+    CHECK(zombie_bot_limit(7) == 1);
+    CHECK(zombie_bot_limit(8) == 0);
+    CHECK(zombie_bot_limit(kMaxPlayers) == 0);
+    CHECK(zombie_bot_label(0, 1, true) == "Solo");
+    CHECK(zombie_bot_label(1, 1, true) == "1 bot");
+    CHECK(zombie_bot_label(3, 1, true) == "3 bots");
+    CHECK(zombie_bot_label(2, 5, false).contains("1 seat open"));
+    CHECK(zombie_bot_label(2, 6, false).contains("0 seats open"));
+    CHECK(zombie_bot_label(0, 9, false) == "Team full");
+}
+
+TEST_CASE("arrivals watch the current round without changing the active horde count",
+          "[zombies][client][setup]") {
+    using namespace game::zombies_ui;
+    CHECK(joining_next_round(false, false, 0));
+    CHECK_FALSE(joining_next_round(true, false, 0));
+    CHECK_FALSE(joining_next_round(false, true, 0));
+    CHECK_FALSE(joining_next_round(false, false, 1));
+    CHECK(out_line(true) == "JOINING NEXT ROUND");
+    CHECK(out_line(false).contains("BACK NEXT ROUND"));
 }
 
 TEST_CASE("zombies are drawn between snapshots at the render tick", "[zombies][client]") {

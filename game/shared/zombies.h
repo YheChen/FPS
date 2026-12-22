@@ -29,6 +29,7 @@ namespace game {
 
 inline constexpr std::size_t kMaxZombies = 64;
 inline constexpr std::uint8_t kMaxZombiePlayers = 8;
+inline constexpr std::uint8_t kMaxZombieBots = 3;
 inline constexpr float kZombieRadius = 0.4f;
 inline constexpr float kZombieHeight = 1.7f;
 inline constexpr std::uint16_t kZombieBreakTicks = 10 * 60;

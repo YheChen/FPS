@@ -30,6 +30,7 @@
 #include "game/shared/series.h"
 #include "game/shared/update_notice.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 #include "tests/game/boxes.h"
 #include "tests/server/fake_transport.h"
 #include "tests/server/temp_dir.h"
@@ -58,6 +59,10 @@ std::vector<game::MapGeometry> maps(Mode mode = Mode::Tdm) {
     map.meshes = test::floor(12.0f);
     map.markers.spawns = {{0.0f, 1.0f, 4.0f}, {0.0f, 1.0f, -4.0f}};
     map.markers.sites_present.set();
+    if (mode == Mode::Zombies) {
+        map.markers.windows = {{{0, 0, -8}, {0, 0, 1}, 0}};
+        map.markers.zombie_spawns = {{{1, 0, -10}, 0, 0}};
+    }
     auto second = map;
     second.name = "maps/second.glb";
     return {map, second};
@@ -824,6 +829,35 @@ TEST_CASE("Only a private room's connected creator can change valid settings", "
     h.net.clear();
     h.send(1, valid);
     CHECK(h.net.sent.empty());
+}
+
+TEST_CASE("only a private host can fill spare Zombies seats with bots",
+          "[server][rooms][zombies][seats]") {
+    Rooms h(game::Arsenal{}, Mode::Zombies);
+    CHECK_FALSE(h.router.admin("bots 2", h.net));
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    const game::RoomSettingsMsg squad{"maps/main.glb", Mode::Zombies, 3, 1};
+    h.send(2, squad);
+    CHECK(h.router.player_count() == 2);
+    SECTION("a full squad still has room for five humans") {
+        h.send(1, squad);
+        REQUIRE(h.last(1, Type::RoomInfo, game::read_room_info).settings.bots == 3);
+        CHECK(h.router.player_count() == 5);
+        for (std::uint32_t peer = 3; peer <= 5; ++peer)
+            h.join(peer, "friend", code);
+        h.join(6, "full", code);
+        CHECK(h.last(6, Type::ServerReject, game::read_server_reject).reason == Reason::ServerFull);
+        CHECK(h.router.player_count() == game::kMaxZombiePlayers);
+    }
+    SECTION("adding bots cannot displace existing humans") {
+        for (std::uint32_t peer = 3; peer <= 6; ++peer)
+            h.join(peer, "friend", code);
+        h.net.clear();
+        h.send(1, squad);
+        CHECK(h.net.count(Type::ServerWelcome) == 0);
+        CHECK(h.router.player_count() == 6);
+    }
 }
 
 TEST_CASE("Only the creator can share a custom map and it arrives before every private welcome",

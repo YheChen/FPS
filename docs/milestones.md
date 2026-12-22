@@ -3872,3 +3872,39 @@ the PR measurements for the final native and browser timings.
 
 - Facial animation, gore, dismemberment and voiced characters.
 - Changes to the general player rig or to music and announcer playback.
+
+## M132 — Bot teammates and solo Zombies ✅
+
+Play alone, give up to three of the eight seats to bots offline or in
+private rooms, or join friends between rounds. Public Zombies keeps bots
+out. Allies follow the nearest standing human, evade threats, revive
+when safe, buy wall guns and ammo with their own points and rebuild
+boards. After movement the server checks the Use target again so a
+rescue cannot buy a perk or open a gate.
+
+The first solo down holds the horde for three seconds and restores half
+health. We initially asserted exactly 50 on a later snapshot, when regen
+could already have added a point. The test now allows the three ticks
+until the next snapshot. Late arrivals wait through the break, including
+any purchases. One balance sample at the next round gives simultaneous
+joiners the same minimum.
+
+Public challenge progress adds rounds 10, 20 and 30 and five revives.
+Stats v8 reads the old 40-counter and 40-date blocks before expanding
+both to 44. Protocol 51 → 52. Replay 14 → 15 records the new rules and
+includes the solo rescue in the checksum.
+
+**Measured results.** 1,246 server tests and 1,260 client-enabled checks
+including TLS passed. Both GCC scans, headers, formatting, WebAssembly
+and 60 seconds of six-bot CTF passed. The opt-in Cold Store simulation
+with an idle player and three Normal allies reached round 10 by tick
+44,520 with no paid doors or crate draws. A late arrival on the CI
+server entered round two with 1,220 points over ENet. Chrome on software
+graphics was still making progress at round six when the first 25-minute
+limit expired. The browser test now allows up to 90 minutes with a
+15-minute limit per round and still requires round ten in one match.
+
+**Not done, deliberately**
+
+- Bot orders, perk or crate purchases by bots and public matchmaking.
+- Self-revive in a team wipe or challenge payouts for offline play.

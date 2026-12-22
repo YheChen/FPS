@@ -19,8 +19,8 @@
 
 namespace game {
 
-// Version 14 rebuilds machine purchases, perk order and crate draws.
-inline constexpr std::uint16_t kReplayVersion = 14;
+// Version 15 rebuilds Zombies teammates, late entrants and solo revives.
+inline constexpr std::uint16_t kReplayVersion = 15;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;

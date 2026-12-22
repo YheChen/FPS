@@ -188,9 +188,14 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
     return {};
 }
 
-// Shown to a player who bled out and waits for the next round.
-inline std::string out_line() {
-    return "OUT   /   BACK NEXT ROUND";
+// A new arrival starts out dead, with no down or previous death.
+// They do not increase the current round's frozen horde size.
+constexpr bool joining_next_round(bool alive, bool downed, std::uint16_t deaths) {
+    return !alive && !downed && deaths == 0;
+}
+
+inline std::string_view out_line(bool joining) {
+    return joining ? "JOINING NEXT ROUND" : "OUT   /   BACK NEXT ROUND";
 }
 
 }  // namespace game::zombies_ui

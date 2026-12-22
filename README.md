@@ -132,7 +132,8 @@ speaking the same protocol.
   out returns next round. Earn points to buy weapons and ammo, open
   barriers and rebuild boarded windows. Dodge charges and ground slams
   every fifth round. Power the machines in Cold Store, tune your gun
-  and try the random crate. Read an attacker's wind-up and listen for
+  and try the random crate. Play solo or bring up to three bot allies.
+  Read an attacker's wind-up and listen for
   boards breaking at the next window. Public profiles rank by best round.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
@@ -168,7 +169,7 @@ speaking the same protocol.
 - **Tutorial** — start from the first-run offer or the lobby. Practice
   movement, sliding, mantling, shooting, throwing a frag and planting
   at site B. Finish with an optional match against five Easy bots.
-- **Challenges** — three daily and three weekly goals, 40 permanent
+- **Challenges** — three daily and three weekly goals, 44 permanent
   achievements and four scoreboard titles. Finish a goal for XP and a
   notice. Check the date of each achievement from the pause menu.
 - **[Balance reports](docs/balance.md)** — opt-in public match logs
@@ -245,7 +246,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 51.
+  Currently protocol 52.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -539,7 +540,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,239 Catch2 test cases (1,226 with client off) + a shell test suite
+tests/            1,259 Catch2 test cases (1,246 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -774,14 +775,24 @@ Keep still and avoid damage. After 15 seconds a fallen player must wait
 for the wave to end. During the 20-second break, use the Search shop
 keys, D-pad and A, or tap an item.
 
-Choose Play vs Bots → Zombies or run `--bots 1 --mode zombies` locally
-(`?bots=1&mode=zombies` in a browser). Use `--mode zombies` on a server and
+Choose Play vs Bots → Zombies. Play alone with `--mode zombies` or
+`?mode=zombies`. For three teammates use `--mode zombies --bots 3`
+or `?mode=zombies&bots=3`. The private room host can also add up to
+three allies. They follow you, fight, help you up when the area is clear,
+restock and repair windows. You decide when to open each barrier.
+Use `--mode zombies` on a server and
 `--zombie-round N` to start runs at a later round. The default Zombies
 map is Cold Store (`--map maps/coldstore.glb`). Use `--map maps/depot.glb`
 to practise on a smaller map. Zombies tear boards off the windows
 before climbing through. A raised arm and a growl come before each swing,
 which misses if you are out of reach when it lands. Revive works as in
 Survival. Round breaks last ten seconds.
+
+Alone without bots, you automatically get back up once per run after
+three seconds with half health. Join a run already underway to watch
+until the next round, then start with the lowest points balance on the team.
+Public achievements reward reaching rounds 10, 20 and 30 and reviving
+five teammates.
 
 Start with 500 points. A hit earns 10, a killing hit earns 60, a headshot
 kill earns 100 and a knife kill earns 130. Face a wall weapon or barrier
@@ -1058,8 +1069,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,239 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,226, omitting the Opus and desktop transport tests.
+**1,259 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,246, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1279,7 +1290,8 @@ or rating. Choose Cold Store or Depot. Both maps have boarded windows
 and dedicated exterior spawns. Power, perks, the bench and the crate
 are available in Cold Store. Purchases last for the run.
 Points belong to the current run and cap at 9,999,999 per player.
-The run ends at round 999 or when nobody is standing.
+Bots count toward the eight seats and are unavailable in public Zombies
+rooms. The run ends at round 999 or when nobody can get back up.
 
 Jump pads and teleporters are map features. Both the local and remote
 servers simulate them, and bots can route through them in one direction.

@@ -27,6 +27,8 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombie_bot.h"
+#include "game/shared/zombies.h"
 #include "tests/game/boxes.h"
 
 namespace {
@@ -57,6 +59,55 @@ game::InputCommand run(game::BotState& state, const game::BotSenses& senses,
             game::decide(state, senses, config, kDt, seed_base + static_cast<std::uint32_t>(i));
     }
     return command;
+}
+
+TEST_CASE("horde priorities account for windups, speed, distance and a threatened human",
+          "[bot][zombies][teammate]") {
+    using namespace game;
+    Zombie walker;
+    walker.state = ZombieState::Chasing;
+    Zombie runner = walker;
+    runner.kind = ZombieKind::Runner;
+    CHECK(zombie_threat(walker, 3, 8) < zombie_threat(runner, 5, 8));
+    CHECK(zombie_threat(walker, 4, 8) > zombie_threat(runner, 5, 8));
+    CHECK(zombie_threat(walker, 8, 1) < zombie_threat(runner, 5, 8));
+    runner.state = ZombieState::WindUp;
+    CHECK(zombie_threat(walker, 3, 8) > zombie_threat(runner, 5, 8));
+    const glm::vec3 ally{8, 0, 0};
+    const glm::vec3 helper{0, 0, 0};
+    walker.position = {9, 0, 0};
+    CHECK(zombie_blocks_revive(walker, helper, ally));
+    walker.position.y = 4;
+    CHECK_FALSE(zombie_blocks_revive(walker, helper, ally));
+    walker.position = {1, 0, 0};
+    CHECK(zombie_blocks_revive(walker, helper, ally));
+    walker.state = ZombieState::Dying;
+    CHECK_FALSE(zombie_blocks_revive(walker, helper, ally));
+}
+
+TEST_CASE("a teammate improves the backup gun and reloads the best gun between contacts",
+          "[bot][zombies][teammate]") {
+    using namespace game;
+    Arsenal arsenal;
+    arsenal.weapons.resize(kMaxWeapons);
+    Loadout loadout;
+    loadout.owned = class_weapons({});
+    reset_loadout(loadout, arsenal);
+    const WallGun smg{{0, 1, 0}, kSmgSlot, 400, 100};
+    CHECK_FALSE(zombie_bot_wants_gun(smg, loadout, arsenal, 0xff, 399));
+    CHECK_FALSE(zombie_bot_wants_gun(smg, loadout, arsenal, 1, 400));
+    CHECK(zombie_bot_wants_gun(smg, loadout, arsenal, 0xff, 400));
+    loadout.owned |= 1u << kSmgSlot;
+    CHECK_FALSE(zombie_bot_wants_gun(smg, loadout, arsenal, 0xff, 400));
+    CHECK(zombie_bot_weapon(loadout, true) == kRifleSlot);
+    loadout.weapons[kRifleSlot].ammo = 0;
+    CHECK(zombie_bot_weapon(loadout, true) == kSmgSlot);
+    CHECK(zombie_bot_weapon(loadout, false) == kRifleSlot);
+    loadout.weapons[kSmgSlot].ammo = 1;
+    CHECK_FALSE(zombie_bot_wants_gun(smg, loadout, arsenal, 0xff, 99));
+    CHECK(zombie_bot_wants_gun(smg, loadout, arsenal, 0xff, 100));
+    const WallGun sniper{{0, 1, 0}, kSniperSlot, 350, 70};
+    CHECK_FALSE(zombie_bot_wants_gun(sniper, loadout, arsenal, 0xff, 500));
 }
 
 TEST_CASE("yaw_towards matches the view direction convention", "[bot]") {

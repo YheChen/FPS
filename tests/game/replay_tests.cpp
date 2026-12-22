@@ -21,6 +21,7 @@
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/zombies.h"
 
 namespace {
 
@@ -285,6 +286,40 @@ TEST_CASE("replays preserve house rules and refuse an invalid setup", "[replay][
     auto old = bytes;
     old[4] = 9;
     CHECK_FALSE(game::decode_replay(old));
+}
+
+TEST_CASE("Zombies replay seats obey the live squad limits", "[replay][zombies][seats]") {
+    auto replay = empty_replay();
+    replay.mode = game::MatchMode::Zombies;
+    for (std::uint8_t id = 0; id < game::kMaxZombiePlayers; ++id) {
+        game::ReplayPlayer seat;
+        seat.id = id;
+        seat.name = "ally";
+        seat.bot = id < game::kMaxZombieBots;
+        seat.peer = seat.bot ? 0u : id + 1u;
+        replay.players.push_back(seat);
+    }
+    REQUIRE(game::decode_replay(game::encode_replay(replay)));
+    SECTION("an extra survivor") {
+        auto extra = replay.players.back();
+        ++extra.id;
+        ++extra.peer;
+        replay.players.push_back(extra);
+    }
+    SECTION("an extra bot") {
+        replay.players.back().bot = true;
+        replay.players.back().peer = 0;
+    }
+    SECTION("an opponent") {
+        replay.players.back().team = game::Team::B;
+    }
+    CHECK(game::encode_replay(replay).empty());
+    replay.mode = game::MatchMode::Tdm;
+    auto bytes = game::encode_replay(replay);
+    const auto mode = 9 + replay.map_path.size();
+    REQUIRE(bytes.size() > mode);
+    bytes[mode] = static_cast<std::uint8_t>(game::MatchMode::Zombies);
+    CHECK_FALSE(game::decode_replay(bytes));
 }
 
 TEST_CASE("a corrupt setup or oversized event count fails before playback", "[replay]") {

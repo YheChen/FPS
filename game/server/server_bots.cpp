@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -10,6 +11,9 @@
 
 #include "game/shared/footsteps.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/player_movement.h"
+#include "game/shared/rng.h"
+#include "game/shared/zombie_bot.h"
 
 namespace game {
 
@@ -72,6 +76,205 @@ std::vector<glm::vec3> ServerGame::teammate_paths(std::uint8_t id) const {
         }
     }
     return points;
+}
+
+// Zombie teammates use the same input path as everyone else. Keeping their
+// senses here lets them inspect the nav grid, smoke and line of sight while
+// the combat and shopping choices remain testable without a server.
+InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
+    auto& bot = *players_[id];
+    InputCommand cmd;
+    cmd.weapon_slot = bot.loadout.slot;
+    cmd.yaw = bot.view_yaw;
+    cmd.pitch = bot.view_pitch;
+    if (arsenal_.empty() || !bot.alive || bot.blind_ticks || phase_ != MatchPhase::Playing)
+        return cmd;
+    const auto feet = bot.state.position;
+    const auto eye_height = eye_height_for(bot.state, move_);
+    const auto eye = feet + glm::vec3{0, eye_height, 0};
+    const auto& config = bot_config_;
+    auto& state = bot.bot_state;
+
+    // Choose the closest standing human. Give an uninterrupted rescue
+    // priority, then a downed human, then another downed bot.
+    glm::vec3 anchor = feet;
+    float nearest = std::numeric_limits<float>::max();
+    const Player* rescue = nullptr;
+    float rescue_score = std::numeric_limits<float>::max();
+    for (const auto& teammate : players_) {
+        if (!teammate || teammate->team != Team::A)
+            continue;
+        const auto gap = glm::distance(feet, teammate->state.position);
+        if (!teammate->is_bot && teammate->alive && gap < nearest) {
+            anchor = teammate->state.position;
+            nearest = gap;
+        }
+        const auto helper = teammate->down.reviver;
+        if (!teammate->down.bleed_ticks || (helper != kNoPlayer && helper != id))
+            continue;
+        const float score = helper == id ? -1.0f : gap + (teammate->is_bot ? 10.0f : 0.0f);
+        if (score < rescue_score) {
+            rescue = &*teammate;
+            rescue_score = score;
+        }
+    }
+
+    // Use ordinary pathfinding for the approach. Keep the view on the
+    // current threat when regrouping while firing.
+    const auto approach = [&](glm::vec3 goal, bool fighting = false) {
+        state.pad_flight = state.pad_flight && !bot.state.on_ground;
+        const auto step = navigate(state, nav_, feet, goal, config, kTickSeconds,
+                                   hash_combine(tick_, id), {}, move_)
+                              .value_or(goal);
+        const auto heading = glm::vec2{step.x - feet.x, step.z - feet.z};
+        if (glm::length(heading) < 0.05f)
+            return;
+        if (!fighting) {
+            cmd.yaw = yaw_towards(feet, step);
+            cmd.pitch = 0;
+            set_button(cmd, Button::Sprint, glm::distance(feet, goal) > 4.0f);
+        }
+        press_toward(cmd, glm::normalize(heading), cmd.yaw);
+    };
+
+    std::optional<glm::vec3> pool;
+    for (const auto& drop : acid_) {
+        if (drop.view.landed && std::abs(drop.view.position.y - feet.y) < 0.6f &&
+            glm::distance(feet, drop.view.position) < kAcidRadius + 0.5f) {
+            pool = drop.view.position;
+            break;
+        }
+    }
+
+    const Zombie* target = nullptr;
+    glm::vec3 aim{};
+    float best = std::numeric_limits<float>::max();
+    for (const auto& enemy : zombies_) {
+        if (!enemy || enemy->state == ZombieState::Dying)
+            continue;
+        if (rescue && zombie_blocks_revive(*enemy, feet, rescue->state.position))
+            rescue = nullptr;
+        if (enemy->state == ZombieState::Rising)
+            continue;
+        const auto position = zombie_body(*enemy);
+        const auto distance = glm::distance(feet, position);
+        if (distance > config.sight_range)
+            continue;
+        const auto score = zombie_threat(*enemy, distance, glm::distance(position, anchor));
+        if (score > best || (target && score == best && enemy->serial >= target->serial))
+            continue;
+        const auto head = position + glm::vec3{0, zombie_height(enemy->kind) * 0.91f, 0};
+        const auto ray = head - eye;
+        const float length = glm::length(ray);
+        if (length < 0.01f || world_.raycast(eye, ray / length, length) ||
+            smoke_blocks(smoke_, eye, head, tick_))
+            continue;
+        aim = ray;
+        best = score;
+        target = &*enemy;
+    }
+
+    state.target_seen_seconds = target ? state.target_seen_seconds + kTickSeconds : 0.0f;
+    if (rescue && !pool) {
+        const auto goal = rescue->state.position;
+        if (glm::distance(feet, goal) <= kReviveRadius - 0.25f) {
+            cmd.yaw = yaw_towards(feet, goal);
+            cmd.pitch = -0.6f;
+            set_button(cmd, Button::Use, true);
+        } else {
+            approach(goal);
+        }
+        return cmd;
+    }
+
+    cmd.weapon_slot = zombie_bot_weapon(bot.loadout, target != nullptr);
+    if (config.weapon_slot && owns_weapon(bot.loadout.owned, *config.weapon_slot))
+        cmd.weapon_slot = *config.weapon_slot;
+    const auto& weapon = arsenal_.at(cmd.weapon_slot);
+    const auto& held = bot.loadout.weapons[cmd.weapon_slot];
+    if (target) {
+        // Keep strafing through the reload. The ordinary weapon simulation
+        // still handles cadence, ADS, spread, recoil and the trigger edge.
+        const bool aligned = aim_zombie_bot(cmd, config, bot.loadout, aim, tick_, id);
+        const bool ready = state.target_seen_seconds >= 0.25f * config.reaction_seconds;
+        set_button(cmd, Button::Aim, !weapon.melee);
+        set_button(cmd, Button::Fire,
+                   ready && aligned && (weapon.automatic || !held.trigger_was_held));
+        set_button(cmd, Button::Reload, !weapon.melee && held.ammo == 0);
+        if (!pool && nearest > 7.0f && nearest < std::numeric_limits<float>::max() &&
+            glm::distance(target->position, feet) > 4.0f) {
+            approach(anchor, true);
+        } else {
+            evade_zombie(cmd, nav_, feet, pool.value_or(target->position), anchor, tick_, id);
+        }
+        return cmd;
+    }
+    if (pool) {
+        evade_zombie(cmd, nav_, feet, *pool, anchor, tick_, id);
+        return cmd;
+    }
+
+    // Between contacts, only take a short reachable detour on the human's
+    // side of any closed gate. The normal Use resolver still checks reach,
+    // line of sight, prices and the server wallet after movement.
+    std::optional<ZombieTarget> job;
+    glm::vec3 destination{};
+    const auto here = nearest_walkable(nav_, feet);
+    const auto consider = [&](ZombieUse kind, std::size_t index, glm::vec3 point, glm::vec3 inward,
+                              float height) {
+        const auto spot = point + inward * 1.6f - glm::vec3{0, height, 0};
+        if (glm::distance(spot, anchor) > 9.0f)
+            return;
+        const auto distance = glm::distance(spot, feet);
+        if (job && distance >= glm::distance(destination, feet))
+            return;
+        if (here) {
+            const auto there = nav_.cell_of(spot);
+            if (!there || !nav_.walkable(*there) || nav_.region(*there) != nav_.region(*here))
+                return;
+        }
+        job = ZombieTarget{kind, index, point, eye_height};
+        destination = spot;
+    };
+    for (std::size_t i = 0; i < markers_.wallguns.size(); ++i) {
+        const auto& gun = markers_.wallguns[i];
+        if (zombie_bot_wants_gun(gun, bot.loadout, arsenal_, rules_.weapons, economy_.points[id]))
+            consider(ZombieUse::WallGun, i, gun.position, gun.inward, 1.3f);
+    }
+    if (!job) {
+        for (std::size_t i = 0; i < std::min(markers_.windows.size(), economy_.boards.size());
+             ++i) {
+            // A repair takes less time than tearing a board. Never trap
+            // the last attacker outside by continuously rebuilding under it.
+            if (economy_.boards[i] == kWindowBoards ||
+                std::any_of(zombies_.begin(), zombies_.end(), [i](const auto& enemy) {
+                    return enemy && enemy->window == i && enemy->state == ZombieState::Tear;
+                }))
+                continue;
+            const auto& window = markers_.windows[i];
+            consider(ZombieUse::Window, i, window.position + glm::vec3{0, 1.3f, 0}, window.inward,
+                     1.3f);
+        }
+    }
+    if (job) {
+        const auto ray = job->point - eye;
+        const auto actual = zombie_target(markers_, economy_, feet, ray, eye_height);
+        if (actual.kind == job->kind && actual.index == job->index &&
+            zombie_sight(world_, feet, actual)) {
+            cmd.yaw = yaw_towards(eye, job->point);
+            cmd.pitch = std::clamp(std::atan2(ray.y, std::hypot(ray.x, ray.z)),
+                                   -glm::radians(89.0f), glm::radians(89.0f));
+            set_button(
+                cmd, Button::Use,
+                job->kind == ZombieUse::Window || !has_button(bot.last_command, Button::Use));
+            return cmd;
+        }
+        approach(destination);
+    } else if (nearest > 3.5f && nearest < std::numeric_limits<float>::max()) {
+        approach(anchor);
+    }
+    set_button(cmd, Button::Reload, !weapon.melee && held.ammo <= weapon.magazine_size / 2);
+    return cmd;
 }
 
 // Gathers what a bot can perceive: the nearest living enemy, whether it has

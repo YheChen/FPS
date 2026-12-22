@@ -45,6 +45,23 @@ jobs:
       - name: Test
         run: ctest --test-dir build --build-config Debug --output-on-failure --timeout 120
 
+      - name: Join the next Zombies round on a live dedicated server
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/build/late-join"
+          cd "$GITHUB_WORKSPACE/build/late-join"
+          "$GITHUB_WORKSPACE/build/game/fps_server" --port 18715 --bots 0 --mode zombies \
+            --map maps/coldstore.glb --run-seconds 130 >server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; tail -25 "$GITHUB_WORKSPACE/build/late-join/server.log"' EXIT
+          sleep 2
+          "$GITHUB_WORKSPACE/build/tests/engine_tests" '[livejoin]'
+          kill -INT "$server"
+          wait "$server"
+          trap - EXIT
+          grep -F 'Late join player 1 entered Zombies round 2 with' server.log
+
   sanitizers:
     runs-on: ubuntu-latest
     steps:
@@ -177,6 +194,11 @@ jobs:
               node tools/web_smoke.mjs --horde "$renderer" --quality "$quality"
             done
           done
+
+      - name: Reach round ten in offline Zombies with three bot teammates
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 95
+        run: node tools/web_smoke.mjs --zombie-run --quality off
 
       - name: Check web package identities
         run: python3 tools/test_web_build_id.py

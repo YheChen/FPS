@@ -9,6 +9,7 @@
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
+#include "game/shared/zombies.h"
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
@@ -156,14 +157,14 @@ ClientArgs parse_client_args(int argc, char** argv) {
         else
             args.error = "Unknown bot match mode. Choose a mode in Play vs Bots.";
     };
+    bool invalid_bots = false;
     const auto bot_count = [&](std::string_view value) {
         int count = 0;
         const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
-        if (result.ec == std::errc{} && result.ptr == value.data() + value.size() && count > 0 &&
-            count < game::kMaxPlayers)
+        invalid_bots = result.ec != std::errc{} || result.ptr != value.data() + value.size() ||
+                       count < 0 || count >= kMaxPlayers;
+        if (!invalid_bots)
             args.bots = count;
-        else
-            eng::log::warn("Choose a bot count between 1 and {}", game::kMaxPlayers - 1);
     };
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -184,8 +185,7 @@ ClientArgs parse_client_args(int argc, char** argv) {
         } else if (arg == "--editor") {
             args.editor = true;
         } else if (arg == "--bots") {
-            if (const auto value = next_value())
-                bot_count(*value);
+            bot_count(next_value().value_or(""));
         } else if (arg == "--mode") {
             bot_mode(next_value().value_or(""));
         } else if (arg == "--watch") {
@@ -336,9 +336,10 @@ ClientArgs parse_client_args(int argc, char** argv) {
         quality(*preset);
     // A plain invite targets this build's server even if the recipient has
     // previously played on a different server.
-    if (const auto count = query_param("bots"))
-        bot_count(*count);
-    if (const auto mode = query_param("mode"); args.bots && mode)
+    const auto bots = query_param("bots");
+    if (bots)
+        bot_count(*bots);
+    if (const auto mode = query_param("mode"); mode && (bots || args.bots || *mode == "zombies"))
         bot_mode(*mode);
     if (const auto code = query_param("watch")) {
         args.watch = *code;
@@ -355,8 +356,14 @@ ClientArgs parse_client_args(int argc, char** argv) {
         args.name = *name;
     }
 #endif
-    if (!explicit_map && args.bots && args.bot_mode == MatchMode::Zombies)
-        args.map = kZombieMaps.front();
+    if (args.bot_mode == MatchMode::Zombies) {
+        if (invalid_bots || args.bots > kMaxZombieBots)
+            args.error = "Choose solo or up to three bot teammates for Zombies.";
+        if (!explicit_map && args.start_local_match())
+            args.map = kZombieMaps.front();
+    } else if (invalid_bots) {
+        eng::log::warn("Choose a bot count between 1 and {}", kMaxPlayers - 1);
+    }
     if (args.watch) {
         const auto& id = *args.watch;
         const auto end = id.data() + id.size();

@@ -109,7 +109,26 @@ TEST_CASE("neither shorter streaks nor fresh Survival runs add to a personal bes
     CHECK(game::valid_challenges(state));
 }
 
-TEST_CASE("even a maximum increment saturates at each goal and awards all 46 bits once",
+TEST_CASE("Zombies tracks the best round across runs and counts five real rescues",
+          "[challenges][zombies]") {
+    ChallengeProgress state;
+    game::rotate_challenges(state, kMonday);
+    CHECK(game::credit_challenges(state, Metric::ZombieRound, 9).xp == 0);
+    CHECK(game::credit_challenges(state, Metric::ZombieRound, 7).xp == 0);
+    CHECK(state.achievements[40] == 9);
+    CHECK(game::credit_challenges(state, Metric::ZombieRound, 10).xp == 300);
+    CHECK(game::credit_challenges(state, Metric::ZombieRound, 20).xp == 600);
+    CHECK(game::credit_challenges(state, Metric::ZombieRound, 30).xp == 1000);
+    CHECK(game::credit_challenges(state, Metric::ZombieRound, 31).xp == 0);
+    for (int i = 0; i < 4; ++i)
+        CHECK(game::credit_challenges(state, Metric::ZombieRevive).xp == 0);
+    CHECK(game::credit_challenges(state, Metric::ZombieRevive).xp == 350);
+    CHECK(game::credit_challenges(state, Metric::ZombieRevive).xp == 0);
+    CHECK(state.achievements[28] == 0);  // Survival progress remains independent.
+    CHECK(game::valid_challenges(state));
+}
+
+TEST_CASE("even a maximum increment saturates at each goal and awards every completion bit once",
           "[challenges]") {
     ChallengeProgress state;
     game::rotate_challenges(state, kMonday);
@@ -129,7 +148,8 @@ TEST_CASE("even a maximum increment saturates at each goal and awards all 46 bit
         CHECK(state.earned[i] == state.day);
     }
     CHECK(total.xp == expected);
-    CHECK(total.completed == (std::uint64_t{1} << 46) - 1);
+    CHECK(total.completed ==
+          (std::uint64_t{1} << (game::kChallengeCount + game::kAchievementCount)) - 1);
     CHECK(game::completed_challenges(state) == total.completed);
     CHECK(game::valid_challenges(state));
 }

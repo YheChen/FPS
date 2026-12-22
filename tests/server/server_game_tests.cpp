@@ -3931,11 +3931,11 @@ TEST_CASE("Relay halves the reviver's uninterrupted hold for a teammate",
     Harness h(map, machine_arsenal());
     h.game.set_zombie_crowd(1);
     REQUIRE(h.join(1, "medic") == 0);
+    REQUIRE(h.join(2, "scout") == 1);
     earn_points(h);
     press_machine(h, *map.markers.power);
     press_machine(h, map.markers.perk_machines[0].position);
     REQUIRE(game::has_zombie_perk(h.game.economy().perks[0], game::ZombiePerk::Relay));
-    REQUIRE(h.join(2, "scout") == 1);
     REQUIRE(h.drive_until(2, grenade_command(true), MsgType::PlayerDied, 240) > 0);
     h.net.clear();
     const auto help = use_machine(map.markers.perk_machines[0].position);
@@ -3944,6 +3944,32 @@ TEST_CASE("Relay halves the reviver's uninterrupted hold for a teammate",
     h.drive_tick(1, help);
     CHECK(h.net.count(MsgType::PlayerRespawned) == 2);
 }
+
+TEST_CASE(
+    "public Zombies credits the standing team and the reviver through the regular challenge gate",
+    "[server][zombies][challenges]") {
+    Harness h(zombie_room({{0, 1, 0}, {1.3f, 1, 0}}));
+    game::StatsStore stats;
+    h.game.set_stats(&stats);
+    REQUIRE(h.join(1, "medic", code_a) == 0);
+    REQUIRE(h.join(2, "patient", code_b) == 1);
+    h.tick(30);
+    const auto* medic = stats.find_profile(eng::sha1_hex(code_a));
+    const auto* patient = stats.find_profile(eng::sha1_hex(code_b));
+    REQUIRE(medic);
+    REQUIRE(patient);
+    CHECK(medic->challenges.achievements[40] == 1);
+    CHECK(patient->challenges.achievements[42] == 1);
+    REQUIRE(h.drive_until(2, grenade_command(true), MsgType::PlayerDied, 240) > 0);
+    game::InputCommand help;
+    game::set_button(help, game::Button::Use, true);
+    h.drive(1, help, game::kReviveTicks);
+    CHECK(medic->challenges.achievements[43] == 1);
+    CHECK(patient->challenges.achievements[43] == 0);
+}
+
+#include "tests/server/zombie_bot_cases.h"
+#include "tests/server/zombie_seat_cases.h"
 
 TEST_CASE("a bloater warns, bursts and hurts both sides with grenade falloff",
           "[server][zombies][special]") {
@@ -4308,7 +4334,7 @@ TEST_CASE("a zombie's swing lands only on a player still in reach", "[server][zo
     }
 }
 
-TEST_CASE("a solo Zombies run ends at its player's down and keeps the round reached",
+TEST_CASE("a solo Zombies run ends at its second down and keeps the round reached",
           "[server][zombies]") {
     Harness h(zombie_room({{0.0f, 1.0f, 0.0f}}), test_arsenal(), true);
     TempDir dir;
@@ -4342,6 +4368,14 @@ TEST_CASE("a solo Zombies run ends at its player's down and keeps the round reac
     CHECK(deaths[0].killer == game::kNoPlayer);
     CHECK(deaths[0].source == game::KillSource::Zombie);
     CHECK(h.net.count(MsgType::PlayerDamaged) == 3);
+    REQUIRE(h.game.phase() == game::MatchPhase::Playing);
+    h.net.clear();
+    h.tick(game::kReviveTicks - 1);
+    CHECK(h.net.count(MsgType::PlayerRespawned) == 0);
+    h.tick();
+    REQUIRE(h.net.count(MsgType::PlayerRespawned) == 1);
+    h.net.clear();
+    REQUIRE(h.drive_until(1, {}, MsgType::PlayerDied, 1200) > 0);
     CHECK(h.game.phase() == game::MatchPhase::Ended);
     const auto final = decode_to(h.net.sent, 1, MsgType::MatchState, game::read_match_state);
     REQUIRE_FALSE(final.empty());
@@ -4516,6 +4550,9 @@ TEST_CASE("The Zombies seat limit holds across a withdrawn featured map",
         h.game.set_featured_maps({featured});
         h.tick(15);
         REQUIRE(h.drive_until(1, grenade_command(true), MsgType::PlayerDied, 240) > 0);
+        h.tick(game::kReviveTicks);
+        REQUIRE(h.game.add_zombie({0, 0, 0}));
+        REQUIRE(h.drive_until(1, {}, MsgType::MatchSummary, 1200) > 0);
         REQUIRE(h.game.phase() == game::MatchPhase::Ended);
         h.tick(1200);
         REQUIRE(h.game.map_name() == featured.name);

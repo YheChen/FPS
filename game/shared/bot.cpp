@@ -81,6 +81,8 @@ float combat_range_scale(std::uint8_t slot) {
     }
 }
 
+}  // namespace
+
 // Presses the movement buttons that carry the bot toward `direction` (a
 // unit vector in the ground plane) while it keeps looking along `yaw`. The
 // route is in world space and the buttons are in the view's frame, so the
@@ -100,8 +102,6 @@ void press_toward(InputCommand& command, const glm::vec2& direction, float yaw) 
     set_button(command, Button::Right, sideways > kSector);
     set_button(command, Button::Left, sideways < -kSector);
 }
-
-}  // namespace
 
 std::optional<std::size_t> nearest_enemy(const glm::vec3& from, Team team,
                                          std::span<const BotTarget> candidates) {

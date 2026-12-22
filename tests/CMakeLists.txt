@@ -128,6 +128,7 @@ if(NOT EMSCRIPTEN)
         server/map_library_tests.cpp
         server/vote_kick_tests.cpp
         server/server_game_tests.cpp
+        server/zombie_live_join_tests.cpp
         server/balance_archive_tests.cpp
         server/replay_archive_tests.cpp
         server/signalling_router_tests.cpp

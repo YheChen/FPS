@@ -1952,7 +1952,8 @@ std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r) {
     const auto best_of = r.u8();
     const auto overtime = r.u8();
     const auto pauses = r.u8();
-    if (!map || !rules || !bots || *bots >= kMaxPlayers || !skill ||
+    if (!map || !rules || !bots || *bots >= kMaxPlayers ||
+        (*mode == MatchMode::Zombies && *bots > kMaxZombieBots) || !skill ||
         *skill > static_cast<std::uint8_t>(BotSkill::Deadly) || !spectators || *spectators > 1 ||
         !ready_up || *ready_up > 1 || !best_of ||
         (*best_of != 0 && !valid_series_length(*best_of)) || !overtime || *overtime > 1 ||
@@ -2808,15 +2809,20 @@ std::optional<LibraryResultMsg> read_library_result(eng::ByteReader& r) {
     return LibraryResultMsg{*action, status, std::move(*path)};
 }
 
-std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r) {
+std::optional<ChallengeProgress> read_challenge_state(eng::ByteReader& r,
+                                                      std::size_t achievements) {
+    if (achievements > kAchievementCount)
+        return std::nullopt;
     ChallengeProgress state;
     state.day = r.u32().value_or(0);
     for (auto& count : state.challenges)
         count = r.u16().value_or(0);
-    for (auto& count : state.achievements)
-        count = r.u16().value_or(0);
-    for (auto& day : state.earned)
-        day = r.u32().value_or(0);
+    // Older stats files have shorter parallel arrays. Only the on-disk
+    // version selects that layout. Network messages always carry every slot.
+    for (std::size_t i = 0; i < achievements; ++i)
+        state.achievements[i] = r.u16().value_or(0);
+    for (std::size_t i = 0; i < achievements; ++i)
+        state.earned[i] = r.u32().value_or(0);
     // A single short read poisons the reader for the entire block.
     if (!r.ok() || !valid_challenges(state))
         return std::nullopt;

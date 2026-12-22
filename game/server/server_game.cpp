@@ -329,15 +329,17 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
         const glm::vec3 spawn = pick_spawn(player.team);
         player.state.position = spawn;
         objectives_.state.rungs[slot] = 0;
+        const bool waiting =
+            mode() == MatchMode::Zombies && phase_ == MatchPhase::Playing && survival_.wave != 0;
         if (mode() == MatchMode::Zombies)
-            reset_zombie_wallet(slot, kZombieStartPoints);
+            reset_zombie_wallet(slot, waiting ? 0u : kZombieStartPoints);
         set_spawn_loadout(player, slot);
         party_join(player);
         if (mode() == MatchMode::Search && phase_ != MatchPhase::Warmup)
             prepare_search_player(player, false);
-        // A duel round in progress is not joined: wait for the next one.
-        if (round_mode(mode()) && phase_ != MatchPhase::Warmup &&
-            (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing)) {
+        // A new arrival watches a teammate until the next round starts.
+        if (waiting || (round_mode(mode()) && phase_ != MatchPhase::Warmup &&
+                        (round_.phase != RoundPhase::Buy || phase_ != MatchPhase::Playing))) {
             player.observing = true;
             player.alive = false;
             player.health.current = 0.0f;
@@ -561,8 +563,10 @@ void ServerGame::handle_input(Player& player, eng::ByteReader& reader, eng::ISer
 }
 
 bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
-    if (coop_mode(mode()))
-        return false;  // wave composition belongs to the simulation
+    if (mode() == MatchMode::Survival ||
+        (mode() == MatchMode::Zombies &&
+         (!zombie_teammates_ || count > kMaxZombieBots || survival_.wave)))
+        return false;  // Set the team before the run, never during a round.
     std::size_t bots = 0;
     for (const auto& p : players_)
         if (p && p->is_bot)
@@ -593,6 +597,11 @@ bool ServerGame::set_bot_count(std::size_t count, eng::IServerTransport& net) {
 }
 
 bool ServerGame::add_bot(std::string name) {
+    if (mode() == MatchMode::Zombies &&
+        (!zombie_teammates_ || survival_.wave ||
+         std::count_if(players_.begin(), players_.end(),
+                       [](const auto& p) { return p && p->is_bot; }) >= kMaxZombieBots))
+        return false;
     const auto slot = next_slot();
     if (slot == kNoPlayer) {
         eng::log::warn("Cannot add bot '{}': server full", name);
@@ -602,7 +611,9 @@ bool ServerGame::add_bot(std::string name) {
     Player player;
     player.peer = 0;  // never used: send() is skipped for bots
     player.is_bot = true;
-    player.selected = bot_class(slot);
+    player.selected = mode() == MatchMode::Zombies ? PlayerClass{} : bot_class(slot);
+    if (mode() == MatchMode::Zombies)
+        reset_zombie_wallet(slot, kZombieStartPoints);
     if (bot_config_.weapon_slot) {
         // A test pin replaces the matching class slot, never the knife.
         const auto pinned = *bot_config_.weapon_slot;
@@ -762,7 +773,12 @@ void ServerGame::tick(eng::IServerTransport& net) {
         // identically for both, so bots exercise the real movement, combat,
         // scoring and recording code rather than a parallel imitation of it.
         InputCommand command = player.last_command;
-        if (player.is_bot) {
+        if (player.is_bot && mode() == MatchMode::Zombies) {
+            command = zombie_bot_command(id);
+            command.sequence = ++player.last_processed_input;
+            if (player.blind_ticks)
+                --player.blind_ticks;
+        } else if (player.is_bot) {
             auto config = bot_personality(
                 player.invader ? bot_config_for(player.invader->skill) : bot_config_, id);
             if (player.invader) {

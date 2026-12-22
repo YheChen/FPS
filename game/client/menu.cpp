@@ -29,6 +29,7 @@
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/client/zombie_setup.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/house_presets.h"
 #include "game/shared/house_rules.h"
@@ -37,6 +38,7 @@
 #include "game/shared/player_class.h"
 #include "game/shared/series.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 
 namespace game {
 namespace {
@@ -435,10 +437,10 @@ struct Column {
         ImGui::PopID();
     }
 
-    // Local matches need an opponent. A private host can leave every
-    // remaining seat free for human players.
+    // Offline competitive modes require an opponent. Zombies also
+    // supports a solo run, leaving all three ally slots optional.
     void match_setup(RoomSettingsMsg& setup, std::span<const std::string> maps,
-                     std::size_t min_bots) const {
+                     std::size_t min_bots, std::size_t humans = 1) const {
         const float top = min_bots ? 238.0f : 290.0f;
         const float step = min_bots ? 58.0f : 48.0f;
         const auto choose_map = [&](const auto& options) {
@@ -462,10 +464,15 @@ struct Column {
             choice(top + step, "Mode", kModes[mode].menu, mode, kModes.size()));
         if (mode != static_cast<std::size_t>(setup.mode)) {
             adapt_house_rules(setup.rules, setup.mode);
-            if (setup.mode == MatchMode::Zombies)
+            if (setup.mode == MatchMode::Zombies) {
                 setup.map = kZombieMaps.front();
-            else if (static_cast<MatchMode>(mode) == MatchMode::Zombies)
+                setup.bots = 0;
+                setup.skill = RoomSettingsMsg{}.skill;
+            } else if (static_cast<MatchMode>(mode) == MatchMode::Zombies) {
                 setup.map = maps.front();
+                if (min_bots && !setup.bots)
+                    setup.bots = 1;
+            }
         }
         if (!series_mode(setup.mode) || setup.map.starts_with(kCustomMapPrefix))
             setup.best_of = 0;
@@ -489,20 +496,22 @@ struct Column {
             return;
         }
         if (setup.mode == MatchMode::Zombies) {
-            // The horde is the server's, so there is no bot count to pick.
-            if (min_bots == 0) {
-                setup.bots = 0;
-                setup.skill = RoomSettingsMsg{}.skill;
-            }
-            const float info = top + 2 * step - 3;
-            text(draw, at(0, info), 20 * s, white,
-                 min_bots ? "Hold out alone against the horde."
-                          : "Up to eight players against the horde.",
-                 kMiddle, true);
-            text(draw, at(0, info + 31), 17 * s, muted, "Use points to buy guns, ammo and access.",
-                 kMiddle);
-            text(draw, at(0, info + 57), 17 * s, muted, "Hold Use to board windows or revive.",
-                 kMiddle);
+            const bool offline = min_bots != 0;
+            const auto limit = zombie_bot_limit(humans);
+            setup.bots = std::min(setup.bots, limit);
+            ImGui::BeginDisabled(limit == 0);
+            setup.bots = static_cast<std::uint8_t>(
+                choice(top + 2 * step, "Bot allies", zombie_bot_label(setup.bots, humans, offline),
+                       setup.bots, limit + 1u));
+            ImGui::EndDisabled();
+            if (setup.bots)
+                segments(top + 3 * step, "Skill", setup.skill,
+                         std::array{"EASY", "NORMAL", "HARD", "DEADLY"});
+            else
+                text(draw, at(0, top + 3 * step), 18 * s, muted,
+                     humans == 1 ? "Solo gets one automatic self-revive per run."
+                                 : "Hold Use to revive a downed teammate.",
+                     kMiddle);
             return;
         }
         if (setup.mode == MatchMode::Duel) {
@@ -1440,8 +1449,12 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (editing && room_tab_ != RoomTab::Team) {
             const bool pending = feedback_ == Feedback::Pending;
             ImGui::BeginDisabled(pending);
+            const auto& players = status.net->players();
+            const auto humans = static_cast<std::size_t>(std::count_if(
+                players.begin(), players.end(),
+                [](const auto& entry) { return !entry.second.bot && !entry.second.name.empty(); }));
             if (room_tab_ == RoomTab::Setup)
-                body.match_setup(draft_, maps_, 0);
+                body.match_setup(draft_, maps_, 0, humans);
             else if (room_tab_ == RoomTab::House)
                 body.house_rules(draft_, house_tab_, 288);
             else
@@ -1454,6 +1467,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                      body.half_button(478, true, "SEND EDITOR MAP"))
                 action = MenuAction::UploadMap;
             const bool restart = state.stage == SeriesStage::Finished && draft_.best_of;
+            const bool full =
+                draft_.mode == MatchMode::Zombies && humans + draft_.bots > kMaxZombiePlayers;
+            ImGui::BeginDisabled(full);
             if (body.half_button(478, false,
                                  pending   ? "SAVING..."
                                  : restart ? "NEW SERIES"
@@ -1462,15 +1478,18 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                 action = MenuAction::ApplySettings;
             }
             ImGui::EndDisabled();
+            ImGui::EndDisabled();
             const bool rejected = feedback_ == Feedback::Rejected || feedback_ == Feedback::Invalid;
-            text(draw, body.at(0, 516), 17 * s, rejected ? danger : muted,
-                 feedback_ == Feedback::Invalid ? "Check editor validation and supported modes."
-                 : rejected                     ? "Settings declined. Check the map and free seats."
+            text(draw, body.at(0, 516), 17 * s, full || rejected ? danger : muted,
+                 full                             ? "Zombies has eight seats, including bot allies."
+                 : feedback_ == Feedback::Invalid ? "Check editor validation and supported modes."
+                 : rejected ? "Settings declined. Check the map and free seats."
                  : feedback_ == Feedback::Applied         ? "Settings applied."
                  : pending                                ? "Waiting for the server..."
                  : !same_settings(draft_, room_.settings) ? "Apply changes before resuming."
                  : restart                     ? "Start a new series or turn off Best of in Rules."
                  : room_tab_ == RoomTab::House ? "Drag a value or use the arrows to adjust it."
+                 : draft_.mode == MatchMode::Zombies ? "Friends who join mid-run play next round."
                  : draft_.best_of ? "Only the warmup map is set by the host."
                                   : "Send the current editor draft or choose an arena.",
                  kMiddle);

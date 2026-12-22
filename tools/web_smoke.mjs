@@ -34,6 +34,7 @@
 //   --measure      measure first and repeat visits to the lobby.
 //   --delay-ms N   add N ms before each HTTP response with --measure.
 //   --pwa          also verify installation, offline play and updates.
+//   --zombie-run   play Cold Store offline with three allied bots to round ten.
 //   --horde PATH   benchmark 48 actors in the courtyard (baseline or instanced).
 //   --quality Q    override AO, shadows and fog together (off, low, high).
 //   --bots N       start a local TDM match and check that the player joins.
@@ -99,6 +100,10 @@ const UI = has('--ui') || PWA;
 // Optional practice-map benchmark. Keep the published page and regular CI run untouched.
 const MAP = flag('--map');
 const HORDE = flag('--horde');
+const ZOMBIE_RUN = has('--zombie-run');
+if (ZOMBIE_RUN && (HORDE || MAP || UI || has('--connect') || has('--bots') || MEASURE)) {
+    throw new Error('Use --zombie-run on its own with --quality');
+}
 if (has('--horde') && (!['baseline', 'instanced'].includes(HORDE) ||
                        MAP || UI || has('--connect') || has('--bots'))) {
     throw new Error('Use --horde baseline|instanced on its own with --quality');
@@ -243,6 +248,7 @@ async function launchChrome(profileDir) {
         bin,
         [
             '--headless=new',
+            '--mute-audio',
             '--remote-debugging-port=0',
             `--user-data-dir=${profileDir}`,
             '--window-size=960,600',
@@ -627,9 +633,17 @@ async function main() {
             }, sessionId);
         }
 
-        const bots = Number(flag('--bots', 0));
+        if (ZOMBIE_RUN) {
+            // Keep the 60 Hz server advancing on a software rasterizer.
+            // This leaves the game's tick rate and difficulty untouched.
+            await cdp.send('Emulation.setDeviceMetricsOverride', {
+                width: 480, height: 270, deviceScaleFactor: 1, mobile: false,
+            }, sessionId);
+        }
+        const bots = ZOMBIE_RUN ? 3 : Number(flag('--bots', 0));
         const page = new URL(`http://127.0.0.1:${port}/${PAGE}`);
         if (bots) page.searchParams.set('bots', String(bots));
+        if (ZOMBIE_RUN) page.searchParams.set('mode', 'zombies');
         if (has('--quality')) {
             const quality = flag('--quality', '');
             if (!['off', 'low', 'high'].includes(quality)) throw new Error('Invalid --quality');
@@ -804,7 +818,30 @@ async function main() {
             }
             if (bots) {
                 if (after.ui !== 'match' || !consoleLines.some(l => l.text.includes(`: ${bots} bots, skill`)))
-                    failures.push('Local TDM did not start with the requested number of bots');
+                    failures.push('Local match did not start with the requested number of bots');
+                if (ZOMBIE_RUN && !failures.length) {
+                    const started = consoleLines.some(l => l.text.includes("Local match on 'maps/coldstore.glb': 3 bots"));
+                    if (!started) failures.push('Cold Store did not load');
+                    else {
+                        let highest = 0;
+                        let index = 0;
+                        const finished = () => {
+                            for (; index < consoleLines.length; ++index) {
+                                const line = consoleLines[index].text;
+                                const entry = line.match(/Zombies round ([0-9]+):/);
+                                if (entry && Number(entry[1]) > highest) {
+                                    highest = Number(entry[1]);
+                                    log(`Offline Cold Store with three allies reached round ${highest}`);
+                                }
+                                if (line.includes('Match summary received:') || highest >= 10) return true;
+                            }
+                            return false;
+                        };
+                        const complete = await waitFor(finished, 25 * 60_000);
+                        if (!complete || highest < 10)
+                            failures.push(`Expected round 10 in one offline run, last round ${highest}`);
+                    }
+                }
                 if (has('--full-match') && !failures.length) {
                     const result = () => consoleLines.find(l =>
                         l.text.includes(`Match summary received: ${bots + 1} players`));

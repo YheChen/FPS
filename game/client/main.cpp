@@ -1289,9 +1289,9 @@ int main(int argc, char** argv) {
     }
     const auto args = game::parse_client_args(argc, argv);
     if (args.horde_benchmark &&
-        (!args.run_seconds || args.editor || args.bots || args.connect_host || args.watch ||
-         args.screenshot_marker || args.replay_path || args.tutorial_capture || args.room ||
-         args.create_private)) {
+        (!args.run_seconds || args.editor || args.start_local_match() || args.connect_host ||
+         args.watch || args.screenshot_marker || args.replay_path || args.tutorial_capture ||
+         args.room || args.create_private)) {
         eng::log::error("--horde-benchmark requires an offline run with --run-seconds");
         return 1;
     }
@@ -1302,8 +1302,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (args.screenshot_marker &&
-        (!args.screenshot || !args.run_seconds || args.bots || args.editor || args.connect_host ||
-         args.replay_path || args.create_private || args.room || args.tutorial_capture)) {
+        (!args.screenshot || !args.run_seconds || args.start_local_match() || args.editor ||
+         args.connect_host || args.replay_path || args.create_private || args.room ||
+         args.tutorial_capture)) {
         eng::log::error("--screenshot-marker requires an offline --screenshot with --run-seconds");
         return 1;
     }
@@ -2007,7 +2008,7 @@ int main(int argc, char** argv) {
         eng::log::warn("{}", menu_error);
     } else if (args.editor) {
         mode = Mode::Editor;
-    } else if (args.bots) {
+    } else if (args.start_local_match()) {
 #if defined(__EMSCRIPTEN__)
         launch_from_args = true;
         deferred = game::MenuAction::Bots;

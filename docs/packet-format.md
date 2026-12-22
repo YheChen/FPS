@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 51, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 52, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -67,7 +67,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 41 | MapChunk | C↔S | R | 1–8 per custom map transfer | 8201 B | total file size, offset and JSON bytes |
 | 42 | CompetitionAction | C→S | R | on request | 3 B | toggle ready, choose a map, pause or resume |
 | 43 | CompetitionState | S→C | R | private join and changes | 1,062 B | ready players, series, scores and pauses |
-| 44 | ChallengeProgress | S→**profile owner** | R | public join, rotation and progress changes | 265 B | UTC day, challenge and achievement counters, earned dates and completion notices |
+| 44 | ChallengeProgress | S→**profile owner** | R | public join, rotation and progress changes | 289 B | UTC day, challenge and achievement counters, earned dates and completion notices |
 | 45 | EquipCosmetics | C→S | R | up to four per second | 4 B | skin, emblem and spray IDs |
 | 46 | SprayRequest | C→S | R | five-second placement cooldown | 1 B | no payload |
 | 47 | SprayPlaced | S→C | R | successful placement | 26 B | spray ID, world point and surface normal |
@@ -227,7 +227,7 @@ length within 0.001 of 1 and absolute y at most 0.5). Human players within
 32 m receive it, and spectators follow the delayed stream. No decal state
 enters movement, snapshots or replays.
 
-### ChallengeProgress (M102, protocol 41, S→profile owner, reliable)
+### ChallengeProgress (M102 and M132, protocol 52, S→profile owner, reliable)
 
 The server sends the full state to the profile owner in public rooms.
 Guests, other players and spectators receive no copy. Only the server
@@ -238,15 +238,18 @@ look up the same goals and descriptions in `game/shared/challenge_catalog.inc`.
 |-------|------|------------|
 | day | u32 | 1–2,932,896 UTC days since 1970-01-01 |
 | challenges | 6 × u16 | Three dailies, then three weeklies, each from zero to the selected goal |
-| achievements | 40 × u16 | Permanent counters in catalog order, each from zero to its goal |
-| earned | 40 × u32 | Zero until the corresponding achievement reaches its goal, then a UTC day from 1 through `day` |
-| completed | 2 × u32 | Low word first. Bits 0–5 indicate newly completed challenges and 6–45 newly earned achievements. Bits 46–63 must be zero. |
+| achievements | 44 × u16 | Permanent counters in catalog order, each from zero to its goal |
+| earned | 44 × u32 | Zero until the corresponding achievement reaches its goal, then a UTC day from 1 through `day` |
+| completed | 2 × u32 | Low word first. Bits 0–5 indicate newly completed challenges and 6–49 newly earned achievements. Bits 50–63 must be zero. |
 
 Only slots at their goal can trigger notices. Newly earned achievements
 must be dated `day`. A single event can set several bits.
 Joining or rotating sends zero notice bits so reconnecting
-does not repeat a celebration. Stats version 5 saves the same 256-byte
-state per profile without the notice bits. An all-zero state on disk
+does not repeat a celebration. Stats version 8 saves the same 280-byte
+state per profile without the notice bits. Versions 5–7 stored 40 counters
+and dates (256 bytes). The reader fills the four new slots with zero.
+The new permanent slots track reaching rounds 10, 20 and 30 in Zombies
+and reviving five teammates. An all-zero state on disk
 means the profile has no progress yet, including profiles from older files.
 
 ### Reports and remote administration (M121, protocol 46, reliable)
@@ -360,7 +363,7 @@ and whether the bots fit alongside the human players.
 |-------|------|------------|
 | map   | string | 1–64 bytes, normalized asset-relative path without `..` segments, colons or ASCII control characters |
 | mode  | u8 | 0 FFA, 1 TDM, 2 CTF, 3 Domination, 4 Search & Destroy, 5 Gun Game, 6 Kill Confirmed, 7 Hardpoint, 8 Survival, 9 Infected, 10 One in the Chamber, 11 Duel, 12 Zombies |
-| bots  | u8 | 0–15. The server requires 0 in Survival and Zombies. Survival reserves at least one slot for enemies. Zombies allows up to eight players. |
+| bots  | u8 | 0–15. Survival requires 0 and reserves a seat for enemies. Zombies accepts 0–3 allies in private rooms and 0 in public rooms, with at most eight occupied seats including allies. |
 | skill | u8 | 0 = Easy, 1 = Normal, 2 = Hard, 3 = Deadly |
 | rules | 29 B | house rules in the order below |
 | spectators | u8 | 0 = disabled, 1 = allowed (default) |
@@ -375,7 +378,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 14 replay. The replay stores
+the settings in a room reply and a version 15 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -738,7 +741,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 14 uses
+team flags even when a delta inherits those fields. Replay version 15 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -816,12 +819,16 @@ Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
 
-### Zombies (M126–130, protocol 51)
+### Zombies (M126–132, protocol 52)
 
 Up to eight players join team A. The server maintains the horde in its
 own pool of 64 entities. Team A's `MatchState` score is the round reached
 (0–999), and during play the timer reports seconds left in the break
-between rounds. Revives use the Use button, as in Survival.
+between rounds. Revives use the Use button, as in Survival. A solo
+survivor can automatically revive once per run. The server advances the
+same progress counter for 180 ticks. New arrivals during a run have the
+alive flag clear and no points. At the next round the server sends
+`PlayerRespawned` and sets their balance to the lowest on the team.
 
 Section 6 uses the Survival layout. `wave` is the round
 (0–999), `remaining` is the zombies still to kill this round (at most the
@@ -884,10 +891,12 @@ their predicted shots against the same capsules.
 by a zombie, a bloater blast or acid reports kill source 5 and killer
 255. A bloater burst uses GrenadeExploded with thrower 255.
 
-Replay version 14 writes the starting round (u16, 1–999) and optional
+Replay version 15 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
 weapon count. Other modes require 1 and 0 respectively. House rules
-remain part of the recording. Version 14 replays the Use edges and holds
+remain part of the recording. Version 15 allows up to three teammates
+within eight seats. The simulation restores late entry and tracks whether
+the solo rescue has been spent. It replays the Use edges and holds
 from inputs. Ownership, ammo, points, barriers, window boards, repair
 progress, credit and the zombie's assigned window enter the checksum together with
 kind, boss state, attack targets, active acid, power, perk purchase order,

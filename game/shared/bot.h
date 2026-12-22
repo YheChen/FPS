@@ -293,6 +293,9 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
                                   std::span<const glm::vec3> teammates = {},
                                   const MoveConfig& movement = kMove);
 
+// Steer along a unit direction in the XZ plane while looking along yaw.
+void press_toward(InputCommand& command, const glm::vec2& direction, float yaw);
+
 // Yaw that points from `from` toward `to`, in the project's convention
 // (yaw 0 looks down -Z, positive yaw turns toward +X).
 float yaw_towards(const glm::vec3& from, const glm::vec3& to);

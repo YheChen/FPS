@@ -128,7 +128,8 @@ ChallengeReward credit_challenges(ChallengeProgress& progress, Metric metric,
     if (progress.day == 0 || progress.day > kLastChallengeDay || amount == 0)
         return reward;
 
-    const bool best = metric == Metric::SurvivalWave || metric == Metric::Streak;
+    const bool best =
+        metric == Metric::SurvivalWave || metric == Metric::ZombieRound || metric == Metric::Streak;
     const auto advance = [&](const ChallengeDefinition& definition, std::uint16_t& value,
                              std::size_t bit) {
         if (metric != definition.metric || value >= definition.goal)

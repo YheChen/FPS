@@ -9,7 +9,7 @@ namespace game {
 
 inline constexpr std::size_t kDailyCount = 3;
 inline constexpr std::size_t kChallengeCount = 6;
-inline constexpr std::size_t kAchievementCount = 40;
+inline constexpr std::size_t kAchievementCount = 44;
 inline constexpr std::uint32_t kLastChallengeDay = 2'932'896;  // 9999-12-31
 inline constexpr std::array<std::uint8_t, 4> kBadgeThresholds{1, 5, 15, 30};
 inline constexpr std::uint8_t kMaxChallengeBadge =
@@ -40,6 +40,8 @@ enum class Metric : std::uint8_t {
     FlagReturn,
     PointCapture,
     TagConfirm,
+    ZombieRound,
+    ZombieRevive,
 };
 
 struct ChallengeDefinition {
@@ -61,7 +63,7 @@ struct ChallengeProgress {
 
 struct ChallengeReward {
     std::uint32_t xp = 0;
-    // Newly completed daily (0..2), weekly (3..5) and permanent (6..45) slots.
+    // Newly completed daily (0..2), weekly (3..5) and permanent (6..49) slots.
     std::uint64_t completed = 0;
 };
 
@@ -72,7 +74,7 @@ bool valid_challenges(const ChallengeProgress& progress);
 std::uint64_t completed_challenges(const ChallengeProgress& progress);
 std::uint8_t challenge_badge(const ChallengeProgress& progress);
 
-// The server filters events before calling this. SurvivalWave and Streak
+// The server filters events before calling this. SurvivalWave, ZombieRound and Streak
 // report the current value, all other metrics report an increment.
 ChallengeReward credit_challenges(ChallengeProgress& progress, Metric metric,
                                   std::uint16_t amount = 1);

@@ -28,6 +28,8 @@ void MatchReplay::restart() {
     g.zombie_start_round_ = replay_.zombie_round;
     g.zombie_crowd_ = replay_.zombie_crowd;
     g.set_bot_config(replay_.bots);
+    if (g.mode() == MatchMode::Zombies)
+        g.allow_zombie_teammates();  // Reapply recorded add_bot events.
     for (const auto& seat : replay_.players) {
         auto& p = g.players_[seat.id].emplace(ServerGame::Player{});
         p.is_bot = seat.bot;

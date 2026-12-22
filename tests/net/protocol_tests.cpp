@@ -729,6 +729,18 @@ TEST_CASE("LibraryResult uses a map for actions and no map for listing errors",
     }
 }
 
+TEST_CASE("Zombies settings accept up to three allies and reject a fourth", "[protocol][zombies]") {
+    constexpr auto type = game::MessageType::RoomSettings;
+    game::RoomSettingsMsg request{"maps/coldstore.glb", game::MatchMode::Zombies};
+    for (std::uint8_t bots = 0; bots < game::kMaxPlayers; ++bots) {
+        request.bots = bots;
+        const auto decoded = decode(encode(request), type, game::read_room_settings);
+        CHECK(decoded.has_value() == (bots <= 3));
+        if (decoded)
+            CHECK(decoded->bots == bots);
+    }
+}
+
 TEST_CASE("challenge progress separates saved completions from new notices",
           "[protocol][challenges]") {
     constexpr auto type = game::MessageType::ChallengeProgress;
@@ -740,16 +752,18 @@ TEST_CASE("challenge progress separates saved completions from new notices",
     state.challenges[5] = game::challenge_definition(state.day, 5).goal;
     state.achievements[0] = game::achievement_definition(0).goal;
     state.earned[0] = state.day - 1;
-    state.achievements[39] = game::achievement_definition(39).goal;
-    state.earned[39] = state.day;
+    state.achievements.back() = game::achievement_definition(game::kAchievementCount - 1).goal;
+    state.earned.back() = state.day;
     const auto initial = decode(encode(message), type, read);
     REQUIRE(initial);
     CHECK(initial->progress == state);
     CHECK(initial->completed == 0);
 
-    message.completed = (std::uint64_t{1} << 45) | (1u << 5) | 1u;
+    message.completed =
+        (std::uint64_t{1} << (game::kChallengeCount + game::kAchievementCount - 1)) | (1u << 5) |
+        1u;
     const auto bytes = encode(message);
-    REQUIRE(bytes.size() == 265);
+    REQUIRE(bytes.size() == 289);
     CHECK(bytes.front() == 44);
     check_framing(message, type, read);
     const auto decoded = decode(bytes, type, read);
@@ -787,7 +801,7 @@ TEST_CASE("challenge progress rejects bad dates, impossible counters and false n
         CHECK_FALSE(decode(encode(message), type, read));
     }
     SECTION("unfinished and unknown slots cannot trigger notices") {
-        for (const auto bit : {0, 6, 45, 46, 63}) {
+        for (const auto bit : {0, 6, 45, 46, 49, 50, 63}) {
             message.completed = std::uint64_t{1} << bit;
             CHECK_FALSE(decode(encode(message), type, read));
         }

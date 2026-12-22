@@ -96,10 +96,22 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
     bar.box(-174, 0, 348, 52, ui::panel);
     bar.box(-174, 0, 4, 52, ui::accent);
     const auto number = net.team_score(Team::A);
+    std::size_t team = 0;
+    bool joining = false;
     if (zombies) {
-        std::size_t team = 0;
-        for (const auto& [id, member] : net.players())
-            team += member.team == Team::A ? 1u : 0u;
+        for (const auto& [id, member] : net.players()) {
+            if (member.team != Team::A)
+                continue;
+            const auto score = net.scores().find(id);
+            const auto deaths =
+                score == net.scores().end() ? std::uint16_t{0} : score->second.deaths;
+            if (zombies_ui::joining_next_round(member.alive, net.downed(id), deaths)) {
+                if (id == net.my_id())
+                    joining = true;
+            } else {
+                ++team;
+            }
+        }
         const auto top = zombies_ui::top_bar(number, wave, team);
         label(-115, 26, 24, 98, ui::accent, top.round);
         const bool resting = top.left.empty();
@@ -151,9 +163,11 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
                   std::format("WATCHING   {}   /   {} HP", it->second.name, it->second.health));
         }
         if (!net.downed(me)) {
-            bar.box(-174, 58, 348, 28, ui::panel);
+            bar.box(-174, 58, 348, joining ? 48.0f : 28.0f, ui::panel);
             label(0, 72, 16, 328, ui::accent,
-                  zombies ? zombies_ui::out_line() : std::string("OUT   /   REJOIN NEXT WAVE"));
+                  zombies ? zombies_ui::out_line(joining) : "OUT   /   REJOIN NEXT WAVE");
+            if (joining)
+                label(0, 92, 15, 328, ui::white, "You start with the team's lowest point total.");
             return;
         }
         target = me;
@@ -214,6 +228,13 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
     const int seconds = (wave.bleed_ticks[target] + 59) / 60;
     const auto ticks = wave.revive_ticks[target];
     bar.box(-174, 58, 348, 47, ui::panel);
+    if (zombies && team == 1 && target == me) {
+        label(0, 70, 17, 325, ui::accent,
+              std::format("SELF-REVIVE   {}%", 100 * ticks / kReviveTicks));
+        label(0, 92, 16, 325, ui::white, "ONCE PER SOLO RUN");
+        bar.box(-174, 105, 348.0f * ticks / kReviveTicks, 4, ui::accent);
+        return;
+    }
     label(0, 70, 17, 325, ui::danger,
           std::format("{}   /   BLEED OUT IN {}s",
                       target == me ? "DOWNED" : net.players().at(target).name, seconds));

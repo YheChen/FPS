@@ -81,6 +81,10 @@ void ServerGame::zombie_use(std::uint8_t id, bool held, eng::IServerTransport& n
         target = zombie_target(markers_, economy_, feet,
                                view_direction(player.view_yaw, player.view_pitch),
                                eye_height_for(player.state));
+        // A revive hold may not be consumed if somebody else reaches the
+        // casualty first. Recheck the actual target after movement too.
+        if (player.is_bot && target.kind != ZombieUse::WallGun && target.kind != ZombieUse::Window)
+            target = {};
         if (target.kind != ZombieUse::None && !zombie_sight(world_, feet, target))
             target = {};
     }

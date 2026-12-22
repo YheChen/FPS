@@ -67,6 +67,13 @@ struct ClientArgs {
     // So the map has to be chosen before the server can be asked which one it
     // is running; a mismatch is caught at the welcome instead.
     std::string map = "maps/arena01.glb";  // --map
+
+    // An offline Zombies run can have zero bot teammates. A join link
+    // with no bot count still goes to the server named by the link.
+    bool start_local_match() const {
+        return bots > 0 || (bot_mode == MatchMode::Zombies && !connect_host && !watch && !room &&
+                            !create_private && !replay_path && !editor);
+    }
 };
 
 ClientArgs parse_client_args(int argc, char** argv);

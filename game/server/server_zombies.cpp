@@ -14,6 +14,7 @@
 #include "engine/core/log.h"
 #include "engine/net/byte_buffer.h"
 #include "game/server/server_game.h"
+#include "game/shared/challenges.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/penetration.h"
 #include "game/shared/rng.h"
@@ -43,7 +44,7 @@ const float kZombieCone = std::cos(glm::radians(75.0f));
 std::size_t ServerGame::zombie_team() const {
     std::size_t team = 0;
     for (const auto& p : players_)
-        if (p && p->team == Team::A)
+        if (p && p->team == Team::A && !p->observing)
             ++team;
     return team;
 }
@@ -64,6 +65,7 @@ void ServerGame::clear_zombies() {
     zombie_retries_.clear();
     zombie_ordinal_ = 0;
     zombie_round_team_ = 0;
+    zombie_self_revive_spent_ = false;
     zombie_queue_ = 0;
     zombie_serial_ = 0;
     next_zombie_tick_ = 0;
@@ -88,6 +90,28 @@ void ServerGame::start_zombie_round(eng::IServerTransport& net) {
     survival_.wave =
         survival_.wave == 0 ? zombie_start_round_ : static_cast<std::uint16_t>(survival_.wave + 1);
     balance_objective("round_started", kNoPlayer, Team::A, survival_.wave);
+    // Measurement crowds and operator-selected starting rounds skip
+    // normal progression. Neither can pay a round achievement.
+    if (!zombie_crowd_ && zombie_start_round_ == 1) {
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+            if (players_[id] && players_[id]->alive)
+                challenge_event(id, net, {{Metric::ZombieRound, survival_.wave}});
+    }
+    // Sample once, after the break's purchases. Simultaneous arrivals
+    // cannot lower each other's grant or earn credit for the previous round.
+    std::uint32_t poorest = kMaxZombiePoints;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+        if (players_[id] && !players_[id]->observing)
+            poorest = std::min(poorest, economy_.points[id]);
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        if (!players_[id] || !players_[id]->observing)
+            continue;
+        players_[id]->observing = false;
+        reset_zombie_wallet(id, poorest);
+        respawn_player(id, net);
+        eng::log::info("Late join player {} entered Zombies round {} with {} points", id,
+                       survival_.wave, poorest);
+    }
     zombie_round_team_ = zombie_team();
     zombie_ordinal_ = 0;
     zombie_retries_.clear();
@@ -113,7 +137,7 @@ void ServerGame::zombie_round_cleared(eng::IServerTransport& net) {
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         // Whoever bled out comes back for the next round, a reconnecting
         // player included.
-        if (held_[id].saved) {
+        if (held_[id].saved && !held_[id].saved->observing) {
             auto& saved = *held_[id].saved;
             saved.down = {};
             saved.cooking = false;
@@ -126,7 +150,7 @@ void ServerGame::zombie_round_cleared(eng::IServerTransport& net) {
                 set_spawn_loadout(saved, id);
             }
         }
-        if (players_[id] && !players_[id]->alive)
+        if (players_[id] && !players_[id]->alive && !players_[id]->observing)
             respawn_player(id, net);
     }
     eng::log::info("Zombies round {} cleared", survival_.wave);
@@ -290,16 +314,44 @@ std::vector<ZombieView> ServerGame::zombie_views(std::uint8_t viewer) const {
     return views;
 }
 
-void ServerGame::step_zombies(eng::IServerTransport& net) {
-    bool standing = false;
+bool ServerGame::zombie_team_down(eng::IServerTransport& net) {
     for (const auto& p : players_)
         if (p && p->team == Team::A && p->alive)
-            standing = true;
-    if (!standing) {
-        if (survival_.wave != 0)
-            end_match(net);
-        return;
+            return false;
+    if (!survival_.wave)
+        return true;
+
+    // A solo run gets one automatic rescue. Count the team at round
+    // start too, so disconnecting cannot turn a team wipe into a revive.
+    // Freeze the horde while the ordinary downed progress bar fills.
+    if (zombie_round_team_ == 1 && zombie_team() == 1) {
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            auto& p = players_[id];
+            if (!p || p->is_bot || p->observing || !p->down.bleed_ticks)
+                continue;
+            if (!zombie_self_revive_spent_) {
+                zombie_self_revive_spent_ = true;
+                p->down.reviver = id;
+            }
+            if (p->down.reviver != id)
+                break;
+            if (p->down_tick != tick_) {
+                --p->down.bleed_ticks;
+                if (++p->down.revive_ticks == kReviveTicks) {
+                    revive(id, net);
+                    balance_objective("self_revive", id, Team::A, survival_.wave);
+                }
+            }
+            return true;
+        }
     }
+    end_match(net);
+    return true;
+}
+
+void ServerGame::step_zombies(eng::IServerTransport& net) {
+    if (zombie_team_down(net))
+        return;
     if (survival_.wave == 0) {
         start_zombie_round(net);
     } else if (survival_.break_ticks && --survival_.break_ticks == 0) {
@@ -317,6 +369,8 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
                            economy_.perks) == ReviveResult::Revived) {
             if (helper < kMaxPlayers && players_[helper])
                 ++players_[helper]->stats.objectives;
+            if (helper != id && !zombie_crowd_)
+                challenge_event(helper, net, {{Metric::ZombieRevive}});
             balance_objective("revive", helper, Team::A, survival_.wave);
             revive(id, net);
         }
@@ -379,13 +433,6 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
             damage_player(strike.player, kNoPlayer, strike.damage, HitZone::Torso, net,
                           KillSource::Zombie);
     }
-    // The swing that downs the last player standing ends the run at once.
-    if (std::none_of(players_.begin(), players_.end(), [](const std::optional<Player>& p) {
-            return p && p->team == Team::A && p->alive;
-        })) {
-        end_match(net);
-        return;
-    }
     for (const auto index : horde.lost) {
         // Stranded on a ledge or behind a closed route: try again elsewhere.
         if (zombies_[index] && zombies_[index]->state != ZombieState::Dying) {
@@ -400,6 +447,9 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
         if (zombie)
             zombie->history.push(tick_, zombie_body(*zombie));
 
+    // The last swing can also trigger a solo rescue or a team wipe.
+    if (zombie_team_down(net))
+        return;
     if (!survival_.break_ticks) {
         const auto cap = zombie_crowd_ ? zombie_crowd_ : zombie_live_cap(zombie_team());
         if (zombie_queue_ && tick_ >= next_zombie_tick_ && live_zombies() < cap) {

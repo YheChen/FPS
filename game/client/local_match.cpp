@@ -19,6 +19,7 @@
 #include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombies.h"
 
 namespace game {
 
@@ -48,8 +49,12 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
         error = "Check the house rules for this mode.";
         return nullptr;
     }
-    // Co-op enemies join the local player under server control.
+    // Zombies bots are allies. The horde has its own pool.
     const bool coop = coop_mode(mode);
+    if (mode == MatchMode::Zombies && (bots < 0 || bots > kMaxZombieBots)) {
+        error = "Choose solo or up to three bot teammates for Zombies.";
+        return nullptr;
+    }
     if (!coop && (bots < 1 || bots >= kMaxPlayers)) {
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
         return nullptr;
@@ -79,10 +84,12 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
 
     auto pair = eng::make_loopback();
     auto state = std::make_unique<State>(map, arsenal, std::move(pair.server), rules);
-    if (coop) {
+    if (mode == MatchMode::Survival) {
         // Wave enemies join after the local player, under server control.
         eng::log::info("Local {} on '{}'", match_mode_name(mode), path);
     } else {
+        if (mode == MatchMode::Zombies)
+            state->server.allow_zombie_teammates();
         state->server.set_bot_config(bot_config_for(skill));
         for (int i = 1; i <= bots; ++i) {
             if (!state->server.add_bot("bot" + std::to_string(i))) {

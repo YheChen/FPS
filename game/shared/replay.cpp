@@ -19,6 +19,7 @@
 
 #include "engine/assets/paths.h"
 #include "engine/net/byte_buffer.h"
+#include "game/shared/zombies.h"
 
 namespace game {
 namespace {
@@ -145,7 +146,12 @@ bool read_weapon(eng::ByteReader& r, WeaponConfig& gun) {
     return r.ok() && valid_weapon(gun);
 }
 
-bool valid_players(std::span<const ReplayPlayer> players) {
+bool valid_players(std::span<const ReplayPlayer> players, MatchMode mode) {
+    if (mode == MatchMode::Zombies &&
+        (players.size() > kMaxZombiePlayers ||
+         std::ranges::count_if(players, [](const auto& p) { return p.bot; }) > kMaxZombieBots ||
+         std::ranges::any_of(players, [](const auto& p) { return p.team != Team::A; })))
+        return false;
     std::array<bool, kMaxPlayers> seen{};
     for (std::size_t i = 0; i < players.size(); ++i) {
         const auto& p = players[i];
@@ -359,7 +365,7 @@ bool valid_replay_message(std::span<const std::uint8_t> data) {
 std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     if (!valid_header(replay, replay.arsenal.size()) || !valid_bots(replay.bots) ||
         !valid_rules(replay.rules, replay.mode) || replay.players.size() > kMaxPlayers ||
-        !valid_players(replay.players) || replay.events.size() > kMaxReplayEvents ||
+        !valid_players(replay.players, replay.mode) || replay.events.size() > kMaxReplayEvents ||
         replay.marks.size() > kMaxReplayMarks || !valid_controls(replay))
         return {};
     eng::ByteWriter w;
@@ -468,7 +474,7 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
         if (!read_player(r, player))
             return std::nullopt;
     }
-    if (!valid_players(replay.players))
+    if (!valid_players(replay.players, replay.mode))
         return std::nullopt;
 
     const auto marks = r.u32();

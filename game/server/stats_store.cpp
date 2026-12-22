@@ -28,7 +28,7 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 7;
+constexpr std::uint16_t kStatsVersion = 8;
 
 // Keep both doubles bit-exact across restarts. The network buffer only has
 // f32, so use two little-endian words per value on disk.
@@ -74,7 +74,8 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
     // Keep the v1 name table intact. V2 appended a separate profile table
     // with digests and XP. V3 adds best wave, v4 rating and v5 challenge
     // progress. V6 appends the earned inventory and equipment.
-    // V7 appends the best Zombies round. These additions affect profiles only.
+    // V7 appends the best Zombies round. V8 expands both achievement
+    // arrays from 40 to 44 entries. These additions affect profiles only.
     const auto write_rows = [&](const Records& rows) {
         writer.u32(static_cast<std::uint32_t>(rows.size()));
         for (const auto& [key, record] : rows) {
@@ -157,7 +158,8 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                         return false;
                 }
                 if (*version >= 5) {
-                    const auto state = read_challenge_state(reader);
+                    const auto state =
+                        read_challenge_state(reader, *version < 8 ? 40u : kAchievementCount);
                     if (!state)
                         return false;
                     record.challenges = *state;

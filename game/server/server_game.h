@@ -160,6 +160,9 @@ public:
     // full. Bots are ordinary players whose commands are synthesized, so
     // snapshots, hit detection, scoring and replay recording need no special
     // cases for them.
+    // Only offline games and private rooms opt in. Public servers never
+    // use operator filler bots as cooperative teammates.
+    void allow_zombie_teammates() { zombie_teammates_ = true; }
     bool add_bot(std::string name);
     bool set_bot_count(std::size_t count, eng::IServerTransport& net);
     std::uint8_t next_slot(std::string_view profile = {}) const;
@@ -414,6 +417,7 @@ private:
     void handle_input(Player& player, eng::ByteReader& reader, eng::IServerTransport& net);
     // Gathers what a bot can perceive. Lives here, not in decide(), so the
     // decision layer stays a pure function with no world access.
+    InputCommand zombie_bot_command(std::uint8_t id);
     BotSenses sense_for_bot(std::uint8_t bot_id, const BotConfig& config);
     void bot_noise(std::uint8_t source, float radius);
     void bot_step(std::uint8_t source, glm::vec3 from);
@@ -464,6 +468,7 @@ private:
     void between_waves(eng::IServerTransport& net);
     SurvivalView survival_view(const std::bitset<kMaxPlayers>& visible) const;
     // Zombies (M126): server_zombies.cpp. Rounds share survival_'s view.
+    bool zombie_team_down(eng::IServerTransport& net);
     void step_zombies(eng::IServerTransport& net);
     void start_zombie_round(eng::IServerTransport& net);
     void zombie_round_cleared(eng::IServerTransport& net);
@@ -647,6 +652,8 @@ private:
     std::array<std::vector<ZombiePerk>, kMaxPlayers> perk_order_{};
     ZombieBarrierCollision barrier_collision_;
     std::array<std::uint8_t, kMaxPlayers> paid_repairs_{};
+    bool zombie_teammates_ = false;
+    bool zombie_self_revive_spent_ = false;
     std::uint16_t zombie_serial_ = 0;
     std::uint16_t zombie_queue_ = 0;  // still to rise this round
     std::uint32_t next_zombie_tick_ = 0;

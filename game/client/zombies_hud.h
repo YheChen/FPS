@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <string>
 #include <string_view>
+
+#include <glm/glm.hpp>
 
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
@@ -47,6 +50,51 @@ inline TopBar top_bar(std::uint16_t round, const SurvivalView& view, std::size_t
     bar.fill = total ? static_cast<float>(remaining) / static_cast<float>(total) : 0.0f;
     bar.alert = remaining != 0 && remaining <= 3;
     return bar;
+}
+
+// Use the confirmed clock even when the local player has no body to
+// track. The compass is relative to the view, including when looking up.
+inline std::string landing_clock(std::uint16_t ticks) {
+    const int seconds = (ticks + 59) / 60;
+    return std::format("{:02}:{:02}", seconds / 60, seconds % 60);
+}
+
+inline std::string pad_direction(glm::vec3 offset, glm::vec3 forward) {
+    const auto ahead = offset.x * forward.x + offset.z * forward.z;
+    const auto right = offset.z * forward.x - offset.x * forward.z;
+    if (std::abs(right) > std::abs(ahead) * 0.5f)
+        return right > 0 ? "RIGHT" : "LEFT";
+    return ahead < 0 ? "BEHIND" : "AHEAD";
+}
+
+inline TopBar escape_bar(std::uint16_t round, std::uint16_t ticks, const MapMarkers& map,
+                         glm::vec3 feet, glm::vec3 forward, bool participating) {
+    TopBar bar;
+    bar.round = std::format("ROUND {}", round);
+    bar.status = ticks > kZombieExfilTicks - 4 * 60 ? "ESCAPE CALLED" : "EXTRACTION";
+    bar.left = landing_clock(ticks);
+    bar.fill = static_cast<float>(ticks) / kZombieExfilTicks;
+    bar.alert = ticks <= 10 * 60;
+    bar.detail = "LANDING PAD";
+    if (participating && map.exfil) {
+        const auto& pad = *map.exfil;
+        if (zombie_inside(feet, pad.center, pad.size)) {
+            bar.detail = "ON PAD / HOLD";
+        } else {
+            const auto offset = pad.center - feet;
+            bar.detail = std::format("PAD {} {:.0f}m", pad_direction(offset, forward),
+                                     glm::length(glm::vec2{offset.x, offset.z}));
+        }
+    }
+    return bar;
+}
+
+inline std::string_view escape_result(const MatchSummaryMsg& summary, std::uint8_t id) {
+    if (!summary.exfil_complete)
+        return "RUN OVER";
+    if (id == kNoPlayer)
+        return summary.escaped_mask ? "EXTRACTED" : "NO ESCAPES";
+    return zombie_escaped(summary.escaped_mask, id) ? "YOU ESCAPED" : "LEFT BEHIND";
 }
 
 struct BossBar {
@@ -113,7 +161,8 @@ struct Prompt {
 // the player is holding another weapon.
 inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const ZombieTarget& target,
                          const ZombieEconomy& economy, std::uint32_t points, const Loadout& loadout,
-                         const Arsenal& arsenal, std::uint8_t allowed, bool gamepad = false) {
+                         const Arsenal& arsenal, std::uint8_t allowed, bool gamepad = false,
+                         std::uint16_t round = 0) {
     if (target.kind == ZombieUse::Window && target.index < economy.boards.size()) {
         const auto count = economy.boards[target.index];
         if (count < kWindowBoards)
@@ -125,6 +174,32 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
     const auto action = [&] {
         return gamepad ? std::format("Hold {} to", key) : std::format("{}:", key);
     };
+    if (target.kind == ZombieUse::Trap && target.index < map.traps.size() &&
+        target.index < economy.traps.size()) {
+        const auto& trap = economy.traps[target.index];
+        if (!economy.power)
+            return {"Arc trap   /   Power required", true};
+        if (trap.active_ticks)
+            return {
+                std::format("Live trap   /   Stay clear for {}s", (trap.active_ticks + 59) / 60),
+                true};
+        if (trap.cooldown_ticks)
+            return {std::format("Cooling   /   Ready in {}s", (trap.cooldown_ticks + 59) / 60),
+                    true};
+        return {
+            std::format("{} fire arc trap for {}   /   Hurts everyone", action(), kZombieTrapPrice),
+            points < kZombieTrapPrice};
+    }
+    if (target.kind == ZombieUse::Beacon && map.beacon && map.exfil) {
+        if (economy.exfil_ticks || economy.exfil_complete)
+            return {};
+        if (round < kZombieExfilRound)
+            return {std::format("Escape beacon   /   Unlocks at round {}", kZombieExfilRound),
+                    true};
+        return {std::format("{} call escape for {}   /   Arrives in {}s", action(),
+                            kZombieBeaconPrice, kZombieExfilTicks / 60),
+                points < kZombieBeaconPrice};
+    }
     if (target.kind == ZombieUse::Power && map.power && !economy.power)
         return {std::format("{} turn on power for the team", action())};
     if (target.kind == ZombieUse::Perk && target.index < map.perk_machines.size()) {

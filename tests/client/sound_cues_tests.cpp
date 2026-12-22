@@ -171,6 +171,44 @@ TEST_CASE("Only board losses and round boundaries trigger ambience", "[audio][zo
     CHECK(update(5, false).empty());
 }
 
+TEST_CASE("Arc damage, recharge and dispatch cues fire once across dropped and repeated frames",
+          "[zombies][audio][traps][exfil]") {
+    game::ZombieAmbience ambience;
+    game::ZombieEconomy economy;
+    economy.power = true;
+    const std::array traps{game::ZombieTrap{{0, 1, 0}, {6, 3, 4}, {4, 1, 0}}};
+    std::vector<game::ZombieSound> events;
+    const auto update = [&] {
+        events.clear();
+        const auto* cue = ambience.update(15, false, economy, {}, events, traps);
+        return std::string_view(cue ? cue : "");
+    };
+    CHECK(update().empty());
+    CHECK(events.empty());
+    economy.traps[0].active_ticks = 359;
+    update();
+    REQUIRE(events.size() == 1);
+    CHECK(std::string_view(events.front().file) == "zombie_trap.wav");
+    CHECK(events.front().position == traps[0].center);
+    update();
+    CHECK(events.empty());
+    economy.traps[0].active_ticks = 303;
+    update();
+    CHECK(events.size() == 1);
+    economy.traps[0].active_ticks = 0;
+    economy.traps[0].cooldown_ticks = 2;
+    update();
+    CHECK(events.empty());
+    economy.traps[0].cooldown_ticks = 0;
+    economy.exfil_ticks = game::kZombieExfilTicks;
+    CHECK(update() == "zombie_beacon.wav");
+    REQUIRE(events.size() == 1);
+    CHECK(std::string_view(events.front().file) == "zombie_ready.wav");
+    CHECK(events.front().position == traps[0].lever);
+    CHECK(update().empty());
+    CHECK(events.empty());
+}
+
 TEST_CASE("Replay audio ignores frozen ticks and recognises reused zombie slots",
           "[audio][zombies][replay]") {
     game::ReplayZombieAudio replay;

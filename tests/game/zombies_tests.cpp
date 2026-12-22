@@ -289,6 +289,7 @@ TEST_CASE("the pool cap, regeneration and XP follow the team and the round", "[z
     CHECK(game::zombie_regen(99.9f, 100.0f, 10'000) == 100.0f);
     CHECK(game::zombie_regen(0.0f, 100.0f, 10'000) == 0.0f);  // the downed are not healed
     CHECK(game::zombies_xp(0, 0, 1) == 0);
+    CHECK(game::zombies_xp(30, 2, 15, true) == game::zombies_xp(30, 2, 15, false) + 200);
     CHECK(game::zombies_xp(30, 2, 6) == 30 * 10 + 2 * 150 + 5 * 100);
     CHECK(game::zombies_xp(0xffffffffu, 0xffffffffu, game::kMaxZombieRound) == 1'000'000);
 }

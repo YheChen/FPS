@@ -96,12 +96,27 @@ struct ZombieMarkers {
     std::vector<std::optional<ZombieWindow>> windows;
     std::vector<std::optional<ZombieSpawn>> spawns;
     std::vector<std::optional<glm::vec3>> crates;
+    std::vector<std::optional<ZombieZone>> traps;
+    std::vector<std::optional<glm::vec3>> levers;
 
     bool machine(MapMarkers& map, const eng::GltfNode& node) {
         const std::string_view name = node.name;
         const glm::vec3 position{node.transform[3]};
         if (!in_pose_range(position))
             return false;
+        if (name == "exfil") {
+            const auto size = box_size(node.transform);
+            if (map.exfil || !size || !node.extras.empty())
+                return false;
+            map.exfil = ZombieZone{position, *size};
+            return true;
+        }
+        if (name == "beacon") {
+            if (map.beacon || !node.extras.empty())
+                return false;
+            map.beacon = position;
+            return true;
+        }
         if (name == "power" || name == "bench") {
             auto& control = name == "power" ? map.power : map.bench;
             if (control)
@@ -169,6 +184,14 @@ struct ZombieMarkers {
             return true;
         };
 
+        if (kind == "trap") {
+            const auto size = box_size(node.transform);
+            return size && node.extras.empty() &&
+                   put(traps, ZombieZone{position, *size}, kMaxZombieTraps);
+        }
+        if (kind == "lever")
+            return node.extras.empty() && put(levers, position, kMaxZombieTraps);
+
         // Require exactly the documented fields, rejecting duplicate keys,
         // fractional values and missing properties rather than inferring prices.
         const std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
@@ -222,6 +245,19 @@ struct ZombieMarkers {
         return false;
     }
 };
+
+// Also check hand-built maps which never pass through the glTF parser.
+std::optional<std::string> trap_or_escape_error(const MapMarkers& map) {
+    if (map.traps.size() > kMaxZombieTraps)
+        return "too many trap markers";
+    if (!map.traps.empty() && !map.power)
+        return "missing power for trap";
+    if (map.beacon && !map.exfil)
+        return "missing exfil for beacon";
+    if (map.exfil && !map.beacon)
+        return "missing beacon for exfil";
+    return std::nullopt;
+}
 
 bool collect_routes(const std::vector<Route>& routes, const RouteNames& names, Traversal& traversal,
                     std::string& error) {
@@ -289,10 +325,12 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         const bool pad = name.starts_with(pad_names.prefix);
         const bool teleport = name.starts_with(teleport_names.prefix);
         const bool piece = breakable_marker(name);
-        const bool machine = name == "power" || name == "bench" || name.starts_with("perk_") ||
+        const bool machine = name == "power" || name == "bench" || name == "beacon" ||
+                             name == "exfil" || name.starts_with("perk_") ||
                              name.starts_with("randomcrate_");
         const bool zombie = machine || name.starts_with("wallgun_") ||
                             name.starts_with("barrier_") || name.starts_with("window_") ||
+                            name.starts_with("trap_") || name.starts_with("lever_") ||
                             name.starts_with("zombie_spawn_");
         if (piece && node.mesh != -1 && !numbered_breakable(name))
             continue;
@@ -460,6 +498,23 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         error = "moving crate needs at least two positions";
         return std::nullopt;
     }
+    const auto count = std::max(zombies.traps.size(), zombies.levers.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i >= zombies.traps.size() || !zombies.traps[i]) {
+            error = "missing trap_" + std::to_string(i);
+            return std::nullopt;
+        }
+        if (i >= zombies.levers.size() || !zombies.levers[i]) {
+            error = "missing lever_" + std::to_string(i);
+            return std::nullopt;
+        }
+        const auto& zone = *zombies.traps[i];
+        markers.traps.push_back({zone.center, zone.size, *zombies.levers[i]});
+    }
+    if (const auto issue = trap_or_escape_error(markers)) {
+        error = *issue;
+        return std::nullopt;
+    }
     for (const auto& window : markers.windows) {
         if (window.area > markers.barriers.size()) {
             error = "Zombies window references a missing barrier";
@@ -511,6 +566,8 @@ std::optional<std::string> marker_error(const MapMarkers& markers, MatchMode mod
                 append("hill_1");
             break;
         case MatchMode::Zombies:
+            if (const auto issue = trap_or_escape_error(markers))
+                return issue;
             if (markers.windows.empty())
                 append("window_0");
             if (std::none_of(markers.zombie_spawns.begin(), markers.zombie_spawns.end(),

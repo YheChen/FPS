@@ -14,6 +14,7 @@
 #include "game/shared/player_movement.h"
 #include "game/shared/rng.h"
 #include "game/shared/zombie_bot.h"
+#include "game/shared/zombie_economy.h"
 
 namespace game {
 
@@ -119,6 +120,22 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
         }
     }
 
+    // During the final approach defend the landing zone. Keep firing on
+    // the way in and help downed teammates there, without running back
+    // across the map for repairs or a rescue just before takeoff.
+    const bool boarding = economy_.exfil_ticks && economy_.exfil_ticks <= 30 * 60;
+    const auto& pad = markers_.exfil;
+    const bool landing = pad && survival_.wave >= kZombieExfilRound &&
+                         (boarding || (nearest < std::numeric_limits<float>::max() &&
+                                       zombie_inside(anchor, pad->center, pad->size)));
+    if (landing) {
+        anchor = zombie_landing_goal(*pad, markers_, nav_, economy_.opened);
+        if (boarding && rescue && !zombie_inside(rescue->state.position, pad->center, pad->size))
+            rescue = nullptr;
+    }
+    const bool holding = landing && zombie_inside(feet, pad->center, pad->size) &&
+                         glm::distance(feet, anchor) <= 0.85f;
+
     // Use ordinary pathfinding for the approach. Keep the view on the
     // current threat when regrouping while firing.
     const auto approach = [&](glm::vec3 goal, bool fighting = false) {
@@ -137,11 +154,19 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
         press_toward(cmd, glm::normalize(heading), cmd.yaw);
     };
 
-    std::optional<glm::vec3> pool;
+    std::optional<glm::vec3> hazard;
     for (const auto& drop : acid_) {
         if (drop.view.landed && std::abs(drop.view.position.y - feet.y) < 0.6f &&
             glm::distance(feet, drop.view.position) < kAcidRadius + 0.5f) {
-            pool = drop.view.position;
+            hazard = drop.view.position;
+            break;
+        }
+    }
+
+    for (std::size_t i = 0; i < markers_.traps.size(); ++i) {
+        const auto& trap = markers_.traps[i];
+        if (economy_.traps[i].active_ticks && zombie_inside(feet, trap.center, trap.size)) {
+            hazard = trap.center;
             break;
         }
     }
@@ -175,7 +200,7 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
     }
 
     state.target_seen_seconds = target ? state.target_seen_seconds + kTickSeconds : 0.0f;
-    if (rescue && !pool) {
+    if (rescue && !hazard) {
         const auto goal = rescue->state.position;
         if (glm::distance(feet, goal) <= kReviveRadius - 0.25f) {
             cmd.yaw = yaw_towards(feet, goal);
@@ -201,16 +226,30 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
         set_button(cmd, Button::Fire,
                    ready && aligned && (weapon.automatic || !held.trigger_was_held));
         set_button(cmd, Button::Reload, !weapon.melee && held.ammo == 0);
-        if (!pool && nearest > 7.0f && nearest < std::numeric_limits<float>::max() &&
-            glm::distance(target->position, feet) > 4.0f) {
+        if (landing) {
+            if ((!boarding || economy_.exfil_ticks > 2 * 60) &&
+                (hazard || glm::distance(feet, target->position) < 4.0f))
+                evade_zombie(cmd, nav_, feet, hazard.value_or(target->position), anchor, tick_, id);
+            else if (!holding)
+                approach(anchor, true);
+        } else if (!hazard && nearest > 7.0f && nearest < std::numeric_limits<float>::max() &&
+                   glm::distance(target->position, feet) > 4.0f) {
             approach(anchor, true);
         } else {
-            evade_zombie(cmd, nav_, feet, pool.value_or(target->position), anchor, tick_, id);
+            evade_zombie(cmd, nav_, feet, hazard.value_or(target->position), anchor, tick_, id);
         }
         return cmd;
     }
-    if (pool) {
-        evade_zombie(cmd, nav_, feet, *pool, anchor, tick_, id);
+    if (landing) {
+        if (hazard && (!boarding || economy_.exfil_ticks > 2 * 60))
+            evade_zombie(cmd, nav_, feet, *hazard, anchor, tick_, id);
+        else if (!holding)
+            approach(anchor);
+        set_button(cmd, Button::Reload, !weapon.melee && held.ammo <= weapon.magazine_size / 2);
+        return cmd;
+    }
+    if (hazard) {
+        evade_zombie(cmd, nav_, feet, *hazard, anchor, tick_, id);
         return cmd;
     }
 

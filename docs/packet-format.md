@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 52, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 53, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -38,7 +38,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
 | 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 118 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw, ownership, Zombies perks and upgrades |
-| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 3 + 34·rows B, ≤ 10 rows per list | career records and tiers, ordered by kills, waves or rounds and separately by rating |
+| 15 | Leaderboard     | S→C | R | on join + match end (M29) | 4 + 34·rows B, ≤ 10 rows per list | career records, ratings and earliest escapes |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
 | 18 | RtcAnswer       | S→C | R | once per WebRTC join (M19b) | 8195 B | SDP |
@@ -50,7 +50,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 24 | GrenadeExploded | S→C | R | on blast (M55) | 20 B | id, thrower, burst position, kind, tick |
 | 25 | ObjectiveEvent  | S→C | R | on transition | 5 B | event kind, objective index, player, team |
 | 26 | HitConfirm      | S→**shooter** | R | on confirmed hit (M61) | 3 B | hit kind and victim |
-| 27 | MatchSummary    | S→C | R | match end | 6 + 43·rows B, ≤ 16 rows | winner, player stats and awards |
+| 27 | MatchSummary    | S→C | R | match end | 9 + 43·rows B, ≤ 16 rows | winner, player stats, awards and landing result |
 | 28 | VoteCast        | C→S | R | rate limited to 1 per 45 ticks | 2 B | option index |
 | 29 | VoteTally       | S→C | R | voting opens and on change | 2 + 67·choices B, ≤ 3 choices | maps, modes and counts |
 | 30 | Flashed         | S→**affected player** | R | on flash | 5 B | intensity |
@@ -67,7 +67,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 41 | MapChunk | C↔S | R | 1–8 per custom map transfer | 8201 B | total file size, offset and JSON bytes |
 | 42 | CompetitionAction | C→S | R | on request | 3 B | toggle ready, choose a map, pause or resume |
 | 43 | CompetitionState | S→C | R | private join and changes | 1,062 B | ready players, series, scores and pauses |
-| 44 | ChallengeProgress | S→**profile owner** | R | public join, rotation and progress changes | 289 B | UTC day, challenge and achievement counters, earned dates and completion notices |
+| 44 | ChallengeProgress | S→**profile owner** | R | public join, rotation and progress changes | 301 B | UTC day, challenge and achievement counters, earned dates and completion notices |
 | 45 | EquipCosmetics | C→S | R | up to four per second | 4 B | skin, emblem and spray IDs |
 | 46 | SprayRequest | C→S | R | five-second placement cooldown | 1 B | no payload |
 | 47 | SprayPlaced | S→C | R | successful placement | 26 B | spray ID, world point and surface normal |
@@ -227,7 +227,7 @@ length within 0.001 of 1 and absolute y at most 0.5). Human players within
 32 m receive it, and spectators follow the delayed stream. No decal state
 enters movement, snapshots or replays.
 
-### ChallengeProgress (M102 and M132, protocol 52, S→profile owner, reliable)
+### ChallengeProgress (M102, M132 and M133, protocol 53, S→profile owner, reliable)
 
 The server sends the full state to the profile owner in public rooms.
 Guests, other players and spectators receive no copy. Only the server
@@ -238,18 +238,20 @@ look up the same goals and descriptions in `game/shared/challenge_catalog.inc`.
 |-------|------|------------|
 | day | u32 | 1–2,932,896 UTC days since 1970-01-01 |
 | challenges | 6 × u16 | Three dailies, then three weeklies, each from zero to the selected goal |
-| achievements | 44 × u16 | Permanent counters in catalog order, each from zero to its goal |
-| earned | 44 × u32 | Zero until the corresponding achievement reaches its goal, then a UTC day from 1 through `day` |
-| completed | 2 × u32 | Low word first. Bits 0–5 indicate newly completed challenges and 6–49 newly earned achievements. Bits 50–63 must be zero. |
+| achievements | 46 × u16 | Permanent counters in catalog order, each from zero to its goal |
+| earned | 46 × u32 | Zero until the corresponding achievement reaches its goal, then a UTC day from 1 through `day` |
+| completed | 2 × u32 | Low word first. Bits 0–5 indicate newly completed challenges and 6–51 newly earned achievements. Bits 52–63 must be zero. |
 
 Only slots at their goal can trigger notices. Newly earned achievements
 must be dated `day`. A single event can set several bits.
 Joining or rotating sends zero notice bits so reconnecting
-does not repeat a celebration. Stats version 8 saves the same 280-byte
+does not repeat a celebration. Stats version 9 saves the same 292-byte
 state per profile without the notice bits. Versions 5–7 stored 40 counters
-and dates (256 bytes). The reader fills the four new slots with zero.
-The new permanent slots track reaching rounds 10, 20 and 30 in Zombies
-and reviving five teammates. An all-zero state on disk
+and dates (256 bytes), version 8 stored 44 (280 bytes). The reader fills
+missing slots with zero. Goals 44 and 45 (zero based) reward a first escape
+and escaping with the entire squad, including at least one teammate.
+A separate u16 following the best round on disk records the earliest escape
+or zero. A nonzero value ranges from 15 through the profile’s highest round. An all-zero state on disk
 means the profile has no progress yet, including profiles from older files.
 
 ### Reports and remote administration (M121, protocol 46, reliable)
@@ -336,9 +338,9 @@ RoomSettings without uploading it again. A public room can select only
 featured library maps. Map changes and welcomes use the same verified
 transfer, including on the delayed spectator timeline.
 
-### Leaderboard (M29, extended in M91, M97 and M126, protocol 48, S→C, reliable)
+### Leaderboard (M29, M91, M97, M126 and M133, protocol 53, S→C, reliable)
 
-Two lists follow the message type. Each starts with its own row count
+Three lists follow the message type. Each starts with its own row count
 (u8, 0–10) followed by the rows in server order. Each row carries
 the display name (string, 1–16 bytes), career kills, deaths and matches
 (three u32 values), `best_wave` (u16, 0–32000), `tier` (u8, as above) and
@@ -347,9 +349,10 @@ the display name (string, 1–16 bytes), career kills, deaths and matches
 The first list ranks career kills, except in Survival where it ranks
 completed runs by highest wave per profile, and in Zombies by highest
 round per profile. The second list ranks
-profiles by descending skill rating and rejects Unranked rows. Each
-list can contain players absent from the other. The client can switch
-between the two orders without learning any exact rating.
+profiles by descending skill rating and rejects Unranked rows. The
+third list ranks successful Zombies escapes. Its `best_round` values are
+15–999 in nondecreasing order. Ties sort by name then by profile ID.
+The list is empty in other modes. No list exposes profile IDs or exact ratings.
 
 ### Private rooms (M79, extended in M96 and M119, protocol 44)
 
@@ -378,7 +381,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 15 replay. The replay stores
+the settings in a room reply and a version 16 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -612,7 +615,7 @@ bit 6, and only Zombies uses bits 8–10.
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
 | 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 12 + 4·downed B in Survival and Zombies |
-| 9 | Zombies economy | 87 B plus 2 B per player with perks or upgrades, before hazards |
+| 9 | Zombies economy | 93 B plus 2 B per modified player and 5 B per active or cooling trap, before hazards |
 | 10 | boss and acid | 1 B plus 6 B for a live boss and 8 B per acid projectile or patch |
 | 8 | zombies | u8 count 0–48, then 7 or 10 bytes per zombie (below), written after every other section |
 
@@ -741,7 +744,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 15 uses
+team flags even when a delta inherits those fields. Replay version 16 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -819,7 +822,7 @@ Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
 
-### Zombies (M126–132, protocol 52)
+### Zombies (M126–133, protocol 53)
 
 Up to eight players join team A. The server maintains the horde in its
 own pool of 64 entities. Team A's `MatchState` score is the round reached
@@ -856,6 +859,17 @@ weapon slot bits, exclude the knife and must be allowed by the rules.
 The recipient must own each of their upgrades. Validate health against the
 reconstructed perks, even when a delta changes only one of the two.
 
+Protocol 53 appends a u8 trap mask. Bits 0–3 are trap IDs, the rest
+must be zero. In ascending ID order, each set bit adds active ticks
+(u16, 0–360), cooldown ticks (u16, 0–1,800) and buyer (u8, 0–15 or 255).
+Exactly one timer must be positive. Cooling traps require 255, and an
+active trap loses its buyer on disconnect. Power must be on. Omitted
+traps reset to idle. Next come pickup ticks (u16, 0–5,400), landed (u8,
+0 or 1) and escaped players (u16, one bit per seat, at most eight).
+A running timer or landing requires round 15 or later. Landing requires
+a zero timer. The mask must be empty until landing. The server samples
+feet in world-space boxes. Clients send only their ordinary Use input.
+
 Section 10 replaces the boss and acid list. The high bit of the first
 byte signals a live boss. The low seven bits count acid rows (0–16).
 If present, the boss comes first. Its u16 serial must name the only
@@ -891,7 +905,7 @@ their predicted shots against the same capsules.
 by a zombie, a bloater blast or acid reports kill source 5 and killer
 255. A bloater burst uses GrenadeExploded with thrower 255.
 
-Replay version 15 writes the starting round (u16, 1–999) and optional
+Replay version 16 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
 weapon count. Other modes require 1 and 0 respectively. House rules
 remain part of the recording. Version 15 allows up to three teammates
@@ -900,7 +914,8 @@ the solo rescue has been spent. It replays the Use edges and holds
 from inputs. Ownership, ammo, points, barriers, window boards, repair
 progress, credit and the zombie's assigned window enter the checksum together with
 kind, boss state, attack targets, active acid, power, perk purchase order,
-upgrades and crate state.
+upgrades and crate state. Version 16 also checks the active and cooldown
+timers, trap owners, pickup timer, landing flag and individual escape mask.
 
 ## Versioning
 
@@ -1059,6 +1074,8 @@ reused player slot cannot change the results. Fields appear in this order.
 | objective score | u16 | final rung (1–8) in Gun Game, otherwise match total |
 | longest life | u32 | ticks at 60 Hz |
 | after the rows, most damage, best accuracy, most objectives | 3 × u8 | row ids, or 255 for no award. Accuracy requires at least 20 shots |
+| landed | u8 | 0 or 1, set even for an empty pickup |
+| escaped players | u16 | At most eight bits naming team A rows. Zero before landing. When landed, team A wins if any bit is set, team B otherwise. Only named players receive win credit. |
 
 `VoteTally` begins with a u8 count of 1–3 distinct map and mode pairs.
 Each entry contains a map path (str, 1–64 bytes), mode (u8, 0–12) and

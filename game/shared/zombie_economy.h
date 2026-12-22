@@ -21,6 +21,14 @@ constexpr std::uint32_t zombie_award(bool kill, bool headshot, bool knife) {
     return !kill ? 10u : knife ? 130u : headshot ? 100u : 60u;
 }
 
+inline constexpr std::uint32_t kZombieTrapPrice = 500;
+inline constexpr std::uint32_t kZombieBeaconPrice = 3000;
+
+// Zones use full dimensions. Include feet on the edge of the painted area.
+inline bool zombie_inside(glm::vec3 feet, glm::vec3 center, glm::vec3 size) {
+    return glm::all(glm::lessThanEqual(glm::abs(feet - center), size * 0.5f));
+}
+
 inline constexpr std::uint32_t kZombieBenchPrice = 2500;
 inline constexpr std::uint32_t kZombieCratePrice = 650;
 inline constexpr std::uint8_t kCrateUses = 4;
@@ -36,7 +44,7 @@ std::uint8_t zombie_crate_draw(std::uint32_t tick, std::uint8_t player, std::uin
 std::uint8_t zombie_crate_move(std::uint32_t tick, std::uint8_t player, std::uint8_t current,
                                std::size_t count);
 
-enum class ZombieUse { None, WallGun, Barrier, Window, Power, Perk, Bench, Crate };
+enum class ZombieUse { None, WallGun, Barrier, Window, Power, Perk, Bench, Crate, Trap, Beacon };
 struct ZombieTarget {
     ZombieUse kind = ZombieUse::None;
     std::size_t index = 0;

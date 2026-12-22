@@ -94,6 +94,10 @@ ZombieTarget zombie_target(const MapMarkers& map, const ZombieEconomy& economy, 
         consider(ZombieUse::Perk, i, map.perk_machines[i].position);
     if (economy.crate < map.random_crates.size())
         consider(ZombieUse::Crate, economy.crate, map.random_crates[economy.crate]);
+    for (std::size_t i = 0; i < std::min(economy.traps.size(), map.traps.size()); ++i)
+        consider(ZombieUse::Trap, i, map.traps[i].lever);
+    if (map.beacon && map.exfil)
+        consider(ZombieUse::Beacon, 0, *map.beacon);
     return result;
 }
 

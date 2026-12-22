@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <numbers>
 #include <optional>
@@ -12,6 +13,7 @@
 
 #include "engine/rendering/mesh_data.h"
 #include "game/client/zombie_tracks.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/zombies.h"
@@ -89,6 +91,101 @@ inline void submit_boss_warning(const ZombiePose& pose, auto submit) {
             submit(Hazard::Box,
                    glm::scale(glm::rotate(tip, side * 0.8f, {0, 1, 0}), {0.14f, 0.04f, 1.1f}),
                    warning);
+        }
+    }
+}
+
+// Trigger boxes extend 20 cm below the floor so that a grounded player on
+// a seam counts. Trace the actual XZ edges above the floor markings.
+inline glm::vec3 zone_floor(glm::vec3 center, glm::vec3 size) {
+    return center - glm::vec3{0, size.y * 0.5f - 0.25f, 0};
+}
+
+inline void outline_zone(glm::vec3 origin, glm::vec3 size, glm::vec3 color, auto submit) {
+    for (const float side : {-0.5f, 0.5f}) {
+        const auto x = origin + glm::vec3{size.x * side, 0, 0};
+        const auto z = origin + glm::vec3{0, 0, size.z * side};
+        submit(Hazard::Box, glm::scale(glm::translate(glm::mat4{1}, x), {0.065f, 0.055f, size.z}),
+               color);
+        submit(Hazard::Box, glm::scale(glm::translate(glm::mat4{1}, z), {size.x, 0.055f, 0.065f}),
+               color);
+    }
+}
+
+// The lever lamp changes shape as well as colour. A short amber bar
+// fills while cooling, a green square is ready, red arcs mean stay away.
+inline void submit_traps(const MapMarkers& map, const ZombieEconomy& economy, auto submit) {
+    constexpr glm::vec3 danger{1.9f, 0.095f, 0.014f};
+    for (std::size_t i = 0; i < std::min(map.traps.size(), economy.traps.size()); ++i) {
+        const auto& box = map.traps[i];
+        const auto& trap = economy.traps[i];
+        const auto lamp = glm::translate(glm::mat4{1}, box.lever + glm::vec3{0, 0.80f, 0});
+        if (trap.cooldown_ticks) {
+            const float charge =
+                1 - static_cast<float>(trap.cooldown_ticks) / kZombieTrapCooldownTicks;
+            submit(Hazard::Box, glm::scale(lamp, {0.28f, 0.04f + 0.20f * charge, 0.28f}),
+                   glm::vec3{1.3f, 0.46f, 0.01f});
+        } else if (economy.power) {
+            submit(Hazard::Box, glm::scale(lamp, glm::vec3{0.24f}),
+                   trap.active_ticks ? danger : glm::vec3{0.025f, 1.25f, 0.21f});
+        }
+        if (!trap.active_ticks)
+            continue;
+        const auto ground = zone_floor(box.center, box.size);
+        outline_zone(ground, box.size, danger, submit);
+        // Two staggered arcs jump across the longest side of the grate.
+        // Drive their flicker from ticks so paused games freeze in place.
+        const bool along_x = box.size.x > box.size.z;
+        const float span = std::max(box.size.x, box.size.z);
+        const float width = std::min(box.size.x, box.size.z);
+        const auto base = glm::rotate(glm::translate(glm::mat4{1}, ground),
+                                      along_x ? 0.0f : glm::radians(90.0f), {0, 1, 0});
+        const float time = static_cast<float>(trap.active_ticks) * 0.24f;
+        for (const float side : {-1.0f, 1.0f}) {
+            const float z = width * 0.25f * side;
+            const float dx = span / 6.0f;
+            float y = 0.65f;
+            for (int j = 0; j < 6; ++j) {
+                const auto segment = static_cast<float>(j);
+                const float next =
+                    j == 5 ? 0.65f : 0.73f + 0.45f * std::sin(time * side + 2.7f * segment);
+                const float dy = next - y;
+                const auto at = glm::translate(base, {(segment - 2.5f) * dx, (y + next) * 0.5f, z});
+                const auto arc = glm::rotate(at, std::atan2(dy, dx), {0, 0, 1});
+                submit(Hazard::Box, glm::scale(arc, {std::hypot(dx, dy) + 0.03f, 0.045f, 0.045f}),
+                       glm::vec3{2.1f, 0.53f, 0.14f});
+                y = next;
+            }
+        }
+    }
+}
+
+// The perimeter remains fixed throughout the call. In the final five
+// seconds the freight lift's four cable ends descend from the hatch.
+inline void submit_landing(const MapMarkers& map, const ZombieEconomy& economy, auto submit,
+                           auto cube) {
+    if (!map.exfil || (!economy.exfil_ticks && !economy.exfil_complete))
+        return;
+    const auto& pad = *map.exfil;
+    const auto ground = zone_floor(pad.center, pad.size);
+    constexpr glm::vec3 mint{0.04f, 1.42f, 0.83f};
+    outline_zone(ground, pad.size, mint, submit);
+    const auto ticks = economy.exfil_ticks;
+    const float radius =
+        std::min(pad.size.x, pad.size.z) * (0.22f + static_cast<float>(ticks % 120) / 480.0f);
+    const auto disc = glm::translate(glm::mat4{1}, ground);
+    submit(Hazard::Ring, glm::scale(disc, {radius, 1, radius}), mint);
+    if (ticks > 5 * 60)
+        return;
+    const float drop = 0.25f + 3.40f * (1.0f - static_cast<float>(ticks) / 300.0f);
+    for (const float x : {-0.25f, 0.25f}) {
+        for (const float z : {-0.25f, 0.25f}) {
+            const auto reel = glm::translate(disc, {x * pad.size.x, 3.92f, z * pad.size.z});
+            const auto line = glm::translate(reel, {0, -drop * 0.5f, 0});
+            cube(glm::scale(line, {0.045f, drop, 0.045f}), glm::vec3{0.17f, 0.22f, 0.25f});
+            const auto tip = glm::translate(reel, {0, -drop, 0});
+            cube(glm::scale(tip, {0.25f, 0.42f, 0.25f}), glm::vec3{0.95f, 0.47f, 0.04f});
+            submit(Hazard::Box, glm::scale(tip, {0.27f, 0.11f, 0.27f}), mint);
         }
     }
 }

@@ -470,6 +470,9 @@ private:
     // Zombies (M126): server_zombies.cpp. Rounds share survival_'s view.
     bool zombie_team_down(eng::IServerTransport& net);
     void step_zombies(eng::IServerTransport& net);
+    void step_zombie_traps(eng::IServerTransport& net);
+    void call_zombie_exfil(std::uint8_t id, eng::IServerTransport& net);
+    void land_zombie_exfil(eng::IServerTransport& net);
     void start_zombie_round(eng::IServerTransport& net);
     void zombie_round_cleared(eng::IServerTransport& net);
     bool spawn_zombie();

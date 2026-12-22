@@ -628,6 +628,16 @@ class Arena:
         """Interaction point on the front plate, with a HUD label for moving crate pads."""
         self.marker(name, position, **({"room": room} if room else {}))
 
+    def trap(self, index, center, size, lever):
+        """A non-solid damage volume paired with its activation handle."""
+        self.marker(f"trap_{index}", center, size=size)
+        self.marker(f"lever_{index}", lever)
+
+    def escape(self, beacon, center, size):
+        """The one call point and its non-solid landing zone."""
+        self.marker("beacon", beacon)
+        self.marker("exfil", center, size=size)
+
     def barrier(self, index, center, size, price):
         self.marker(f"barrier_{index}", center, size=size, price=price)
 

@@ -787,6 +787,28 @@ def horde_sounds(root):
             delayed(tone(.60, 2 * last, decay=7, volume=.17), .22))
 
 
+def extraction_sounds(root):
+    # A contactor closes on each pulse. Independent seed leaves all
+    # earlier sound banks byte-identical.
+    rng = random.Random(133)
+
+    def cue(name, *layers):
+        phrase = soft_clip(mix(*layers), 1.2)
+        write_wav(root / f"zombie_{name}.wav",
+                  normalize(fade_out(attack_ramp(phrase, .003), .035), .67))
+
+    hum = mix(*(tone(.44, 60 * n, decay=3.1, volume=.4 / n) for n in range(1, 7)))
+    cue("trap", hum, sweep(.14, 1400, 110, 19, .42),
+        *(delayed(band_pass(noise_burst(.15, 31, rng=rng), 680, 4100), t)
+          for t in [0, .025, .08, .23, .248]))
+    cue("ready", tone(.22, 659.26, decay=12, volume=.36),
+        delayed(tone(.32, 987.77, decay=9, volume=.33), .11))
+    # A three-note dispatch call, with a short burst of radio noise.
+    cue("beacon", band_pass(noise_burst(.27, 10, .33, rng), 520, 2180),
+        *(delayed(tone(.42, hz, decay=5, volume=.35), t)
+          for t, hz in [(.09, 392), (.29, 523.25), (.49, 659.26)]))
+
+
 def main():
     root = Path(__file__).resolve().parent.parent / "assets" / "sounds"
     rng = random.Random(42)
@@ -795,6 +817,7 @@ def main():
     zombie_sounds(root)
     zombie_warnings(root)
     horde_sounds(root)
+    extraction_sounds(root)
 
     # Per-weapon fire. Each owns its RNG seed, so re-cutting one gun cannot
     # change another gun's bytes.

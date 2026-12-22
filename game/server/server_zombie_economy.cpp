@@ -73,6 +73,36 @@ void ServerGame::give_points(std::uint8_t id, std::uint32_t amount) {
     total = std::min(total + amount, kMaxZombiePoints);
 }
 
+void ServerGame::step_zombie_traps(eng::IServerTransport& net) {
+    // Twelve half-second pulses. Resolve the last pulse before dropping
+    // credit. Players take environmental damage even if the buyer is a friend.
+    constexpr std::uint16_t interval = 30;
+    for (std::size_t i = 0; i < markers_.traps.size(); ++i) {
+        auto& trap = economy_.traps[i];
+        if (trap.cooldown_ticks)
+            --trap.cooldown_ticks;
+        if (!trap.active_ticks || --trap.active_ticks % interval != 0)
+            continue;
+
+        const auto& box = markers_.traps[i];
+        for (std::size_t index = 0; index < zombies_.size(); ++index) {
+            const auto& z = zombies_[index];
+            if (z && zombie_inside(z->position, box.center, box.size))
+                damage_zombie(index, trap.buyer, 150.0f, HitZone::Torso, net);
+        }
+        for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+            const auto& player = players_[id];
+            if (player && player->alive &&
+                zombie_inside(player->state.position, box.center, box.size))
+                damage_player(id, kNoPlayer, 20.0f, HitZone::Torso, net, KillSource::Zombie);
+        }
+        if (!trap.active_ticks) {
+            trap.buyer = kNoPlayer;
+            trap.cooldown_ticks = kZombieTrapCooldownTicks;
+        }
+    }
+}
+
 void ServerGame::zombie_use(std::uint8_t id, bool held, eng::IServerTransport& net) {
     auto& player = *players_[id];
     ZombieTarget target{};
@@ -134,6 +164,17 @@ void ServerGame::zombie_use(std::uint8_t id, bool held, eng::IServerTransport& n
 
     if (target.kind == ZombieUse::Power) {
         economy_.power = true;
+    } else if (target.kind == ZombieUse::Trap) {
+        auto& trap = economy_.traps[target.index];
+        if (!economy_.power || trap.active_ticks || trap.cooldown_ticks ||
+            points < kZombieTrapPrice)
+            return;
+        points -= kZombieTrapPrice;
+        trap.active_ticks = kZombieTrapActiveTicks;
+        trap.buyer = id;
+        balance_objective("trap", id, Team::A, static_cast<std::uint16_t>(target.index));
+    } else if (target.kind == ZombieUse::Beacon) {
+        call_zombie_exfil(id, net);
     } else if (target.kind == ZombieUse::Perk) {
         auto& order = perk_order_[id];
         auto& perks = economy_.perks[id];

@@ -1,6 +1,7 @@
 #include "game/server/server_game.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -195,18 +196,36 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
     const bool survival = coop_mode(mode());
     const auto wave = mode() == MatchMode::Survival ? match_state().score_a : std::uint16_t{0};
     const auto round = mode() == MatchMode::Zombies ? match_state().score_a : std::uint16_t{0};
+    const bool zombies = mode() == MatchMode::Zombies;
+    const auto squad =
+        zombies ? std::count_if(summary_.rows.begin(), summary_.rows.end(),
+                                [&](const MatchRow& row) {
+                                    return row.team == Team::A && !players_[row.id]->observing;
+                                })
+                : 0;
+    // A disconnect just before pickup still leaves the player's seat
+    // reserved. The others cannot earn a whole-squad pickup without them.
+    const bool together =
+        squad > 1 && std::popcount(summary_.escaped_mask) == squad &&
+        std::none_of(held_.begin(), held_.end(), [](const Reservation& seat) {
+            return seat.saved && !seat.saved->observing && seat.saved->team == Team::A;
+        });
     for (const auto& row : summary_.rows) {
         const auto& player = *players_[row.id];
         if (player.profile.empty() || (mode() == MatchMode::Oitc && player.observing) ||
             (survival && (player.team != Team::A || player.is_bot || player.observing)))
             continue;
-        const bool won = summary_.winner ==
-                         (free_for_all(mode()) ? row.id : static_cast<std::uint8_t>(player.team));
+        const bool won =
+            zombies ? zombie_escaped(summary_.escaped_mask, row.id)
+                    : summary_.winner ==
+                          (free_for_all(mode()) ? row.id : static_cast<std::uint8_t>(player.team));
         const bool flawless = won && !row.deaths && player.human_kill;
         challenge_event(row.id, net,
                         {{Metric::Match},
                          {Metric::Win, static_cast<std::uint16_t>(won)},
-                         {Metric::FlawlessWin, static_cast<std::uint16_t>(flawless)}});
+                         {Metric::FlawlessWin, static_cast<std::uint16_t>(flawless)},
+                         {Metric::ZombieEscape, static_cast<std::uint16_t>(zombies && won)},
+                         {Metric::ZombieSquadEscape, static_cast<std::uint16_t>(won && together)}});
         const auto* previous = stats_->find_profile(player.profile);
         const auto level = profile_level(previous ? previous->xp : 0u);
         auto objectives = row.objectives;
@@ -214,11 +233,11 @@ void ServerGame::credit_profiles(eng::IServerTransport& net) {
             objectives = 0;  // Ladder kills have already earned XP.
         if (mode() == MatchMode::Hardpoint)
             objectives /= 10;  // One objective per ten seconds held.
-        // Zombies pays by the round reached rather than by winning.
+        // A partial pickup pays the win bonus only to the players on the pad.
         const auto award = mode() == MatchMode::Zombies
-                               ? zombies_xp(row.kills, row.objectives, round)
+                               ? zombies_xp(row.kills, row.objectives, round, won)
                                : profile_xp(row.kills, row.assists, objectives, won, true);
-        stats_->record_match(player.name, player.profile, award, wave, round);
+        stats_->record_match(player.name, player.profile, award, wave, round, zombies && won);
         if (const auto* updated = stats_->find_profile(player.profile)) {
             eng::ByteWriter writer;
             write(writer, profile_progress(row.id, profile_level(updated->xp) > level));

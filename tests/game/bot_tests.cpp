@@ -28,6 +28,7 @@
 #include "game/shared/streaks.h"
 #include "game/shared/weapon.h"
 #include "game/shared/zombie_bot.h"
+#include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
 #include "tests/game/boxes.h"
 
@@ -59,6 +60,22 @@ game::InputCommand run(game::BotState& state, const game::BotSenses& senses,
             game::decide(state, senses, config, kDt, seed_base + static_cast<std::uint32_t>(i));
     }
     return command;
+}
+
+TEST_CASE("allies defend the pad away from active windows on either side",
+          "[bot][zombies][exfil]") {
+    using namespace game;
+    const auto grid = build_nav_grid(test::floor(20.0f));
+    const ZombieZone zone{{0, 1, 0}, {6, 3, 6}};
+    MapMarkers map;
+    map.windows = {
+        {{-6, 0, 0}, {1, 0, 0}, 0}, {{0, 0, 6}, {0, 0, -1}, 0}, {{3, 0, -3}, {-1, 0, 0}, 1}};
+    const auto closed = zombie_landing_goal(zone, map, grid, 0);
+    CHECK(closed.x == 2.0f);
+    CHECK(closed.z == -2.0f);
+    const auto open = zombie_landing_goal(zone, map, grid, 1);
+    CHECK(glm::distance(closed, open) > 1.0f);
+    CHECK(zombie_inside(open, zone.center, zone.size));
 }
 
 TEST_CASE("horde priorities account for windups, speed, distance and a threatened human",

@@ -81,6 +81,18 @@ struct ZombieSpawn {
     std::uint8_t window;
 };
 
+// Trigger boxes are axis aligned. Size is the full span in world metres.
+struct ZombieZone {
+    glm::vec3 center;
+    glm::vec3 size;
+};
+
+struct ZombieTrap {
+    glm::vec3 center;
+    glm::vec3 size;
+    glm::vec3 lever;
+};
+
 struct PerkMachine {
     glm::vec3 position;
     ZombiePerk perk;
@@ -105,6 +117,9 @@ struct MapMarkers {
     std::vector<ZombieSpawn> zombie_spawns;
     std::optional<glm::vec3> power;
     std::optional<glm::vec3> bench;
+    std::vector<ZombieTrap> traps;
+    std::optional<glm::vec3> beacon;
+    std::optional<ZombieZone> exfil;
     std::vector<PerkMachine> perk_machines;
     std::vector<glm::vec3> random_crates;
     std::vector<std::string> crate_rooms;  // Optional HUD label per numbered crate pad.

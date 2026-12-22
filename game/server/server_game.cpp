@@ -679,6 +679,10 @@ void ServerGame::drop_player(std::uint8_t player_id, eng::IServerTransport& net)
     for (auto& g : grenades_)
         if (g.thrower == player_id)
             g.thrower = kNoPlayer;
+    // Keep a paid trap running, but a replacement cannot inherit its kills.
+    for (auto& trap : economy_.traps)
+        if (trap.buyer == player_id)
+            trap.buyer = kNoPlayer;
     // A replacement in the same slot cannot own an earlier player's shot.
     std::erase_if(rockets_,
                   [player_id](const auto& rocket) { return rocket.view.shooter == player_id; });
@@ -1428,6 +1432,12 @@ LeaderboardMsg ServerGame::leaderboard() const {
         message.entries.push_back({record.name, record.kills, record.deaths, record.matches,
                                    record.best_wave, rank_tier(record.rating), record.best_round});
     }
+    if (mode() == MatchMode::Zombies) {
+        for (const auto& record : stats_->top_escapes(kLeaderboardSize))
+            message.escapes.push_back({record.name, record.kills, record.deaths, record.matches,
+                                       record.best_wave, rank_tier(record.rating),
+                                       record.earliest_escape});
+    }
     for (const auto& record : stats_->top_ratings(kLeaderboardSize)) {
         message.rated.push_back({record.name, record.kills, record.deaths, record.matches,
                                  record.best_wave, rank_tier(record.rating), record.best_round});
@@ -1440,7 +1450,7 @@ void ServerGame::send_leaderboard(std::uint32_t peer, eng::IServerTransport& net
         return;
     }
     const LeaderboardMsg message = leaderboard();
-    if (message.entries.empty() && message.rated.empty()) {
+    if (message.entries.empty() && message.rated.empty() && message.escapes.empty()) {
         return;  // nothing to show on a fresh server
     }
     net.send(peer, encode(message), eng::NetChannel::Reliable, true);
@@ -2707,7 +2717,11 @@ void ServerGame::end_match(eng::IServerTransport& net) {
     }
     if (party_mode(mode()))
         summary_.winner = party_winner_;
-    else if (coop_mode(mode()))
+    else if (mode() == MatchMode::Zombies) {
+        summary_.exfil_complete = economy_.exfil_complete;
+        summary_.escaped_mask = economy_.escaped_mask;
+        summary_.winner = static_cast<std::uint8_t>(summary_.escaped_mask ? Team::A : Team::B);
+    } else if (mode() == MatchMode::Survival)
         summary_.winner = static_cast<std::uint8_t>(Team::B);
     else if (!free_for_all(mode()) && state.score_a != state.score_b)
         summary_.winner =

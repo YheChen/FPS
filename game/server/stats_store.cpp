@@ -28,7 +28,7 @@ namespace {
 // Distinct from any protocol magic: this file outlives the process that wrote
 // it, so it has to say what it is rather than be identified by where it sits.
 constexpr char kMagic[8] = {'F', 'P', 'S', 'S', 'T', 'A', 'T', '\0'};
-constexpr std::uint16_t kStatsVersion = 8;
+constexpr std::uint16_t kStatsVersion = 9;
 
 // Keep both doubles bit-exact across restarts. The network buffer only has
 // f32, so use two little-endian words per value on disk.
@@ -75,7 +75,8 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
     // with digests and XP. V3 adds best wave, v4 rating and v5 challenge
     // progress. V6 appends the earned inventory and equipment.
     // V7 appends the best Zombies round. V8 expands both achievement
-    // arrays from 40 to 44 entries. These additions affect profiles only.
+    // arrays from 40 to 44 entries. v9 has 46 goals and adds a u16 earliest
+    // escape after best_round. These additions affect profiles only.
     const auto write_rows = [&](const Records& rows) {
         writer.u32(static_cast<std::uint32_t>(rows.size()));
         for (const auto& [key, record] : rows) {
@@ -96,6 +97,7 @@ std::vector<std::uint8_t> StatsStore::serialize() const {
                 writer.u8(record.equipped.emblem);
                 writer.u8(record.equipped.spray);
                 writer.u16(record.best_round);
+                writer.u16(record.earliest_escape);
             }
         }
     };
@@ -159,7 +161,9 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                 }
                 if (*version >= 5) {
                     const auto state =
-                        read_challenge_state(reader, *version < 8 ? 40u : kAchievementCount);
+                        read_challenge_state(reader, *version < 8    ? 40u
+                                                     : *version == 8 ? 44u
+                                                                     : kAchievementCount);
                     if (!state)
                         return false;
                     record.challenges = *state;
@@ -183,6 +187,13 @@ std::optional<StatsStore> StatsStore::deserialize(const std::vector<std::uint8_t
                     if (!round || *round > kMaxZombieRound)
                         return false;
                     record.best_round = *round;
+                }
+                if (*version >= 9) {
+                    const auto escape = reader.u16();
+                    if (!escape ||
+                        (*escape && (*escape < kZombieExfilRound || *escape > record.best_round)))
+                        return false;
+                    record.earliest_escape = *escape;
                 }
             }
             const auto& key = profiled ? record.profile : record.name;
@@ -314,7 +325,8 @@ void StatsStore::record_death(std::string_view name, std::string_view profile) {
 }
 
 void StatsStore::record_match(std::string_view name, std::string_view profile,
-                              std::uint32_t xp_award, std::uint16_t wave, std::uint16_t round) {
+                              std::uint32_t xp_award, std::uint16_t wave, std::uint16_t round,
+                              bool escaped) {
     if (auto* record = touch(name, profile)) {
         ++record->matches;
         award_xp(*record, xp_award);
@@ -322,6 +334,9 @@ void StatsStore::record_match(std::string_view name, std::string_view profile,
             record->best_wave = std::max(record->best_wave, wave);
         if (round <= kMaxZombieRound)
             record->best_round = std::max(record->best_round, round);
+        if (escaped && round >= kZombieExfilRound && round <= kMaxZombieRound &&
+            (!record->earliest_escape || round < record->earliest_escape))
+            record->earliest_escape = round;
     }
 }
 
@@ -432,6 +447,22 @@ std::vector<PlayerRecord> StatsStore::top_rounds(std::size_t count) const {
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
         if (a.best_round != b.best_round)
             return a.best_round > b.best_round;
+        return a.name != b.name ? a.name < b.name : a.profile < b.profile;
+    });
+    if (ordered.size() > count)
+        ordered.resize(count);
+    return ordered;
+}
+
+std::vector<PlayerRecord> StatsStore::top_escapes(std::size_t count) const {
+    std::vector<PlayerRecord> ordered;
+    for (const auto& [key, record] : profiles_) {
+        if (record.earliest_escape > 0)
+            ordered.push_back(record);
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
+        if (a.earliest_escape != b.earliest_escape)
+            return a.earliest_escape < b.earliest_escape;
         return a.name != b.name ? a.name < b.name : a.profile < b.profile;
     });
     if (ordered.size() > count)

@@ -112,7 +112,11 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
                 ++team;
             }
         }
-        const auto top = zombies_ui::top_bar(number, wave, team);
+        const auto ticks = net.economy().exfil_ticks;
+        const auto top = ticks
+                             ? zombies_ui::escape_bar(number, ticks, map, player.position, forward,
+                                                      net.self_alive() || net.downed(net.my_id()))
+                             : zombies_ui::top_bar(number, wave, team);
         label(-115, 26, 24, 98, ui::accent, top.round);
         const bool resting = top.left.empty();
         label(resting ? 48.0f : 0.0f, 16, resting ? 20.0f : 18.0f, resting ? 215.0f : 112.0f,
@@ -163,6 +167,8 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
                   std::format("WATCHING   {}   /   {} HP", it->second.name, it->second.health));
         }
         if (!net.downed(me)) {
+            if (zombies && net.economy().exfil_ticks)
+                return;
             bar.box(-174, 58, 348, joining ? 48.0f : 28.0f, ui::panel);
             label(0, 72, 16, 328, ui::accent,
                   zombies ? zombies_ui::out_line(joining) : "OUT   /   REJOIN NEXT WAVE");
@@ -212,8 +218,9 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
             zombie_target(map, economy, player.position, forward, eye_height_for(player));
         if (!zombie_sight(world, player.position, item))
             return;
-        const auto prompt = zombies_ui::use_prompt(key, map, item, economy, points, loadout,
-                                                   arsenal, net.rules().weapons, gamepad && !touch);
+        const auto prompt =
+            zombies_ui::use_prompt(key, map, item, economy, points, loadout, arsenal,
+                                   net.rules().weapons, gamepad && !touch, number);
         if (!prompt.text.empty()) {
             const float y = screen.y / s * 0.60f;
             const float width =

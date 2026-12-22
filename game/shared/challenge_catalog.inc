@@ -83,4 +83,6 @@ constexpr ChallengeDefinition kAchievements[] = {
     {Metric::ZombieRound, 20, 600, "Overtime", "Reach round 20 in Zombies."},
     {Metric::ZombieRound, 30, 1000, "Daybreak", "Reach round 30 in Zombies."},
     {Metric::ZombieRevive, 5, 350, "First Response", "Revive 5 teammates in Zombies."},
+    {Metric::ZombieEscape, 1, 500, "Clocked Out", "Escape in Zombies."},
+    {Metric::ZombieSquadEscape, 1, 750, "Last Shift", "Escape with every teammate in Zombies."},
 };

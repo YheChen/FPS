@@ -20,6 +20,7 @@
 #include "game/shared/rng.h"
 #include "game/shared/survival.h"
 #include "game/shared/weapon.h"
+#include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
 
 // Zombies (M126): the server half. The rules and the horde's movement are
@@ -345,11 +346,55 @@ bool ServerGame::zombie_team_down(eng::IServerTransport& net) {
             return true;
         }
     }
+    economy_.exfil_ticks = 0;
     end_match(net);
     return true;
 }
 
+void ServerGame::call_zombie_exfil(std::uint8_t id, eng::IServerTransport& net) {
+    if (!markers_.exfil || survival_.wave < kZombieExfilRound || economy_.exfil_ticks ||
+        economy_.exfil_complete || economy_.points[id] < kZombieBeaconPrice)
+        return;
+    economy_.points[id] -= kZombieBeaconPrice;
+    economy_.exfil_ticks = kZombieExfilTicks;
+    // A call during a break resumes the same round, with its existing
+    // schedule. Do not spawn a second boss or count another round.
+    survival_.break_ticks = 0;
+    next_zombie_tick_ = tick_;
+    balance_objective("beacon", id, Team::A, survival_.wave);
+    broadcast_reliable(reliable_bytes(ChatMessageMsg{
+                           kNoPlayer, "Escape called! Reach the landing zone in 90 seconds."}),
+                       net);
+    broadcast_reliable(reliable_bytes(match_state()), net);
+    eng::log::info("Player {} called for escape in Zombies round {}", id, survival_.wave);
+}
+
+void ServerGame::land_zombie_exfil(eng::IServerTransport& net) {
+    const auto& zone = *markers_.exfil;
+    economy_.exfil_complete = true;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        // A downed survivor can be carried out. A corpse, watcher or
+        // disconnected player's reserved slot cannot win from a stale pose.
+        const auto& p = players_[id];
+        if (!p || p->team != Team::A || p->observing || (!p->alive && !p->down.bleed_ticks) ||
+            !zombie_inside(p->state.position, zone.center, zone.size))
+            continue;
+        economy_.escaped_mask |= static_cast<std::uint16_t>(1u << id);
+        balance_objective("escaped", id, Team::A, survival_.wave);
+    }
+    eng::log::info("Zombies landing in round {}: {} escaped", survival_.wave,
+                   std::popcount(economy_.escaped_mask));
+    end_match(net);
+}
+
 void ServerGame::step_zombies(eng::IServerTransport& net) {
+    // Count from the tick after the purchase, even during a solo rescue.
+    // The landing samples this tick's player movement before the next attack.
+    if (economy_.exfil_ticks && --economy_.exfil_ticks == 0) {
+        land_zombie_exfil(net);
+        return;
+    }
+    step_zombie_traps(net);
     if (zombie_team_down(net))
         return;
     if (survival_.wave == 0) {
@@ -451,9 +496,20 @@ void ServerGame::step_zombies(eng::IServerTransport& net) {
     if (zombie_team_down(net))
         return;
     if (!survival_.break_ticks) {
-        const auto cap = zombie_crowd_ ? zombie_crowd_ : zombie_live_cap(zombie_team());
+        const bool surge = economy_.exfil_ticks != 0;
+        // Keep one replacement queued once the normal wave runs out.
+        // Remaining then counts at most the live pool and one waiting.
+        if (surge && !zombie_queue_) {
+            ++zombie_queue_;
+            ++survival_.remaining;
+        }
+        auto cap = zombie_crowd_ ? zombie_crowd_ : zombie_live_cap(zombie_team());
+        auto gap = zombie_crowd_ ? 1u : zombie_spawn_gap(survival_.wave);
+        if (surge && !zombie_crowd_) {
+            cap = std::min(kMaxZombies, cap + 8u);
+            gap = gap * 2u / 3u;
+        }
         if (zombie_queue_ && tick_ >= next_zombie_tick_ && live_zombies() < cap) {
-            const auto gap = zombie_crowd_ ? 1u : zombie_spawn_gap(survival_.wave);
             // A failed attempt (every spawn in sight) retries soon.
             next_zombie_tick_ = tick_ + (spawn_zombie() ? gap : 12u);
         }

@@ -28,6 +28,12 @@ STATIONS = (("hull", 5, 0, 0), ("ratchet", -6, 0, -16), ("relay", 10, 0, -16),
             ("power", -8, UPPER, -10), ("bench", -8, UPPER, -6))
 CRATE_PADS = (("Dispatch", -18, 4), ("Sorter", -6, 0), ("Freight", 18, -16),
               ("Plant", -18, -16))
+# Each panel stays off the electrified floor, even from a full step away.
+# Zone centres and full sizes are shared by the map, artwork and plan.
+TRAPS = (((-1, 1.5, 13), (5, 3.4, 3.6), (2.4, 1.36, 10.47)),
+         ((10, 1.5, -1), (3.6, 3.4, 6), (11.52, 1.36, 3)))
+BEACON = (-10, 1.36, 4.65)
+EXFIL = ((-14, 1.5, 10), (6, 3.4, 6))
 YAW = {(0, 1): 180, (0, -1): 0, (1, 0): -90, (-1, 0): 90}
 VIEWS = ((-14, 0, 13), (-2, 0, 14.5), (13, 0, 13),
          (-1, 0, -1.5), (-14, 0, 2), (-14, UPPER, 2))
@@ -317,6 +323,75 @@ def stations(arena):
         arena.marker("preview_" + name, pos(0, .01, 3.45))
 
 
+def traps(arena):
+    for index, (center, size, lever) in enumerate(TRAPS):
+        arena.trap(index, center, size, lever)
+        x, _, z = center
+        width, _, depth = size
+        # Steel grates with live rails and contrasting warning ticks, flush
+        # with the floor. The client handles sparks and active indicators.
+        arena.decor("box_frame", (x, .006, z), (width, .01, depth))
+        bars = round(depth / .25)
+        for j in range(bars):
+            offset = ((j + .5) / bars - .5) * depth
+            arena.decor("box_steel", (x, .012, z + offset), (width - .56, .004, .11))
+        for side in (-1, 1):
+            edge = x + side * (width - .15) / 2
+            arena.decor("box_coral", (edge, .012, z), (.15, .008, depth))
+            for j in range(10):
+                px = x + (j - 4.5) * (width - .4) / 10
+                arena.decor("box_amber", (px, .014, z + side * (depth / 2 - .08)),
+                            ((width - .4) / 16, .004, .16))
+
+        # Pull handle, insulated grip and two rails on the sorter or rack.
+        lx, ly, lz = lever
+        west = width < depth
+
+        def panel(piece, across, up, back, w, h, d):
+            pos = (lx + back, ly + up, lz + across) if west else (lx + across, ly + up, lz - back)
+            arena.decor(piece, pos, (w, h, d), int(west))
+
+        panel("box_frame", 0, 0, .225, .84, 1.12, .33)
+        panel("box_steel", 0, 0, .05, .63, .89, .03)
+        for side in (-1, 1):
+            panel("box_frame", side * .18, 0, .027, .09, .72, .05)
+            panel("box_amber", side * .18, .12, 0, .08, .08, .19)
+        panel("box_coral", 0, .12, -.07, .65, .13, .11)
+        panel("box_coral", 0, -.48, .05, .71, .045, .041)
+    arena.marker("preview_trap", (0, .38, 15.55))
+
+
+def extraction(arena):
+    center, size = EXFIL
+    arena.escape(BEACON, center, size)
+    x, _, z = center
+    width, _, depth = size
+    # Retrieval hatch and the corresponding mint H on the dispatch floor.
+    arena.decor("box_frame", (x, 3.925, z), (4.1, .145, 4.1))
+    for side in (-1, 1):
+        arena.decor("box_steel", (x + side * .96, 3.82, z), (1.84, .08, 3.76))
+        arena.decor("box_mint", (x + side * 1.95, 3.795, z), (.08, .12, 3.8))
+        for offset in (-1.5, 1.5):
+            arena.decor("box_frame", (x + offset, 3.76, z + 1.5 * side), (.42, .08, .42))
+        arena.decor("box_mint", (x + side * (width - .12) / 2, .013, z), (.12, .012, depth))
+        arena.decor("box_mint", (x, .013, z + side * (depth - .12) / 2), (width - .24, .012, .12))
+        arena.decor("box_mint", (x + side, .013, z), (.31, .012, 3.1))
+    arena.decor("box_mint", (x, .013, z), (1.69, .012, .36))
+
+    # Backlit radio panel with a guarded push button and signal bars.
+    bx, by, bz = BEACON
+    arena.decor("box_frame", (bx, by, bz - .17), (1.28, 1.43, .34))
+    arena.decor("box_steel", (bx, by, bz), (.96, 1.25, .04))
+    arena.decor("box_blue", (bx, by + .24, bz + .03), (.76, .41, .04))
+    for i in range(4):
+        arena.decor("box_mint", (bx - .22 + i * .15, by + .12 + .04 * i, bz + .06),
+                    (.09, .08 * (i + 1), .04))
+    arena.decor("box_frame", (bx, by - .25, bz + .04), (.67, .37, .08))
+    arena.decor("box_mint", (bx, by - .25, bz + .09), (.42, .21, .09))
+    sign(arena, bx, by + 1.23, bz - .15, "BEACON", .065, "box_mint")
+    arena.marker("preview_exfil", (-14, .25, 14.85))
+
+
 def draw_plan(path):
     p = Plan(1460, 980)
     p.text(40, 48, "COLD STORE", scale=5)
@@ -363,6 +438,19 @@ def draw_plan(path):
     for x, z, w, d in ((0, 8, 6, 4), (14, -1, 4, 10), (-4, -8, 2, 2), (4, -8, 2, 2)):
         box(x, z, w, d, COVER)
         box(x, z, w - .3, d - .3, LINE)
+    danger, rescue = bytes.fromhex("ff6249"), bytes.fromhex("5afee1")
+    for (x, _, z), (w, _, d), (lx, _, lz) in TRAPS:
+        box(x, z, w, d, danger)
+        box(x, z, w - .3, d - .3, LINE)
+        tag(x, z, "TRAP", danger)
+        box(lx, lz, .72, .72, danger)
+    (x, _, z), (w, _, d) = EXFIL
+    box(x, z, w, d, rescue)
+    box(x, z, w - .28, d - .28, LINE)
+    tag(x, z, "EXFIL", rescue)
+    bx, _, bz = BEACON
+    box(bx, bz, .9, .5, rescue)
+    tag(bx - .46, bz + .75, "BEACON", rescue)
     for index, (x, z) in enumerate(STARTS):
         p.marker(*at(x, z), f"spawn_{index}")
     tag(-14, 14.75, "DISPATCH")
@@ -379,7 +467,13 @@ def draw_plan(path):
         box(x, z, .55 if dx else 1.8, 1.8 if dx else .55, GLASS, level)
     for x, level, z, dx, dz, gun, _ in GUNS:
         box(x, z, .55 if dx else 2, 2 if dx else .55, POINT, level)
-        tag(x + dx * 3.35, z + dz * 1.15, gun, POINT, level)
+        # The shotgun sits in the narrow gap west of the first grate.
+        if gun == "shotgun":
+            px, py = at(x + 2.25, z + 1.2)
+            p.box(px, py, 84, 22, INK)
+            p.text(px - 41, py, gun, POINT)
+        else:
+            tag(x + dx * 3.35, z + dz * 1.15, gun, POINT, level)
 
     station_color = bytes.fromhex("f3a1fe")
     for name, x, level, z in STATIONS:
@@ -395,9 +489,10 @@ def draw_plan(path):
     entries = ((TEXT, "PLAYER START  0-7"), (FLAG, "EXTERIOR SPAWN"),
                (GLASS, "BOARDED WINDOW"), (SITE, "GATE PRICE IN POINTS"),
                (POINT, "WALL WEAPON"), (COVER, "SOLID EQUIPMENT"),
-               (ROOF, "STAIRS UP"), (station_color, "MACHINE OR CRATE C1-C4"))
+               (ROOF, "STAIRS UP"), (station_color, "MACHINE OR CRATE C1-C4"),
+               (danger, "TRAP AND LEVER"), (rescue, "BEACON AND LANDING"))
     for i, (color, text) in enumerate(entries):
-        y = 580 + i * 44
+        y = 562 + i * 37
         p.box(1060, y, 20, 14, color)
         p.text(1095, y, text, color)
     p.box(730, 935, 1380, 2, LINE)
@@ -411,6 +506,8 @@ def build(arena, plan_path):
     machinery(arena)
     stations(arena)
     lighting(arena)
+    traps(arena)
+    extraction(arena)
     draw_plan(plan_path)
     starts = {f"spawn_{i}": (x, .1, z) for i, (x, z) in enumerate(STARTS)}
     starts["kill_height"] = (0, -6, 0)

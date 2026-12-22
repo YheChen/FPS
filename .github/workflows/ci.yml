@@ -62,6 +62,11 @@ jobs:
           trap - EXIT
           grep -F 'Late join player 1 entered Zombies round 2 with' server.log
 
+      - name: Escape Cold Store with two ENet clients and two bot teammates
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        timeout-minutes: 5
+        run: ./build/tests/engine_tests '[liveescape]'
+
   sanitizers:
     runs-on: ubuntu-latest
     steps:

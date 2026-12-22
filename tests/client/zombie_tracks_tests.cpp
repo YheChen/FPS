@@ -482,4 +482,109 @@ TEST_CASE("acid changes from a projectile to a floor patch and rotating radar bl
     CHECK_FALSE(game::zombies_ui::acid_blip(spit, {0, 0, 30}, 0));
 }
 
+TEST_CASE("Arc handles price the risk and the beacon unlocks even with no power",
+          "[zombies][client][traps]") {
+    using namespace game;
+    MapMarkers map;
+    map.traps.push_back({{0, 1.5f, 0}, {5, 3.4f, 4}, {4, 1.2f, 0}});
+    map.beacon = glm::vec3{2, 1, 4};
+    map.exfil = ZombieZone{{0, 1.5f, 0}, {6, 3.4f, 6}};
+    ZombieEconomy economy;
+    const auto prompt = [&](ZombieUse use, std::uint32_t points, std::uint16_t round = 15) {
+        return zombies_ui::use_prompt("X", map, {use, 0}, economy, points, {}, {}, 0xff, true,
+                                      round);
+    };
+    CHECK(prompt(ZombieUse::Trap, kZombieTrapPrice).text.contains("Power required"));
+    CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice, 14).unavailable);
+    CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice - 1).unavailable);
+    CHECK_FALSE(prompt(ZombieUse::Beacon, kZombieBeaconPrice).unavailable);
+    CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice).text.contains("Hold X"));
+    economy.exfil_ticks = 1;
+    CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice).text.empty());
+    economy.power = true;
+    CHECK(prompt(ZombieUse::Trap, kZombieTrapPrice - 1).unavailable);
+    CHECK_FALSE(prompt(ZombieUse::Trap, kZombieTrapPrice).unavailable);
+    economy.traps[0].active_ticks = 1;
+    CHECK(prompt(ZombieUse::Trap, kZombieTrapPrice).text.contains("1s"));
+    economy.traps[0].active_ticks = 0;
+    economy.traps[0].cooldown_ticks = 61;
+    CHECK(prompt(ZombieUse::Trap, kZombieTrapPrice).text.contains("Ready in 2s"));
+}
+
+TEST_CASE("The escape call points at the pad and names only individual winners",
+          "[zombies][client][exfil]") {
+    using namespace game;
+    MapMarkers map;
+    map.exfil = ZombieZone{{0, 1.5f, 0}, {6, 3.4f, 6}};
+    const auto hud = [&](std::uint16_t ticks, glm::vec3 feet, bool alive = true) {
+        return zombies_ui::escape_bar(15, ticks, map, feet, {0, 0, -1}, alive);
+    };
+    const auto call = hud(kZombieExfilTicks, {-8, 0, 0});
+    CHECK(call.status == "ESCAPE CALLED");
+    CHECK(call.left == "01:30");
+    CHECK(call.fill == 1.0f);
+    CHECK(call.detail == "PAD RIGHT 8m");
+    CHECK(hud(601, {0, 0, -8}).detail.contains("BEHIND"));
+    CHECK(hud(601, {8, 0, 0}).detail.contains("LEFT"));
+    CHECK(hud(601, {0, 0, 8}).detail.contains("AHEAD"));
+    CHECK(hud(1, {3, 0, 0}).detail == "ON PAD / HOLD");
+    CHECK(hud(1, {3, 0, 0}).left == "00:01");
+    CHECK(hud(1, {3, 0, 0}).alert);
+    CHECK(hud(1, {3, 0, 0}, false).detail == "LANDING PAD");
+    MatchSummaryMsg summary;
+    CHECK(zombies_ui::escape_result(summary, 2) == "RUN OVER");
+    summary.exfil_complete = true;
+    CHECK(zombies_ui::escape_result(summary, 2) == "LEFT BEHIND");
+    CHECK(zombies_ui::escape_result(summary, kNoPlayer) == "NO ESCAPES");
+    summary.escaped_mask = 1u << 2;
+    CHECK(zombies_ui::escape_result(summary, 2) == "YOU ESCAPED");
+    CHECK(zombies_ui::escape_result(summary, 1) == "LEFT BEHIND");
+}
+
+TEST_CASE("Live traps mark their bounds and lift cables deploy only in the last five seconds",
+          "[zombies][client][traps][exfil]") {
+    using namespace game;
+    MapMarkers map;
+    map.traps.push_back({{0, 1.5f, 0}, {4, 3.4f, 6}, {4, 1.2f, 0}});
+    map.exfil = ZombieZone{{0, 1.5f, 0}, {6, 3.4f, 6}};
+    ZombieEconomy economy;
+    std::vector<glm::vec3> positions;
+    const auto hit = [&](zombies_ui::Hazard, const glm::mat4& model, glm::vec3) {
+        positions.emplace_back(model[3]);
+    };
+    zombies_ui::submit_traps(map, economy, hit);
+    CHECK(positions.empty());
+    economy.power = true;
+    zombies_ui::submit_traps(map, economy, hit);
+    CHECK(positions.size() == 1);
+    positions.clear();
+    economy.traps[0].active_ticks = 60;
+    zombies_ui::submit_traps(map, economy, hit);
+    bool x = false, z = false;
+    for (const auto& point : positions) {
+        x |= std::abs(point.x) == 2.0f;
+        z |= std::abs(point.z) == 3.0f;
+        CHECK(point.y > 0.0f);
+    }
+    CHECK(x);
+    CHECK(z);
+    positions.clear();
+    std::vector<float> solids;
+    const auto cube = [&](const glm::mat4& model, glm::vec3) { solids.push_back(model[3].y); };
+    zombies_ui::submit_landing(map, economy, hit, cube);
+    CHECK(positions.empty());
+    economy.exfil_ticks = 301;
+    zombies_ui::submit_landing(map, economy, hit, cube);
+    CHECK_FALSE(positions.empty());
+    CHECK(solids.empty());
+    economy.exfil_ticks = 300;
+    zombies_ui::submit_landing(map, economy, hit, cube);
+    REQUIRE_FALSE(solids.empty());
+    CHECK(solids.back() > 3.0f);
+    economy.exfil_ticks = 0;
+    economy.exfil_complete = true;
+    zombies_ui::submit_landing(map, economy, hit, cube);
+    CHECK(solids.back() < 0.5f);
+}
+
 }  // namespace

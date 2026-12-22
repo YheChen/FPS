@@ -763,7 +763,7 @@ TEST_CASE("challenge progress separates saved completions from new notices",
         (std::uint64_t{1} << (game::kChallengeCount + game::kAchievementCount - 1)) | (1u << 5) |
         1u;
     const auto bytes = encode(message);
-    REQUIRE(bytes.size() == 289);
+    REQUIRE(bytes.size() == 301);
     CHECK(bytes.front() == 44);
     check_framing(message, type, read);
     const auto decoded = decode(bytes, type, read);
@@ -3834,13 +3834,13 @@ TEST_CASE("the rating leaders are a separate top ten with public tiers only",
     CHECK_FALSE(decode(bytes, type, read));
     bytes = capped;
     // Each row ends with its tier, then the best Zombies round (u16).
-    const auto tier = bytes.size() - 3;
-    bytes[tier] = 0;  // Unranked profiles cannot appear in the rating order.
+    const auto tier = bytes.size() - 4;  // final byte is the escape board count
+    bytes[tier] = 0;                     // Unranked profiles cannot appear in the rating order.
     CHECK_FALSE(decode(bytes, type, read));
     bytes[tier] = 6;
     CHECK_FALSE(decode(bytes, type, read));
     bytes = capped;
-    bytes[bytes.size() - 1] = 0x04;  // round 1024 is past the last round
+    bytes[bytes.size() - 2] = 0x04;  // round 1024 is past the last round
     CHECK_FALSE(decode(bytes, type, read));
     sent.entries.push_back(got->entries.front());
     sent.entries.front().tier = static_cast<game::RankTier>(6);
@@ -4368,7 +4368,7 @@ TEST_CASE("Zombie points, barriers and boards replace one independent snapshot s
     next.economy = {};
     next.economy.points[5] = 70000;
     const auto delta = snapshot_bytes(next, 0, &base);
-    REQUIRE(delta.size() == 20 + 87);
+    REQUIRE(delta.size() == 20 + 93);
     const auto changed = read();
     REQUIRE(changed);
     CHECK(changed->economy == next.economy);
@@ -4384,6 +4384,118 @@ TEST_CASE("Zombie points, barriers and boards replace one independent snapshot s
     }
     CHECK_FALSE(read());
     CHECK_FALSE(receive_snapshot(snapshot_bytes(next, 0), 0));
+}
+
+TEST_CASE("trap timers and pickup outcomes replace the whole inherited state",
+          "[protocol][zombies][escape]") {
+    auto base = zombies_snapshot();
+    base.survival.wave = game::kZombieExfilRound;
+    base.economy.power = true;
+    base.economy.traps.front() = {game::kZombieTrapActiveTicks, 0, 5};
+    base.economy.traps.back() = {0, game::kZombieTrapCooldownTicks, game::kNoPlayer};
+    base.economy.exfil_ticks = game::kZombieExfilTicks;
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    CHECK(full->economy == base.economy);
+    auto next = base;
+    next.server_tick += 3;
+    const auto read = [&] {
+        return receive_snapshot(snapshot_bytes(next, 0, &base), 0, {&*full, 1});
+    };
+    auto& economy = next.economy;
+    auto& trap = economy.traps.front();
+    SECTION("landing clears traps and carries independent winners") {
+        economy = {};
+        economy.exfil_complete = true;
+        economy.escaped_mask = 1u << 5;
+        REQUIRE(read());
+        CHECK(read()->economy == economy);
+        return;
+    }
+    SECTION("early call inherited from the baseline") {
+        next.survival.wave = 3;
+    }
+    SECTION("unpowered trap") {
+        economy.power = false;
+    }
+    SECTION("both phases") {
+        trap.cooldown_ticks = 1;
+    }
+    SECTION("long trap") {
+        ++trap.active_ticks;
+    }
+    SECTION("long cooldown") {
+        ++economy.traps.back().cooldown_ticks;
+    }
+    SECTION("buyer outside roster") {
+        trap.buyer = game::kMaxPlayers;
+    }
+    SECTION("cooldown with a buyer") {
+        economy.traps.back().buyer = 5;
+    }
+    SECTION("long countdown") {
+        ++economy.exfil_ticks;
+    }
+    SECTION("countdown with a landing") {
+        economy.exfil_complete = true;
+    }
+    SECTION("premature escape") {
+        economy.escaped_mask = 1;
+    }
+    SECTION("more escaped than seats") {
+        economy.exfil_ticks = 0;
+        economy.exfil_complete = true;
+        economy.escaped_mask = 0xffff;
+    }
+    CHECK_FALSE(read());
+    CHECK_FALSE(receive_snapshot(snapshot_bytes(next, 0), 0));
+}
+
+TEST_CASE("the reliable landing identifies individual survivors and an empty pad",
+          "[protocol][zombies][escape]") {
+    game::MatchSummaryMsg summary;
+    summary.winner = 0;
+    summary.rows = {{0, "west", game::Team::A}, {5, "east", game::Team::A}};
+    summary.exfil_complete = true;
+    summary.escaped_mask = 1u << 5;
+    constexpr auto type = game::MessageType::MatchSummary;
+    const auto read = [&] { return decode(encode(summary), type, game::read_match_summary); };
+    check_framing(summary, type, game::read_match_summary);
+    REQUIRE(read());
+    CHECK(read()->escaped_mask == summary.escaped_mask);
+    CHECK(read()->exfil_complete);
+    summary.exfil_complete = false;
+    CHECK_FALSE(read());
+    summary.exfil_complete = true;
+    summary.escaped_mask = 1u << 4;
+    CHECK_FALSE(read());
+    summary.escaped_mask = 0;
+    CHECK_FALSE(read());
+    summary.winner = 1;
+    REQUIRE(read());
+    CHECK(read()->exfil_complete);
+    summary.escaped_mask = 1;
+    CHECK_FALSE(read());
+}
+
+TEST_CASE("escapes have their own earliest-first leaderboard", "[protocol][zombies][escape]") {
+    game::LeaderboardMsg board;
+    board.escapes = {{"west", 0, 0, 1, 0, game::RankTier::Unranked, 15},
+                     {"east", 0, 0, 1, 0, game::RankTier::Unranked, 18}};
+    constexpr auto type = game::MessageType::Leaderboard;
+    const auto read = [&] { return decode(encode(board), type, game::read_leaderboard); };
+    check_framing(board, type, game::read_leaderboard);
+    const auto parsed = read();
+    REQUIRE(parsed);
+    REQUIRE(parsed->escapes.size() == 2);
+    CHECK(parsed->escapes.front().best_round == 15);
+    CHECK(parsed->entries.empty());
+    board.escapes.front().best_round = 14;
+    CHECK_FALSE(read());
+    board.escapes.front().best_round = 19;
+    CHECK_FALSE(read());
+    board.escapes.back().best_round = game::kMaxZombieRound + 1;
+    CHECK_FALSE(read());
 }
 
 TEST_CASE("Powered machines and the crate round-trip and validate inherited upgrades",

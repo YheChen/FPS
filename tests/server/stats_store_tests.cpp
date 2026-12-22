@@ -31,18 +31,20 @@ constexpr std::size_t kChallengeStateBytes = 16 + game::kAchievementCount * 6;
 constexpr std::size_t kCosmeticBytes = 5;
 // v7 adds a u16 best Zombies round after equipment.
 constexpr std::size_t kBestRoundBytes = 2;
-constexpr std::size_t kAfterChallenges = kCosmeticBytes + kBestRoundBytes;
+constexpr std::size_t kEscapeBytes = 2;
+constexpr std::size_t kAfterChallenges = kCosmeticBytes + kBestRoundBytes + kEscapeBytes;
 constexpr std::size_t kAfterRating = kChallengeStateBytes + kAfterChallenges;
 
 // All compatibility fixtures below have exactly one profile. Versions 5–7
 // stored forty counters followed by forty dates, then any newer fields.
-void legacy_achievements(std::vector<std::uint8_t>& bytes) {
+void legacy_achievements(std::vector<std::uint8_t>& bytes, std::size_t goals = 40) {
     const auto start = bytes.size() - kAfterRating + 16;
     const auto dates = start + 2 * game::kAchievementCount;
-    bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(dates + 40 * 4),
+    bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(dates + goals * 4),
                 bytes.end() - kAfterChallenges);
-    bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(start + 40 * 2),
+    bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(start + goals * 2),
                 bytes.begin() + static_cast<std::ptrdiff_t>(dates));
+    bytes.resize(bytes.size() - kEscapeBytes);
 }
 
 void write_bytes(const std::filesystem::path& path, const std::vector<std::uint8_t>& bytes) {
@@ -204,7 +206,7 @@ TEST_CASE("v3 profiles start placements from zero and preserve exact skill acros
     CHECK(player->xp == 500);
     CHECK(player->best_wave == 11);
     CHECK(player->rating == rating);
-    CHECK(loaded.serialize()[8] == 8);
+    CHECK(loaded.serialize()[8] == 9);
 
     bytes.back() = 0xff;
     CHECK_FALSE(game::StatsStore::deserialize(bytes));
@@ -230,6 +232,57 @@ TEST_CASE("v4 profiles keep ratings, XP and wave when challenges start", "[stats
     CHECK(player->best_wave == 12);
     CHECK(player->challenges == game::ChallengeProgress{});
     CHECK(loaded->serialize() == store.serialize());
+}
+
+TEST_CASE("v8 keeps its last revive award and starts with no escape", "[stats][zombies][escape]") {
+    const auto profile = eng::sha1_hex("medic");
+    game::StatsStore store;
+    store.record_match("medic", profile, 400, 0, 20);
+    game::ChallengeProgress state;
+    state.day = 20804;
+    state.achievements[43] = game::achievement_definition(43).goal;
+    state.earned[43] = state.day - 2;
+    store.apply_challenges("medic", profile, state, 350);
+    auto bytes = store.serialize();
+    legacy_achievements(bytes, 44);
+    bytes[8] = 8;
+    const auto loaded = game::StatsStore::deserialize(bytes);
+    REQUIRE(loaded);
+    CHECK(loaded->top_escapes(10).empty());
+    CHECK(loaded->serialize() == store.serialize());
+}
+
+TEST_CASE("only escapes rank, by earliest round then name and profile",
+          "[stats][zombies][escape]") {
+    const auto a = eng::sha1_hex("alpha");
+    const auto b = eng::sha1_hex("bravo");
+    const auto c = eng::sha1_hex("charlie");
+    game::StatsStore store;
+    store.record_match("alpha", a, 400, 0, 30);
+    store.record_match("alpha", a, 400, 0, 14, true);
+    CHECK(store.top_escapes(10).empty());
+    store.record_match("alpha", a, 400, 0, 19, true);
+    store.record_match("alpha", a, 400, 0, 15, true);
+    store.record_match("alpha", a, 400, 0, 21, true);
+    store.record_match("bravo", b, 400, 0, 15, true);
+    store.record_match("charlie", c, 400, 0, 16, true);
+    const auto loaded = game::StatsStore::deserialize(store.serialize());
+    REQUIRE(loaded);
+    const auto rows = loaded->top_escapes(3);
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].profile == a);
+    CHECK(rows[0].best_round == 30);
+    CHECK(rows[0].earliest_escape == 15);
+    CHECK(rows[1].profile == b);
+    CHECK(rows[2].profile == c);
+    CHECK(loaded->top_escapes(1).size() == 1);
+    auto bytes = store.serialize();
+    bytes[bytes.size() - 2] = 14;
+    CHECK_FALSE(game::StatsStore::deserialize(bytes));
+    bytes[bytes.size() - 2] = 31;
+    CHECK_FALSE(game::StatsStore::deserialize(bytes));
+    bytes.pop_back();
+    CHECK_FALSE(game::StatsStore::deserialize(bytes));
 }
 
 TEST_CASE("v7 progress preserves a dated last achievement and starts all Zombie goals empty",
@@ -279,14 +332,14 @@ TEST_CASE("v6 profiles keep equipment and start with no Zombies round", "[stats]
     CHECK(loaded->top_rounds(10).empty());
     CHECK(loaded->serialize() == store.serialize());
 
-    // A v7 file that ends inside the round is damaged, not old.
+    // Truncation inside the round is still rejected with the new trailing field.
     auto cut = store.serialize();
-    cut.pop_back();
+    cut.resize(cut.size() - kEscapeBytes - 1);
     CHECK_FALSE(game::StatsStore::deserialize(cut));
     // So is a round no run can reach.
     auto bad = store.serialize();
-    bad[bad.size() - 2] = 0xe8;  // 1000
-    bad[bad.size() - 1] = 0x03;
+    bad[bad.size() - kEscapeBytes - 2] = 0xe8;  // 1000
+    bad[bad.size() - kEscapeBytes - 1] = 0x03;
     CHECK_FALSE(game::StatsStore::deserialize(bad));
 }
 
@@ -333,7 +386,7 @@ TEST_CASE("v5 profiles unlock cosmetics from past XP and keep equipped art after
     auto bytes = original.serialize();
     REQUIRE(bytes.size() > kAfterChallenges);
     legacy_achievements(bytes);
-    bytes.resize(bytes.size() - kAfterChallenges);
+    bytes.resize(bytes.size() - kCosmeticBytes - kBestRoundBytes);
     bytes[8] = 5;
     TempDir dir;
     const auto path = dir.file("v5.bin");

@@ -90,7 +90,8 @@ std::uint32_t zombie_spawn_gap(std::uint16_t round);
 // One tick of health regeneration.
 float zombie_regen(float health, float max, std::uint32_t quiet_ticks);
 // XP for a finished run: kills, revives, and every round survived.
-std::uint32_t zombies_xp(std::uint32_t kills, std::uint32_t revives, std::uint16_t round);
+std::uint32_t zombies_xp(std::uint32_t kills, std::uint32_t revives, std::uint16_t round,
+                         bool escaped = false);
 
 // --- Movement -----------------------------------------------------------------
 

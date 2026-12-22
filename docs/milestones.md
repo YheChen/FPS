@@ -3908,3 +3908,46 @@ limit expired. The browser test now allows up to 90 minutes with a
 
 - Bot orders, perk or crate purchases by bots and public matchmaking.
 - Self-revive in a team wipe or challenge payouts for offline play.
+
+## M133 — Power, traps and a way out ✅
+
+Cold Store has powered floor traps in Sorter and Freight. A 500-point
+lever runs for six seconds and cools for thirty. Each half-second pulse
+deals 150 base damage to zombies and 20 to players whose feet are in
+the box. The buyer earns the kills. Dropping a connection clears that
+credit so a new occupant cannot inherit it.
+
+At round 15 or later the Dispatch beacon costs 3,000 points. It needs
+no power. Dispatch keeps the marked pad accessible even with all gates
+shut. The horde replenishes faster on the same round for 5,400 ticks.
+The HUD shows time, direction and distance. When the winch lands, the
+server samples feet after movement, including players still awaiting a
+revive. The reliable final message distinguishes an empty landing from
+a wipe. Winners earn the 200 XP win bonus and a place on a separate
+earliest-round board. Public achievements recognize a first escape and
+a full squad pickup. A reserved teammate still counts toward the squad.
+
+The first automated defense failed during the surge. Staggering reloads
+and covering both windows got the two players through, but the bots
+stood near a window when a bloater burst. They now select a walkable
+position on the pad away from active windows. Protocol 52 → 53.
+Replay 16 checks the timers, buyers, horde schedule and landing result.
+Stats v9 reads the shorter v5–8 achievement arrays and initializes
+missing escape records to zero.
+
+**Measured results.** 1,265 server tests and 1,279 client-enabled checks
+including TLS passed, along with both GCC scans, header and format
+checks, WebAssembly compilation and a 60-second six-bot server run.
+The opt-in Cold Store simulation passed 59,341 assertions across two
+starts, from rounds 1 and 15. Two scripted input streams and two Deadly
+bots all escaped on round 15 in both runs with private 10× damage on
+both sides. The replay fixture reproduced the escape checksum. All
+eight generated maps and plans reproduced byte-for-byte. Cold Store
+kept its 449 collision and clip nodes. Existing sounds were unchanged.
+PR checks exercise two ENet clients and capture the trap and landing
+on an isolated virtual display.
+
+**Not done, deliberately**
+
+- Story missions, cutscenes, a second trap map or a new input button.
+- Human balance testing or default-damage difficulty claims from the scripted runs.

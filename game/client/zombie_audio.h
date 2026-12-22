@@ -128,7 +128,8 @@ private:
 class ZombieAmbience {
 public:
     const char* update(std::uint16_t round, bool cleared, const ZombieEconomy& economy,
-                       std::span<const ZombieWindow> windows, std::vector<ZombieSound>& events) {
+                       std::span<const ZombieWindow> windows, std::vector<ZombieSound>& events,
+                       std::span<const ZombieTrap> traps = {}) {
         const char* stinger = nullptr;
         if (round != 0 && round == round_) {
             if (!cleared_ && cleared)
@@ -141,6 +142,22 @@ public:
         } else if (round && !cleared && (round_ || round == 1)) {
             stinger = "zombie_round.wav";
         }
+        // One arc per half-second damage interval, even if some snapshots
+        // were lost. Repeated frames and paused replays stay silent.
+        for (std::size_t i = 0; i < std::min(traps.size(), traps_.size()); ++i) {
+            const auto& trap = economy.traps[i];
+            const auto& previous = traps_[i];
+            if (trap.active_ticks &&
+                (trap.active_ticks + 29) / 30 != (previous.active_ticks + 29) / 30)
+                events.push_back({"zombie_trap.wav", traps[i].center, 0.52f, 1.0f, 24.0f});
+            if (economy.power && previous.cooldown_ticks && !trap.cooldown_ticks &&
+                !trap.active_ticks)
+                events.push_back({"zombie_ready.wav", traps[i].lever, 0.39f, 1.0f, 14.0f});
+        }
+        if (economy.exfil_ticks && !called_)
+            stinger = "zombie_beacon.wav";
+        called_ = economy.exfil_ticks != 0;
+        traps_ = economy.traps;
         boards_ = economy.boards;
         round_ = round;
         cleared_ = cleared;
@@ -148,6 +165,8 @@ public:
     }
 
 private:
+    decltype(ZombieEconomy::traps) traps_{};
+    bool called_ = false;
     decltype(ZombieEconomy::boards) boards_{};
     std::uint16_t round_ = 0;
     bool cleared_ = false;

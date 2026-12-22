@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 52;
+inline constexpr std::uint16_t kProtocolVersion = 53;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -538,8 +538,9 @@ struct LeaderboardEntry {
 
 struct LeaderboardMsg {
     // Independent top tens. Sorting just the kills leaders would miss skilled players.
-    std::vector<LeaderboardEntry> entries;  // career kills, waves in Survival, rounds in Zombies
-    std::vector<LeaderboardEntry> rated{};  // placed profiles in server rating order
+    std::vector<LeaderboardEntry> entries;    // career kills, waves in Survival, rounds in Zombies
+    std::vector<LeaderboardEntry> rated{};    // placed profiles in server rating order
+    std::vector<LeaderboardEntry> escapes{};  // best_round is the earliest successful landing
 };
 
 struct ProfileProgressMsg {
@@ -920,6 +921,23 @@ inline constexpr std::uint32_t kMaxZombiePoints = 9'999'999;
 inline constexpr std::uint32_t kZombieStartPoints = 500;
 inline constexpr std::uint8_t kWindowBoards = 6;
 
+inline constexpr std::size_t kMaxZombieTraps = 4;
+inline constexpr std::uint16_t kZombieExfilRound = 15;
+inline constexpr std::uint16_t kZombieTrapActiveTicks = 6 * 60;
+inline constexpr std::uint16_t kZombieTrapCooldownTicks = 30 * 60;
+inline constexpr std::uint16_t kZombieExfilTicks = 90 * 60;
+
+struct ZombieTrapState {
+    std::uint16_t active_ticks = 0;
+    std::uint16_t cooldown_ticks = 0;
+    std::uint8_t buyer = kNoPlayer;
+    bool operator==(const ZombieTrapState&) const = default;
+};
+
+constexpr bool zombie_escaped(std::uint16_t mask, std::uint8_t id) {
+    return id < kMaxPlayers && (mask & (1u << id)) != 0;
+}
+
 struct ZombieEconomy {
     std::array<std::uint32_t, kMaxPlayers> points{};
     std::uint16_t opened = 0;
@@ -929,6 +947,10 @@ struct ZombieEconomy {
     std::uint8_t crate_uses = 0;
     std::array<std::uint8_t, kMaxPlayers> perks{};
     std::array<std::uint8_t, kMaxPlayers> upgrades{};
+    std::array<ZombieTrapState, kMaxZombieTraps> traps{};
+    std::uint16_t exfil_ticks = 0;
+    bool exfil_complete = false;
+    std::uint16_t escaped_mask = 0;
     bool operator==(const ZombieEconomy&) const = default;
 };
 
@@ -1080,6 +1102,8 @@ struct MatchSummaryMsg {
     std::uint8_t most_damage = kNoPlayer;
     std::uint8_t best_accuracy = kNoPlayer;
     std::uint8_t most_objectives = kNoPlayer;
+    bool exfil_complete = false;
+    std::uint16_t escaped_mask = 0;  // Individual Zombies winners, one bit per id.
 };
 
 struct VoteCastMsg {

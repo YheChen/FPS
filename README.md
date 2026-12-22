@@ -134,7 +134,9 @@ speaking the same protocol.
   every fifth round. Power the machines in Cold Store, tune your gun
   and try the random crate. Play solo or bring up to three bot allies.
   Read an attacker's wind-up and listen for
-  boards breaking at the next window. Public profiles rank by best round.
+  boards breaking at the next window. Run powered traps, call for pickup
+  from round 15 and defend the landing pad. Public profiles rank separately
+  by highest round and earliest escape.
 - **Map editor** — fly around a draft, snap boxes and markers to the
   grid, undo and redo edits, check routes and try a match against bots.
   Share a compressed code, send the map to a private room or publish
@@ -169,7 +171,7 @@ speaking the same protocol.
 - **Tutorial** — start from the first-run offer or the lobby. Practice
   movement, sliding, mantling, shooting, throwing a frag and planting
   at site B. Finish with an optional match against five Easy bots.
-- **Challenges** — three daily and three weekly goals, 44 permanent
+- **Challenges** — three daily and three weekly goals, 46 permanent
   achievements and four scoreboard titles. Finish a goal for XP and a
   notice. Check the date of each achievement from the pause menu.
 - **[Balance reports](docs/balance.md)** — opt-in public match logs
@@ -246,7 +248,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 52.
+  Currently protocol 53.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -540,7 +542,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,259 Catch2 test cases (1,246 with client off) + a shell test suite
+tests/            1,278 Catch2 test cases (1,265 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -792,7 +794,8 @@ Alone without bots, you automatically get back up once per run after
 three seconds with half health. Join a run already underway to watch
 until the next round, then start with the lowest points balance on the team.
 Public achievements reward reaching rounds 10, 20 and 30 and reviving
-five teammates.
+five teammates. Two more reward your first escape and getting out
+with every teammate. Achievements require two active human players.
 
 Start with 500 points. A hit earns 10, a killing hit earns 60, a headshot
 kill earns 100 and a knife kill earns 130. Face a wall weapon or barrier
@@ -802,6 +805,18 @@ and wakes its spawns. Hold **E** at a damaged window to replace up to six
 boards. Each of your first ten repairs per round earns 10 points. Hold
 **Tab** to compare points on the scoreboard. On a controller, hold **X**
 to buy. A short tap reloads.
+
+In Cold Store, switch on power and use **E** at a lever in Sorter or
+Freight. Spend 500 points to electrify the marked floor for six seconds.
+Step clear first. Every half-second the trap hurts everyone inside, even
+the buyer. Zombie kills pay the buyer. The lever recharges in 30 seconds.
+
+From round 15, face the **Dispatch beacon** and use **E** to spend
+3,000 points. You can call without power. The horde surges for 90 seconds.
+Follow the HUD back to the mint landing pad. Everyone still alive or
+waiting for a revive inside the markings when the clock expires escapes.
+Anyone outside loses. A successful pickup adds 200 win XP on a public
+profile. The escape board keeps your earliest winning round.
 
 In Cold Store climb to the Plant loft and press **E** at the switch to
 power the machines. Carry four perks. Going down removes the newest.
@@ -1011,9 +1026,11 @@ the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
 an empty array when no stats are recorded. Without a file, public profiles
 last until the server stops. Names are display labels. Old records remain
-on the leaderboard, and a new profile never inherits one. Back up v1–v5
-files before upgrading. The next save writes v6 with ratings, challenge
-progress, achievement dates, cosmetic unlocks and equipment.
+on the leaderboard, and a new profile never inherits one. Back up v1–v8
+files before upgrading. The next save writes v9 with ratings, challenge
+progress, achievement dates, cosmetic unlocks, equipment, the highest
+Zombies round and the earliest escape. The in-game Zombies scoreboard
+shows both rankings.
 The browser polls every ten seconds while the lobby is visible.
 
 **Touch** turns on automatically with a coarse primary pointer. Append
@@ -1069,8 +1086,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,259 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,246, omitting the Opus and desktop transport tests.
+**1,278 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,265, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1279,9 +1296,10 @@ Survival supports 1–15 allies. A room keeps at least one enemy slot.
 Regroup on small maps if enemies cannot spawn unseen at least 15 m away.
 Local play and private rooms do not update the public leaderboard.
 
-Zombies seats one team of up to eight humans, with no bots yet. The horde
-shares 64 slots across six kinds, and up to 20 zombies are up at once for one player, plus six
-per extra player. Each client receives up to 48, prioritising zombies within 30 m,
+Zombies seats one team of up to eight players, including up to three bot allies. The horde
+shares 64 slots across six kinds. Ordinary rounds allow 20 zombies at
+once for one player, plus six per extra player. The pickup surge adds up
+to eight more, capped at 64. Each client receives up to 48, prioritising zombies within 30 m,
 then the nearest within 90 m in front. A living boss always gets a slot.
 The horde shares one rig and one instanced draw per pass. Beyond 26 m
 zombies cast no shadow and pose updates run at up to 12 Hz.
@@ -1291,7 +1309,8 @@ and dedicated exterior spawns. Power, perks, the bench and the crate
 are available in Cold Store. Purchases last for the run.
 Points belong to the current run and cap at 9,999,999 per player.
 Bots count toward the eight seats and are unavailable in public Zombies
-rooms. The run ends at round 999 or when nobody can get back up.
+rooms. Cold Store also has two traps and an optional escape. A run ends
+at pickup, at round 999 or when nobody can get back up.
 
 Jump pads and teleporters are map features. Both the local and remote
 servers simulate them, and bots can route through them in one direction.

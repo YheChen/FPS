@@ -455,6 +455,115 @@ TEST_CASE("Cold Store has a reachable switch, bench, five perks and four crate d
     }
 }
 
+TEST_CASE("Cold Store has safe lever approaches and an unobstructed pickup in Dispatch",
+          "[markers][arena][assets][zombies][coldstore][exfil]") {
+    const auto arena = test::load_arena("coldstore.glb");
+    REQUIRE(arena);
+    const auto& [meshes, map] = *arena;
+    REQUIRE(map.traps.size() == 2);
+    REQUIRE(map.beacon);
+    REQUIRE(map.exfil);
+    REQUIRE_FALSE(map.spawns.empty());
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    auto grid = game::build_nav_grid(meshes);
+    game::ZombieEconomy state;
+    state.boards.fill(game::kWindowBoards);
+    game::block_zombie_routes(grid, map, 0, state.opened);
+    const auto start = grid.cell_of(map.spawns.front());
+    REQUIRE(start);
+    const auto cell_at = [&](glm::vec3 point) {
+        const auto cell = grid.cell_of(point);
+        REQUIRE(cell);
+        REQUIRE(grid.walkable(*cell));
+        REQUIRE(grid.region(*cell) == grid.region(*start));
+        return *cell;
+    };
+    const auto control = [&](glm::vec3 feet, glm::vec3 point, game::ZombieUse kind,
+                             std::size_t index) {
+        const auto aim = point - feet - glm::vec3{0, game::kMove.eye_height, 0};
+        const auto target = game::zombie_target(map, state, feet, aim);
+        CHECK(target.kind == kind);
+        CHECK(target.index == index);
+        CHECK(game::zombie_sight(world, feet, target));
+    };
+
+    // A run with all four gates closed can still call and reach the lift.
+    const auto& zone = *map.exfil;
+    const glm::vec3 caller{-10.5f, 0, 6.5f};
+    control(caller, *map.beacon, game::ZombieUse::Beacon, 0);
+    const auto pad = cell_at(zone.center);
+    REQUIRE(game::straight_walk_clear(grid, cell_at(caller), pad));
+    CHECK(zone.size == glm::vec3(6, 3.4f, 6));
+    for (const auto x : {-2.5f, 0.0f, 2.5f}) {
+        for (const auto z : {-2.5f, 0.0f, 2.5f}) {
+            const auto cell = cell_at(zone.center + glm::vec3{x, 0, z});
+            CHECK(game::zombie_inside(grid.center_of(cell), zone.center, zone.size));
+        }
+    }
+
+    state.opened = 15;
+    state.power = true;
+    game::block_zombie_routes(grid, map, 0, state.opened);
+    const std::array<glm::vec3, 2> approaches{{{2.4f, 0, 12}, {10, 0, 3}}};
+    for (std::size_t i = 0; i < map.traps.size(); ++i) {
+        CAPTURE(i);
+        const auto& trap = map.traps[i];
+        const auto at = grid.center_of(cell_at(approaches[i]));
+        CHECK_FALSE(game::zombie_inside(at, trap.center, trap.size));
+        CHECK(game::zombie_inside(grid.center_of(cell_at(trap.center)), trap.center, trap.size));
+        control(at, trap.lever, game::ZombieUse::Trap, i);
+    }
+}
+
+TEST_CASE("Zombies matches trap boxes with their numbered levers in either order",
+          "[markers][zombies][traps]") {
+    std::string error;
+    std::vector nodes{marker("power"),
+                      marker("lever_1", {0, 1, 3}),
+                      marker("trap_0"),
+                      marker("lever_0", {0, 1, 1}),
+                      marker("trap_1", {2, 1, 3}),
+                      marker("beacon"),
+                      marker("exfil", {7, 1, 0})};
+    nodes[4].transform[0].x = 6.0f;
+    const auto map = game::parse_map_markers(nodes, error);
+    REQUIRE(map);
+    REQUIRE(map->traps.size() == 2);
+    CHECK(map->traps[1].size == glm::vec3(6, 1, 1));
+    CHECK(map->traps[1].center == glm::vec3(2, 1, 3));
+    CHECK(map->traps[1].lever == glm::vec3(0, 1, 3));
+    REQUIRE(map->beacon);
+    CHECK(*map->beacon == glm::vec3(0));
+    REQUIRE(map->exfil);
+    CHECK(map->exfil->center == glm::vec3(7, 1, 0));
+
+    for (const auto* name : {"beacon", "exfil", "trap_0", "lever_0", "lever_2", "trap_2", "trap_01",
+                             "lever_4", "trap_4", "trap_door_2"}) {
+        CAPTURE(name);
+        nodes.push_back(marker(name));
+        CHECK_FALSE(game::parse_map_markers(nodes, error));
+        nodes.pop_back();
+    }
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        CAPTURE(nodes[i].name);
+        auto missing = nodes;
+        missing.erase(missing.begin() + static_cast<std::ptrdiff_t>(i));
+        CHECK_FALSE(game::parse_map_markers(missing, error));
+    }
+    for (const std::size_t index : {2u, 6u}) {
+        auto invalid = nodes;
+        invalid[index].transform[2].z = 0;
+        CHECK_FALSE(game::parse_map_markers(invalid, error));
+        invalid = nodes;
+        invalid[index].transform[0].y = 1;
+        CHECK_FALSE(game::parse_map_markers(invalid, error));
+        invalid = nodes;
+        invalid[index].extras = R"({"price":1})";
+        CHECK_FALSE(game::parse_map_markers(invalid, error));
+    }
+}
+
 TEST_CASE("Zombies validates powered stations and indexed room labels", "[markers][zombies]") {
     std::string error;
     std::vector<eng::GltfNode> nodes{marker("spawn_0"), marker("perk_hush"), marker("bench")};
@@ -521,6 +630,18 @@ TEST_CASE("Zombies requires an active entrance and resolves area links in any no
     CHECK_FALSE(game::marker_error(*parsed, game::MatchMode::Zombies));
     CHECK(parsed->windows[1].inward == glm::vec3(1, 0, 0));
     CHECK(parsed->barriers.front().price == 90000);
+
+    auto custom = *parsed;
+    custom.beacon = glm::vec3{0};
+    CHECK(game::marker_error(custom, game::MatchMode::Zombies));
+    custom.exfil = game::ZombieZone{{0, 1, 0}, {6, 3, 6}};
+    CHECK_FALSE(game::marker_error(custom, game::MatchMode::Zombies));
+    custom.traps.push_back({{0, 1, 0}, {3, 3, 3}, {2, 1, 0}});
+    CHECK(game::marker_error(custom, game::MatchMode::Zombies));
+    custom.power = glm::vec3{2, 1, 0};
+    CHECK_FALSE(game::marker_error(custom, game::MatchMode::Zombies));
+    custom.traps.resize(game::kMaxZombieTraps + 1);
+    CHECK(game::marker_error(custom, game::MatchMode::Zombies));
 }
 
 TEST_CASE("Zombies rejects malformed metadata, weapons, slot numbers and transforms",

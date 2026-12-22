@@ -8,6 +8,7 @@
 namespace game {
 
 inline constexpr std::uint8_t kMaxProfileLevel = 50;
+inline constexpr std::uint32_t kWinXp = 200;
 inline constexpr std::uint32_t kXpPerLevel = 1'000;
 
 // The counters come from one player's match summary. Keep the result in XP

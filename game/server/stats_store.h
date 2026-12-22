@@ -40,7 +40,8 @@ struct PlayerRecord {
     ChallengeProgress challenges{};  // Private counters and achievement dates.
     std::uint16_t owned = 0;         // Server-earned cosmetic IDs, independent of weapons.
     Cosmetics equipped{};
-    std::uint16_t best_round = 0;  // Highest round reached in a finished Zombies run.
+    std::uint16_t best_round = 0;       // Highest round reached in a finished Zombies run.
+    std::uint16_t earliest_escape = 0;  // Zero until the first successful landing.
 };
 
 // Bounded per table. Fresh profiles can only evict other profiles, so a full
@@ -62,7 +63,7 @@ public:
     void record_kill(std::string_view name, std::string_view profile);
     void record_death(std::string_view name, std::string_view profile);
     void record_match(std::string_view name, std::string_view profile, std::uint32_t xp_award,
-                      std::uint16_t wave = 0, std::uint16_t round = 0);
+                      std::uint16_t wave = 0, std::uint16_t round = 0, bool escaped = false);
     void record_rating(std::string_view name, std::string_view profile, const SkillRating& rating);
     // Apply a server-counted progress change and its reward together.
     void apply_challenges(std::string_view name, std::string_view profile,
@@ -86,6 +87,7 @@ public:
     // Profiles with completed Survival runs, ordered by wave, then name and profile.
     std::vector<PlayerRecord> top_waves(std::size_t count) const;
     // Profiles with finished Zombies runs, ordered by round, then name and profile.
+    std::vector<PlayerRecord> top_escapes(std::size_t count) const;
     std::vector<PlayerRecord> top_rounds(std::size_t count) const;
     // Only profiles that have completed placements. Never send their raw ratings.
     std::vector<PlayerRecord> top_ratings(std::size_t count) const;

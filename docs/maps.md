@@ -135,6 +135,10 @@ group. These are the complete `extras` objects for example nodes.
 | `perk_hull` | Omit | Centre of the machine controls | 1 per perk |
 | `bench` | Omit | Centre of the press | 1 |
 | `randomcrate_0` | `{"room":"Dispatch"}` | Centre of the crate, long axis along X | 16 |
+| `trap_0` | Omit | Centre and full dimensions of an axis-aligned damage box | 4 |
+| `lever_0` | Omit | Handle within reach from safe ground, paired with the same trap index | 4 |
+| `beacon` | Omit | Face of the radio that calls the lift | 1 |
+| `exfil` | Omit | Centre and full dimensions of the axis-aligned pickup box | 1 |
 
 Use the weapon name from `kWeaponNames` except for the knife. Prices are
 whole points from 1 through 9,999,999. Ammo must cost less than the gun.
@@ -156,6 +160,14 @@ least two docks for a moving crate, starting at `randomcrate_0`. The
 optional `room` label takes 1–20 printable ASCII characters. Omit the
 entire `extras` object to show the dock number on the HUD.
 
+Use `arena.trap(index, center, size, lever)` for each powered grate.
+Start at index zero and include a `power` switch. For an optional way out
+use `arena.escape(beacon, center, size)`. Both the beacon and the pickup
+box must be present together. Use positive scales in metres for both
+kinds of box and keep the lower face 20 cm below the floor so feet on
+the seam count. Keep meshes for the painted outlines decorative so they
+leave navigation and shots clear. Prices are shared across all maps.
+
 ## Cold Store
 
 Run `fps_server --mode zombies --map maps/coldstore.glb` or choose
@@ -164,7 +176,7 @@ and an SMG on the north wall for 400 points. The first 500 points can
 instead open Sorter. Circle its conveyor bank to bring the horde into
 a line. A second, longer loop runs around the insulated bins in Freight.
 
-![Cold Store ground floor and Plant loft showing prices, board openings and exterior spawns](screenshots/coldstore-plan.png)
+![Cold Store ground floor and loft with gate prices, traps, the beacon and pickup zone](screenshots/coldstore-plan.png)
 
 | Area | Open from | Points | Windows | Wall weapon |
 | --- | --- | ---: | ---: | --- |
@@ -216,9 +228,19 @@ For close views use `--fixed-pitch -0.1` and `--fixed-yaw 0` with
 `preview_hush` or `preview_crate`. Use `--fixed-yaw 1.57079633` for
 `preview_power` and `preview_bench` on the east wall of the loft.
 
-The side aisles of the sorter and freight racks can take traps. The open
-6 × 6 m floor centred at (14, 0, −11) in north Freight is reserved for
-a landing zone.
+The two electric grates cover the south side of Sorter and the west
+aisle of Freight. Once the power is on, use the coral handle beside a
+grate to spend 500 points. Keep clear of the marked floor for six
+seconds. Each grate then needs 30 seconds to recharge.
+
+From round 15, call the freight lift for 3,000 points at the mint radio
+to the right of the Dispatch SMG. Survive for 90 seconds. Stand inside
+the 6 × 6 m square beneath the hatch at (−14, 0, 10) when the cables
+arrive. Dispatch stays accessible with every gate closed, so any team
+can reach the pickup. Guard both windows and the Sorter entrance.
+
+The native preview views use yaw zero and pitch −0.31 for
+`preview_trap` and −0.27 for `preview_exfil`.
 
 Run `python3 tools/gen_kit_map.py coldstore` to rebuild both files from
 [the layout](../tools/coldstore.py). Cold Store uses the existing

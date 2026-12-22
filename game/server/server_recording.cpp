@@ -237,6 +237,16 @@ void ServerGame::finish_replay_tick() {
         mix(economy_.power ? 1u : 0u);
         mix(economy_.crate);
         mix(economy_.crate_uses);
+        for (const auto& trap : economy_.traps) {
+            mix(trap.active_ticks);
+            mix(trap.cooldown_ticks);
+            mix(trap.buyer);
+        }
+        mix(economy_.exfil_ticks);
+        mix(economy_.exfil_complete ? 1u : 0u);
+        mix(economy_.escaped_mask);
+        mix(next_zombie_tick_);
+        mix(survival_.break_ticks);
         for (std::size_t id = 0; id < perk_order_.size(); ++id) {
             mix(economy_.perks[id]);
             mix(economy_.upgrades[id]);

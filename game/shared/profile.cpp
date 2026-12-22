@@ -11,7 +11,7 @@ namespace game {
 
 std::uint32_t profile_xp(std::uint16_t kills, std::uint16_t assists, std::uint16_t objectives,
                          bool won, bool finished) {
-    return 100u * kills + 50u * assists + 150u * objectives + (won ? 200u : 0u) +
+    return 100u * kills + 50u * assists + 150u * objectives + (won ? kWinXp : 0u) +
            (finished ? 100u : 0u);
 }
 

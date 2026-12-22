@@ -13,6 +13,7 @@
 
 #include <glm/glm.hpp>
 
+#include "game/shared/profile.h"
 #include "game/shared/rng.h"
 
 namespace game {
@@ -158,9 +159,11 @@ float zombie_regen(float health, float max, std::uint32_t quiet_ticks) {
     return std::min(max, health + kZombieRegenPerTick);
 }
 
-std::uint32_t zombies_xp(std::uint32_t kills, std::uint32_t revives, std::uint16_t round) {
+std::uint32_t zombies_xp(std::uint32_t kills, std::uint32_t revives, std::uint16_t round,
+                         bool escaped) {
     const std::uint64_t survived = round > 0 ? round - 1u : 0u;
-    const std::uint64_t xp = 10ull * kills + 150ull * revives + 100ull * survived;
+    const std::uint64_t xp =
+        10ull * kills + 150ull * revives + 100ull * survived + (escaped ? kWinXp : 0u);
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(xp, 1'000'000));
 }
 

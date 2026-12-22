@@ -23,6 +23,7 @@
 #include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
+#include "game/client/zombies_hud.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/objectives.h"
 #include "game/shared/party.h"
@@ -128,6 +129,15 @@ void draw_progress(ImDrawList* draw, ImVec2 center, float s, const NetClient& ne
     ui::text(draw, center, 16 * s, up ? ui::ink : color, text, {0.5f, 0.5f}, true);
 }
 
+// A slot may have changed hands since the reliable summary was sent.
+std::string_view zombie_result(const NetClient& net, const MatchSummaryMsg& summary) {
+    const auto mine =
+        std::find_if(summary.rows.begin(), summary.rows.end(), [&](const MatchRow& row) {
+            return row.id == net.my_id() && row.name == net.player_name(row.id);
+        });
+    return zombies_ui::escape_result(summary, mine == summary.rows.end() ? kNoPlayer : mine->id);
+}
+
 // Objective scores survive a player leaving. Only FFA uses individual kills.
 std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
     const auto& state = net.competition();
@@ -141,7 +151,9 @@ std::string result_title(const NetClient& net, const std::vector<Row>& rows) {
     if (net.match_mode() == MatchMode::Survival)
         return std::format("RUN OVER   /   WAVE {}", net.team_score(Team::A));
     if (net.match_mode() == MatchMode::Zombies)
-        return std::format("RUN OVER   /   ROUND {}", net.team_score(Team::A));
+        return std::format("{}   /   ROUND {}",
+                           net.summary() ? zombie_result(net, *net.summary()) : "RUN OVER",
+                           net.team_score(Team::A));
     // Wait for the server's winner. One survivor can beat fifteen infected,
     // and two Gun Game players can finish on the same rung.
     if (net.match_mode() == MatchMode::GunGame || party_mode(net.match_mode()))
@@ -285,12 +297,54 @@ void draw_roster(ImDrawList* draw, ImVec2 origin, float width, float s, const Ne
     }
 }
 
+// The longest run and the earliest escape have opposite sort orders.
+// Show them side by side without taking over the regular rating toggle.
+void draw_zombie_records(ImDrawList* draw, ImVec2 origin, float width, float s,
+                         const LeaderboardMsg& board, bool touch_scores) {
+    const float column = (width - 10 * s) * 0.5f;
+    const auto records = [&](float x, std::string_view title,
+                             const std::vector<LeaderboardEntry>& rows) {
+        const float right = x + column;
+        draw->AddRectFilled({x, origin.y}, {right, origin.y + 38 * s}, fade(ui::white, 0.09f));
+        cell(draw, {x + 10 * s, origin.y + 19 * s}, column - 78 * s, 18 * s, ui::white, title,
+             false, true);
+        cell(draw, {right - 10 * s, origin.y + 19 * s}, 58 * s, 14 * s, ui::accent, "ROUND", true,
+             true);
+        float y = origin.y + 38 * s;
+        int rank = 0;
+        for (const auto& entry : rows) {
+            if (++rank % 2)
+                draw->AddRectFilled({x, y}, {right, y + 29 * s}, fade(ui::white, 0.035f));
+            const float cy = y + 14.5f * s;
+            cell(draw, {x + 9 * s, cy}, 19 * s, 14 * s, ui::muted, std::to_string(rank));
+            cell(draw, {x + 32 * s, cy}, column - 92 * s, 16 * s, ui::white, entry.name);
+            cell(draw, {right - 10 * s, cy}, 42 * s, 16 * s, ui::accent,
+                 std::to_string(entry.best_round), true, true);
+            y += 29 * s;
+        }
+        if (rows.empty())
+            cell(draw, {x + 10 * s, y + 15 * s}, column - 20 * s, 16 * s, ui::muted,
+                 "No records yet.");
+    };
+    records(origin.x, "BEST RUNS", board.entries);
+    records(origin.x + column + 10 * s, "EARLIEST ESCAPES", board.escapes);
+    const float rows =
+        std::max(1.0f, static_cast<float>(std::max(board.entries.size(), board.escapes.size())));
+    const float foot = origin.y + (57 + 29 * rows) * s;
+    cell(draw, {origin.x + 12 * s, foot}, width - 164 * s, 15 * s, ui::accent,
+         touch_scores ? "Drag from Scores for rating" : "[L] Show rating", false, true);
+    cell(draw, {origin.x + width - 12 * s, foot}, 136 * s, 14 * s, ui::muted, "Names may repeat.",
+         true);
+}
+
 void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const NetClient& net,
                   bool rated, bool touch_scores) {
     const float x = origin.x;
     const float right = x + width;
     const bool survival = coop_mode(net.match_mode());
     const bool rounds = net.match_mode() == MatchMode::Zombies;
+    if (rounds && !rated)
+        return draw_zombie_records(draw, origin, width, s, net.leaderboard(), touch_scores);
     const float extra = right - 220 * s;
     const float kills = right - 153 * s;
     const float deaths = right - 84 * s;
@@ -389,7 +443,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     const bool infected = net.match_mode() == MatchMode::Infected;
     const bool chamber = net.match_mode() == MatchMode::Oitc;
     if (survival) {
-        result = "RUN OVER";
+        result = net.match_mode() == MatchMode::Zombies ? zombie_result(net, summary) : "RUN OVER";
     } else if (summary.winner != kNoPlayer) {
         if (!ffa && summary.winner <= static_cast<std::uint8_t>(Team::B)) {
             const auto team = static_cast<Team>(summary.winner);
@@ -458,6 +512,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     }
 
     label(36, 196, 170, 16, ui::muted, "PLAYER");
+    const bool landing = net.match_mode() == MatchMode::Zombies && summary.exfil_complete;
     constexpr std::array<float, 8> columns{326, 390, 454, 536, 642, 734, 826, 924};
     const std::array<std::string_view, 8> headings{"KILLS",
                                                    "DEATHS",
@@ -468,7 +523,7 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
                                                    infected            ? "ROLE"
                                                    : mode.stat.empty() ? "OBJECTIVES"
                                                                        : mode.stat,
-                                                   "LONGEST LIFE"};
+                                                   landing ? "ESCAPE" : "LONGEST LIFE"};
     for (std::size_t i = 0; i < columns.size(); ++i) {
         label(columns[i], 196, i < 3 ? 56.0f : 82.0f, 16, ui::muted, headings[i], true);
     }
@@ -493,10 +548,18 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
             accuracy(row),
             infected ? std::string(row.team == Team::A ? "SURVIVOR" : "INFECTED")
                      : std::to_string(chamber ? lives_left(row.deaths) : row.objectives),
-            std::format("{}:{:02}", seconds / 60, seconds % 60)};
+            landing ? std::string(zombie_escaped(summary.escaped_mask, row.id) ? "ESCAPED"
+                                                                               : "LEFT BEHIND")
+                    : std::format("{}:{:02}", seconds / 60, seconds % 60)};
         for (std::size_t i = 0; i < columns.size(); ++i) {
             const float width = i == 4 ? 98.0f : i == 6 && infected ? 82.0f : 56.0f;
-            label(columns[i], cy, width, 19, ui::white, values[i], true);
+            if (landing && i == columns.size() - 1) {
+                label(columns[i], cy, 88, 16,
+                      zombie_escaped(summary.escaped_mask, row.id) ? ui::accent : ui::danger,
+                      values[i], true);
+            } else {
+                label(columns[i], cy, width, 19, ui::white, values[i], true);
+            }
         }
         top += row_height;
     }
@@ -558,7 +621,7 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
     const auto display = ImGui::GetIO().DisplaySize;
     const bool ended = net.match_phase() == MatchPhase::Ended;
     const auto& board = net.leaderboard();
-    const bool careers = !board.entries.empty() || !board.rated.empty();
+    const bool careers = !board.entries.empty() || !board.rated.empty() || !board.escapes.empty();
     const bool ranks =
         std::any_of(net.players().begin(), net.players().end(),
                     [](const auto& entry) { return entry.second.tier != RankTier::Unranked; });
@@ -591,7 +654,8 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
     const float row_height = score_row_height(rows.size(), 448);
     const float roster =
         (free_for_all(net.match_mode()) ? 38 : 88) + static_cast<float>(rows.size()) * row_height;
-    const auto record_count = rated ? board.rated.size() : board.entries.size();
+    const auto record_count =
+        rated ? board.rated.size() : std::max(board.entries.size(), board.escapes.size());
     const float records = careers ? 76 + std::max(1.0f, static_cast<float>(record_count)) * 29 : 0;
     const float h =
         (ended ? 120.0f : 146.0f) + (stacked ? roster + 14 + records : std::max(roster, records));

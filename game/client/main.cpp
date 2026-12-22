@@ -3780,8 +3780,8 @@ int main(int argc, char** argv) {
 
         const auto play_horde = [&](std::vector<game::ZombieSound> events, std::uint16_t round,
                                     bool cleared, const game::ZombieEconomy& economy) {
-            if (const auto* stinger =
-                    zombie_ambience.update(round, cleared, economy, arena_markers.windows, events))
+            if (const auto* stinger = zombie_ambience.update(
+                    round, cleared, economy, arena_markers.windows, events, arena_markers.traps))
                 sound(stinger, 0.42f);
             game::nearest_zombie_sounds(events, camera.position);
             for (const auto& event : events)
@@ -4235,12 +4235,13 @@ int main(int argc, char** argv) {
                                   static_cast<int>(character_skeleton->joint_count())});
         };
         const auto draw_props = [&](const game::ZombieEconomy& economy) {
+            const auto solid = [&](const glm::mat4& model, glm::vec3 tint) {
+                draw_items.push_back({model, DrawKind::Barricade, -1, tint});
+            };
+            game::zombies_ui::submit_traps(arena_markers, economy, hazard);
+            game::zombies_ui::submit_landing(arena_markers, economy, hazard, solid);
             game::zombies_ui::submit_props(
-                arena_markers, economy,
-                [&](const glm::mat4& model, glm::vec3 tint) {
-                    draw_items.push_back({model, DrawKind::Barricade, -1, tint});
-                },
-                [&](const glm::mat4& model, std::uint8_t slot) {
+                arena_markers, economy, solid, [&](const glm::mat4& model, std::uint8_t slot) {
                     const auto* source = weapon_model_for(slot);
                     if (!source || slot >= wall_signs.size())
                         return;
@@ -4259,6 +4260,12 @@ int main(int argc, char** argv) {
         } else if (mode == Mode::MapPreview && (!arena_markers.windows.empty() || preview_kind)) {
             game::ZombieEconomy preview;
             preview.boards.fill(game::kWindowBoards);
+            if (args.screenshot_marker == "preview_trap") {
+                preview.power = true;
+                preview.traps.front().active_ticks = game::kZombieTrapActiveTicks / 2;
+            } else if (args.screenshot_marker == "preview_exfil") {
+                preview.exfil_complete = true;
+            }
             draw_props(preview);
             if (preview_kind)
                 draw_zombie(game::preview_zombie(camera, *preview_kind));

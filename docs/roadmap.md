@@ -116,7 +116,7 @@ built outside this list.
 | [x] | [M130 — Perks, an upgrade bench and a random weapon crate](#m130--perks-an-upgrade-bench-and-a-random-weapon-crate) | L | M127, M128 |
 | [x] | [M131 — Zombie models, animations and sounds](#m131--zombie-models-animations-and-sounds) | L | M109, M126, M114 helps |
 | [x] | [M132 — Bot teammates and solo zombies](#m132--bot-teammates-and-solo-zombies) | L | M127 |
-| [ ] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
+| [x] | [M133 — Power, traps and a way out](#m133--power-traps-and-a-way-out) | L | M128, M130 |
 | [x] | [M134 — Nuketown](#m134--nuketown) | L | M107, M108 |
 | [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
 | [x] | [M136 — Quickscoping and a heavy knife stab](milestones.md#m136--quickscoping-and-a-heavy-knife-stab-) | S | M49, M57 |

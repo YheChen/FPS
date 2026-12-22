@@ -15,6 +15,7 @@
 #include "game/client/settings.h"
 #include "game/client/spectator_view.h"
 #include "game/client/ui.h"
+#include "game/client/zombies_hud.h"
 #include "game/shared/protocol.h"
 
 namespace game {
@@ -68,6 +69,8 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
         timer = "LIVES";
     else if (ladder)
         timer = "RUNG";
+    else if (mode == MatchMode::Zombies && net.economy().exfil_ticks)
+        timer = zombies_ui::landing_clock(net.economy().exfil_ticks);
     else if (wave && !seconds)
         timer = mode == MatchMode::Zombies ? "ROUND" : "WAVE";
     label(cx, 31, 120, 25, ui::white, timer);
@@ -94,7 +97,9 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
     } else if (wave) {
         left = std::format("{}   {}", mode == MatchMode::Zombies ? "ROUND" : "WAVE",
                            net.team_score(Team::A));
-        right = std::format("{} LEFT", net.survival().remaining);
+        right = mode == MatchMode::Zombies && net.economy().exfil_ticks
+                    ? "ESCAPE"
+                    : std::format("{} LEFT", net.survival().remaining);
     } else {
         left = std::format("A   {}", net.team_score(Team::A));
         right = std::format("{}   B", net.team_score(Team::B));

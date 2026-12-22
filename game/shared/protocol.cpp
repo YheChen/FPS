@@ -1384,6 +1384,22 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
                 w.u8(m.economy.upgrades[id]);
             }
         }
+        // A quiet trap costs just its presence bit, even while the timer changes.
+        std::uint8_t running = 0;
+        for (std::size_t i = 0; i < kMaxZombieTraps; ++i)
+            if (m.economy.traps[i] != ZombieTrapState{})
+                running |= static_cast<std::uint8_t>(bit(i));
+        w.u8(running);
+        for (const auto& trap : m.economy.traps) {
+            if (trap == ZombieTrapState{})
+                continue;
+            w.u16(trap.active_ticks);
+            w.u16(trap.cooldown_ticks);
+            w.u8(trap.buyer);
+        }
+        w.u16(m.economy.exfil_ticks);
+        w.u8(m.economy.exfil_complete ? 1u : 0u);
+        w.u16(m.economy.escaped_mask);
     }
     if ((sections & kHazards) && m.objectives.mode == MatchMode::Zombies)
         write_hazards(w, m);
@@ -1474,6 +1490,7 @@ void write(eng::ByteWriter& w, const LeaderboardMsg& m) {
     };
     write_board(m.entries);
     write_board(m.rated);
+    write_board(m.escapes);
 }
 
 namespace {
@@ -1710,6 +1727,8 @@ void write(eng::ByteWriter& w, const MatchSummaryMsg& m) {
     w.u8(m.most_damage);
     w.u8(m.best_accuracy);
     w.u8(m.most_objectives);
+    w.u8(m.exfil_complete ? 1u : 0u);
+    w.u16(m.escaped_mask);
 }
 
 void write(eng::ByteWriter& w, const VoteCastMsg& m) {
@@ -2369,6 +2388,32 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
             m.economy.perks[id] = *perks;
             m.economy.upgrades[id] = *upgrades;
         }
+        const auto running = r.u8();
+        if (!running || *running >= bit(kMaxZombieTraps) || (*running && !*power))
+            return std::nullopt;
+        m.economy.traps.fill({});
+        for (std::size_t i = 0; i < kMaxZombieTraps; ++i) {
+            if (!(*running & bit(i)))
+                continue;
+            const auto active = r.u16();
+            const auto cooldown = r.u16();
+            const auto buyer = r.u8();
+            if (!active || *active > kZombieTrapActiveTicks || !cooldown ||
+                *cooldown > kZombieTrapCooldownTicks || (*active != 0) == (*cooldown != 0) ||
+                !buyer || !valid_player_or_none(*buyer) || (*cooldown && *buyer != kNoPlayer))
+                return std::nullopt;
+            m.economy.traps[i] = {*active, *cooldown, *buyer};
+        }
+        const auto countdown = r.u16();
+        const auto complete = r.u8();
+        const auto escaped = r.u16();
+        if (!countdown || *countdown > kZombieExfilTicks || !complete || *complete > 1 ||
+            (*countdown && *complete) || !escaped || (*escaped && !*complete) ||
+            std::popcount(*escaped) > kMaxZombiePlayers)
+            return std::nullopt;
+        m.economy.exfil_ticks = *countdown;
+        m.economy.exfil_complete = *complete != 0;
+        m.economy.escaped_mask = *escaped;
     }
     if ((sections & kHazards) && mode == MatchMode::Zombies && !read_hazards(r, m))
         return std::nullopt;
@@ -2382,6 +2427,10 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
     }
     // Health depends on Hull, including when only the economy changed.
     if (!valid_player_state(m, *owner, rules))
+        return std::nullopt;
+    // An unchanged economy can also be inherited across a round delta.
+    if (mode == MatchMode::Zombies && (m.economy.exfil_ticks || m.economy.exfil_complete) &&
+        m.survival.wave < kZombieExfilRound)
         return std::nullopt;
     if (mode == MatchMode::Zombies && !valid_boss(m))
         return std::nullopt;
@@ -2550,8 +2599,15 @@ std::optional<LeaderboardMsg> read_leaderboard(eng::ByteReader& r) {
         return true;
     };
     LeaderboardMsg message;
-    if (!read_board(message.entries, false) || !read_board(message.rated, true) || !r.finished()) {
+    if (!read_board(message.entries, false) || !read_board(message.rated, true) ||
+        !read_board(message.escapes, false) || !r.finished()) {
         return std::nullopt;
+    }
+    std::uint16_t earliest = kZombieExfilRound;
+    for (const auto& row : message.escapes) {
+        if (row.best_round < earliest)
+            return std::nullopt;
+        earliest = row.best_round;
     }
     return message;
 }
@@ -3012,6 +3068,21 @@ std::optional<MatchSummaryMsg> read_match_summary(eng::ByteReader& r) {
     const auto damage_id = r.u8();
     const auto accuracy_id = r.u8();
     const auto objective_id = r.u8();
+    const auto complete = r.u8();
+    const auto escaped = r.u16();
+    if (!complete || *complete > 1 || !escaped || (*escaped && !*complete))
+        return std::nullopt;
+    m.exfil_complete = *complete != 0;
+    if (m.exfil_complete) {
+        std::uint16_t eligible = 0;
+        for (const auto& row : m.rows)
+            if (row.team == Team::A)
+                eligible |= bit(row.id);
+        if (*winner != static_cast<std::uint8_t>(*escaped ? Team::A : Team::B) ||
+            (*escaped & ~eligible) || std::popcount(*escaped) > kMaxZombiePlayers)
+            return std::nullopt;
+        m.escaped_mask = *escaped;
+    }
     if ((*winner > 1 && !present(*winner)) || !damage_id || !present(*damage_id) || !accuracy_id ||
         !present(*accuracy_id) || (*accuracy_id != kNoPlayer && !qualified[*accuracy_id]) ||
         !objective_id || !present(*objective_id) || !r.finished()) {

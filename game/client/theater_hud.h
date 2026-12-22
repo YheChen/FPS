@@ -15,6 +15,7 @@
 #include "game/client/settings.h"
 #include "game/client/theater.h"
 #include "game/client/ui.h"
+#include "game/client/zombies_hud.h"
 #include "game/server/match_replay.h"
 #include "game/shared/party.h"
 #include "game/shared/protocol.h"
@@ -51,6 +52,8 @@ inline void draw_theater_hud(const MatchReplay& player, const Theater& theater,
         timer = "LIVES";
     else if (ladder)
         timer = "RUNG";
+    else if (score.mode == MatchMode::Zombies && player.game().economy().exfil_ticks)
+        timer = zombies_ui::landing_clock(player.game().economy().exfil_ticks);
     else if (wave && !seconds)
         timer = "LIVE";
     ui::text(draw, at(0, 31), 25 * s, ui::white, timer, middle, true);
@@ -93,7 +96,9 @@ inline void draw_theater_hud(const MatchReplay& player, const Theater& theater,
              std::format("{}   {}", score.mode == MatchMode::Zombies ? "ROUND" : "WAVE",
                          score.score_a),
              ui::accent);
-        if (actor.active)
+        if (score.mode == MatchMode::Zombies && player.game().economy().exfil_ticks)
+            side(130, "ESCAPE", ui::accent);
+        else if (actor.active)
             side(130, std::format("KILLS   {}", actor.stats.kills), ui::white);
     } else {
         side(-130, std::format("A   {}", score.score_a), ui::accent);

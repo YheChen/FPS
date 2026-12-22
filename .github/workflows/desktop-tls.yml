@@ -75,6 +75,8 @@ jobs:
             test -s "$file"
           }
           capture match --bots 1 --mode zombies
+          capture trap --screenshot-marker preview_trap --fixed-pitch -0.31
+          capture exfil --screenshot-marker preview_exfil --fixed-pitch -0.27
           for machine in hull ratchet relay pulse hush crate power bench; do
             yaw=0
             if [[ "$machine" == power || "$machine" == bench ]]; then yaw=1.57079633; fi

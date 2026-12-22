@@ -3969,6 +3969,8 @@ TEST_CASE(
 }
 
 #include "tests/server/zombie_bot_cases.h"
+#include "tests/server/zombie_escape_cases.h"
+#include "tests/server/zombie_escape_rewards.h"
 #include "tests/server/zombie_seat_cases.h"
 
 TEST_CASE("a bloater warns, bursts and hurts both sides with grenade falloff",

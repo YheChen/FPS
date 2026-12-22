@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 
 #include <glm/glm.hpp>
@@ -22,6 +23,42 @@
 #include "game/shared/zombies.h"
 
 namespace game {
+
+// Compare the middle and four inset corners. Face the horde from a
+// walkable part of the pad away from the nearest active window, where
+// killing an emerging bloater is less likely to catch the whole squad.
+inline glm::vec3 zombie_landing_goal(const ZombieZone& zone, const MapMarkers& map,
+                                     const NavGrid& nav, std::uint16_t opened) {
+    const auto floor = zone.center - glm::vec3{0, zone.size.y * 0.5f, 0};
+    const auto distance = [&](glm::vec3 point) {
+        float closest = 9.0f;
+        for (const auto& window : map.windows) {
+            if (window.area > 16 || (window.area && !(opened & (1u << (window.area - 1u)))))
+                continue;
+            closest =
+                std::min(closest, glm::distance(point, window.position + 1.25f * window.inward));
+        }
+        return closest;
+    };
+    const auto middle = nav.cell_of(floor);
+    auto goal = floor;
+    float best = middle && nav.walkable(*middle) ? distance(goal) : -1.0f;
+    for (float dx : {-1.0f, 1.0f}) {
+        for (float dz : {-1.0f, 1.0f}) {
+            const auto candidate = floor + glm::vec3{dx, 0, dz} * zone.size / 3.0f;
+            const auto cell = nav.cell_of(candidate);
+            if (!cell || !nav.walkable(*cell) ||
+                !zombie_inside(nav.center_of(*cell), zone.center, zone.size))
+                continue;
+            const float clearance = distance(candidate);
+            if (clearance > best) {
+                best = clearance;
+                goal = candidate;
+            }
+        }
+    }
+    return goal;
+}
 
 // A low score wins. Protect the nearest human too. A spitter already
 // winding up can be a bigger danger than a walker a few metres closer.

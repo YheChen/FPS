@@ -3835,3 +3835,40 @@ the switch, five machines, crate and bench on a virtual display.
 
 - Persistent perks, exclusive guns or attachments.
 - A claim about difficulty from the scripted high-damage run.
+
+## M131 — Zombie models, animations and sounds ✅
+
+All six kinds share a CC0 Quaternius zombie with three colour variants
+for walkers. The existing glTF skin loader reads six clips. A server
+wind-up ends on the punch's contact frame. An early climb included a
+second jump on top of the server arc, so the converter removes the
+vertical lift. Death fades over the end of the server's 45 ticks.
+
+One texture holds all visible poses. At 48 actors and 27 joints the
+upload totals 86,016 bytes per frame. Near actors occupy the first rows
+for shadows. Beyond 26 m, animation runs at 12 Hz with immediate clip
+changes. Board losses, swings, injuries, falls, groans and round cues
+use synthesized clips. The four nearest positional sounds win across
+frames, including clips that are still playing. Three lime strokes point
+to the horde. No protocol change.
+
+**Measured results.** 1,226 server tests and 1,240 client-enabled checks
+including TLS passed. GCC, headers, formatting, WebAssembly and the
+six-bot server run passed. The first WebAssembly build caught a counter
+inside a desktop-only block. The fixed web data file grew from 1,821,822
+to 2,387,525 bytes. The increase of 565,703 bytes includes 101,316 bytes
+of model and clips, 456,346 bytes of audio and 8,041 bytes of licence
+and notes. The model and all sounds regenerate byte for byte. The Linux
+PR jobs compare the original and instanced paths with 48 actors at each
+quality level and capture every kind.
+
+The first 1,720-triangle model cut Chrome's low-quality draw count from
+164 to 23 but increased frame time from 237.85 to 307.90 ms on SwiftShader.
+We reduced the mesh to 858 triangles and baked the model transform into
+the joint atlas to avoid four texture reads per vertex per pass. See
+the PR measurements for the final native and browser timings.
+
+**Not done, deliberately**
+
+- Facial animation, gore, dismemberment and voiced characters.
+- Changes to the general player rig or to music and announcer playback.

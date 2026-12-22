@@ -244,6 +244,12 @@ ClientArgs parse_client_args(int argc, char** argv) {
                     eng::log::warn("--screenshot-at '{}' is not a non-negative number", *value);
                 }
             }
+        } else if (arg == "--horde-benchmark") {
+            const auto path = next_value();
+            args.zombie_baseline = path == "baseline";
+            args.horde_benchmark = args.zombie_baseline || path == "instanced";
+            if (!args.horde_benchmark)
+                args.error = "Choose baseline or instanced for the horde benchmark.";
         } else if (arg == "--screenshot-zombie") {
             args.screenshot_zombie = std::string(next_value().value_or(""));
         } else if (arg == "--screenshot-marker") {

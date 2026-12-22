@@ -68,6 +68,7 @@
 #include "game/client/gamepad.h"
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
+#include "game/client/horde_benchmark.h"
 #include "game/client/impact_decals.h"
 #include "game/client/library_ui.h"
 #include "game/client/local_match.h"
@@ -109,8 +110,10 @@
 #include "game/client/weapon_controls.h"
 #include "game/client/weapon_effects.h"
 #include "game/client/web_maps.h"
+#include "game/client/zombie_audio.h"
 #include "game/client/zombie_hazards.h"
 #include "game/client/zombie_props.h"
+#include "game/client/zombie_renderer.h"
 #include "game/client/zombie_tracks.h"
 #include "game/shared/bot.h"
 #include "game/shared/break_damage.h"
@@ -263,7 +266,9 @@ constexpr std::string_view kLitFragmentSource = R"(
 in vec3 v_world_pos;
 in vec3 v_normal;
 in vec2 v_uv;
+#ifndef HORDE
 in vec4 v_tangent;
+#endif
 uniform sampler2D u_base_color;
 uniform sampler2D u_normal_map;
 uniform float u_normal_strength;   // 0 disables the map without a rebind
@@ -294,6 +299,7 @@ out vec4 o_color;
 // "this mesh has no tangents at all" (zero) and "interpolation left the
 // tangent parallel to the normal" (also zero after projection). Normalizing
 // either would produce a NaN and paint the surface black.
+#ifndef HORDE
 vec3 shading_normal(vec3 n) {
     // Sampled BEFORE the guard, deliberately. texture() picks its mip level
     // from screen-space derivatives, and GLSL ES 3.00 leaves those undefined
@@ -315,6 +321,7 @@ vec3 shading_normal(vec3 n) {
     tangent_normal.xy *= u_normal_strength;
     return normalize(mat3(t, b, n) * tangent_normal);
 }
+#endif
 
 void main() {
     vec4 texel = texture(u_base_color, v_uv);
@@ -322,9 +329,18 @@ void main() {
 #ifdef CUTOUT
     if (alpha < u_coverage.y) discard;
 #endif
+#ifdef HORDE
+    fade_body();
+    vec3 albedo = texel.rgb * v_skin.rgb;
+#else
     vec3 albedo = texel.rgb * u_tint;
+#endif
     vec3 geometric = normalize(v_normal);
+#ifdef HORDE
+    vec3 n = geometric;
+#else
     vec3 n = shading_normal(geometric);
+#endif
     vec3 l = normalize(-u_light_direction);
     float n_dot_l = max(dot(n, l), 0.0);
     vec3 view_dir = normalize(u_camera_pos - v_world_pos);
@@ -1272,6 +1288,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto args = game::parse_client_args(argc, argv);
+    if (args.horde_benchmark &&
+        (!args.run_seconds || args.editor || args.bots || args.connect_host || args.watch ||
+         args.screenshot_marker || args.replay_path || args.tutorial_capture || args.room ||
+         args.create_private)) {
+        eng::log::error("--horde-benchmark requires an offline run with --run-seconds");
+        return 1;
+    }
     const auto preview_kind = game::preview_kind(args.screenshot_zombie.value_or(""));
     if (args.screenshot_zombie && (!args.screenshot_marker || !preview_kind || args.watch)) {
         eng::log::error(
@@ -1382,9 +1405,13 @@ int main(int argc, char** argv) {
     const auto pool_mesh = eng::GpuMesh::upload(game::zombies_ui::hazard_disc(false));
     const auto ring_mesh = eng::GpuMesh::upload(game::zombies_ui::hazard_disc(true));
 
-    // --- skinned character -------------------------------------------------
-    // One mesh, one skeleton, shared by every figure on screen: only the
-    // joint matrices differ per figure.
+    auto zombie_renderer = game::ZombieRenderer::create(assets);
+    if (!zombie_renderer) {
+        eng::log::error("Could not build the zombie renderer");
+        return 1;
+    }
+
+    // --- skinned player character ------------------------------------------
     const eng::GltfModel* character_model = assets.model("models/character.glb");
     if (character_model == nullptr || character_model->skins.empty() ||
         character_model->meshes.empty()) {
@@ -1661,7 +1688,7 @@ int main(int argc, char** argv) {
         std::optional<eng::Shader> cutout;
         if (masked)
             cutout = eng::Shader::create("cutout", lit_vertex, "#define CUTOUT\n" + source);
-        if (!lit || (masked && !cutout))
+        if (!lit || (masked && !cutout) || !zombie_renderer->load_lighting(source))
             return false;
         lit_shader = std::move(lit);
         cutout_shader = std::move(cutout);
@@ -1709,7 +1736,9 @@ int main(int argc, char** argv) {
     // Loading the lobby changes map_path before command-line actions run.
     const auto launch_map = map_path;
     bool launch_from_args = false;
-    if (!load_arena("maps/lobby.json", std::make_shared<game::BoxMap>(game::starter_box_map())))
+    if (!load_arena("maps/lobby.json",
+                    std::make_shared<game::BoxMap>(args.horde_benchmark ? game::horde_stage()
+                                                                        : game::starter_box_map())))
         return 1;
 #else
     const bool json_map = map_path.ends_with(".json");
@@ -1723,7 +1752,10 @@ int main(int argc, char** argv) {
         }
         editor.replace(std::move(*draft));
     }
-    if (json_map && !args.editor) {
+    if (args.horde_benchmark) {
+        if (!load_arena("maps/lobby.json", std::make_shared<game::BoxMap>(game::horde_stage())))
+            return 1;
+    } else if (json_map && !args.editor) {
         if (!load_arena("maps/editor.json", std::make_shared<game::BoxMap>(editor.map())))
             return 1;
     } else if (!load_arena(json_map ? std::string{"maps/arena01.glb"} : map_path)) {
@@ -1736,6 +1768,8 @@ int main(int argc, char** argv) {
 
     // --- gameplay: weapon, targets, audio ---------------------------------
     auto audio = eng::AudioEngine::create();  // optional: game runs silent if it fails
+    game::ZombieAmbience zombie_ambience;
+    game::ReplayZombieAudio replay_zombie_audio;
     // Two deliberately separate paths. sound() is head-relative: it is for
     // things that happen TO this player -- their own weapon, their own death,
     // the hit confirmation -- which have no location in the arena, and which
@@ -2012,7 +2046,7 @@ int main(int argc, char** argv) {
             menu_error = "Recording is damaged or from an older game version.";
         else if (watch(std::move(*loaded)))
             mode = Mode::Replay;
-    } else if (args.screenshot_marker) {
+    } else if (args.screenshot_marker || args.horde_benchmark) {
         mode = Mode::MapPreview;
     } else if (args.run_seconds && !args.tutorial_capture) {
 #if defined(__EMSCRIPTEN__)
@@ -2145,6 +2179,8 @@ int main(int argc, char** argv) {
             return 1;
         }
         fly.camera = *preview;
+    } else if (args.horde_benchmark) {
+        fly.camera = game::horde_camera();
     }
     bool draw_physics = false;
     bool show_debug = false;
@@ -2189,6 +2225,8 @@ int main(int argc, char** argv) {
         local.stop();
         prediction.reset();
         playback.reset();
+        replay_zombie_audio = {};
+        zombie_ambience = {};
         reset_cover();
         highlight = {};
         decals.clear();
@@ -2247,7 +2285,9 @@ int main(int argc, char** argv) {
     // raise is two-thirds done before frame 1 exists. Slow the transition
     // down in the config if that is the thing under test.
     double first_frame_elapsed = -1.0;
+    double horde_start = 0.0;
 #endif
+    unsigned horde_frames = 0;
 
     bool running = true;
     // The frame body is a lambda so the same code drives a native while-loop
@@ -2804,6 +2844,8 @@ int main(int argc, char** argv) {
         if (playback) {
             const bool seeking = theater.seek && *theater.seek != playback->cursor.tick() + 1;
             if (seeking) {
+                replay_zombie_audio = {};
+                zombie_ambience = {};
                 replay_animations.clear();
                 tracers.clear();
                 decals.clear();
@@ -3444,12 +3486,6 @@ int main(int argc, char** argv) {
             for (const auto& hit : net->take_hit_confirms()) {
                 hit_feedback.confirm(hit.kind);
             }
-            // A zombie's wind-up is heard as well as seen: the swing lands
-            // only on a player still in reach when it ends.
-            for (const auto& warning : net->zombie_tracks().take_windups())
-                sound_at(warning.sound(), warning.feet + glm::vec3{0.0f, 1.5f, 0.0f}, 0.9f, 1.0f,
-                         eng::SoundKind::Other,
-                         warning.kind == game::ZombieKind::Boss ? 60.0f : 30.0f);
             for (auto& line : net->take_chat_lines()) {
                 const bool mine = !observing() && line.sender == net->my_id();
                 chat_log.push_back({std::move(line.name), std::move(line.text), sim_time, mine,
@@ -3739,6 +3775,31 @@ int main(int argc, char** argv) {
         // Positioned sounds queued earlier start on update after this pose.
         if (audio) {
             audio->set_listener(camera.position, camera.forward(), glm::vec3{0.0f, 1.0f, 0.0f});
+        }
+
+        const auto play_horde = [&](std::vector<game::ZombieSound> events, std::uint16_t round,
+                                    bool cleared, const game::ZombieEconomy& economy) {
+            if (const auto* stinger =
+                    zombie_ambience.update(round, cleared, economy, arena_markers.windows, events))
+                sound(stinger, 0.42f);
+            game::nearest_zombie_sounds(events, camera.position);
+            for (const auto& event : events)
+                sound_at(event.file, event.position, event.volume, event.pitch,
+                         eng::SoundKind::Zombie, event.range);
+        };
+        if (online && net->match_mode() == game::MatchMode::Zombies) {
+            if (!paused && !net->paused())
+                play_horde(net->zombie_tracks().take_sounds(), net->survival().wave,
+                           net->survival().break_ticks != 0, net->economy());
+        } else if (playback && playback->replay.mode == game::MatchMode::Zombies) {
+            if (!paused) {
+                const auto& recorded = playback->cursor.game();
+                play_horde(replay_zombie_audio.sample(recorded.zombies(), recorded.current_tick()),
+                           recorded.zombie_round(), recorded.zombies_left() == 0,
+                           recorded.economy());
+            }
+        } else {
+            zombie_ambience = {};
         }
 
         if (online && !observing() && net->state() == game::NetClient::State::InGame) {
@@ -4135,15 +4196,20 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Zombies (M126): the generated character, hunched and tinted, drawn
-        // where it was at the render tick -- the tick the server rewinds a
-        // shot to. A placeholder until M131 brings models.
+        const glm::mat4 view_projection = camera.view_projection();
+        zombie_renderer->begin(view_projection, camera.position,
+                               static_cast<float>(clock.elapsed()));
         const auto hazard = [&](game::zombies_ui::Hazard shape, const glm::mat4& model,
                                 const glm::vec3& tint) {
             draw_items.push_back({model, DrawKind::Hazard, static_cast<int>(shape), tint});
         };
         const auto draw_zombie = [&](const game::ZombiePose& pose) {
             game::zombies_ui::submit_boss_warning(pose, hazard);
+            if (!args.zombie_baseline) {
+                zombie_renderer->submit(pose);
+                return;
+            }
+            // Benchmark control. Keep the old per-figure path for the same camera and crowd.
             ZombieFigure& figure = zombie_figures[pose.serial];
             figure.frame = zombie_frame;
             update_character_animation(figure.animation,
@@ -4186,7 +4252,10 @@ int main(int argc, char** argv) {
                 });
         };
         ++zombie_frame;
-        if (mode == Mode::MapPreview && (!arena_markers.windows.empty() || preview_kind)) {
+        if (mode == Mode::MapPreview && args.horde_benchmark) {
+            for (const auto& pose : game::horde_preview())
+                draw_zombie(pose);
+        } else if (mode == Mode::MapPreview && (!arena_markers.windows.empty() || preview_kind)) {
             game::ZombieEconomy preview;
             preview.boards.fill(game::kWindowBoards);
             draw_props(preview);
@@ -4207,6 +4276,7 @@ int main(int argc, char** argv) {
                 if (zombie)
                     draw_zombie(game::zombie_pose(*zombie));
         }
+        zombie_renderer->upload();
         std::erase_if(zombie_figures,
                       [&](const auto& entry) { return entry.second.frame != zombie_frame; });
 
@@ -4378,6 +4448,7 @@ int main(int argc, char** argv) {
                         break;
                 }
             }
+            draw_calls += zombie_renderer->draw_depth(depth_matrix, cull_front);
         };
 
         // Pass 1: depth from the sun. Front faces are culled so the depth
@@ -4401,8 +4472,6 @@ int main(int argc, char** argv) {
         // frame means something went wrong rather than "that is the
         // background".
         postfx->begin_scene({0.0f, 0.0f, 0.0f, 1.0f});
-
-        const glm::mat4 view_projection = camera.view_projection();
 
         const auto ao = args.quality.value_or(settings.ao);
         if (ao != game::Quality::Off) {
@@ -4500,6 +4569,13 @@ int main(int argc, char** argv) {
                 cube.draw();
             }
             ++draw_calls;
+        }
+
+        if (zombie_renderer->size()) {
+            prepare_lit(zombie_renderer->lit_shader());
+            draw_calls += zombie_renderer->draw_lit();
+            white.bind(0);
+            lit_shader->bind();
         }
 
         // Sky last of the opaque work, not first. Its triangle sits exactly
@@ -5212,7 +5288,8 @@ int main(int argc, char** argv) {
             }
         }
 #else
-        const char* screen = mode == Mode::Editor                 ? "editor"
+        const char* screen = args.horde_benchmark                 ? "horde"
+                             : mode == Mode::Editor               ? "editor"
                              : mode == Mode::Menu || session_menu ? menu.page_name(session_menu)
                              : connecting()                       ? "connecting"
                              : scores_open                        ? "scoreboard"
@@ -5225,6 +5302,25 @@ int main(int argc, char** argv) {
 #endif
 
         window->swap();
+        if (args.horde_benchmark) {
+            ++horde_frames;
+            if (horde_frames == 1) {
+                const auto count =
+                    args.zombie_baseline ? zombie_figures.size() : zombie_renderer->size();
+                eng::log::info("Horde {} actors={}",
+                               args.zombie_baseline ? "baseline" : "instanced", count);
+                if (count != game::kMaxZombieViews)
+                    eng::log::error("Incomplete horde benchmark");
+            }
+#if !defined(__EMSCRIPTEN__)
+            constexpr unsigned warmup = 12;
+            if (horde_frames == warmup)
+                horde_start = clock.elapsed();
+            if (last_frame && horde_frames > warmup)
+                eng::log::info("Horde {} frames, {:.2f} ms/frame", horde_frames - warmup,
+                               1000.0 * (clock.elapsed() - horde_start) / (horde_frames - warmup));
+#endif
+        }
 
 #if defined(ENG_ENABLE_ASSERTS)
         eng::check_gl_errors("frame end");

@@ -12,7 +12,7 @@ namespace eng {
 
 class PhysicsWorld;
 
-enum class SoundKind { Other, Footstep, Gunfire };
+enum class SoundKind { Other, Footstep, Gunfire, Zombie };
 
 struct PlayingSound {
     glm::vec3 position{};

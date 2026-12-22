@@ -58,6 +58,8 @@ struct ClientArgs {
     std::optional<double> screenshot_at;
     std::optional<std::string> screenshot_marker;
     std::optional<std::string> screenshot_zombie;
+    bool horde_benchmark = false;            // fixed camera and 48 actors in an empty courtyard
+    bool zombie_baseline = false;            // compare against the original per-character path
     std::optional<std::string> replay_path;  // --replay: watch a recording
     bool audio_trace = false;                // dump every spatialized sound
     bool sound_cues = false;                 // show visual sound cues for this run

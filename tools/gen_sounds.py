@@ -737,6 +737,56 @@ def zombie_warnings(root):
         delayed(low_pass(noise_burst(.36, 5, rng=rng), 1700, 260), .44))
 
 
+def horde_sounds(root):
+    # Give the throat a low pulse, a breath band and two independently
+    # drifting harmonics. Each phrase has its own pitch and breath contour.
+    rng = random.Random(131)
+
+    def cue(name, *layers):
+        phrase = soft_clip(mix(*layers), 1.3)
+        write_wav(root / f"zombie_{name}.wav",
+                  normalize(fade_out(attack_ramp(phrase, .002), .03), .72))
+
+    def throat(duration, start, end, flutter, air):
+        breath = band_pass(white_noise(duration, rng), 360, 2400)
+        voice = []
+        phase = 0.0
+        for i, noise in enumerate(breath):
+            t = i / RATE
+            u = t / duration
+            pitch = start * (end / start)**u + 7 * math.sin(19 * t)
+            phase += 2 * math.pi * pitch / RATE
+            pulse = .72 + .28 * math.sin(flutter * 2 * math.pi * t + math.sin(43 * t))
+            chest = math.sin(phase) + .53 * math.sin(2 * phase + .9 * math.sin(16 * t))
+            rasp = .21 * math.sin(5 * phase + 1.3 * math.sin(33 * t)) + air * noise
+            voice.append((chest * pulse + rasp) * math.sin(math.pi * u)**.62)
+        return normalize(voice, .60)
+
+    # Lower and longer on rising. Pursuit has a catch in the middle.
+    cue("rise", throat(.86, 60, 143, 16, 1.2))
+    cue("groan", throat(.34, 122, 149, 21, 1.1),
+        delayed(throat(.44, 133, 87, 19, 1.8), .26))
+    cue("hurt", sweep(.1, 220, 68, 26, .54), throat(.19, 232, 116, 28, 1.4))
+    cue("fall", throat(.65, 144, 39, 14, 2.2),
+        delayed(low_pass(noise_burst(.26, 18, rng=rng), 870, 140), .48))
+
+    wind = low_pass(high_pass(white_noise(.22, rng), 840), 6300, 700)
+    cue("swipe", [s * math.sin(math.pi * i / len(wind))**2 for i, s in enumerate(wind)],
+        sweep(.21, 470, 76, 9, .22))
+    # Wood strains and then releases in a brief cluster of splinters.
+    cue("board", sweep(.16, 418, 780, 8, .23),
+        delayed(resonant_noise(.24, 225, 6, 17, .8, rng), .10),
+        *(delayed(band_pass(noise_burst(.08, 45, rng=rng), 590, 4300), t)
+          for t in [.09, .107, .146, .195]))
+
+    # Round start descends by a minor third, clear resolves up a fifth.
+    for name, last in [("round", 146.83), ("clear", 261.63)]:
+        cue(name, tone(.6, 174.61, decay=5, volume=.41),
+            tone(.32, 349.23, decay=12, volume=.19),
+            delayed(tone(.84, last, decay=4, volume=.46), .22),
+            delayed(tone(.60, 2 * last, decay=7, volume=.17), .22))
+
+
 def main():
     root = Path(__file__).resolve().parent.parent / "assets" / "sounds"
     rng = random.Random(42)
@@ -744,6 +794,7 @@ def main():
     traversal_sounds(root)
     zombie_sounds(root)
     zombie_warnings(root)
+    horde_sounds(root)
 
     # Per-weapon fire. Each owns its RNG seed, so re-cutting one gun cannot
     # change another gun's bytes.

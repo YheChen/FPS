@@ -169,6 +169,15 @@ jobs:
       - name: Check installability, offline matches and client updates
         run: node tools/web_smoke.mjs --pwa
 
+      - name: Measure 48 zombies in headless Chrome
+        if: github.event_name == 'pull_request'
+        run: |
+          for quality in off low high; do
+            for renderer in baseline instanced; do
+              node tools/web_smoke.mjs --horde "$renderer" --quality "$quality"
+            done
+          done
+
       - name: Check web package identities
         run: python3 tools/test_web_build_id.py
 

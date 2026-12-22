@@ -20,6 +20,8 @@ public:
 
     // Binds the VAO and issues one indexed draw call.
     void draw() const;
+    // gl_InstanceID selects the instance's row in a joint atlas.
+    void draw_instanced(std::uint32_t instances) const;
 
     std::uint32_t index_count() const { return index_count_; }
     std::uint32_t triangle_count() const { return index_count_ / 3; }

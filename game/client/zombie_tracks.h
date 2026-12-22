@@ -7,12 +7,13 @@
 #include <deque>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <span>
-#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
 
+#include "game/client/zombie_audio.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
 #include "game/shared/zombies.h"
@@ -35,38 +36,13 @@ struct ZombiePose {
     BossAction action = BossAction::None;
     // Render ticks since the zombie entered `state`, for rises and swings.
     double state_age = 0.0;
-};
-
-struct ZombieWindup {
-    glm::vec3 feet;
-    ZombieKind kind;
-    BossAction action;
-
-    const char* sound() const {
-        switch (kind) {
-            case ZombieKind::Runner:
-                return "zombie_runner.wav";
-            case ZombieKind::Brute:
-                return "zombie_brute.wav";
-            case ZombieKind::Bloater:
-                return "zombie_bloater.wav";
-            case ZombieKind::Spitter:
-                return "zombie_spitter.wav";
-            case ZombieKind::Boss:
-                return action == BossAction::Slam ? "zombie_slam.wav" : "zombie_charge.wav";
-            case ZombieKind::Walker:
-                return "zombie_swing.wav";
-        }
-        return "zombie_swing.wav";
-    }
+    double flash_age = 0.0;  // ticks since the last hit first appeared
 };
 
 class ZombieTracks {
 public:
     // Keep a little more than the interpolation delay of history.
     static constexpr std::uint32_t kKeepTicks = 30;
-    // Swings heard per frame, at most; the rest are drowned out anyway.
-    static constexpr std::size_t kMaxWindups = 8;
 
     void push(std::uint32_t tick, std::span<const ZombieView> zombies,
               const ZombieBossView& boss = {}) {
@@ -78,17 +54,21 @@ public:
             const bool entered =
                 track.samples.empty() || track.samples.back().view.state != view.state;
             const auto action = boss.serial == view.serial ? boss.action : BossAction::None;
-            if (entered && view.state == ZombieState::WindUp) {
-                const ZombieWindup warning{zombie_feet(view), view.kind, action};
-                if (windups_.size() < kMaxWindups)
-                    windups_.push_back(warning);
-                else if (view.kind == ZombieKind::Boss)
-                    windups_.back() = warning;
+            const auto* previous = track.samples.empty() ? nullptr : &track.samples.back().view;
+            if (auto event = zombie_sound(previous, view, action, track.last_seen, tick)) {
+                // A hit in a second packet in this frame must not replace
+                // the cue for a wind-up still in progress.
+                if (!track.pending || view.state != ZombieState::WindUp || entered)
+                    track.pending = event;
             }
             // Keep the start time on each sample. A later transition can have
             // arrived while the render tick is still showing the wind-up.
             const auto state_tick = entered ? tick : track.samples.back().state_tick;
-            track.samples.push_back({tick, state_tick, view, action});
+            const auto flash_tick =
+                !view.flash || track.samples.empty() || !track.samples.back().view.flash
+                    ? tick
+                    : track.samples.back().flash_tick;
+            track.samples.push_back({tick, state_tick, view, action, flash_tick});
             track.last_seen = tick;
             while (track.samples.size() > 2 && track.samples[1].tick + kKeepTicks < tick)
                 track.samples.pop_front();
@@ -127,6 +107,8 @@ public:
             pose.action = a.action;
             pose.state = a.view.state;
             pose.flash = a.view.flash;
+            if (pose.flash)
+                pose.flash_age = tick - static_cast<double>(a.flash_tick);
             const auto from = zombie_feet(a.view);
             const auto to = zombie_feet(b.view);
             pose.feet = from + (to - from) * std::clamp(t, 0.0f, 1.0f);
@@ -142,12 +124,21 @@ public:
         return poses;
     }
 
-    // Positions of zombies that began a swing since the last call.
-    std::vector<ZombieWindup> take_windups() { return std::exchange(windups_, {}); }
+    // One pending event per serial. The mixer ranks these by distance
+    // together with voices still playing from previous frames.
+    std::vector<ZombieSound> take_sounds() {
+        std::vector<ZombieSound> sounds;
+        for (auto& [id, track] : tracks_) {
+            if (track.pending) {
+                sounds.push_back(*track.pending);
+                track.pending.reset();
+            }
+        }
+        return sounds;
+    }
 
     void clear() {
         tracks_.clear();
-        windups_.clear();
         latest_ = 0;
     }
 
@@ -159,13 +150,14 @@ private:
         std::uint32_t state_tick = 0;
         ZombieView view;
         BossAction action = BossAction::None;
+        std::uint32_t flash_tick = 0;
     };
     struct Track {
         std::deque<Sample> samples;
+        std::optional<ZombieSound> pending;
         std::uint32_t last_seen = 0;
     };
     std::map<std::uint16_t, Track> tracks_;
-    std::vector<ZombieWindup> windups_;
     std::uint32_t latest_ = 0;
 };
 
@@ -184,6 +176,8 @@ inline ZombiePose zombie_pose(const Zombie& zombie) {
     pose.action = zombie.boss_action;
     pose.state = zombie.state;
     pose.flash = zombie.flash > 0;
+    if (pose.flash)
+        pose.flash_age = static_cast<double>(kZombieFlashTicks - zombie.flash);
     pose.feet = zombie_body(zombie);
     pose.yaw = zombie.yaw;
     if (zombie.state == ZombieState::Chasing || zombie.state == ZombieState::Charging) {
@@ -196,6 +190,12 @@ inline ZombiePose zombie_pose(const Zombie& zombie) {
         pose.state_age = static_cast<double>(zombie_recovery_ticks(pose.kind) - zombie.state_ticks);
     else if (zombie.state == ZombieState::Tear)
         pose.state_age = static_cast<double>(kZombieTearTicks - zombie.state_ticks);
+    else if (zombie.state == ZombieState::Climb)
+        pose.state_age = static_cast<double>(kZombieClimbTicks - zombie.state_ticks);
+    else if (zombie.state == ZombieState::Dying)
+        pose.state_age = static_cast<double>(kZombieDyingTicks - zombie.state_ticks);
+    else if (zombie.state == ZombieState::Rising)
+        pose.state_age = static_cast<double>(kZombieRiseTicks - zombie.state_ticks);
     return pose;
 }
 

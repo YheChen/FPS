@@ -823,6 +823,9 @@ async function main() {
                     const started = consoleLines.some(l => l.text.includes("Local match on 'maps/coldstore.glb': 3 bots"));
                     if (!started) failures.push('Cold Store did not load');
                     else {
+                        // SwiftShader can need several real minutes for one round.
+                        // Require progress throughout the same unmodified match.
+                        let advancedAt = Date.now();
                         let highest = 0;
                         let index = 0;
                         const finished = () => {
@@ -831,13 +834,14 @@ async function main() {
                                 const entry = line.match(/Zombies round ([0-9]+):/);
                                 if (entry && Number(entry[1]) > highest) {
                                     highest = Number(entry[1]);
+                                    advancedAt = Date.now();
                                     log(`Offline Cold Store with three allies reached round ${highest}`);
                                 }
                                 if (line.includes('Match summary received:') || highest >= 10) return true;
                             }
-                            return false;
+                            return Date.now() - advancedAt > 15 * 60_000;
                         };
-                        const complete = await waitFor(finished, 25 * 60_000);
+                        const complete = await waitFor(finished, 90 * 60_000);
                         if (!complete || highest < 10)
                             failures.push(`Expected round 10 in one offline run, last round ${highest}`);
                     }

@@ -3898,8 +3898,11 @@ includes the solo rescue in the checksum.
 including TLS passed. Both GCC scans, headers, formatting, WebAssembly
 and 60 seconds of six-bot CTF passed. The opt-in Cold Store simulation
 with an idle player and three Normal allies reached round 10 by tick
-44,520 with no paid doors or crate draws. PR checks cover the same
-scenario in Chrome and a late arrival on a live server over ENet.
+44,520 with no paid doors or crate draws. A late arrival on the CI
+server entered round two with 1,220 points over ENet. Chrome on software
+graphics was still making progress at round six when the first 25-minute
+limit expired. The browser test now allows up to 90 minutes with a
+15-minute limit per round and still requires round ten in one match.
 
 **Not done, deliberately**
 

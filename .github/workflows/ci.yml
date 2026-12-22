@@ -197,7 +197,7 @@ jobs:
 
       - name: Reach round ten in offline Zombies with three bot teammates
         if: github.event_name == 'pull_request'
-        timeout-minutes: 30
+        timeout-minutes: 95
         run: node tools/web_smoke.mjs --zombie-run --quality off
 
       - name: Check web package identities

@@ -29,7 +29,9 @@
 #include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
 #include "engine/physics/physics_world.h"
+#include "engine/rendering/camera.h"
 #include "engine/rendering/mesh_data.h"
+#include "game/client/minimap_contacts.h"
 #include "game/server/spectator_stream.h"
 #include "game/server/stats_store.h"
 #include "game/shared/bot.h"
@@ -5571,6 +5573,46 @@ TEST_CASE("UAV requires three kills and lasts 600 ticks for the team", "[server]
     d.h.tick(2);
     CHECK(d.latest().streak == 0);
     CHECK(d.latest(2).streak == 1);
+}
+
+TEST_CASE("an audible runner behind cover appears on the minimap only with an earned UAV",
+          "[server][minimap][streak]") {
+    auto meshes = test::floor(25);
+    meshes.push_back(test::box({4, 2, -6}, {1, 4, 10}));
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    StreakDuel d{Harness{std::move(meshes), default_spawns(), lethal_arsenal()}};
+    d.earn(3);
+    REQUIRE(d.latest().rewards == 1);
+
+    // The firing lane is clear. The next life runs north behind its wall.
+    game::InputCommand run;
+    game::set_button(run, game::Button::Forward, true);
+    d.h.drive(2, run, 48);
+    const auto marked = [&] {
+        const auto viewer = d.h.observed(1, d.duel.shooter_id);
+        const auto enemy = d.h.observed(1, d.duel.victim_id);
+        REQUIRE(viewer);
+        REQUIRE(enemy);
+        REQUIRE((enemy->flags & game::kFlagAlive) != 0);
+        const auto snapshot = d.latest();
+        eng::Camera camera;
+        camera.position = viewer->position + glm::vec3{0, game::kMove.eye_height, 0};
+        camera.yaw = viewer->yaw;
+        camera.pitch = viewer->pitch;
+        const auto head = game::nameplate_head(enemy->position, false);
+        const auto ray = head - camera.position;
+        REQUIRE(world.raycast(camera.position, glm::normalize(ray), glm::length(ray)));
+        const game::MinimapSight sight{world, camera, {}, snapshot.server_tick};
+        return sight.show_player(head, false, snapshot.uav_ticks > 0);
+    };
+    REQUIRE(d.latest().uav_ticks == 0);
+    CHECK_FALSE(marked());
+    d.h.drive(2, {}, 90);  // Standing still past the server's visibility hold.
+    REQUIRE_FALSE(d.h.observed(1, d.duel.victim_id));
+    d.use();
+    REQUIRE(d.latest().uav_ticks > 0);
+    CHECK(marked());
 }
 
 TEST_CASE("a marked airstrike warns both peers before its five blasts and credits the owner",

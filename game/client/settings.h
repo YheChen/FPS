@@ -107,6 +107,10 @@ struct Settings {
     float crosshair_size = 1.0f;
     bool colourblind = false;
     bool sound_cues = false;
+    bool minimap = true;
+    bool minimap_rotate = true;
+    float minimap_size = 1.0f;
+    float minimap_zoom = 1.0f;
     Quality ao = Quality::High;
     Quality shadows = Quality::High;
     Quality fog = Quality::High;

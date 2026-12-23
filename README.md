@@ -229,6 +229,9 @@ speaking the same protocol.
 - **Armor and supplies** — arena01 through arena03 have health kits, armor and ammo
   boxes. Walk over a spinning item to take it. A timer shows when it returns.
   Armor absorbs half of incoming damage and a quarter of headshot damage.
+- **Minimap** — follow teammates, pings, flags, control points, the hill
+  and bomb sites on your floor. Spot enemies in clear view or with a UAV.
+  A ring briefly marks enemy gunfire heard within 60 metres.
 - **Killstreaks** — earn a UAV at three kills, an airstrike at five and a
   sentry at seven in one life. Press `K` to use the oldest reward. Aim at the
   ground to mark a strike or face clear ground to place a sentry.
@@ -545,7 +548,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,281 Catch2 test cases (1,268 with client off) + a shell test suite
+tests/            1,293 Catch2 test cases (1,280 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1015,6 +1018,15 @@ Press `Space` during Play of the Game to go straight to the summary.
 Use **Settings** for aim, display, audio and graphics. In **Controls**, pick
 an action and press a key or mouse button. `Esc` cancels and duplicate
 bindings show the other action. The controls listed here are defaults.
+Open **Settings → Map** to hide the minimap, change its size (75–150%),
+zoom (0.5–2×) or switch between a rotating and north-up view. The gold
+arrow shows your heading and the N marker points north. A UAV adds a
+green sweep. On phones the three menu buttons sit below the map in landscape.
+For native captures add `--screenshot-phone` to `--screenshot` to preview
+844×390 with touch controls. Add `--screenshot-minimap` to include the plan
+in a static `--screenshot-marker` preview. `--minimap-trace` reports the
+first replicated enemy hidden by a wall, without logging their position.
+
 Desktop settings and editor slots live in the per-user folder returned by
 `SDL_GetPrefPath("FPS", "FPS")`. On first launch, start in the old game
 directory to migrate an existing `fps_settings.cfg`. An existing user
@@ -1097,8 +1109,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,281 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,268, omitting the Opus and desktop transport tests.
+**1,293 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,280, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1213,6 +1225,13 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+The minimap builds floor bands from the loaded collision geometry.
+Footsteps and recent sightings never grant tracking. A dropped bomb is
+visible to attackers, and a carried objective follows the same visibility
+rules as its carrier. Following a player uses their eyes, including in the
+third-person view. Public spectators receive no private pings or UAV state.
+Free cameras, killcams and hardcore matches omit the map.
 
 Character poses and ragdolls are visual. The server still checks hits
 against the standing or crouched capsule and its existing zones. Only

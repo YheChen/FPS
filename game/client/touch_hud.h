@@ -104,9 +104,8 @@ inline void draw_touch_stick(ImDrawList& draw, const TouchInput& touch) {
     if (radius <= 0)
         return;
     // The idle stick is a hint. The first touch can start it anywhere on the left.
-    const auto display = ImGui::GetIO().DisplaySize;
-    const ImVec2 origin = touch.moving ? ImVec2{touch.stick_origin.x, touch.stick_origin.y}
-                                       : ImVec2{display.x * 0.17f, display.y * 0.61f};
+    const auto center = touch.moving ? touch.stick_origin : touch.layout.stick_center;
+    const ImVec2 origin{center.x, center.y};
     const ImVec2 thumb =
         touch.moving ? ImVec2{origin.x + radius * touch.stick.x, origin.y + radius * touch.stick.y}
                      : origin;

@@ -167,6 +167,10 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/rocket_view.h
         client/sound_cues.h
         client/footfall_audio.h
+        client/minimap_plan.cpp
+        client/minimap_plan.h
+        client/minimap_contacts.cpp
+        client/minimap_contacts.h
         client/ping.cpp
         client/ping.h
         client/mode_display.h
@@ -219,6 +223,10 @@ add_executable(fps_client
     client/box_scene.h
     client/break_effects.cpp
     client/break_effects.h
+    client/minimap_hud.cpp
+    client/minimap_hud.h
+    client/minimap_view.cpp
+    client/minimap_view.h
     client/map_history.h
     client/spectator_hud.h
     client/theater_hud.h

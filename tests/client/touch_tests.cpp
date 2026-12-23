@@ -1,5 +1,6 @@
 #include "game/client/touch.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
@@ -58,6 +59,61 @@ TEST_CASE("touch targets stay inside the display and never overlap", "[touch]") 
                 CHECK(glm::distance(circle.center, other.center) > circle.radius + other.radius);
             }
         }
+    }
+}
+
+TEST_CASE("the minimap clears touch targets, objective strips and a full kill feed",
+          "[touch][minimap]") {
+    for (const glm::vec2 display :
+         {glm::vec2{320, 568}, glm::vec2{360, 640}, glm::vec2{390, 844}, glm::vec2{480, 320},
+          glm::vec2{640, 360}, glm::vec2{844, 390}, glm::vec2{768, 1024}, glm::vec2{1024, 768},
+          glm::vec2{1280, 720}, glm::vec2{1920, 1080}, glm::vec2{3840, 2160}}) {
+        const float scale = std::clamp(std::min(display.x / 1280, display.y / 720), 0.75f, 1.75f);
+        for (const bool touch : {false, true}) {
+            for (const float size : {0.75f, 1.0f, 1.5f}) {
+                CAPTURE(display.x, display.y, touch, size);
+                const auto map = game::minimap_layout(display, scale, size, touch);
+                REQUIRE(map.radius > 0.0f);
+                const auto lo = map.center - map.radius;
+                const auto hi = map.center + map.radius;
+                CHECK(lo.x >= 0.0f);
+                CHECK(lo.y >= 0.0f);
+                CHECK(hi.x < display.x * 0.5f);
+                CHECK(hi.y < display.y - 124 * scale);
+                CHECK((hi.x < display.x * 0.5f - 184 * scale || lo.y > 120 * scale));
+                CHECK((hi.x < display.x - 420 * scale || lo.y > 352 * scale));
+                if (!touch)
+                    continue;
+                const auto separate = [&](glm::vec2 center, float radius) {
+                    return glm::distance(center, glm::clamp(center, lo, hi)) > radius;
+                };
+                for (const auto kit : {TouchKit::Standard, TouchKit::Chamber, TouchKit::Shop,
+                                       TouchKit::GunGame, TouchKit::Survivor, TouchKit::Infected}) {
+                    const auto controls = game::touch_layout(display, kit);
+                    for (const auto& button : controls.buttons) {
+                        if (button.radius > 0.0f)
+                            CHECK(separate(button.center, button.radius));
+                    }
+                    if (controls.stick_radius > 0.0f)
+                        CHECK(separate(controls.stick_center, controls.stick_radius));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("map size scales independently of the touch layout and skips empty windows",
+          "[touch][minimap]") {
+    const glm::vec2 screen{1280.0f, 720.0f};
+    for (const bool touch : {false, true}) {
+        const auto small = game::minimap_layout(screen, 1.0f, 0.75f, touch);
+        const auto normal = game::minimap_layout(screen, 1.0f, 1.0f, touch);
+        const auto large = game::minimap_layout(screen, 1.0f, 1.5f, touch);
+        CHECK(small.radius < normal.radius);
+        CHECK(normal.radius < large.radius);
+        CHECK(game::minimap_layout({0, 720}, 1.0f, 1.0f, touch).radius == 0.0f);
+        CHECK(game::minimap_layout({1280, 0}, 1.0f, 1.0f, touch).radius == 0.0f);
+        CHECK(game::minimap_layout({320, 240}, 0.75f, 1.0f, touch).radius == 0.0f);
     }
 }
 

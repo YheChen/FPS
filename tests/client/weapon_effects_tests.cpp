@@ -74,4 +74,18 @@ TEST_CASE("the stab extends the right arm without changing the player's stance",
     CHECK(strike.y > start.y);
     stab.advance(0.6f);
     CHECK(wrist() == start);
+
+    // A two-handed ready pose adds extra wrist rotations between the
+    // forearm and the weapon. A full thrust still points at the target.
+    const auto clips = eng::build_clips(*model, *skeleton);
+    const auto* idle = eng::find_clip(clips, "idle");
+    REQUIRE(idle);
+    eng::Pose pose;
+    eng::sample_clip(*skeleton, *idle, 0.0f, true, pose);
+    arm.apply(pose, 0.25f);
+    std::vector<glm::mat4> skin;
+    eng::pose_to_joint_matrices(*skeleton, pose, skin);
+    const auto grip = skin[index] * bind;
+    CHECK(grip[3].z < -0.45f);
+    CHECK(grip[2].z > 0.85f);
 }

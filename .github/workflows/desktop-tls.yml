@@ -57,6 +57,56 @@ jobs:
             python3 tests/net/caddy_smoke.py --build build --desktop
           fi
 
+      - name: Verify the kit players and weapon sights on a virtual display
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/kit-profile
+        run: |
+          set -euo pipefail
+          mkdir -p "$FPS_USER_DATA_DIR" "$RUNNER_TEMP/kit"
+          capture_kit() {
+            local file="$RUNNER_TEMP/kit/$1.png"
+            shift
+            xvfb-run -a ./build/game/fps_client --quality low --fixed-yaw 0 --fixed-pitch -0.08 \
+              --run-seconds 4 --screenshot "$file" "$@"
+            test -s "$file"
+          }
+          for weapon in {1..8}; do
+            capture_kit "hip-$weapon" --weapon "$weapon"
+            capture_kit "aim-$weapon" --weapon "$weapon" --aim
+          done
+          for pose in standing crouched running; do
+            capture_kit "$pose" --screenshot-players "$pose" --map maps/coldstore.glb \
+              --screenshot-marker preview_0 --fixed-pitch -0.24
+          done
+
+          ./build/game/fps_server --port 18720 --bots 12 --mode ffa --map maps/arena01.glb \
+            --run-seconds 90 >"$RUNNER_TEMP/kit-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 2
+          capture_kit match --connect 127.0.0.1:18720 --auto-fire --run-seconds 55 \
+            >"$RUNNER_TEMP/kit-client.log" 2>&1
+          grep -m1 -F "Ragdoll: player" "$RUNNER_TEMP/kit-client.log" || {
+            tail -35 "$RUNNER_TEMP/kit-client.log"
+            tail -20 "$RUNNER_TEMP/kit-server.log"
+            exit 1
+          }
+          kill -INT "$server"
+          wait "$server"
+          trap - EXIT
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        with:
+          name: kit-screenshots
+          path: ${{ runner.temp }}/kit/*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Capture the Zombies match and attack poses on a virtual display
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

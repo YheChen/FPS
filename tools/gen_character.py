@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates assets/models/character.glb - a rigged, animated player figure.
+"""Generates the legacy M16 test figure. Use gen_kit_character.py for the shipped player.
 
 Pure-python GLB writer, same approach as gen_arena.py: no dependencies, so
 the asset can be regenerated anywhere and reviewed as a diff of this script
@@ -8,8 +8,8 @@ rather than as an opaque binary.
 The figure is blocky on purpose. M16's engineering risk is GPU skinning and
 joint-matrix maths, and a 12-joint rig makes those failures readable; a
 60-joint mocap character would mean every wrong-looking frame has two
-possible causes. Swapping in a real glTF character later only changes this
-asset, not the engine code that consumes it.
+possible causes. M109 now ships a retargeted kit character. Keep the
+math and GLB writer here available to both kit converters.
 
 Rig (12 joints, hips at the root):
 
@@ -40,7 +40,7 @@ Clips: idle, run, strafe_right, strafe_left, crouch_idle, crouch_move, jump,
 land, death. Everything the client can blend is here; the client's state
 machine picks between them and never invents a pose of its own.
 
-Usage: python3 tools/gen_character.py [output.glb]
+Usage: python3 tools/gen_character.py output.glb
 """
 
 import json
@@ -871,9 +871,9 @@ def build_glb():
 
 
 def main():
-    root = Path(__file__).resolve().parent.parent
-    out_path = (Path(sys.argv[1]) if len(sys.argv) > 1
-                else root / "assets" / "models" / "character.glb")
+    if len(sys.argv) != 2:
+        sys.exit("Usage: gen_character.py output.glb (legacy figure). Use gen_kit_character.py for the player.")
+    out_path = Path(sys.argv[1])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(build_glb())
     print(f"wrote {out_path} ({out_path.stat().st_size} bytes), "

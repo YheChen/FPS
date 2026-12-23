@@ -237,6 +237,17 @@ void blend_poses(const Pose& a, const Pose& b, float weight, Pose& out) {
     }
 }
 
+glm::quat parent_rotation(const Skeleton& skeleton, const Pose& pose, std::size_t joint) {
+    int parent = skeleton.joints()[joint].parent;
+    glm::quat frame{1.0f, 0.0f, 0.0f, 0.0f};
+    while (parent >= 0) {
+        const auto i = static_cast<std::size_t>(parent);
+        frame = pose.rotations[i] * frame;
+        parent = skeleton.joints()[i].parent;
+    }
+    return glm::normalize(frame);
+}
+
 void pose_to_joint_matrices(const Skeleton& skeleton, const Pose& pose,
                             std::vector<glm::mat4>& out) {
     const std::size_t count = skeleton.joint_count();
@@ -245,15 +256,16 @@ void pose_to_joint_matrices(const Skeleton& skeleton, const Pose& pose,
         return;
     }
 
-    // Parents precede children (guaranteed by from_gltf), so one forward pass
-    // is enough and every parent's world matrix is already final.
-    std::vector<glm::mat4> world(count, glm::mat4{1.0f});
+    // Build the hierarchy in the caller's reusable buffer. Apply inverse
+    // binds only after the last child has consumed its parent's global
+    // transform, avoiding a per-player allocation for the larger kit rig.
     for (std::size_t i = 0; i < count; ++i) {
         const glm::mat4 local = compose(pose.translations[i], pose.rotations[i], pose.scales[i]);
         const int parent = skeleton.joints()[i].parent;
-        world[i] = parent >= 0 ? world[static_cast<std::size_t>(parent)] * local : local;
-        out[i] = world[i] * skeleton.joints()[i].inverse_bind;
+        out[i] = parent >= 0 ? out[static_cast<std::size_t>(parent)] * local : local;
     }
+    for (std::size_t i = 0; i < count; ++i)
+        out[i] *= skeleton.joints()[i].inverse_bind;
 }
 
 }  // namespace eng

@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 
 from gen_textures import write_png
-from gen_weapons import MATERIALS, MATERIAL_INDEX, RIFLE, WEAPONS, check_family
+from gen_weapons import MATERIALS, MATERIAL_INDEX, WEAPONS, check_family
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,14 +68,31 @@ def pixel(tile, x, y):
     return (16, 21, 31, 182 if grain > 5 else 100)
 
 
+# Side icon for the picker. Each rectangle has a finish, y, z, height,
+# width and angle. The icon stays legible at menu size on all platforms.
+RIFLE_ICON = [
+    ("grip",  -0.010,   0.012, 0.135, 0.052, -12),
+    ("body",   0.100,  -0.030, 0.075, 0.320,   0),
+    ("steel",  0.145,  -0.090, 0.018, 0.420,   0),
+    ("body",   0.103,  -0.310, 0.052, 0.260,   0),
+    ("steel",  0.105,  -0.515, 0.026, 0.170,   0),
+    ("bright", 0.105,  -0.622, 0.040, 0.056,   0),
+    ("body",   0.093,   0.200, 0.086, 0.160,   0),
+    ("mag",   -0.027,  -0.115, 0.190, 0.070,  15),
+    ("steel",  0.1565, -0.425, 0.055, 0.022,   0),
+    ("steel",  0.174,  -0.105, 0.020, 0.020,   0),
+    ("steel",  0.174,  -0.105, 0.020, 0.020,   0),
+]
+
+
 def preview():
-    """Project the actual rifle boxes into a unit-wide side view for ImGui."""
+    """Project the skin picker icon into a unit-wide side view for ImGui."""
     parts = []
-    for _, material, (_, y, z), (_, h, w), angle in RIFLE:
+    for channel, y, z, h, w, angle in RIFLE_ICON:
         c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
         points = [(-z - a * c - b * s, -y + a * s - b * c)
                   for a, b in ((w/2, h/2), (-w/2, h/2), (-w/2, -h/2), (w/2, -h/2))]
-        parts.append((MATERIAL_INDEX[material], points))
+        parts.append((MATERIAL_INDEX["mat_gun_" + channel], points))
     xs, ys = zip(*(p for _, points in parts for p in points))
     width = max(xs) - min(xs)
     cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cmath>
+#include <string_view>
 
 #include "engine/assets/gltf_loader.h"
 #include "game/client/map_preview.h"
@@ -15,6 +16,26 @@
 namespace {
 
 using Catch::Approx;
+
+TEST_CASE("the kit preview uses opposite teams and fixed motion inputs", "[camera][kit]") {
+    eng::Camera camera;
+    camera.position = {0, game::kMove.eye_height, 0};
+    camera.yaw = 0;
+    CHECK_FALSE(game::player_preview_pose("sitting"));
+    for (const auto name : {std::string_view{"standing"}, std::string_view{"crouched"},
+                            std::string_view{"running"}}) {
+        REQUIRE(game::player_preview_pose(name));
+        const auto actors = game::preview_players(camera, name);
+        CHECK(actors[0].team != actors[1].team);
+        CHECK(actors[0].motion.position.x < actors[1].motion.position.x);
+        CHECK(actors[0].motion.pitch < actors[1].motion.pitch);
+        for (const auto& actor : actors) {
+            CHECK(actor.motion.position.y == 0.0f);
+            CHECK(actor.motion.crouching == (name == "crouched"));
+            CHECK((glm::length(actor.motion.velocity) > 0.0f) == (name == "running"));
+        }
+    }
+}
 
 TEST_CASE("preview markers frame a room at eye height without creating a player spawn",
           "[camera][maps]") {

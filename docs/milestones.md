@@ -3951,3 +3951,38 @@ on an isolated virtual display.
 
 - Story missions, cutscenes, a second trap map or a new input button.
 - Human balance testing or default-damage difficulty claims from the scripted runs.
+
+## M109 — Real players and guns, from a CC0 kit ✅
+
+Kay Lousberg’s CC0 KayKit Adventurers rogue has a rig, a colour atlas and
+enough motion clips for an armed player. The converter removes the control
+bones, folds the armature transform into the hips and adapts the hood and
+limbs to the existing hit zones. Its crossbow grip initially pointed the
+gun off axis. A right-hand socket now follows the pitch of both arms.
+Clothing takes the player palette while face, hands and equipment keep the
+atlas. All 21 joints map to 11 physical bodies by name or by parent.
+An incompatible rig logs the reason for falling back to the death clip.
+
+Kenney’s CC0 Blaster Kit 2.1 supplies seven distinct silhouettes, including
+a long scope and a twin barrel. The converter aligns grips, bores and sights
+before baking a palette into each GLB. The old wall shop could only draw
+boxes. It now projects the gun triangles onto the sign. Existing finishes,
+picker artwork and the generated knife still work. The standard-library
+generators and their licensed inputs live in `tools/`. No protocol change.
+
+**Measured results.** All 1,268 server-only tests and 1,281 client-enabled
+Catch2 cases plus TLS loopback passed. GCC checked 219 and 273 translation
+units. The focused suite passed 27,506 assertions in 78 cases. A dedicated
+six-bot CTF match ran for 60 seconds. Two conversions yielded identical
+files. The player and eight weapons total 663,044 bytes, up 578,204.
+The four web client files grew from 4,268,024 to 4,493,063 bytes with
+gzip, a 225,039-byte increase. The desktop CI job captures both teams,
+all weapon views and a live ragdoll on a virtual display.
+
+**Not done, deliberately**
+
+- The server keeps its hit capsule and zones. Flat boots touch the floor
+  and fit within the radius but extend past the rounded bottom at the toes.
+- Slide holds a crouched stride, mantle mixes jump and crouch, and reload
+  uses the existing procedural motion. The kit has no first-person arms.
+- Player skin selection and weapon attachments are outside this milestone.

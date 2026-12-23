@@ -8,6 +8,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "engine/assets/asset_cache.h"
+#include "engine/assets/paths.h"
 #include "engine/rendering/postfx_math.h"
 
 // Check the HUD chips and the rendered figures separately. The same albedos
@@ -121,16 +123,66 @@ TEST_CASE("player colours survive deuteranopia", "[player_color]") {
     CHECK(worst > 15.0f);
 }
 
+TEST_CASE("the player kit separates team cloth from the textured face and hands",
+          "[player_color][kit]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    eng::AssetCache assets{*root};
+    const auto* model = assets.model("models/character.glb");
+    REQUIRE(model);
+    bool cloth = false;
+    bool equipment = false;
+    for (const auto& node : model->nodes) {
+        if (node.skin != 0 || node.mesh < 0)
+            continue;
+        for (const auto& part : model->meshes.at(static_cast<std::size_t>(node.mesh)).primitives) {
+            REQUIRE_FALSE(part.mesh.indices.empty());
+            const auto& material = model->materials.at(static_cast<std::size_t>(part.material));
+            const bool tint = game::team_material(material.name);
+            const auto base = glm::vec3{material.base_color};
+            if (tint) {
+                cloth = true;
+                CHECK(material.base_color_image == -1);
+                for (const auto& identity : game::kPlayerColors)
+                    CHECK(game::player_albedo(base, tint, identity) == identity);
+            } else {
+                equipment = true;
+                REQUIRE(material.base_color_image >= 0);
+                CHECK(
+                    model->images.at(static_cast<std::size_t>(material.base_color_image)).valid());
+            }
+            for (bool alternative : {false, true}) {
+                const auto a =
+                    game::player_albedo(base, tint, game::team_color(game::Team::A, alternative));
+                const auto b =
+                    game::player_albedo(base, tint, game::team_color(game::Team::B, alternative));
+                if (tint)
+                    CHECK(delta_e(simulate_deuteranopia(a), simulate_deuteranopia(b)) > 30.0f);
+                else
+                    CHECK(a == b);
+            }
+        }
+    }
+    CHECK(cloth);
+    CHECK(equipment);
+}
+
 TEST_CASE("all player tints stay distinct after lighting and tone mapping", "[player_color]") {
-    // A white area of the character, facing the sun or in full shadow.
+    // Sample the same material mask as the renderer for the cloth.
     constexpr glm::vec3 ambient{0.20f, 0.22f, 0.26f};
     constexpr glm::vec3 sunlight{1.0f, 0.97f, 0.90f};
     const auto check_pairs = [](glm::vec3 light, float normal, float deutan) {
         for (std::size_t i = 0; i < game::kPlayerColors.size(); ++i) {
-            const auto a = eng::aces_tonemap(game::kPlayerColors[i] * light);
+            const auto a =
+                eng::aces_tonemap(game::player_albedo(glm::vec3{1}, game::team_material("team"),
+                                                      game::kPlayerColors[i]) *
+                                  light);
             for (std::size_t j = i + 1; j < game::kPlayerColors.size(); ++j) {
                 CAPTURE(i, j);
-                const auto b = eng::aces_tonemap(game::kPlayerColors[j] * light);
+                const auto b =
+                    eng::aces_tonemap(game::player_albedo(glm::vec3{1}, game::team_material("team"),
+                                                          game::kPlayerColors[j]) *
+                                      light);
                 CHECK(delta_e(a, b) > normal);
                 CHECK(delta_e(simulate_deuteranopia(a), simulate_deuteranopia(b)) > deutan);
             }

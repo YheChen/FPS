@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <optional>
@@ -10,6 +11,7 @@
 
 #include "engine/assets/gltf_loader.h"
 #include "engine/rendering/camera.h"
+#include "game/client/character_animation.h"
 #include "game/client/zombie_tracks.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -36,6 +38,36 @@ inline std::optional<eng::Camera> map_preview_camera(std::span<const eng::GltfNo
         }
     }
     return std::nullopt;
+}
+
+struct PlayerPreview {
+    Team team;
+    CharacterMotion motion;
+};
+
+inline bool player_preview_pose(std::string_view name) {
+    return name == "standing" || name == "crouched" || name == "running";
+}
+
+// Mirror the two teams across the camera and give them different view elevations.
+// The renderer samples one shared instant of the normal locomotion system.
+inline std::array<PlayerPreview, 2> preview_players(const eng::Camera& camera,
+                                                    std::string_view pose) {
+    const auto actor = [&](Team team, float side) {
+        const float yaw = camera.yaw + std::numbers::pi_v<float> + side * 0.38f;
+        const auto forward = glm::vec3{std::sin(camera.yaw), 0, -std::cos(camera.yaw)};
+        const auto right = glm::vec3{-forward.z, 0, forward.x};
+        CharacterMotion motion;
+        motion.yaw = yaw;
+        motion.pitch = side * 0.22f;
+        motion.position = camera.position - glm::vec3{0, kMove.eye_height, 0} + forward * 2.8f +
+                          right * side * 0.85f;
+        motion.crouching = pose == "crouched";
+        if (pose == "running")
+            motion.velocity = glm::vec3{std::sin(yaw), 0, -std::cos(yaw)} * kMove.max_speed;
+        return PlayerPreview{team, motion};
+    };
+    return {actor(Team::A, -1.0f), actor(Team::B, 1.0f)};
 }
 
 // The offline screenshot harness poses one actor in front of the preview

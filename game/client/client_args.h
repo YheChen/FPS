@@ -58,6 +58,7 @@ struct ClientArgs {
     std::optional<double> screenshot_at;
     std::optional<std::string> screenshot_marker;
     std::optional<std::string> screenshot_zombie;
+    std::optional<std::string> screenshot_players;  // A pair of kit characters at a fixed pose.
     bool horde_benchmark = false;            // fixed camera and 48 actors in an empty courtyard
     bool zombie_baseline = false;            // compare against the original per-character path
     std::optional<std::string> replay_path;  // --replay: watch a recording

@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "engine/assets/gltf_loader.h"
 #include "engine/rendering/light.h"
 #include "game/shared/map_chunks.h"
 #include "game/shared/map_markers.h"
@@ -20,39 +21,45 @@ namespace game::zombies_ui {
 inline constexpr int kSignWidth = 256;
 inline constexpr int kSignHeight = 128;
 
-// The weapon models are made of boxes, facing -Z, with the grip at the
-// origin. Project their side faces onto a plaque, then outline the union
-// so the magazine, sights and stock all follow the actual weapon asset.
-// Done once per gun and shared by every marker for it.
-inline std::vector<std::uint8_t> wall_stencil(const auto& boxes) {
-    const auto project = [](glm::vec4 axis) { return glm::vec2{-axis.z, axis.y}; };
+// Project the actual weapon triangles onto the side of the plaque. The
+// outline is cached once per slot, shared by all wall buys for that gun.
+inline std::vector<std::uint8_t> wall_stencil(const eng::GltfModel& model) {
+    std::vector<glm::vec2> points;
     glm::vec2 low{0}, high{0};
-    for (const auto& box : boxes) {
-        const auto center = project(box.local[3]);
-        const auto radius =
-            (glm::abs(project(box.local[1])) + glm::abs(project(box.local[2]))) * 0.5f;
-        low = glm::min(low, center - radius);
-        high = glm::max(high, center + radius);
+    for (const auto& node : model.nodes) {
+        if (node.mesh < 0)
+            continue;
+        for (const auto& primitive : model.meshes[static_cast<std::size_t>(node.mesh)].primitives) {
+            for (auto i : primitive.mesh.indices) {
+                const auto p =
+                    node.transform * glm::vec4{primitive.mesh.vertices[i].position, 1.0f};
+                const glm::vec2 point{-p.z, p.y};
+                points.push_back(point);
+                low = glm::min(low, point);
+                high = glm::max(high, point);
+            }
+        }
     }
     const glm::vec2 middle{kSignWidth / 2, kSignHeight / 2};
     const auto size = glm::max(high - low, glm::vec2{0.01f});
     const float scale = std::min((kSignWidth - 44) / size.x, (kSignHeight - 32) / size.y);
     std::vector<std::uint8_t> mask(kSignWidth * kSignHeight);
     const auto index = [](int x, int y) { return static_cast<std::size_t>(y * kSignWidth + x); };
-    for (const auto& box : boxes) {
-        const auto center = middle + (project(box.local[3]) - (low + high) * 0.5f) * scale;
-        const glm::mat2 axes{project(box.local[1]) * scale, project(box.local[2]) * scale};
+    for (auto& p : points)
+        p = middle + (p - (low + high) * 0.5f) * scale;
+    for (std::size_t i = 0; i + 2 < points.size(); i += 3) {
+        const auto a = points[i], b = points[i + 1], c = points[i + 2];
+        const glm::mat2 axes{b - a, c - a};
         if (std::abs(glm::determinant(axes)) < 0.0001f)
             continue;
         const auto inverse = glm::inverse(axes);
-        const auto half = (glm::abs(axes[0]) + glm::abs(axes[1])) * 0.5f;
-        for (int y = static_cast<int>(center.y - half.y); y <= static_cast<int>(center.y + half.y);
-             ++y) {
-            for (int x = static_cast<int>(center.x - half.x);
-                 x <= static_cast<int>(center.x + half.x); ++x) {
-                const auto local = glm::abs(
-                    inverse * (glm::vec2{static_cast<float>(x), static_cast<float>(y)} - center));
-                if (local.x <= 0.5f && local.y <= 0.5f)
+        const glm::ivec2 start{glm::min(a, glm::min(b, c))};
+        const glm::ivec2 end{glm::max(a, glm::max(b, c))};
+        for (int y = start.y; y <= end.y; ++y) {
+            for (int x = start.x; x <= end.x; ++x) {
+                const auto uv =
+                    inverse * (glm::vec2{static_cast<float>(x), static_cast<float>(y)} - a);
+                if (uv.x >= -1e-5f && uv.y >= -1e-5f && uv.x + uv.y <= 1.00001f)
                     mask[index(x, y)] = 1;
             }
         }

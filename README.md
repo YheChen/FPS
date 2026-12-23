@@ -88,6 +88,9 @@ speaking the same protocol.
 - **Eight weapons** — draw a semi-automatic pistol, sustain fire with a
   100-round LMG or launch a rocket. Shoot the ground to trade health for
   height. Bots choose by distance and hold rocket fire within 5 m.
+- **Player and weapon models** — read team colours on a runner’s clothing,
+  see where their gun is pointing and watch them fall on impact. The seven
+  firearms have textured models in first person and in other players’ hands.
 - **Quickscopes and knife stabs** — shoot through the crosshair as soon as
   you start zooming. Choose a quick slash or a slower, double-damage thrust.
   Both knife attacks leave the view clear of bullet tracers.
@@ -542,7 +545,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,278 Catch2 test cases (1,265 with client off) + a shell test suite
+tests/            1,281 Catch2 test cases (1,268 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -559,6 +562,11 @@ The generator writes named empty nodes into the GLB. Number `spawn_N` and
 `pickup_<kind>_<n>` separately from zero without gaps. All four pickup kinds
 share one sequence, so `pickup_armor_0` and `pickup_ammo_1` occupy the first
 two timer slots. The client and server must ship the same built-in maps.
+
+Run `python3 tools/gen_kit_character.py` to rebuild the player and
+`python3 tools/gen_weapons.py` to rebuild the arsenal. Both read the
+licensed source files under [tools/kits](tools/kits/) with Python's
+standard library. Only the generated models ship with the game.
 
 The eight kit maps use [a separate generator](tools/gen_kit_map.py).
 Run `python3 tools/gen_kit_map.py coldstore` to rebuild Cold Store and its plan
@@ -638,7 +646,10 @@ build. The controls and protocol remain unchanged.
 Use `--map maps/breakwater.glb` on both binaries. For offline native
 screenshots, `--screenshot-marker spawn_0` selects a spawn or objective by
 name. Combine it with `--screenshot`, `--fixed-yaw` and `--run-seconds`.
-Playing uses the existing controls.
+To compare both team colours in a screenshot, use `--map maps/coldstore.glb`
+with `--screenshot-marker preview_0 --screenshot-players standing`. Replace
+`standing` with `crouched` or `running` for the other poses. Playing uses
+the existing controls.
 
 The existing `--bots N` flag uses layered routes automatically. No new
 controls or map metadata are required.
@@ -1086,8 +1097,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,278 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,265, omitting the Opus and desktop transport tests.
+**1,281 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,268, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1180,6 +1191,11 @@ the code most:
 
 ## Credits
 
+The player uses Kay Lousberg’s [KayKit Adventurers 1.0](tools/kits/kaykit-adventurers/)
+under [CC0](tools/kits/kaykit-adventurers/LICENSE.txt). The seven firearms
+use Kenney’s [Blaster Kit 2.1](tools/kits/kenney-blaster-kit/) under
+[CC0](tools/kits/kenney-blaster-kit/License.txt).
+
 Zombies uses [Quaternius’s animated zombie](https://poly.pizza/m/VlXjG0N8Eg)
 from the [Zombie Apocalypse Kit](https://quaternius.com/packs/zombieapocalypsekit.html).
 The [model notes](assets/models/zombie/) include the CC0 licence and
@@ -1197,6 +1213,11 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Character poses and ragdolls are visual. The server still checks hits
+against the standing or crouched capsule and its existing zones. Only
+clothing takes team or free-for-all colours. The knife keeps its generated
+model and the first-person view keeps its procedural weapon movement.
 
 Desktop packages are distributed manually through GitHub Releases.
 There is no automatic updater. Builds are unsigned and the release

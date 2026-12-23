@@ -90,8 +90,12 @@ bool Ragdolls::skin(std::uint8_t player, const DeathImpact& hit, const glm::mat4
         if (speed > 20.0f)
             velocity *= 20.0f / speed;
         const auto handle = world_.add_ragdoll(rig->parts(), velocity, impulse(hit, chest));
-        if (!handle)
+        if (!handle) {
+            eng::log::warn(
+                "Ragdoll: physics could not allocate a body for player {}, using death clip",
+                player);
             return false;
+        }
         rig->bind(world_.ragdoll_pose(*handle));
         slot.body = Body{*handle, std::move(*rig)};
         eng::log::info("Ragdoll: player {}", player);

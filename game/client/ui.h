@@ -14,9 +14,7 @@ namespace game::ui {
 // The model and all of its HUD labels use the same render-only palette.
 inline bool colourblind = false;
 inline glm::vec3 team_tint(Team team) {
-    if (!colourblind)
-        return team_color(team);
-    return team == Team::A ? glm::vec3{1.0f, 0.57f, 0.01f} : glm::vec3{0.04f, 0.22f, 0.96f};
+    return team_color(team, colourblind);
 }
 
 void draw_reticle(ImDrawList& draw, ImVec2 center, float gap, float opacity,

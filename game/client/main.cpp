@@ -59,6 +59,8 @@
 #include "game/client/atmosphere.h"
 #include "game/client/box_scene.h"
 #include "game/client/break_effects.h"
+#include "game/client/character_animation.h"
+#include "game/client/character_mesh.h"
 #include "game/client/class_ui.h"
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
@@ -189,10 +191,7 @@ constexpr int kSmokeSignatureFrame = 30;
 // disagree about where a vertex is -- a skinned mesh that casts an unskinned
 // shadow is a very confusing bug to look at.
 //
-// 32 joints is 128 vec4 of uniform space. GL 4.1 and WebGL 2 both guarantee
-// at least 256 vertex uniform vectors and the rest of this shader uses ~15,
-// so a plain uniform array is enough; a UBO would only be needed for a much
-// larger rig.
+// The texture grows with the supported joint count. No uniform arrays are needed.
 constexpr std::string_view kSkinningGlsl = R"(
 layout(location = 3) in uvec4 a_joints;
 layout(location = 4) in vec4 a_weights;
@@ -222,10 +221,10 @@ mat4 skin_matrix() {
     if (total <= 0.0) {
         return mat4(1.0);
     }
-    mat4 skin = a_weights.x * joint_matrix(a_joints.x) +
-                a_weights.y * joint_matrix(a_joints.y) +
-                a_weights.z * joint_matrix(a_joints.z) +
-                a_weights.w * joint_matrix(a_joints.w);
+    mat4 skin = a_weights.x * joint_matrix(a_joints.x);
+    if (a_weights.y > 0.0) skin += a_weights.y * joint_matrix(a_joints.y);
+    if (a_weights.z > 0.0) skin += a_weights.z * joint_matrix(a_joints.z);
+    if (a_weights.w > 0.0) skin += a_weights.w * joint_matrix(a_joints.w);
     // Renormalize rather than trusting the asset: weights that sum to 0.98
     // would shrink the mesh slightly, which reads as a wobble in motion.
     return skin / total;
@@ -409,9 +408,6 @@ struct RenderPrimitive {
     game::WeaponTints colors{};
 };
 
-// Upper bound on rig size; the joint texture is sized to this.
-constexpr std::size_t kMaxJoints = 32;
-
 // One drawable submission, shared by the shadow pass and the lit pass.
 enum class DrawKind : std::uint8_t {
     Crate,      // unit cube with the shared wood texture
@@ -457,129 +453,9 @@ float shortest_yaw_delta(float from, float to) {
 // slow and the moment of the shot lands somewhere other than the end.
 constexpr float kKillCamPlaybackHz = 60.0f / static_cast<float>(game::kKillCamTickStride);
 
-// What the animation state machine needs to know about a figure this frame.
-// Bundled because the same facts arrive from three unrelated places --
-// snapshots, re-simulated replay actors, and the offline mannequin -- and a
-// free function taking eight scalars invites callers to swap two of them.
-struct CharacterMotion {
-    glm::vec3 position{0.0f};
-    glm::vec3 velocity{0.0f};
-    float yaw = 0.0f;
-    bool on_ground = true;
-    bool crouching = false;
-    bool alive = true;
-    bool sliding = false;
-    bool mantling = false;
-};
-
-// Any time past the land clip's duration. A figure that appears already
-// standing has not just landed, so `land_time` starts here rather than at 0.
-constexpr float kLandingSettled = 10.0f;
-
-// How long a death takes to blend out of whatever the figure was doing.
-// Short: the point is to hide the seam, not to animate the transition.
-constexpr float kDeathBlendSeconds = 0.15f;
-
-// Animation state for one figure. Cosmetic, like particles: driven by the
-// render clock and never fed back into the simulation.
-struct CharacterAnimation {
-    game::StabAnimation stab;
-    // Two cycle phases, not one. `cycle_time` always runs forward and drives
-    // the side-step and crouch-shuffle loops; `run_time` runs BACKWARDS when
-    // the figure is backpedalling, which is the cheapest honest way to show
-    // it. Sharing one phase would freeze the side-step whenever the forward
-    // component passed through zero.
-    float cycle_time = 0.0f;
-    float run_time = 0.0f;
-    float move_weight = 0.0f;    // 0 = standing still, 1 = at full speed
-    float strafe = 0.0f;         // -1 = stepping left, +1 = stepping right
-    float crouch_weight = 0.0f;  // 0 = standing, 1 = squatting
-    float air_time = 0.0f;       // position within the jump clip
-    bool airborne = false;
-    bool sliding = false;
-    bool mantling = false;
-    float land_time = kLandingSettled;  // seconds since touchdown
-    float death_time = 0.0f;            // position within the death clip
-    bool dead = false;
-    // Where the figure was when it died. A corpse is drawn here rather than
-    // at the snapshot position, because the server teleports the player to a
-    // spawn point on respawn and the interpolation buffer would otherwise
-    // drag the body halfway across the arena on its way out.
-    glm::vec3 death_position{0.0f};
-    glm::vec3 last_velocity{0.0f};  // dead snapshots already have zero velocity
-    float death_yaw = 0.0f;
-};
-
-// Advances one figure's animation. `run_speed` is the speed at which the
-// locomotion blend saturates.
-void update_character_animation(CharacterAnimation& animation, const CharacterMotion& motion,
-                                float run_speed, float dt) {
-    if (!motion.alive) {
-        if (!animation.dead) {
-            animation.dead = true;
-            animation.death_time = 0.0f;
-            animation.death_position = motion.position;
-            animation.death_yaw = motion.yaw;
-        }
-        animation.death_time += dt;
-        return;  // a corpse has no stance, no stride and no landing
-    }
-    if (animation.dead) {
-        // Respawn. Reset rather than easing out of the corpse's frozen blend
-        // weights: the player has just been teleported to a spawn point, so
-        // the velocity estimated across that jump is meaningless and the
-        // stance the body died in has nothing to do with where it now stands.
-        animation = CharacterAnimation{};
-    }
-
-    animation.stab.advance(dt);
-    animation.last_velocity = motion.velocity;
-    const glm::vec2 horizontal{motion.velocity.x, motion.velocity.z};
-    const float speed = glm::length(horizontal);
-    const float target = glm::clamp(speed / std::max(run_speed, 0.01f), 0.0f, 1.0f);
-    // Ease toward the target so a stop does not snap mid-stride.
-    animation.move_weight += (target - animation.move_weight) * std::min(1.0f, dt * 9.0f);
-
-    const float crouch_target = motion.crouching ? 1.0f : 0.0f;
-    animation.crouch_weight +=
-        (crouch_target - animation.crouch_weight) * std::min(1.0f, dt * 12.0f);
-
-    // Direction of travel RELATIVE TO FACING, which is the only frame in
-    // which "is this player strafing" has an answer. In world space a figure
-    // running north and a figure sidestepping north are indistinguishable,
-    // and picking a clip from that is how a sidestepping player ends up
-    // playing a forward run -- an animation that lies about which way a body
-    // is going is worse than no animation, because opponents lead their shots
-    // with it.
-    const glm::vec2 forward{std::sin(motion.yaw), -std::cos(motion.yaw)};
-    const glm::vec2 right{std::cos(motion.yaw), std::sin(motion.yaw)};
-    float lateral = 0.0f;
-    float along = 1.0f;
-    if (speed > 0.05f) {
-        const glm::vec2 direction = horizontal / speed;
-        lateral = glm::dot(direction, right);
-        along = glm::dot(direction, forward);
-    }
-    // Eased for the same reason the move blend is: a player flicking between
-    // strafing and running should cross between the cycles, not cut.
-    animation.strafe += (lateral - animation.strafe) * std::min(1.0f, dt * 10.0f);
-
-    // The cycle advances with speed, so the feet do not appear to slide: a
-    // fixed playback rate looks wrong at every speed but one.
-    const float rate = glm::mix(1.0f, std::max(1.0f, speed / 3.0f), animation.move_weight);
-    animation.cycle_time += dt * rate;
-    // Scaled rather than sign-flipped so it passes smoothly through zero;
-    // a hard flip would jitter whenever the forward component hovered near
-    // it, which is exactly what a strafing player's does.
-    animation.run_time += dt * rate * glm::clamp(along * 3.0f, -1.0f, 1.0f);
-
-    const bool was_airborne = animation.airborne;
-    animation.sliding = motion.sliding;
-    animation.mantling = motion.mantling;
-    animation.airborne = !motion.on_ground;
-    animation.air_time = motion.on_ground ? 0.0f : animation.air_time + dt;
-    animation.land_time = was_airborne && motion.on_ground ? 0.0f : animation.land_time + dt;
-}
+using game::CharacterAnimation;
+using game::CharacterMotion;
+using game::update_character_animation;
 
 // The offline mannequin's demo loop: every state the machine can be in, in
 // order, so the whole set can be looked at without a server. Without it the
@@ -762,16 +638,24 @@ void emit_death_burst(eng::ParticlePool& pool, const glm::vec3& position, std::u
 // feed back into the fixed tick, or two clients would disagree about where a
 // shot went because one of them had a better frame rate.
 
-// One weapon's geometry as gen_weapons.py emits it: a handful of boxes, each
-// a node with its own grip-local transform, over one glTF mesh per material.
+// Each kit piece has a grip-local transform and one or more materials.
 struct WeaponModel {
     // Which primitives to draw and where. `primitive` indexes `primitives`.
-    struct Box {
+    struct Part {
         glm::mat4 local{1.0f};
         int primitive = 0;
     };
     std::vector<RenderPrimitive> primitives;
-    std::vector<Box> boxes;
+    std::vector<Part> parts;
+    const eng::GltfModel* geometry = nullptr;  // Owned by the asset cache, used for wall signs.
+    std::optional<eng::Texture2D> atlas;
+
+    // The stock finish samples the kit palette. Equipped skins supply the
+    // full colour of each material, just as they do for the untextured knife.
+    const eng::Texture2D& texture(std::uint8_t skin, const eng::Texture2D& white) const {
+        return skin == 0 && atlas ? *atlas : white;
+    }
+
     // Grip-local muzzle, from the asset's `muzzle` marker node. Absent on a
     // melee weapon, and that absence is what stops a knife from spitting
     // fire: the flash position is a property of the ASSET, so four weapons of
@@ -789,46 +673,23 @@ struct WeaponModel {
     // at the same distance -- see kViewmodelBusinessEnd.
     float reach = 0.0f;
 
-    bool loaded() const { return !boxes.empty(); }
+    bool loaded() const { return !parts.empty(); }
 };
 
-// Where the grip sits relative to the eye, in camera-basis meters. Right and
-// down are fixed for the whole arsenal -- the shoulder does not move when you
-// swap guns. The DROP is the one that was tuned hardest, because it is what
-// decides how much of the frame the weapon eats: it has to pay for the bore
-// sitting 0.105 above the grip on every gun AND for the sniper's scope, which
-// rides 0.250 above it. At a 0.25 drop the scope sat exactly on the eye line
-// and the optic covered the right half of the screenshot -- measured, not
-// guessed. 0.34 puts the tallest thing in the arsenal below the crosshair
-// with the barrel still climbing toward it.
+// Hip position in camera space, in metres. The same drop clears the
+// tallest sight in the kit while keeping the bore below the crosshair.
 constexpr float kViewmodelRight = 0.20f;
 constexpr float kViewmodelDown = 0.34f;
 // Aiming steadies the hands: bob and sway are damped, not removed, because a
 // perfectly rigid weapon reads as a frozen frame.
 constexpr float kAimSteadiness = 0.22f;
-// A weapon that more than halves the FOV is being looked THROUGH, so the
-// model stops being drawn once the sights are most of the way up.
-//
-// This is the SNIPER alone, and it is the exception rather than the rule: the
-// three iron-sighted guns carry a `sight` marker and align it with the eye
-// (see viewmodel_transform), which is the whole point of having irons. The
-// scope cannot do that -- it rides 0.250 above the grip, so putting it on the
-// eye line fills half the frame with breech, which was tried and looks worse
-// than doing nothing. Hiding the model is what a scope's own reticle replaces.
+// At high magnification the sniper's reticle takes over from the model.
+// Iron sights stay visible and line up with the camera via their marker.
 constexpr float kScopeHidesModelAbove = 0.55f;
 
-// Forward is NOT fixed, because the arm is not: a short weapon is presented
-// out in front and a long one is drawn back against the shoulder, which is
-// one rule for the arsenal rather than five numbers. The arm extends until
-// the weapon's business end is this far from the eye...
+// Extend shorter weapons and draw longer stocks towards the shoulder.
 constexpr float kViewmodelBusinessEnd = 0.76f;
-// ...but only as far as a shoulder and an elbow allow. The near clamp is
-// where all three long guns end up, so it is the load-bearing number here:
-// the rule alone would hold the 1.30 m sniper's grip 0.10 m from the eye, and
-// geometry that close subtends the frame no matter how modest it is in
-// meters. Only the knife (0.58 m) and the smg (0.43 m) come out above it.
-// Nothing about a weapon should make it bigger than the arena it is carried
-// through.
+// Limit arm extension and keep the breech clear of the camera.
 constexpr float kViewmodelForwardMin = 0.42f;
 constexpr float kViewmodelForwardMax = 0.60f;
 
@@ -1003,11 +864,8 @@ void update_viewmodel(ViewmodelState& state, const game::WeaponConfig& config, s
     state.sway_pitch += (pitch - state.sway_pitch) * std::min(1.0f, dt * kSwayCatchup);
 }
 
-// Builds the weapon's world transform from the camera basis: local +X is the
-// camera's right, +Y its up, -Z where it is looking, and the origin is the
-// grip. Bob, sway, recoil, reload and raise are all offsets and rotations
-// ABOUT THE GRIP on top of that, which is why every weapon can share them --
-// the grip is the one point all five models agree on.
+// A weapon's origin is its grip. Bob, sway, recoil, reload and raise all
+// rotate around that point in the camera's right, up and backward basis.
 glm::mat4 viewmodel_transform(const ViewmodelState& state, const eng::Camera& camera, float reach,
                               bool melee, float ads_fraction,
                               const std::optional<glm::vec3>& sight) {
@@ -1021,18 +879,8 @@ glm::mat4 viewmodel_transform(const ViewmodelState& state, const eng::Camera& ca
     const glm::vec3 hip{
         kViewmodelRight, -kViewmodelDown,
         glm::clamp(kViewmodelBusinessEnd - reach, kViewmodelForwardMin, kViewmodelForwardMax)};
-    // Aimed: not tuned at all, and deliberately so. It is whatever puts the
-    // asset's `sight` marker exactly on the eye. The basis below maps
-    // grip-local +X/+Y/-Z onto the camera's right/up/forward, so a marker at
-    // s lands on the camera when the grip sits at (-s.x, -s.y, s.z). Three
-    // guns of three different lengths aim correctly off one line of algebra,
-    // and a weapon whose sights move re-aims itself the next time
-    // gen_weapons.py runs -- no constant here to forget to update.
-    //
-    // No marker means no alignment: the sniper is looked through rather than
-    // along and hides its model instead (kScopeHidesModelAbove), and the
-    // knife has nothing to aim. Both keep the hip pose and just zoom, which
-    // is what they did before there was a marker at all.
+    // A sight at s lands on the eye when the grip sits at (-s.x, -s.y, s.z).
+    // Both the knife and the scoped sniper keep the hip pose.
     const glm::vec3 aimed = sight ? glm::vec3{-sight->x, -sight->y, sight->z} : hip;
     glm::vec3 offset = glm::mix(hip, aimed, aim);
     // Everything below adds motion to that rest pose; aiming scales it down.
@@ -1103,44 +951,6 @@ glm::mat4 viewmodel_transform(const ViewmodelState& state, const eng::Camera& ca
     return model;
 }
 
-// --- third-person weapon ---------------------------------------------------
-// The same five models, hung off the character's `hand_marker` joint so an
-// enemy is visibly carrying the gun that is shooting at you. It rides the
-// skinned pose, so it is on the RENDER clock with everything else in this
-// file and feeds nothing back into the tick.
-//
-// ONE offset for the whole arsenal, which is only possible because every
-// weapon puts its origin inside the hand's grasp (gen_weapons.py, family rule
-// 1). A per-weapon correction here would be the same mistake that rule exists
-// to prevent, and would have to be re-tuned every time a model changed.
-//
-// `hand_marker` inherits the forearm's axes, and the forearm hangs: its local
-// -Y runs down the arm toward the fingers, and its -Z is the character's own
-// forward. So a weapon parented with no rotation at all already points where
-// the body is facing -- what is left is to place the grip in the fist rather
-// than at the wrist the joint actually sits on, and to break the barrel out
-// of the hip the arm is hanging beside.
-constexpr float kGripForward = 0.14f;  // along the body's -Z, clear of the hip
-constexpr float kGripDown = 0.04f;     // wrist joint -> the grasp below it
-constexpr float kGripOut = 0.05f;      // away from the body, off the thigh
-// A gun carried at the end of a hanging arm points at the floor two metres
-// ahead unless the wrist lifts it. This is that wrist: enough to bring the
-// bore level with the arena, and it is a rotation of the WEAPON about the
-// hand rather than an arm animation, because the clips in character.glb have
-// no aim pose and inventing one is a rig change, not a render change.
-constexpr float kGripPitchRadians = 0.22f;
-// ...and a little inward yaw, so the stock tucks toward the body instead of
-// swinging out in a line square to the shoulders.
-constexpr float kGripYawRadians = 0.10f;
-
-// Weapon-grip space relative to `hand_marker`. Constant, so it is built once.
-glm::mat4 weapon_grip_offset() {
-    glm::mat4 grip = glm::translate(glm::mat4{1.0f}, {-kGripOut, -kGripDown, -kGripForward});
-    grip = glm::rotate(grip, kGripPitchRadians, glm::vec3{1.0f, 0.0f, 0.0f});
-    grip = glm::rotate(grip, kGripYawRadians, glm::vec3{0.0f, 1.0f, 0.0f});
-    return grip;
-}
-
 void draw_capsule(eng::DebugDraw& draw, const glm::vec3& feet, float radius, float height,
                   const glm::vec3& color) {
     constexpr int kSegments = 16;
@@ -1180,7 +990,7 @@ enum class Mode : std::uint8_t {
     MapPreview,  // static screenshot, without practice targets
 };
 
-// Loads one weapon's boxes from assets/weapons/<name>.glb.
+// Loads one weapon's mesh instances from assets/weapons/<name>.glb.
 //
 // `name` is a literal from the arsenal list rather than the parsed config's
 // `name=` field: a value out of an asset file has no business being joined
@@ -1197,9 +1007,15 @@ WeaponModel load_weapon_model(eng::AssetCache& assets, const char* name, bool me
         return model;
     }
 
-    // One GPU copy per glTF primitive, shared by every box that uses it:
-    // gen_weapons.py emits one mesh per material over a single unit cube, so
-    // a twelve-box sniper uploads four meshes.
+    model.geometry = gltf;
+    // The generator binds all gun materials to the same embedded palette.
+    if (!gltf->images.empty() && gltf->images.front().valid()) {
+        const auto& image = gltf->images.front();
+        model.atlas.emplace(
+            eng::Texture2D::from_pixels(image.width, image.height, image.pixels, true));
+    }
+
+    // Instances share the GPU copy of each primitive.
     std::vector<int> first_primitive(gltf->meshes.size(), 0);
     for (std::size_t i = 0; i < gltf->meshes.size(); ++i) {
         first_primitive[i] = static_cast<int>(model.primitives.size());
@@ -1235,7 +1051,7 @@ WeaponModel load_weapon_model(eng::AssetCache& assets, const char* name, bool me
                 local.expand(vertex.position);
             }
             extent.expand(local, node.transform);
-            model.boxes.push_back({node.transform, first_primitive[mesh] + static_cast<int>(i)});
+            model.parts.push_back({node.transform, first_primitive[mesh] + static_cast<int>(i)});
         }
     }
     // -Z is forward, so the furthest-forward geometry is the smallest z.
@@ -1246,7 +1062,7 @@ WeaponModel load_weapon_model(eng::AssetCache& assets, const char* name, bool me
     if (!melee && !model.muzzle) {
         eng::log::error("Weapon '{}' has no `muzzle` node; it will fire without a flash", name);
     }
-    eng::log::info("Weapon {}: {} boxes, {} materials, reach {:.3f} m", name, model.boxes.size(),
+    eng::log::info("Weapon {}: {} parts, {} materials, reach {:.3f} m", name, model.parts.size(),
                    model.primitives.size(), model.reach);
     return model;
 }
@@ -1296,6 +1112,13 @@ int main(int argc, char** argv) {
         return 1;
     }
     const auto preview_kind = game::preview_kind(args.screenshot_zombie.value_or(""));
+    if (args.screenshot_players &&
+        (!args.screenshot_marker || args.screenshot_zombie || args.watch ||
+         !game::player_preview_pose(*args.screenshot_players))) {
+        eng::log::error(
+            "--screenshot-players needs standing, crouched or running and an offline marker");
+        return 1;
+    }
     if (args.screenshot_zombie && (!args.screenshot_marker || !preview_kind || args.watch)) {
         eng::log::error(
             "--screenshot-zombie requires a valid kind and an offline --screenshot-marker");
@@ -1352,7 +1175,7 @@ int main(int argc, char** argv) {
     game::BreakEffects cover;
     game::ZombieBarrierCollision barriers;
     std::array<std::optional<eng::Texture2D>, game::kMaxWeapons> wall_signs;
-    auto joint_texture = eng::JointTexture::create(kMaxJoints);
+    auto joint_texture = eng::JointTexture::create(game::kMaxCharacterJoints);
     if (!imgui || !masked_depth || !depth_shader || !debug_draw || !shadow_map ||
         !particle_renderer || !postfx || !sky || !smoke.ready() || !cover.ready() ||
         !joint_texture) {
@@ -1389,7 +1212,7 @@ int main(int argc, char** argv) {
 
     game::MapRenderer map_renderer;
 
-    // Stand-ins for untextured geometry (players, targets) so the lit shader
+    // Stand-ins for untextured geometry (cloth, targets) so the lit shader
     // always has something bound to sample. (128,128,255) decodes to a
     // straight-up tangent-space normal, so a material with no normal map
     // shades exactly as it did before this existed -- belt and braces
@@ -1423,155 +1246,23 @@ int main(int argc, char** argv) {
     if (!character_skeleton) {
         return 1;
     }
-    if (character_skeleton->joint_count() > kMaxJoints) {
+    if (character_skeleton->joint_count() > game::kMaxCharacterJoints) {
         eng::log::error("Character has {} joints; the shader holds {}",
-                        character_skeleton->joint_count(), kMaxJoints);
+                        character_skeleton->joint_count(), game::kMaxCharacterJoints);
         return 1;
     }
     const std::vector<eng::AnimationClip> character_clips =
         eng::build_clips(*character_model, *character_skeleton);
-    // Every clip the state machine can reach. Resolved once and required,
-    // because a missing clip would not fail loudly -- find_clip would return
-    // null and the figure would silently lose a state.
-    const eng::AnimationClip* clip_idle = eng::find_clip(character_clips, "idle");
-    const eng::AnimationClip* clip_run = eng::find_clip(character_clips, "run");
-    const eng::AnimationClip* clip_strafe_right = eng::find_clip(character_clips, "strafe_right");
-    const eng::AnimationClip* clip_strafe_left = eng::find_clip(character_clips, "strafe_left");
-    const eng::AnimationClip* clip_crouch_idle = eng::find_clip(character_clips, "crouch_idle");
-    const eng::AnimationClip* clip_crouch_move = eng::find_clip(character_clips, "crouch_move");
-    const eng::AnimationClip* clip_jump = eng::find_clip(character_clips, "jump");
-    const eng::AnimationClip* clip_land = eng::find_clip(character_clips, "land");
-    const eng::AnimationClip* clip_death = eng::find_clip(character_clips, "death");
-    if (clip_idle == nullptr || clip_run == nullptr || clip_strafe_right == nullptr ||
-        clip_strafe_left == nullptr || clip_crouch_idle == nullptr || clip_crouch_move == nullptr ||
-        clip_jump == nullptr || clip_land == nullptr || clip_death == nullptr) {
-        eng::log::error("Character is missing one of the nine animation clips");
+    game::CharacterAnimator append_character_pose{*character_skeleton, character_clips};
+    if (!append_character_pose.valid()) {
+        eng::log::error("Player rig is missing a required motion or weapon socket");
         return 1;
     }
-    const eng::GpuMesh character_mesh =
-        eng::GpuMesh::upload(character_model->meshes[0].primitives[0].mesh);
+    const auto character_mesh = game::CharacterMesh::upload(*character_model);
+    if (!character_mesh)
+        return 1;
     eng::log::info("Character: {} joints, {} clips", character_skeleton->joint_count(),
                    character_clips.size());
-
-    // Where a weapon hangs. The rig carries a dedicated joint for it, so
-    // nothing here has to guess at a wrist from the forearm's geometry. -1 on
-    // a character asset without one, which costs the held weapon and nothing
-    // else.
-    // `hand_r` in gen_character.py, the joint that exists purely to hang a
-    // weapon off. A rename here is silent and catastrophic: find() returns -1,
-    // the hand transform falls back to identity, and every weapon draws at the
-    // figure's origin -- lying on the floor between its feet, still perfectly
-    // compiled and still passing every test.
-    const game::StabArm stab_arm{*character_skeleton};
-    const int hand_joint = character_skeleton->find("hand_r");
-    if (hand_joint < 0) {
-        eng::log::error("character.glb has no `hand_r` joint; weapons will draw at the feet");
-    }
-    if (hand_joint < 0) {
-        eng::log::warn("Character has no `hand_marker` joint; weapons will not be held");
-    }
-    // pose_to_joint_matrices produces SKINNING matrices -- global * the
-    // joint's inverse bind -- which is not a transform anything can be
-    // parented to. Undoing the inverse bind recovers the global, and the
-    // inverse bind never changes, so its inverse (the joint's BIND-POSE
-    // global) is inverted here rather than once per figure per frame.
-    const glm::mat4 hand_bind_global =
-        hand_joint < 0
-            ? glm::mat4{1.0f}
-            : glm::inverse(
-                  character_skeleton->joints()[static_cast<std::size_t>(hand_joint)].inverse_bind);
-    const glm::mat4 grip_offset = weapon_grip_offset();
-
-    // Resolves a CharacterAnimation into joint matrices appended to `pool`,
-    // returning the offset. Scratch poses are function-local statics so the
-    // per-frame path does not allocate.
-    //
-    // The ground pose is built bottom-up -- direction, then stance -- and a
-    // one-shot (jump, land or death) replaces or layers over the result. All
-    // authored clips are blended before the knife arm moves.
-    //
-    // `hand_out` receives the hand joint's transform in the figure's own
-    // space, ready to be composed with its model matrix -- it is an
-    // out-parameter because `matrices` is scratch that the next call
-    // overwrites, so a caller cannot go back for it afterwards.
-    const auto append_character_pose = [&](const CharacterAnimation& animation,
-                                           std::vector<glm::mat4>& pool,
-                                           glm::mat4& hand_out) -> int {
-        static eng::Pose clip_a;  // whichever clip is being sampled
-        static eng::Pose clip_b;
-        static eng::Pose directional;  // run vs side-step, by lateral velocity
-        static eng::Pose standing;     // still vs moving, upright
-        static eng::Pose crouched;     // still vs moving, squatting
-        static eng::Pose grounded;     // the two stances blended
-        static eng::Pose mixed;        // output of the final one-shot blend
-        static std::vector<glm::mat4> matrices;
-
-        const eng::Skeleton& skeleton = *character_skeleton;
-        eng::sample_clip(skeleton, *clip_run, animation.run_time, true, clip_a);
-        eng::sample_clip(skeleton, animation.strafe < 0.0f ? *clip_strafe_left : *clip_strafe_right,
-                         animation.cycle_time, true, clip_b);
-        eng::blend_poses(clip_a, clip_b, std::abs(animation.strafe), directional);
-
-        eng::sample_clip(skeleton, *clip_idle, animation.cycle_time, true, clip_a);
-        eng::blend_poses(clip_a, directional, animation.move_weight, standing);
-
-        // The crouch is a full-body override rather than a lower-body layer,
-        // because the engine has no additive blend. That costs the crouched
-        // strafe its direction, which is the right thing to give up: crouched
-        // movement is 45% of walking speed, and at that speed the stance is
-        // what an opponent reads, not the heading.
-        eng::sample_clip(skeleton, *clip_crouch_idle, animation.cycle_time, true, clip_a);
-        eng::sample_clip(skeleton, *clip_crouch_move, animation.cycle_time, true, clip_b);
-        eng::blend_poses(clip_a, clip_b, animation.move_weight, crouched);
-        eng::blend_poses(standing, crouched, animation.crouch_weight, grounded);
-
-        eng::Pose* result = &grounded;
-        if (animation.dead) {
-            // One-shot and unlooped: sample_clip clamps past the last key, so
-            // the body holds where it fell instead of dying again.
-            eng::sample_clip(skeleton, *clip_death, animation.death_time, false, clip_a);
-            const float weight = std::min(1.0f, animation.death_time / kDeathBlendSeconds);
-            eng::blend_poses(grounded, clip_a, weight, mixed);
-            result = &mixed;
-        } else if (animation.sliding) {
-            // Hold the leading knee up. Cycling the shuffle at sprint speed
-            // would make the slide look like a very fast crouch walk.
-            eng::sample_clip(skeleton, *clip_crouch_move, 0.0f, false, clip_b);
-            result = &clip_b;
-        } else if (animation.mantling) {
-            // Fit the tuck and extension to the vault, leaning into the
-            // ledge with the folded chest of the crouch.
-            const float duration = game::kMantleTicks * game::kTickSeconds;
-            const float phase = std::min(1.0f, animation.air_time / duration);
-            eng::sample_clip(skeleton, *clip_jump, phase * clip_jump->duration_seconds, false,
-                             clip_a);
-            eng::blend_poses(clip_a, crouched, 0.5f * std::sin(phase * std::numbers::pi_v<float>),
-                             mixed);
-            result = &mixed;
-        } else if (animation.airborne) {
-            eng::sample_clip(skeleton, *clip_jump, animation.air_time, false, clip_a);
-            result = &clip_a;
-        } else if (animation.land_time < clip_land->duration_seconds) {
-            // Faded out over the clip's own length so the absorb releases
-            // back into the ground pose rather than popping out of it.
-            eng::sample_clip(skeleton, *clip_land, animation.land_time, false, clip_a);
-            const float weight =
-                1.0f - animation.land_time / std::max(clip_land->duration_seconds, 0.01f);
-            eng::blend_poses(grounded, clip_a, glm::clamp(weight, 0.0f, 1.0f), mixed);
-            result = &mixed;
-        }
-        if (!animation.dead)
-            stab_arm.apply(*result, animation.stab.progress);
-        eng::pose_to_joint_matrices(skeleton, *result, matrices);
-
-        hand_out = hand_joint < 0
-                       ? glm::mat4{1.0f}
-                       : matrices[static_cast<std::size_t>(hand_joint)] * hand_bind_global;
-
-        const auto offset = static_cast<int>(pool.size());
-        pool.insert(pool.end(), matrices.begin(), matrices.end());
-        return offset;
-    };
 
     // Rebuilt every frame but kept allocated across frames.
     std::vector<DrawItem> draw_items;
@@ -3983,15 +3674,33 @@ int main(int argc, char** argv) {
             // Offline is where a weapon is looked at rather than fought with,
             // and the mannequin is the only third-person figure in it, so
             // --weapon showing both ends of the same gun is the whole point.
-            draw_items.push_back({dummy_model * hand * grip_offset, DrawKind::Weapon,
+            draw_items.push_back({dummy_model * hand, DrawKind::Weapon,
                                   static_cast<int>(arsenal.clamp_slot(loadout.slot)),
                                   glm::vec3{1.0f}, -1, 0});
+        }
+
+        if (mode == Mode::MapPreview && args.screenshot_players) {
+            for (const auto& pose : game::preview_players(camera, *args.screenshot_players)) {
+                CharacterAnimation animation;
+                update_character_animation(animation, pose.motion, movement.max_speed, 0.24f);
+                const auto model = glm::rotate(glm::translate(glm::mat4{1}, pose.motion.position),
+                                               -pose.motion.yaw, glm::vec3{0, 1, 0});
+                glm::mat4 hand{1};
+                const int offset = append_character_pose(animation, joint_pool, hand);
+                draw_items.push_back({model, DrawKind::Character, -1,
+                                      game::ui::team_tint(pose.team), offset,
+                                      static_cast<int>(character_skeleton->joint_count())});
+                draw_items.push_back(
+                    {model * hand, DrawKind::Weapon,
+                     static_cast<int>(arsenal.clamp_slot(args.weapon.value_or(0)))});
+            }
         }
 
         // Re-simulated replays and sampled highlights share the same rig.
         if (mode == Mode::Replay || showing_highlight) {
             auto draw_recorded = [&](std::uint8_t id, const game::PlayerState& pose, float yaw,
-                                     bool alive, std::uint8_t slot, const glm::vec3& color) {
+                                     float pitch, bool alive, std::uint8_t slot,
+                                     const glm::vec3& color) {
                 CharacterAnimation& animation = replay_animations[id];
                 if (slot != game::kKnifeSlot)
                     animation.stab = {};
@@ -3999,7 +3708,7 @@ int main(int argc, char** argv) {
                     animation,
                     CharacterMotion{pose.position, pose.velocity, yaw, pose.on_ground,
                                     pose.crouching, alive, pose.tech.slide_ticks > 0,
-                                    pose.tech.mantle_ticks > 0},
+                                    pose.tech.mantle_ticks > 0, pitch, pose.sprinting},
                     movement.max_speed, static_cast<float>(dt));
                 glm::mat4 model = glm::translate(
                     glm::mat4{1.0f}, animation.dead ? animation.death_position : pose.position);
@@ -4010,9 +3719,8 @@ int main(int argc, char** argv) {
                 draw_items.push_back({model, DrawKind::Character, -1, color, offset,
                                       static_cast<int>(character_skeleton->joint_count())});
                 draw_items.push_back(
-                    {model * hand * grip_offset, DrawKind::Weapon,
-                     static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f}, -1, 0,
-                     skin_for(id),
+                    {model * hand, DrawKind::Weapon, static_cast<int>(arsenal.clamp_slot(slot)),
+                     glm::vec3{1.0f}, -1, 0, skin_for(id),
                      playback && !showing_highlight &&
                          game::owns_weapon(playback->actors[id].loadout.upgrades, slot)});
             };
@@ -4023,13 +3731,13 @@ int main(int argc, char** argv) {
                     // another head over the recorded first-person camera.
                     if (actor.present && id != highlight.hero_id() &&
                         glm::distance(actor.state.position, highlight.hero().state.position) > 0.4f)
-                        draw_recorded(id, actor.state, actor.yaw, actor.alive, actor.slot,
-                                      actor.color);
+                        draw_recorded(id, actor.state, actor.yaw, actor.pitch, actor.alive,
+                                      actor.slot, actor.color);
                 } else {
                     const auto& actor = playback->actors[id];
                     if (actor.active && !(replay_eye && id == playback->follow))
-                        draw_recorded(id, actor.state, actor.yaw, actor.alive, actor.loadout.slot,
-                                      game::player_color(id));
+                        draw_recorded(id, actor.state, actor.yaw, actor.pitch, actor.alive,
+                                      actor.loadout.slot, game::player_color(id));
                 }
             }
         }
@@ -4051,8 +3759,7 @@ int main(int argc, char** argv) {
                 auto matrices = std::span{joint_pool}.subspan(start);
                 if (ragdolls.skin(id, *actor.death_impact, model, animation.last_velocity,
                                   matrices)) {
-                    if (hand_joint >= 0)
-                        hand = matrices[static_cast<std::size_t>(hand_joint)] * hand_bind_global;
+                    hand = append_character_pose.hand(matrices);
                     return static_cast<int>(start);
                 }
                 joint_pool.resize(start);
@@ -4068,7 +3775,7 @@ int main(int argc, char** argv) {
                 self_animation,
                 CharacterMotion{player.position, player.velocity, view_yaw, player.on_ground,
                                 player.crouching, net->self_alive(), player.tech.slide_ticks > 0,
-                                player.tech.mantle_ticks > 0},
+                                player.tech.mantle_ticks > 0, view_pitch, player.sprinting},
                 movement.max_speed, static_cast<float>(dt));
             const auto self = net->players().find(net->my_id());
             if (!observing() && self_animation.dead && ragdolls.visible(net->my_id()) &&
@@ -4081,7 +3788,7 @@ int main(int argc, char** argv) {
                 draw_items.push_back({model, DrawKind::Character, -1, body_color(net->my_id()),
                                       offset, static_cast<int>(character_skeleton->joint_count())});
                 // Keep the weapon attached as the arm moves.
-                draw_items.push_back({model * hand * grip_offset, DrawKind::Weapon,
+                draw_items.push_back({model * hand, DrawKind::Weapon,
                                       static_cast<int>(loadout.slot), glm::vec3{1.0f}, -1, 0,
                                       skin_for(net->my_id()),
                                       game::owns_weapon(loadout.upgrades, loadout.slot)});
@@ -4116,7 +3823,8 @@ int main(int argc, char** argv) {
                                     (pose->flags & game::kFlagOnGround) != 0,
                                     (pose->flags & game::kFlagCrouching) != 0,
                                     (pose->flags & game::kFlagAlive) != 0, pose->sliding,
-                                    pose->mantling},
+                                    pose->mantling, pose->pitch,
+                                    (pose->flags & game::kFlagSprinting) != 0},
                     movement.max_speed, static_cast<float>(dt));
 
                 // Someone else's boots, at their feet. This is the entire
@@ -4185,7 +3893,7 @@ int main(int argc, char** argv) {
                 // show a weapon that can actually be held in the current game.
                 if (!game::owns_weapon(net->rules().weapons, slot))
                     slot = game::restricted_weapons(0, slot, net->rules(), arsenal.size()).slot;
-                const glm::mat4 weapon_model = model * hand * grip_offset;
+                const glm::mat4 weapon_model = model * hand;
                 draw_items.push_back({weapon_model, DrawKind::Weapon,
                                       static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
                                       -1, 0, remote.equipped.skin,
@@ -4249,7 +3957,7 @@ int main(int argc, char** argv) {
                     if (!sign)
                         sign.emplace(eng::Texture2D::from_pixels(
                             game::zombies_ui::kSignWidth, game::zombies_ui::kSignHeight,
-                            game::zombies_ui::wall_stencil(source->boxes), true));
+                            game::zombies_ui::wall_stencil(*source->geometry), true));
                     draw_items.push_back({model, DrawKind::WallGun, slot, glm::vec3{1.7f}});
                 });
         };
@@ -4424,8 +4132,7 @@ int main(int argc, char** argv) {
                 bind_joints(*depth_shader, item);
                 switch (item.kind) {
                     case DrawKind::Character:
-                        character_mesh.draw();
-                        ++draw_calls;
+                        draw_calls += character_mesh->depth();
                         break;
                     case DrawKind::Fragment:
                         cover.draw_fragment();
@@ -4446,9 +4153,9 @@ int main(int argc, char** argv) {
                         // is empty-handed is the tell that the gun is a decal.
                         if (const WeaponModel* weapon =
                                 weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
-                            for (const WeaponModel::Box& box : weapon->boxes) {
-                                depth_shader->set_mat4("u_model", item.model * box.local);
-                                weapon->primitives[static_cast<std::size_t>(box.primitive)]
+                            for (const WeaponModel::Part& part : weapon->parts) {
+                                depth_shader->set_mat4("u_model", item.model * part.local);
+                                weapon->primitives[static_cast<std::size_t>(part.primitive)]
                                     .gpu.draw();
                                 ++draw_calls;
                             }
@@ -4538,26 +4245,30 @@ int main(int argc, char** argv) {
             if (item.kind == DrawKind::Weapon) {
                 if (const WeaponModel* weapon =
                         weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
-                    for (const WeaponModel::Box& box : weapon->boxes) {
-                        const glm::mat4 model = item.model * box.local;
+                    weapon->texture(item.weapon_skin, white).bind(0);
+                    for (const WeaponModel::Part& part : weapon->parts) {
+                        const glm::mat4 model = item.model * part.local;
                         lit_shader->set_mat4("u_model", model);
                         lit_shader->set_mat3("u_normal_matrix",
                                              glm::mat3(glm::transpose(glm::inverse(model))));
                         const RenderPrimitive& primitive =
-                            weapon->primitives[static_cast<std::size_t>(box.primitive)];
+                            weapon->primitives[static_cast<std::size_t>(part.primitive)];
                         lit_shader->set_vec3(
                             "u_tint", game::zombies_ui::weapon_finish(
                                           primitive.colors[item.weapon_skin], item.upgraded));
                         primitive.gpu.draw();
                         ++draw_calls;
                     }
+                    white.bind(0);
                 }
                 continue;
             }
-            lit_shader->set_vec3("u_tint", item.tint);
             if (item.kind == DrawKind::Character) {
-                character_mesh.draw();
-            } else if (item.kind == DrawKind::Hazard) {
+                draw_calls += character_mesh->lit(*lit_shader, white, item.tint);
+                continue;
+            }
+            lit_shader->set_vec3("u_tint", item.tint);
+            if (item.kind == DrawKind::Hazard) {
                 lit_shader->set_vec3("u_emissive", item.tint);
                 const auto shape = static_cast<game::zombies_ui::Hazard>(item.mesh);
                 const auto& mesh = shape == game::zombies_ui::Hazard::Pool   ? pool_mesh
@@ -4694,20 +4405,20 @@ int main(int argc, char** argv) {
             // character, and unit 0 and unit 3 may still hold whichever arena
             // material was bound last. The normal map matters more than it
             // looks -- the loader derives a tangent frame for every mesh with
-            // UVs, so a weapon box has a perfectly good one and would happily
+            // UVs, so a weapon mesh has a perfectly good one and would happily
             // wear the concrete's bumps at whatever strength the wall left
             // behind. Strength 0 disables normal mapping.
             lit_shader->set_int("u_skinned", 0);
             lit_shader->set_float("u_normal_strength", 0.0f);
-            white.bind(0);
+            held->texture(viewmodel_skin, white).bind(0);
             flat_normal.bind(3);
             shadow_map->bind_depth(1);
-            for (const WeaponModel::Box& box : held->boxes) {
-                const glm::mat4 model = viewmodel_model * box.local;
+            for (const WeaponModel::Part& part : held->parts) {
+                const glm::mat4 model = viewmodel_model * part.local;
                 lit_shader->set_mat4("u_model", model);
                 lit_shader->set_mat3("u_normal_matrix",
                                      glm::mat3(glm::transpose(glm::inverse(model))));
-                const auto& primitive = held->primitives[static_cast<std::size_t>(box.primitive)];
+                const auto& primitive = held->primitives[static_cast<std::size_t>(part.primitive)];
                 lit_shader->set_vec3("u_tint",
                                      game::zombies_ui::weapon_finish(
                                          primitive.colors[viewmodel_skin],

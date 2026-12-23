@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -104,6 +105,10 @@ void sample_clip(const Skeleton& skeleton, const AnimationClip& clip, float time
 // Linear blend of two poses, `weight` = 0 gives `a`, 1 gives `b`. Rotations
 // use slerp (shortest arc), which is why this exists rather than a plain mix.
 void blend_poses(const Pose& a, const Pose& b, float weight, Pose& out);
+
+// Model-space orientation of the joint's parent. Useful for applying
+// an aim direction independently of the twists in a locomotion clip.
+glm::quat parent_rotation(const Skeleton& skeleton, const Pose& pose, std::size_t joint);
 
 // Walks the hierarchy and produces the matrices a skinning shader wants:
 // out[j] = world(j) * inverse_bind(j).

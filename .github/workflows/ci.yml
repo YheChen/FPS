@@ -177,6 +177,22 @@ jobs:
       - name: Build
         run: cmake --build --preset web --parallel
 
+      - name: Check the CC0 player and weapon bundle
+        run: |
+          for pass in 1 2; do
+            python3 tools/gen_kit_character.py
+            python3 tools/gen_weapons.py
+            git diff --exit-code -- assets/models/character.glb assets/weapons
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          models = [Path('assets/models/character.glb'), *Path('assets/weapons').glob('*.glb')]
+          size = sum(asset.stat().st_size for asset in models)
+          print(f'{len(models)} character and weapon models, {size:,} bytes')
+          if len(models) != 9 or size >= 3_000_000:
+              raise SystemExit('Expected the player and all eight weapons under 3 MB together')
+          PY
+
       # Chrome is preinstalled on the GitHub Ubuntu images; there is no GPU, so
       # WebGL comes from SwiftShader (the harness passes the flags for it).
       - name: Browser smoke test

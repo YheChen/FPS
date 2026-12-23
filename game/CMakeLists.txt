@@ -185,6 +185,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/library_state.cpp
         client/library_state.h
         client/challenge_feed.cpp
+        client/character_animation.cpp
+        client/character_animation.h
         client/touch.cpp
         client/touch.h
         client/voice_jitter.cpp
@@ -227,6 +229,8 @@ add_executable(fps_client
     client/map_editor.cpp
     client/map_editor.h
     client/main.cpp
+    client/character_mesh.h
+    client/character_mesh.cpp
     client/zombie_renderer.cpp
     client/client_args.cpp
     client/client_args.h

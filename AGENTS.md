@@ -114,8 +114,12 @@ Each of these has broken main before:
   or `.png`. Regenerating should leave untouched assets byte-identical; if it
   does not, say why in the pull request. Every map must be fully enclosed.
   Kit maps come from `tools/gen_kit_map.py` and `tools/kits/`. Regenerate
-  the GLB and plan together. Never hand-edit the output. Use only CC0 kit
-  assets, and keep each kit's licence and source beside the pieces you use.
+  the GLB and plan together. Regenerate players with
+  `tools/gen_kit_character.py` and weapons with `tools/gen_weapons.py`.
+  Only use CC0 kits for maps, characters, weapons, animations and sounds.
+  Keep the original pieces, licence and source URL, version and checksum in
+  `tools/kits/<kit>/`. Ship only generated game assets in `assets/`.
+  Run each changed generator twice and check for byte-identical output.
 - **Tests:**
   - Pure rules go in a free function in `game/shared`, tested in
     `tests/game/`.

@@ -12,7 +12,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <glm/glm.hpp>
 
+#include "engine/assets/gltf_loader.h"
 #include "engine/rendering/camera.h"
+#include "engine/rendering/mesh_data.h"
 #include "game/client/client_args.h"
 #include "game/client/map_preview.h"
 #include "game/client/zombie_audio.h"
@@ -349,19 +351,31 @@ TEST_CASE("opening a barrier and tearing boards remove the corresponding geometr
     CHECK(draw() == 0);
 }
 
-TEST_CASE("a wall stencil outlines projected weapon boxes", "[zombies][client]") {
-    struct Box {
-        glm::mat4 local{1};
-    };
+TEST_CASE("a wall stencil outlines projected weapon triangles", "[zombies][client]") {
+    eng::GltfModel model;
+    model.nodes.emplace_back().mesh = 0;
+    auto& mesh = model.meshes.emplace_back().primitives.emplace_back().mesh;
+    mesh = eng::MeshData::unit_cube();
     using namespace game::zombies_ui;
     constexpr auto center =
         static_cast<std::size_t>(4 * (kSignHeight / 2 * kSignWidth + kSignWidth / 2));
-    const auto plate = wall_stencil(std::array{Box{}});
+    const auto plate = wall_stencil(model);
     REQUIRE(plate.size() == 4 * kSignWidth * kSignHeight);
     // A unit cube becomes a centered 96-pixel square. The edge is brighter
     // than the weapon or its backing, even after the stencil is mipmapped.
     CHECK(plate[center + 49 * 4] > plate[center]);
     CHECK(plate[center + 49 * 4] > plate[center + 53 * 4]);
+
+    // A sloped silhouette must leave the opposite corner empty.
+    mesh.vertices.resize(3);
+    mesh.vertices[0].position = {0, -0.5f, 0.5f};
+    mesh.vertices[1].position = {0, -0.5f, -0.5f};
+    mesh.vertices[2].position = {0, 0.5f, 0.5f};
+    mesh.indices = {0, 1, 2};
+    const auto triangle = wall_stencil(model);
+    constexpr auto offset = 4 * 20 * (kSignWidth + 1);
+    CHECK(triangle[center - offset] == plate[center]);
+    CHECK(triangle[center + offset] == plate[center + 53 * 4]);
 }
 
 TEST_CASE("the special previews use distinct cues and the authoritative hit dimensions",

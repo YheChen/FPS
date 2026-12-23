@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 #include <glm/glm.hpp>
 
@@ -55,8 +56,20 @@ constexpr glm::vec3 player_color(std::uint8_t id) {
 inline constexpr glm::vec3 kTeamAColor = kPlayerColors[0];  // red
 inline constexpr glm::vec3 kTeamBColor = kPlayerColors[1];  // cyan
 
-constexpr glm::vec3 team_color(Team team) {
+constexpr glm::vec3 team_color(Team team, bool colourblind = false) {
+    if (colourblind)
+        return team == Team::A ? glm::vec3{1.0f, 0.57f, 0.01f} : glm::vec3{0.04f, 0.22f, 0.96f};
     return team == Team::A ? kTeamAColor : kTeamBColor;
+}
+
+// The generated material split is a per-triangle mask. Only cloth takes
+// the identity colour. The atlas still supplies the face, gloves and gear.
+constexpr bool team_material(std::string_view name) {
+    return name == "team" || name.starts_with("team_");
+}
+
+inline glm::vec3 player_albedo(glm::vec3 base, bool cloth, glm::vec3 identity) {
+    return cloth ? base * identity : base;
 }
 
 }  // namespace game

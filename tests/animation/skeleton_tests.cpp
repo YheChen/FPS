@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -15,6 +17,9 @@
 #include "engine/animation/ragdoll_rig.h"
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
+#include "engine/physics/character_controller.h"
+#include "game/client/character_animation.h"
+#include "game/shared/hitscan.h"
 
 namespace {
 
@@ -241,226 +246,318 @@ TEST_CASE("a malformed skin is rejected rather than silently posed", "[skeleton]
 
 // --- the real asset --------------------------------------------------------
 
-TEST_CASE("character.glb loads with a skin and its full clip set", "[skeleton]") {
+struct Character {
     const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
+    eng::Skeleton skeleton;
+    std::vector<eng::AnimationClip> clips;
 
-    REQUIRE(model->skins.size() == 1);
-    CHECK(model->skins[0].joints.size() == 12);
-    CHECK(model->skins[0].inverse_bind_matrices.size() == 12);
-    REQUIRE(model->animations.size() == 9);
-
-    REQUIRE(model->meshes.size() == 1);
-    REQUIRE(model->meshes[0].primitives.size() == 1);
-    const eng::MeshData& mesh = model->meshes[0].primitives[0].mesh;
-    CHECK(mesh.vertices.size() == 288);  // torso subdivided into 4 rings
-
-    // Every vertex must be skinned, with weights summing to 1 and joints in
-    // range -- an unweighted vertex would collapse to the origin.
-    for (const eng::Vertex& vertex : mesh.vertices) {
-        REQUIRE(vertex.skinned());
-        const float sum = vertex.weights.x + vertex.weights.y + vertex.weights.z + vertex.weights.w;
-        CHECK(sum == Approx(1.0f).margin(1e-4f));
-        CHECK(vertex.joints.x < 12u);
-        CHECK(vertex.joints.y < 12u);
-        CHECK(vertex.joints.z < 12u);
-        CHECK(vertex.joints.w < 12u);
+    Character() {
+        REQUIRE(model);
+        REQUIRE(model->skins.size() == 1);
+        const auto rig = eng::Skeleton::from_gltf(*model, model->skins.front());
+        REQUIRE(rig);
+        skeleton = *rig;
+        clips = eng::build_clips(*model, skeleton);
     }
-}
 
-TEST_CASE("the character's torso blends between two joints", "[skeleton]") {
-    // The rig is mostly rigid parts, so this is the only place the shader's
-    // multi-bone blend does real work. If the generator ever stops emitting
-    // it, the blend path silently goes untested.
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-
-    std::size_t blended = 0;
-    for (const eng::Vertex& vertex : model->meshes[0].primitives[0].mesh.vertices) {
-        const bool has_two = vertex.weights.x > 0.01f && vertex.weights.y > 0.01f;
-        blended += has_two ? 1 : 0;
+    std::size_t joint(std::string_view name) const {
+        INFO(name);
+        const auto index = skeleton.find(name);
+        REQUIRE(index >= 0);
+        return static_cast<std::size_t>(index);
     }
-    CHECK(blended == 48);
-}
 
-TEST_CASE("the character's rest pose is the identity", "[skeleton]") {
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
+    const eng::AnimationClip& clip(std::string_view name) const {
+        INFO(name);
+        const auto* result = eng::find_clip(clips, name);
+        REQUIRE(result);
+        return *result;
+    }
 
-    std::vector<glm::mat4> matrices;
-    skeleton->rest_pose(matrices);
-    REQUIRE(matrices.size() == 12);
-    for (const glm::mat4& matrix : matrices) {
-        for (int column = 0; column < 4; ++column) {
-            for (int row = 0; row < 4; ++row) {
-                CHECK(matrix[column][row] == Approx(glm::mat4{1.0f}[column][row]).margin(1e-4f));
+    // Match the four-way blend in the skinning shader. Both the team
+    // colours and the untinted primitives are part of the silhouette.
+    template <typename Visitor>
+    void vertices(const std::vector<glm::mat4>& matrices, Visitor visit) const {
+        for (const auto& mesh : model->meshes) {
+            for (const auto& part : mesh.primitives) {
+                for (const auto& vertex : part.mesh.vertices) {
+                    glm::vec3 point{0.0f};
+                    for (int i = 0; i < 4; ++i) {
+                        if (vertex.weights[i] > 0.0f) {
+                            point +=
+                                vertex.weights[i] *
+                                transform_point(matrices.at(vertex.joints[i]), vertex.position);
+                        }
+                    }
+                    visit(vertex, point);
+                }
             }
         }
     }
-}
+};
 
-TEST_CASE("the character's clips retarget onto the skeleton", "[skeleton]") {
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
-
-    const std::vector<eng::AnimationClip> clips = eng::build_clips(*model, *skeleton);
-    REQUIRE(clips.size() == 9);
-
-    const eng::AnimationClip* run = eng::find_clip(clips, "run");
-    REQUIRE(run != nullptr);
-    CHECK(run->duration_seconds == Approx(0.8f));
-    CHECK(run->channels.size() == 9);
-    // The client resolves all nine by name at startup and refuses to run
-    // without them, so a rename in the generator has to break here first.
-    for (const char* name : {"idle", "run", "strafe_right", "strafe_left", "crouch_idle",
-                             "crouch_move", "jump", "land", "death"}) {
-        INFO("clip " << name);
-        CHECK(eng::find_clip(clips, name) != nullptr);
-    }
-    CHECK(eng::find_clip(clips, "cartwheel") == nullptr);
-
-    for (const eng::AnimationClip::Channel& channel : run->channels) {
-        CHECK(channel.joint >= 0);
-        CHECK(channel.joint < 12);
-        CHECK(channel.times.size() == channel.values.size());
-    }
-}
-
-TEST_CASE("the run clip actually moves the legs and loops cleanly", "[skeleton]") {
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
-    const std::vector<eng::AnimationClip> clips = eng::build_clips(*model, *skeleton);
-    const eng::AnimationClip* run = eng::find_clip(clips, "run");
-    REQUIRE(run != nullptr);
-
-    const int thigh = skeleton->find("leg_l_upper");
-    REQUIRE(thigh >= 0);
-    const auto thigh_index = static_cast<std::size_t>(thigh);
-
-    eng::Pose pose;
-    eng::sample_clip(*skeleton, *run, 0.0f, true, pose);
-    const glm::quat at_start = pose.rotations[thigh_index];
-    eng::sample_clip(*skeleton, *run, 0.4f, true, pose);
-    const glm::quat mid_cycle = pose.rotations[thigh_index];
-
-    // Genuinely different halfway through the cycle.
-    CHECK(std::abs(glm::dot(at_start, mid_cycle)) < 0.99f);
-
-    // The clip loops: t = 0 and t = duration must match, or the run visibly
-    // snaps every stride.
-    eng::sample_clip(*skeleton, *run, run->duration_seconds, true, pose);
-    CHECK(std::abs(glm::dot(at_start, pose.rotations[thigh_index])) == Approx(1.0f).margin(1e-4f));
-
-    // And the whole skeleton stays finite across the cycle.
-    for (int step = 0; step <= 40; ++step) {
-        eng::sample_clip(*skeleton, *run, static_cast<float>(step) * 0.02f, true, pose);
-        std::vector<glm::mat4> matrices;
-        eng::pose_to_joint_matrices(*skeleton, pose, matrices);
-        for (const glm::mat4& matrix : matrices) {
-            CHECK(std::isfinite(matrix[3][0]));
-            CHECK(std::isfinite(matrix[3][1]));
-            CHECK(std::isfinite(matrix[3][2]));
+TEST_CASE_METHOD(Character, "all character primitives fit the joint texture and blend weights",
+                 "[skeleton]") {
+    const auto count = skeleton.joint_count();
+    REQUIRE(count <= game::kMaxCharacterJoints);
+    CHECK(model->skins[0].inverse_bind_matrices.size() == count);
+    std::size_t blended = 0;
+    std::size_t parts = 0;
+    for (const auto& mesh : model->meshes) {
+        for (const auto& part : mesh.primitives) {
+            ++parts;
+            REQUIRE_FALSE(part.mesh.vertices.empty());
+            for (const auto& vertex : part.mesh.vertices) {
+                REQUIRE(vertex.skinned());
+                float sum = 0.0f;
+                int influences = 0;
+                for (int i = 0; i < 4; ++i) {
+                    REQUIRE(vertex.joints[i] < count);
+                    sum += vertex.weights[i];
+                    if (vertex.weights[i] > 0.01f)
+                        ++influences;
+                }
+                CHECK(sum == Approx(1.0f).margin(1e-4f));
+                if (influences > 1)
+                    ++blended;
+            }
         }
     }
+    CHECK(parts >= 2);
+    CHECK(blended > 0);
 }
 
-TEST_CASE("posing the character moves a foot but not the hips", "[skeleton]") {
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
-    const std::vector<eng::AnimationClip> clips = eng::build_clips(*model, *skeleton);
-    const eng::AnimationClip* run = eng::find_clip(clips, "run");
-    REQUIRE(run != nullptr);
-
-    eng::Pose pose;
-    eng::sample_clip(*skeleton, *run, 0.0f, true, pose);
+TEST_CASE_METHOD(Character, "the character's rest pose is the identity", "[skeleton]") {
     std::vector<glm::mat4> matrices;
-    eng::pose_to_joint_matrices(*skeleton, pose, matrices);
-
-    const int hips = skeleton->find("hips");
-    const int shin = skeleton->find("leg_l_lower");
-    REQUIRE(hips >= 0);
-    REQUIRE(shin >= 0);
-
-    // The run clip does not animate the hips, so a hip-bound vertex is where
-    // it started.
-    const glm::vec3 hip_point{0.0f, 0.95f, 0.0f};
-    const glm::vec3 hip_moved =
-        transform_point(matrices[static_cast<std::size_t>(hips)], hip_point);
-    CHECK(glm::length(hip_moved - hip_point) == Approx(0.0f).margin(1e-4f));
-
-    // The shin, two rotated joints down the chain, definitely moves.
-    const glm::vec3 foot{0.11f, 0.22f, 0.0f};
-    const glm::vec3 foot_moved = transform_point(matrices[static_cast<std::size_t>(shin)], foot);
-    CHECK(glm::length(foot_moved - foot) > 0.05f);
+    skeleton.rest_pose(matrices);
+    REQUIRE(matrices.size() == skeleton.joint_count());
+    for (const auto& matrix : matrices) {
+        for (int column = 0; column < 4; ++column)
+            CHECK(glm::distance(matrix[column], glm::mat4{1.0f}[column]) < 1e-4f);
+    }
 }
 
-TEST_CASE("the stances that lower the body keep it out of the floor", "[skeleton]") {
-    // The generator solves the hip height per keyframe by finding the lowest
-    // mesh corner. This is the same question asked of the skinned result, so
-    // a pose authored with the legs folded but the hips left standing --
-    // which is what the first crouch draft did, 7 cm underground -- fails
-    // here rather than in a screenshot nobody takes.
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
-    const std::vector<eng::AnimationClip> clips = eng::build_clips(*model, *skeleton);
-    const eng::MeshData& mesh = model->meshes[0].primitives[0].mesh;
+TEST_CASE_METHOD(Character, "standing feet, body and head line up with the server hit volume",
+                 "[skeleton]") {
+    const eng::CharacterConfig config;
+    const auto head = joint("head");
+    std::vector<glm::mat4> matrices;
+    skeleton.rest_pose(matrices);
+    const auto& idle = clip("idle");
+    const std::array boots{joint("foot_l"), joint("foot_r"), joint("toes_l"), joint("toes_r")};
+    for (int frame = -1; frame < 8; ++frame) {
+        CAPTURE(frame);
+        if (frame >= 0) {
+            eng::Pose pose;
+            eng::sample_clip(skeleton, idle,
+                             idle.duration_seconds * static_cast<float>(frame) / 8.0f, true, pose);
+            eng::pose_to_joint_matrices(skeleton, pose, matrices);
+        }
+        glm::vec3 hood_min{10.0f}, hood_max{-10.0f};
+        float foot = 10.0f;
+        float extent = 0.0f;
+        float radius = 0.0f;
+        vertices(matrices, [&](const eng::Vertex& vertex, glm::vec3 p) {
+            const float axis = glm::clamp(p.y, config.radius, config.height - config.radius);
+            // Shoe soles are flat on the floor while the capsule's base is
+            // rounded. Test foot contact and lateral coverage separately.
+            foot = std::min(foot, p.y);
+            radius = std::max(radius, glm::length(glm::vec2{p.x, p.z}));
+            bool boot = false;
+            for (int i = 0; i < 4; ++i) {
+                if (vertex.weights[i] > 0.0f &&
+                    std::find(boots.begin(), boots.end(), vertex.joints[i]) != boots.end())
+                    boot = true;
+                if (vertex.joints[i] == head && vertex.weights[i] >= 0.5f) {
+                    hood_min = glm::min(hood_min, p);
+                    hood_max = glm::max(hood_max, p);
+                }
+            }
+            if (!boot)
+                extent = std::max(extent, glm::distance(p, glm::vec3{0, axis, 0}));
+        });
+        CHECK(foot == Approx(0.0f).margin(0.01f));
+        CHECK(radius <= config.radius);
+        CHECK(extent <= config.radius);
+        const auto centre = 0.5f * (hood_min + hood_max);
+        REQUIRE(centre.y >= 1.55f);
+        const glm::vec3 eye = centre + glm::vec3{0, 0, 5};
+        const glm::vec3 forward{0, 0, -1};
+        const glm::vec3 feet{0.0f};
+        const auto hit =
+            game::ray_vertical_capsule(eye, forward, feet, config.radius, config.height);
+        REQUIRE(hit);
+        CHECK(game::classify_hit_zone(eye + *hit * forward, eye, forward, feet, config.radius,
+                                      config.height) == game::HitZone::Head);
+    }
+}
 
+TEST_CASE_METHOD(Character, "the character's clips retarget onto the skeleton", "[skeleton]") {
+    for (const char* name : {"idle", "run", "sprint", "strafe_right", "strafe_left", "crouch_idle",
+                             "crouch_move", "jump", "land", "death"}) {
+        CAPTURE(name);
+        const auto& motion = clip(name);
+        CHECK(motion.duration_seconds > 0.0f);
+        REQUIRE_FALSE(motion.channels.empty());
+        for (const auto& channel : motion.channels) {
+            CHECK(channel.joint >= 0);
+            CHECK(static_cast<std::size_t>(channel.joint) < skeleton.joint_count());
+            CHECK_FALSE(channel.times.empty());
+            CHECK(channel.times.size() == channel.values.size());
+        }
+    }
+    CHECK_FALSE(eng::find_clip(clips, "cartwheel"));
+}
+
+TEST_CASE_METHOD(Character, "running and sprinting move the legs and loop cleanly", "[skeleton]") {
+    const auto thigh = joint("leg_l_upper");
+    for (const char* name : {"run", "sprint"}) {
+        CAPTURE(name);
+        const auto& motion = clip(name);
+        eng::Pose pose;
+        eng::sample_clip(skeleton, motion, 0.0f, true, pose);
+        const auto start = pose.rotations[thigh];
+        float least_similarity = 1.0f;
+        for (int step = 1; step <= 20; ++step) {
+            const float time = motion.duration_seconds * static_cast<float>(step) / 20.0f;
+            eng::sample_clip(skeleton, motion, time, true, pose);
+            least_similarity =
+                std::min(least_similarity, std::abs(glm::dot(start, pose.rotations[thigh])));
+            std::vector<glm::mat4> matrices;
+            eng::pose_to_joint_matrices(skeleton, pose, matrices);
+            for (const auto& matrix : matrices)
+                CHECK(std::isfinite(glm::length(matrix[3])));
+        }
+        CHECK(least_similarity < 0.99f);
+        CHECK(std::abs(glm::dot(start, pose.rotations[thigh])) == Approx(1.0f).margin(1e-4f));
+    }
+}
+
+TEST_CASE_METHOD(Character, "the stances that lower the body keep it out of the floor",
+                 "[skeleton]") {
     for (const char* name :
          {"crouch_idle", "crouch_move", "strafe_right", "strafe_left", "land", "death"}) {
-        const eng::AnimationClip* clip = eng::find_clip(clips, name);
-        REQUIRE(clip != nullptr);
+        const auto& motion = clip(name);
         eng::Pose pose;
         std::vector<glm::mat4> matrices;
         for (int step = 0; step <= 20; ++step) {
-            const float time = clip->duration_seconds * static_cast<float>(step) / 20.0f;
-            eng::sample_clip(*skeleton, *clip, time, false, pose);
-            eng::pose_to_joint_matrices(*skeleton, pose, matrices);
-            float lowest = 1.0e9f;
-            for (const eng::Vertex& vertex : mesh.vertices) {
-                glm::vec3 skinned{0.0f};
-                for (int influence = 0; influence < 4; ++influence) {
-                    const float weight = vertex.weights[influence];
-                    if (weight <= 0.0f) {
-                        continue;
-                    }
-                    const auto joint = static_cast<std::size_t>(vertex.joints[influence]);
-                    skinned += weight * transform_point(matrices[joint], vertex.position);
-                }
-                lowest = std::min(lowest, skinned.y);
-            }
-            INFO("clip " << name << " at t=" << time << " reaches y=" << lowest);
-            // A centimetre of slack: only the keyframes are solved, so a
-            // sample between two of them can dip slightly.
+            const float time = motion.duration_seconds * static_cast<float>(step) / 20.0f;
+            eng::sample_clip(skeleton, motion, time, false, pose);
+            eng::pose_to_joint_matrices(skeleton, pose, matrices);
+            float lowest = 10.0f;
+            vertices(matrices, [&](const auto&, glm::vec3 p) { lowest = std::min(lowest, p.y); });
+            CAPTURE(name, time);
             CHECK(lowest > -0.01f);
         }
     }
 }
 
-TEST_CASE("the ragdoll drives every animated joint and the weapon grip", "[skeleton][ragdoll]") {
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton);
-    const auto clips = eng::build_clips(*model, *skeleton);
-    const auto* run = eng::find_clip(clips, "run");
-    REQUIRE(run);
+TEST_CASE_METHOD(Character, "the death clip is a one-shot that settles", "[skeleton]") {
+    const auto& death = clip("death");
+    const auto hips = joint("hips");
     eng::Pose pose;
-    eng::sample_clip(*skeleton, *run, 0.17f, true, pose);
+    eng::sample_clip(skeleton, death, 0.0f, false, pose);
+    const glm::vec3 upright = pose.translations[hips];
+    eng::sample_clip(skeleton, death, death.duration_seconds, false, pose);
+    const glm::vec3 fallen = pose.translations[hips];
+    CHECK(fallen.y < upright.y - 0.4f);
+    eng::sample_clip(skeleton, death, death.duration_seconds * 10.0f, false, pose);
+    CHECK(glm::length(pose.translations[hips] - fallen) == Approx(0.0f).margin(1e-5f));
+}
+
+TEST_CASE_METHOD(Character, "the chest leans into each side-step", "[skeleton]") {
+    const auto chest = joint("chest");
+    const auto lean = [&](std::string_view name) {
+        eng::Pose pose;
+        eng::sample_clip(skeleton, clip(name), 0.2f, true, pose);
+        std::vector<glm::mat4> matrices;
+        eng::pose_to_joint_matrices(skeleton, pose, matrices);
+        return matrices[chest][1].x;
+    };
+    CHECK(lean("strafe_right") > 0.01f);
+    CHECK(lean("strafe_left") < -0.01f);
+}
+
+TEST_CASE_METHOD(Character, "the upper body and weapon track aim without moving the feet",
+                 "[skeleton][client]") {
+    game::CharacterAnimator animator{skeleton, clips};
+    REQUIRE(animator.valid());
+    const auto foot = joint("foot_r");
+    const auto chest = joint("chest");
+    const auto head = joint("head");
+    game::CharacterAnimation state;
+    std::vector<glm::mat4> pool;
+    glm::mat4 level{1.0f};
+    CHECK(animator(state, pool, level) == 0);
+    CHECK(level[3].x > 0.0f);
+    CHECK(level[3].y > 1.0f);
+    CHECK(level[3].z < 0.0f);
+    for (float pitch : {0.5f, -0.5f}) {
+        const auto offset = pool.size();
+        game::CharacterMotion motion;
+        motion.pitch = pitch;
+        game::update_character_animation(state, motion, 5.0f, 0.0f);
+        glm::mat4 grip{1.0f};
+        CHECK(animator(state, pool, grip) == static_cast<int>(offset));
+        REQUIRE(pool.size() == offset + skeleton.joint_count());
+        CHECK(glm::distance(-glm::vec3{grip[2]}, game::view_direction(0, pitch)) < 0.001f);
+        CHECK((grip[3].y - level[3].y) * pitch > 0.0f);
+        CHECK((pool[chest][2].y - pool[offset + chest][2].y) * pitch > 0.0f);
+        CHECK((pool[head][2].y - pool[offset + head][2].y) * pitch > 0.0f);
+        CHECK(pool[foot] == pool[offset + foot]);
+    }
+}
+
+TEST_CASE_METHOD(Character, "sprint gets its own stride and a smaller clip bank still animates",
+                 "[skeleton][client]") {
+    game::CharacterAnimation moving;
+    game::CharacterMotion motion;
+    motion.velocity.z = -5.0f;
+    motion.sprinting = true;
+    game::update_character_animation(moving, motion, 5.0f, 0.15f);
+    REQUIRE(moving.sprint_weight == 1.0f);
+    const auto sample = [&](game::CharacterAnimator& animator) {
+        std::vector<glm::mat4> matrices;
+        glm::mat4 grip{1.0f};
+        animator(moving, matrices, grip);
+        return matrices;
+    };
+    game::CharacterAnimator full{skeleton, clips};
+    REQUIRE(full.valid());
+    const auto sprint = sample(full);
+    moving.sprint_weight = 0.0f;
+    const auto run = sample(full);
+    CHECK(glm::distance(run[joint("chest")][1], sprint[joint("chest")][1]) > 0.05f);
+
+    std::vector<eng::AnimationClip> minimum{clip("idle"), clip("run"), clip("death"),
+                                            clip("crouch_idle")};
+    game::CharacterAnimator fallback{skeleton, minimum};
+    REQUIRE(fallback.valid());
+    moving.sprint_weight = 1.0f;
+    moving.strafe = 0.5f;
+    moving.land_time = 0.0f;
+    CHECK(sample(fallback) == run);
+    moving.sliding = true;
+    const auto slide = sample(fallback);
+    CHECK(slide[joint("hips")][3].y < run[joint("hips")][3].y);
+    moving.sliding = false;
+    moving.airborne = true;
+    CHECK(sample(fallback).size() == skeleton.joint_count());
+    moving.mantling = true;
+    CHECK(sample(fallback).size() == skeleton.joint_count());
+    game::CharacterAnimator missing{skeleton, {}};
+    CHECK_FALSE(missing.valid());
+}
+
+TEST_CASE_METHOD(Character, "the ragdoll drives every animated joint and the weapon grip",
+                 "[skeleton][ragdoll]") {
+    eng::Pose pose;
+    eng::sample_clip(skeleton, clip("run"), 0.17f, true, pose);
     std::vector<glm::mat4> animated;
-    eng::pose_to_joint_matrices(*skeleton, pose, animated);
+    eng::pose_to_joint_matrices(skeleton, pose, animated);
     const auto world = glm::rotate(glm::translate(glm::mat4{1.0f}, {6.0f, 2.0f, -1.0f}), 0.74f,
                                    glm::vec3{0, 1, 0});
-    auto rig = eng::RagdollRig::create(*skeleton, world, animated);
+    auto rig = eng::RagdollRig::create(skeleton, world, animated);
     REQUIRE(rig);
     eng::RagdollPose frames;
     for (std::size_t i = 0; i < frames.size(); ++i) {
@@ -470,21 +567,38 @@ TEST_CASE("the ragdoll drives every animated joint and the weapon grip", "[skele
     }
     rig->bind(frames);
 
-    // Move each capsule a distinct amount. The file stores right limbs first,
-    // and the right hand must move with the lower arm.
+    // Lift each capsule a distinct amount. Limb order in the skin need
+    // not match the order in the physics world.
     for (std::size_t i = 0; i < frames.size(); ++i)
         frames[i][3].y += static_cast<float>(i + 1);
-    constexpr std::array<int, 12> lift_by_joint{1, 2, 3, 6, 7, 4, 5, 10, 11, 8, 9, 7};
-    REQUIRE(lift_by_joint.size() == skeleton->joint_count());
     std::vector<glm::mat4> skinned(animated.size());
     rig->skin(frames, skinned);
-    for (std::size_t j = 0; j < animated.size(); ++j) {
-        INFO(skeleton->joints()[j].name);
+    const auto check_part = [&](std::string_view name, std::size_t part) {
+        CAPTURE(name, part);
+        const auto j = joint(name);
         auto expected = animated[j];
-        expected[3].y += static_cast<float>(lift_by_joint[j]);
+        expected[3].y += static_cast<float>(part + 1);
         for (int column = 0; column < 4; ++column)
             CHECK(glm::distance(skinned[j][column], expected[column]) < 1e-4f);
-    }
+    };
+    constexpr std::array<std::string_view, eng::kRagdollBoneCount> bones{
+        "hips",        "chest",       "head",        "arm_l_upper", "arm_l_lower", "arm_r_upper",
+        "arm_r_lower", "leg_l_upper", "leg_l_lower", "leg_r_upper", "leg_r_lower"};
+    for (std::size_t i = 0; i < bones.size(); ++i)
+        check_part(bones[i], i);
+    constexpr std::array<std::pair<std::string_view, std::size_t>, 10> helpers{{{"spine", 0},
+                                                                                {"wrist_l", 4},
+                                                                                {"palm_l", 4},
+                                                                                {"wrist_r", 6},
+                                                                                {"palm_r", 6},
+                                                                                {"hand_r", 6},
+                                                                                {"foot_l", 8},
+                                                                                {"toes_l", 8},
+                                                                                {"foot_r", 10},
+                                                                                {"toes_r", 10}}};
+    for (const auto& [name, part] : helpers)
+        check_part(name, part);
+    CHECK(bones.size() + helpers.size() == skeleton.joint_count());
 }
 
 TEST_CASE("an incomplete rig falls back to animation", "[skeleton][ragdoll]") {
@@ -494,124 +608,6 @@ TEST_CASE("an incomplete rig falls back to animation", "[skeleton][ragdoll]") {
     std::vector<glm::mat4> matrices;
     skeleton->rest_pose(matrices);
     CHECK_FALSE(eng::RagdollRig::create(*skeleton, glm::mat4{1.0f}, matrices));
-}
-
-TEST_CASE("the death clip is a one-shot that settles", "[skeleton]") {
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
-    const std::vector<eng::AnimationClip> clips = eng::build_clips(*model, *skeleton);
-    const eng::AnimationClip* death = eng::find_clip(clips, "death");
-    REQUIRE(death != nullptr);
-
-    const int hips = skeleton->find("hips");
-    REQUIRE(hips >= 0);
-    const auto hips_index = static_cast<std::size_t>(hips);
-
-    eng::Pose pose;
-    eng::sample_clip(*skeleton, *death, 0.0f, false, pose);
-    const glm::vec3 upright = pose.translations[hips_index];
-    eng::sample_clip(*skeleton, *death, death->duration_seconds, false, pose);
-    const glm::vec3 fallen = pose.translations[hips_index];
-
-    // Unlike every looping clip, the end must NOT match the start: a death
-    // that returns to its first frame plays on repeat.
-    CHECK(fallen.y < upright.y - 0.5f);
-    CHECK(fallen.z > upright.z + 0.1f);
-
-    // Sampled unlooped past the end it holds, which is what lets the client
-    // leave a corpse on the ground until the server respawns it.
-    eng::sample_clip(*skeleton, *death, death->duration_seconds * 10.0f, false, pose);
-    CHECK(glm::length(pose.translations[hips_index] - fallen) == Approx(0.0f).margin(1e-5f));
-
-    // The last quarter of the clip covers far less ground than the middle,
-    // so the body arrives rather than stops dead.
-    eng::sample_clip(*skeleton, *death, death->duration_seconds * 0.5f, false, pose);
-    const glm::vec3 midway = pose.translations[hips_index];
-    eng::sample_clip(*skeleton, *death, death->duration_seconds * 0.75f, false, pose);
-    const glm::vec3 late = pose.translations[hips_index];
-    CHECK(glm::length(fallen - late) < glm::length(late - midway));
-}
-
-TEST_CASE("the two side-steps are mirror images", "[skeleton]") {
-    // The whole point of having two is that they disagree about which way the
-    // body is going. If they ever became the same clip, a strafe would be as
-    // uninformative as the forward run it replaced.
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
-    const std::vector<eng::AnimationClip> clips = eng::build_clips(*model, *skeleton);
-    const eng::AnimationClip* right = eng::find_clip(clips, "strafe_right");
-    const eng::AnimationClip* left = eng::find_clip(clips, "strafe_left");
-    REQUIRE(right != nullptr);
-    REQUIRE(left != nullptr);
-    CHECK(right->duration_seconds == Approx(left->duration_seconds));
-
-    const int chest = skeleton->find("chest");
-    REQUIRE(chest >= 0);
-    const auto chest_index = static_cast<std::size_t>(chest);
-
-    eng::Pose stepping_right;
-    eng::Pose stepping_left;
-    eng::sample_clip(*skeleton, *right, 0.2f, true, stepping_right);
-    eng::sample_clip(*skeleton, *left, 0.2f, true, stepping_left);
-
-    // The chest leans into the step, so the two lean opposite ways: the same
-    // point on the chest ends up on opposite sides of the body's midline.
-    const glm::vec3 shoulder{0.0f, 0.30f, 0.0f};
-    const float lean_right = (stepping_right.rotations[chest_index] * shoulder).x;
-    const float lean_left = (stepping_left.rotations[chest_index] * shoulder).x;
-    CHECK(lean_right > 0.01f);
-    CHECK(lean_left == Approx(-lean_right).margin(1e-5f));
-}
-
-TEST_CASE("the rig carries a right-hand attachment joint", "[skeleton]") {
-    // A weapon gets parented here next. It has to exist, hang off the right
-    // arm, and sit on the +X side -- which is the character's right, given
-    // the model faces -Z.
-    const eng::GltfModel* model = load_character();
-    REQUIRE(model != nullptr);
-    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins[0]);
-    REQUIRE(skeleton.has_value());
-
-    const int hand = skeleton->find("hand_r");
-    REQUIRE(hand >= 0);
-    const int forearm = skeleton->joints()[static_cast<std::size_t>(hand)].parent;
-    REQUIRE(forearm >= 0);
-    CHECK(skeleton->joints()[static_cast<std::size_t>(forearm)].name == "arm_r_lower");
-
-    // The rest pose has no rotations, so the joint's bind position is just the
-    // inverse of its inverse bind matrix.
-    const auto hand_index = static_cast<std::size_t>(hand);
-    const glm::mat4 bind = glm::inverse(skeleton->joints()[hand_index].inverse_bind);
-    const glm::vec3 bind_origin{bind[3]};
-    CHECK(bind_origin.x > 0.1f);  // on the +X side of the body
-    CHECK(bind_origin.y > 0.5f);  // and at hand height, not on the floor
-
-    // The grip transform a weapon will hang off is joint_matrix * bind, which
-    // has to actually RIDE the animation -- an attachment point that stayed
-    // put while the arm swung would leave the gun floating beside the body.
-    const std::vector<eng::AnimationClip> clips = eng::build_clips(*model, *skeleton);
-    const eng::AnimationClip* run = eng::find_clip(clips, "run");
-    REQUIRE(run != nullptr);
-
-    eng::Pose pose;
-    std::vector<glm::mat4> matrices;
-    eng::sample_clip(*skeleton, *run, 0.0f, true, pose);
-    eng::pose_to_joint_matrices(*skeleton, pose, matrices);
-    const glm::vec3 forward_swing = transform_point(matrices[hand_index], bind_origin);
-    eng::sample_clip(*skeleton, *run, run->duration_seconds * 0.5f, true, pose);
-    eng::pose_to_joint_matrices(*skeleton, pose, matrices);
-    const glm::vec3 back_swing = transform_point(matrices[hand_index], bind_origin);
-    CHECK(glm::length(forward_swing - back_swing) > 0.1f);
-
-    // And it stays a hand, not a shoulder: it tracks the forearm it hangs off.
-    const auto forearm_index = static_cast<std::size_t>(forearm);
-    const glm::mat4 forearm_bind = glm::inverse(skeleton->joints()[forearm_index].inverse_bind);
-    const glm::vec3 elbow = transform_point(matrices[forearm_index], glm::vec3{forearm_bind[3]});
-    CHECK(glm::length(back_swing - elbow) == Approx(0.26f).margin(1e-3f));
 }
 
 }  // namespace

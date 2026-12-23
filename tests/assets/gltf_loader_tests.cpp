@@ -307,18 +307,8 @@ TEST_CASE("every shipped map satisfies what the server relies on", "[gltf]") {
     }
 }
 
-// The viewmodel reads four things out of a weapon asset and nothing else:
-// geometry, a grip at the origin, a `muzzle` marker and a `sight` marker. All
-// four are silent when they go wrong -- a regenerated weapon that lost a
-// marker still loads, still draws, and simply never flashes again (or never
-// aims again) -- so they are asserted here rather than left to whoever next
-// edits gen_weapons.py.
-//
-// Whether a weapon HAS a muzzle is not a property of its slot: it is the
-// weapon's own melee flag, which is exactly the rule the client implements by
-// keying the flash off the marker's presence. `sight` works the same way, on
-// a different question: whether the weapon is aimed ALONG (irons, marker
-// present) or THROUGH (an optic, marker absent, model hidden at full zoom).
+// The marker rules are inferred from the same melee and zoom settings as
+// the client. Guns also need the shared atlas and named skin channels.
 TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]") {
     static eng::AssetCache cache{*eng::find_assets_root()};
     const auto assets_root = eng::find_assets_root();
@@ -339,7 +329,7 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
         std::optional<glm::vec3> sight;
         glm::vec3 lo{1e9f};
         glm::vec3 hi{-1e9f};
-        std::size_t boxes = 0;
+        std::size_t triangles = 0;
         for (const eng::GltfNode& node : model->nodes) {
             if (node.mesh < 0) {
                 if (node.name == "muzzle") {
@@ -349,12 +339,14 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
                 }
                 continue;
             }
-            ++boxes;
             for (const eng::GltfPrimitive& primitive :
                  model->meshes[static_cast<std::size_t>(node.mesh)].primitives) {
-                // Every material must resolve, or the box draws untinted white
-                // and the whole "dark gun against a pale world" read is gone.
-                CHECK(primitive.material >= 0);
+                triangles += primitive.mesh.indices.size() / 3;
+                REQUIRE(primitive.material >= 0);
+                const auto& material =
+                    model->materials[static_cast<std::size_t>(primitive.material)];
+                CHECK(material.name.starts_with("mat_gun_"));
+                CHECK(material.base_color_image == (config->melee ? -1 : 0));
                 for (const eng::Vertex& vertex : primitive.mesh.vertices) {
                     const glm::vec3 local =
                         glm::vec3(node.transform * glm::vec4(vertex.position, 1.0f));
@@ -363,10 +355,7 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
                 }
             }
         }
-        CHECK(boxes >= 5);
-
-        // The grip IS the origin: both the viewmodel and any future hand-joint
-        // attach add the same offset and no per-weapon correction.
+        // Both the viewmodel and the hand joint use the grip as the origin.
         CHECK(lo.x <= 0.0f);
         CHECK(hi.x >= 0.0f);
         CHECK(lo.y <= 0.0f);
@@ -375,12 +364,20 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
         CHECK(hi.z >= 0.0f);
 
         if (config->melee) {
+            CHECK(triangles >= 60);
+            CHECK(model->images.empty());
             // A knife with a muzzle node would spit fire out of its blade,
             // and one with a sight node would swing up to the eye when aimed.
             CHECK_FALSE(muzzle.has_value());
             CHECK_FALSE(sight.has_value());
             continue;
         }
+
+        // All seven kit models share one decoded atlas per file. Their
+        // geometry exceeds even the most detailed of the old box guns.
+        REQUIRE(model->images.size() == 1);
+        CHECK(model->images.front().valid());
+        CHECK(triangles > 240);
 
         // Which guns carry irons is not a list: it is the SAME rule the client
         // draws with. A weapon that more than halves the FOV is looked
@@ -393,7 +390,7 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
             // the shooter) and behind the muzzle it is looking past. A sign
             // error puts the camera out past the barrel: an empty screen that
             // reads as "aiming is broken" rather than "one number is negated".
-            CHECK(sight->z > 0.0f);
+            CHECK(sight->z > hi.z);
             // Dead centre, or the weapon aims off to one side of where the
             // bullets go -- the server's cone is built from the camera axis
             // and knows nothing about where the model ended up.
@@ -408,7 +405,7 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
             CHECK_FALSE(sight.has_value());
         }
         REQUIRE(muzzle.has_value());
-        // Ahead of every box, so the additive flash is not born inside the
+        // Ahead of the entire mesh, so the additive flash is not born inside the
         // barrel and half depth-rejected by it -- but only just ahead, or it
         // detaches from the gun it is supposed to be leaving.
         CHECK(muzzle->z < lo.z);

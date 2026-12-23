@@ -43,8 +43,8 @@ def inverse_bind(m):
 class Kit:
     """Read only the packed accessor layouts in the pinned kit file."""
 
-    def __init__(self):
-        raw = SOURCE.read_bytes()
+    def __init__(self, source=SOURCE):
+        raw = source.read_bytes()
         end = 20 + struct.unpack_from("<I", raw, 12)[0]
         self.gltf = json.loads(raw[20:end])
         self.binary = raw[end + 8:]

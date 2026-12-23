@@ -12,6 +12,7 @@
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
 #include "engine/rendering/mesh_data.h"
+#include "game/client/character_animation.h"
 
 namespace {
 
@@ -29,6 +30,48 @@ eng::RagdollBones dropped_character(float tilt = 0.0f) {
         eng::RagdollRig::create(*skeleton, glm::rotate(origin, tilt, glm::vec3{1, 0, 0}), matrices);
     REQUIRE(rig);
     return rig->parts();
+}
+
+TEST_CASE("the kit rig hands an aimed stride to physics without a pop", "[physics][ragdoll]") {
+    eng::AssetCache assets{*eng::find_assets_root()};
+    const auto* model = assets.model("models/character.glb");
+    REQUIRE(model);
+    REQUIRE_FALSE(model->skins.empty());
+    const auto skeleton = eng::Skeleton::from_gltf(*model, model->skins.front());
+    REQUIRE(skeleton);
+    const auto clips = eng::build_clips(*model, *skeleton);
+    game::CharacterAnimator animator{*skeleton, clips};
+    REQUIRE(animator.valid());
+    game::CharacterAnimation state;
+    state.move_weight = 1.0f;
+    state.run_time = 0.17f;
+    state.pitch = 0.5f;
+    std::vector<glm::mat4> animated;
+    glm::mat4 grip{1.0f};
+    animator(state, animated, grip);
+
+    eng::PhysicsWorld world;
+    const auto origin = glm::translate(glm::mat4{1.0f}, {4.0f, 2.0f, -1.0f});
+    auto rig =
+        eng::RagdollRig::create(*skeleton, glm::rotate(origin, 1.2f, glm::vec3{0, 1, 0}), animated);
+    REQUIRE(rig);
+    const auto id = world.add_ragdoll(rig->parts());
+    REQUIRE(id);
+    const auto initial = world.ragdoll_pose(*id);
+    rig->bind(initial);
+    std::vector<glm::mat4> skinned(skeleton->joint_count());
+    rig->skin(initial, skinned);
+    for (std::size_t i = 0; i < skinned.size(); ++i) {
+        INFO(skeleton->joints()[i].name);
+        for (int column = 0; column < 4; ++column)
+            CHECK(glm::distance(skinned[i][column], animated[i][column]) < 1e-4f);
+    }
+    // The socket, wrist and palm have no bodies of their own. They still
+    // follow the forearm in free fall.
+    for (int tick = 0; tick < 12; ++tick)
+        world.step(1.0f / 60.0f);
+    rig->skin(world.ragdoll_pose(*id), skinned);
+    CHECK(animator.hand(skinned)[3].y < grip[3].y - 0.1f);
 }
 
 TEST_CASE("a character dropped from two metres settles above the floor within three seconds",

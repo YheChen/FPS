@@ -59,8 +59,11 @@ inline StabPose stab_pose(float progress) {
 class StabArm {
 public:
     explicit StabArm(const eng::Skeleton& rig)
-        : shoulder_(rig.find("arm_r_upper")),
+        : rig_(rig),
+          shoulder_(rig.find("arm_r_upper")),
           elbow_(rig.find("arm_r_lower")),
+          wrist_(rig.find("wrist_r")),
+          palm_(rig.find("palm_r")),
           grip_(rig.find("hand_r")) {}
 
     void apply(eng::Pose& pose, float progress) const {
@@ -76,12 +79,23 @@ public:
         };
         bend(shoulder_, {-0.45f, 0.0f, 0.58f}, {1.32f, 0.30f, 0.0f});
         bend(elbow_, {2.35f, 0.0f, 0.0f}, {0.35f, 0.0f, 0.0f});
-        bend(grip_, {-1.63f, 0.0f, -0.78f}, {-2.42f, 0.0f, 0.0f});
+        // Straighten the fingers and wrist from their two-handed grip. The
+        // socket now hangs below both, so account for the whole chain.
+        for (int joint : {wrist_, palm_})
+            if (joint >= 0)
+                bend(joint, glm::vec3{0.0f}, glm::vec3{0.0f});
+        const auto grip = static_cast<std::size_t>(grip_);
+        const auto frame = eng::parent_rotation(rig_, pose, grip);
+        const auto target = glm::conjugate(frame) * glm::quat(stab_pose(progress).rotation);
+        pose.rotations[grip] = glm::slerp(pose.rotations[grip], target, weight);
     }
 
 private:
+    const eng::Skeleton& rig_;
     int shoulder_;
     int elbow_;
+    int wrist_;
+    int palm_;
     int grip_;
 };
 

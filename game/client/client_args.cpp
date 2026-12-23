@@ -250,6 +250,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
             args.horde_benchmark = args.zombie_baseline || path == "instanced";
             if (!args.horde_benchmark)
                 args.error = "Choose baseline or instanced for the horde benchmark.";
+        } else if (arg == "--screenshot-players") {
+            args.screenshot_players = std::string(next_value().value_or(""));
         } else if (arg == "--screenshot-zombie") {
             args.screenshot_zombie = std::string(next_value().value_or(""));
         } else if (arg == "--screenshot-marker") {

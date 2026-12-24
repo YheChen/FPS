@@ -34,6 +34,7 @@
 #include "game/client/minimap_contacts.h"
 #include "game/server/spectator_stream.h"
 #include "game/server/stats_store.h"
+#include "game/shared/attachments.h"
 #include "game/shared/bot.h"
 #include "game/shared/box_map.h"
 #include "game/shared/break_collision.h"
@@ -6629,6 +6630,199 @@ TEST_CASE("Search purchases equip the pistol and LMG but reject a launcher switc
     const auto status = decode_to(d.h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
     REQUIRE_FALSE(status.empty());
     CHECK(status.back().slot == game::kLmgSlot);
+}
+
+TEST_CASE("Only in-range listeners and the shooter receive suppressed fire",
+          "[server][attachments][spectator]") {
+    for (bool quiet : {false, true}) {
+        CAPTURE(quiet);
+        auto map = box_map(flat_floor(70), {{0, 0, 0}, {50, 0, 0}, {20, 0, 0}});
+        map.mode = game::MatchMode::Ffa;
+        Harness h(map);
+        game::PlayerClass choice;
+        if (quiet)
+            choice.primary_parts.muzzle = game::Attachment::Suppressor;
+        REQUIRE(h.join(1, "shooter", {}, choice) == 0);
+        REQUIRE(h.join(2, "far") == 1);
+        REQUIRE(h.join(3, "near") == 2);
+        h.tick(6);
+        REQUIRE(h.observed(2, 1));
+        REQUIRE(h.observed(3, 2));
+        CHECK(h.observed(2, 1)->position.x == 50.0f);
+        CHECK(h.observed(3, 2)->position.x == 20.0f);
+        game::SpectatorStream stream;
+        const std::set<std::uint32_t> viewers{42};
+        stream.tick(viewers, h.game, h.net);
+        h.net.clear();
+        game::InputCommand command;
+        game::set_button(command, game::Button::Fire, true);
+        h.drive_tick(1, command);
+        CHECK(h.net.count_to(1, MsgType::FireEvent) == 1);
+        CHECK(h.net.count_to(2, MsgType::FireEvent) == (quiet ? 0 : 1));
+        const auto shots = decode_to(h.net.sent, 3, MsgType::FireEvent, game::read_fire_event);
+        REQUIRE(shots.size() == 1);
+        CHECK(shots.front().parts == choice.primary_parts);
+        // A public spectator has no trusted listener position, even with its delay.
+        for (std::uint32_t i = 0; i <= game::SpectatorStream::kDelay; ++i)
+            stream.tick(viewers, h.game, h.net);
+        CHECK(h.net.count_to(42, MsgType::FireEvent) == (quiet ? 0 : 1));
+    }
+}
+
+TEST_CASE("A distant hit still hurts without disclosing a suppressed fire event",
+          "[server][attachments]") {
+    for (const auto distance : {25.0f, 25.1f, 50.0f}) {
+        CAPTURE(distance);
+        Harness h(60, {{0, 1, 0}, {distance, 1, 0}});
+        game::PlayerClass choice;
+        choice.primary_parts.muzzle = game::Attachment::Suppressor;
+        const auto duel = set_up_duel(h, false, choice);
+        h.net.clear();
+        h.drive_tick(1, duel.fire);
+        CHECK(h.net.count_to(2, MsgType::FireEvent) == (distance <= 25.0f ? 1 : 0));
+        CHECK(h.net.count_to(2, MsgType::PlayerDamaged) == 1);
+        CHECK(h.net.count_to(1, MsgType::HitConfirm) == 1);
+    }
+}
+
+TEST_CASE("A returning player keeps the fitted weapon even with a different class queued",
+          "[server][attachments][profiles]") {
+    Harness h;
+    game::PlayerClass current;
+    current.primary_parts.magazine = game::Attachment::Extended;
+    REQUIRE(h.join(1, "owner", code_a, current) == 0);
+    auto fire = game::InputCommand{};
+    game::set_button(fire, game::Button::Fire, true);
+    h.drive_tick(1, fire);
+    eng::ByteWriter writer;
+    game::write(writer, game::ClassChoiceMsg{game::kDefaultClasses[1]});
+    h.net.queue_message(1, {writer.data().begin(), writer.data().end()});
+    h.net.queue_disconnect(1);
+    h.pump();
+    REQUIRE(h.join(3, "owner", code_a) == 0);
+    const auto statuses = decode_to(h.net.sent, 3, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(statuses.size() == 1);
+    CHECK(statuses.front().active_class == current);
+    CHECK(statuses.front().magazine == 45);
+    CHECK(statuses.front().ammo == 44);
+}
+
+TEST_CASE("Bots hear suppressed shots only through 25 m and ordinary gunfire through 40 m",
+          "[server][attachments][bots]") {
+    // FFA picks the furthest free spawn first, then the widest remaining gap.
+    auto map = box_map(flat_floor(70), {{0, 0, 0}, {50, 0, 0}, {20, 0, 0}, {32, 0, 0}});
+    map.mode = game::MatchMode::Ffa;
+    for (bool quiet : {false, true}) {
+        Harness h(map);
+        game::PlayerClass choice;
+        if (quiet)
+            choice.primary_parts.muzzle = game::Attachment::Suppressor;
+        REQUIRE(h.join(1, "shooter", {}, choice) == 0);
+        REQUIRE(h.game.add_bot("far"));
+        REQUIRE(h.game.add_bot("near"));
+        REQUIRE(h.game.add_bot("middle"));
+        game::InputCommand fire;
+        game::set_button(fire, game::Button::Fire, true);
+        h.drive_tick(1, fire);
+        REQUIRE(h.net.count_to(1, MsgType::FireEvent) == 1);
+        CHECK(h.game.last_gunshot_bots() == (quiet ? 0x04 : 0x0c));
+    }
+}
+
+TEST_CASE("A class with an impossible mount cannot join or replace a pending choice",
+          "[server][attachments][class]") {
+    Harness h;
+    game::PlayerClass invalid;
+    invalid.secondary = game::kRocketSlot;
+    invalid.secondary_parts.magazine = game::Attachment::Extended;
+    REQUIRE_FALSE(h.join(9, "forged", {}, invalid));
+    CHECK(h.net.count_to(9, MsgType::ServerReject) == 1);
+    const auto duel = set_up_duel(h);
+    auto choose = [&](const game::PlayerClass& next) {
+        eng::ByteWriter writer;
+        game::write(writer, game::ClassChoiceMsg{next});
+        h.net.queue_message(2, {writer.data().begin(), writer.data().end()});
+        h.pump();
+    };
+    game::PlayerClass next;
+    next.primary_parts.magazine = game::Attachment::Extended;
+    choose(next);
+    h.tick(60);
+    choose(invalid);
+    const auto before = decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(before.empty());
+    CHECK(before.back().active_class == game::PlayerClass{});
+    REQUIRE(h.drive_until(1, duel.fire, MsgType::PlayerDied, 120) > 0);
+    h.drive(1, duel.hold_still, 205);
+    const auto after = decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(after.empty());
+    CHECK(after.back().active_class == next);
+    REQUIRE(h.observed(2, duel.victim_id));
+    CHECK(h.observed(2, duel.victim_id)->parts == next.primary_parts);
+    const auto status = decode_to(h.net.sent, 2, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(status.size() >= 2);
+    CHECK(status.front().magazine == 30);
+    CHECK(status.back().magazine == 45);
+    CHECK(status.back().active_class == next);
+}
+
+TEST_CASE("An extended rifle with grip predicts every shot and replays its suppressed burst",
+          "[server][attachments][shot_prediction][replay]") {
+    const auto map = box_map(flat_floor(60), default_spawns());
+    const auto base = shipped_arsenal();
+    Harness h(map, base);
+    game::PlayerClass choice;
+    choice.primary_parts = {game::Attachment::Scope2x, game::Attachment::Suppressor,
+                            game::Attachment::Foregrip, game::Attachment::Extended};
+    choice.secondary_parts.optic = game::Attachment::RedDot;
+    REQUIRE(h.join(1, "rifle", {}, choice) == 0);
+    TempDir dir;
+    const auto file = dir.file("attachments.replay");
+    h.game.start_recording(file);
+    const auto welcome = decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+    REQUIRE(welcome.size() == 1);
+    REQUIRE(welcome.front().active_class == choice);
+    REQUIRE(welcome.front().magazine == 45);
+    const auto guns = game::effective_arsenal(base, welcome.front().active_class);
+    game::Loadout local;
+    game::reconcile_loadout(local, guns, welcome.front(), {});
+    game::InputCommand cmd;
+    game::set_button(cmd, game::Button::Fire, true);
+    game::set_button(cmd, game::Button::Aim, true);
+    int total = 0;
+    for (int tick = 0; tick < 400 && total < 45; ++tick) {
+        h.net.clear();
+        const auto prediction = game::update_loadout(local, guns, game::kRifleSlot, true, false,
+                                                     game::kTickSeconds, true, false);
+        h.drive_tick(1, cmd);
+        const auto shots = decode_to(h.net.sent, 1, MsgType::FireEvent, game::read_fire_event);
+        REQUIRE(shots.size() == (prediction.fired ? 1u : 0u));
+        if (!prediction.fired)
+            continue;
+        ++total;
+        CHECK(shots.front().input_sequence == h.sequence[1]);
+        CHECK(shots.front().parts == choice.primary_parts);
+        const auto status =
+            decode_to(h.net.sent, 1, MsgType::WeaponStatus, game::read_weapon_status);
+        REQUIRE(status.size() == 1);
+        CHECK(status.front().ammo == local.weapons[0].ammo);
+        CHECK(status.front().recoil.yaw == local.recoil.yaw);
+        CHECK(status.front().recoil.pitch == local.recoil.pitch);
+        CHECK(status.front().ads_fraction == local.ads_fraction);
+    }
+    REQUIRE(total == 45);
+    CHECK(base.at(0).magazine_size == 30);
+    REQUIRE(h.game.write_replay());
+    const auto saved = game::read_replay_file(file);
+    REQUIRE(saved);
+    REQUIRE(saved->players.size() == 1);
+    CHECK(saved->players.front().selected == choice);
+    game::MatchReplay playback(map, *saved);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.actor(0).active_class == choice);
+    CHECK(playback.actor(0).loadout.weapons[0].ammo == 0);
+    CHECK(playback.checksum() == saved->checksum);
 }
 
 TEST_CASE("Initial class controls ownership, equipment and switches on the authoritative server",

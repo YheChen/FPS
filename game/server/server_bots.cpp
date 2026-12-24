@@ -18,16 +18,26 @@
 
 namespace game {
 
-void ServerGame::bot_noise(std::uint8_t source, float radius) {
+std::uint16_t ServerGame::bot_noise(std::uint8_t source, float radius, bool suppressed) {
     const auto& speaker = *players_[source];
-    for (auto& listener : players_) {
+    // Compare ear heights for the short-range shot, as with human listeners.
+    // Footsteps keep the existing ground-to-ground distance.
+    const auto point = [suppressed](const Player& player) {
+        return player.state.position +
+               glm::vec3{0, suppressed ? eye_height_for(player.state) : 0.0f, 0};
+    };
+    std::uint16_t heard = 0;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        auto& listener = players_[id];
         if (!listener || !listener->is_bot || !listener->alive || &*listener == &speaker ||
             (!free_for_all(mode()) && speaker.team == listener->team) ||
-            glm::distance(speaker.state.position, listener->state.position) > radius)
+            glm::distance(point(speaker), point(*listener)) > radius)
             continue;
         listener->memory.noise = speaker.state.position;
         listener->memory.heard_at = tick_;
+        heard |= static_cast<std::uint16_t>(1u << id);
     }
+    return heard;
 }
 
 void ServerGame::bot_step(std::uint8_t source, glm::vec3 from) {
@@ -88,7 +98,7 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
     cmd.weapon_slot = bot.loadout.slot;
     cmd.yaw = bot.view_yaw;
     cmd.pitch = bot.view_pitch;
-    if (arsenal_.empty() || !bot.alive || bot.blind_ticks || phase_ != MatchPhase::Playing)
+    if (bot.arsenal.empty() || !bot.alive || bot.blind_ticks || phase_ != MatchPhase::Playing)
         return cmd;
     const auto feet = bot.state.position;
     const auto eye_height = eye_height_for(bot.state, move_);
@@ -215,7 +225,7 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
     cmd.weapon_slot = zombie_bot_weapon(bot.loadout, target != nullptr);
     if (config.weapon_slot && owns_weapon(bot.loadout.owned, *config.weapon_slot))
         cmd.weapon_slot = *config.weapon_slot;
-    const auto& weapon = arsenal_.at(cmd.weapon_slot);
+    const auto& weapon = bot.arsenal.at(cmd.weapon_slot);
     const auto& held = bot.loadout.weapons[cmd.weapon_slot];
     if (target) {
         // Keep strafing through the reload. The ordinary weapon simulation
@@ -277,7 +287,8 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
     };
     for (std::size_t i = 0; i < markers_.wallguns.size(); ++i) {
         const auto& gun = markers_.wallguns[i];
-        if (zombie_bot_wants_gun(gun, bot.loadout, arsenal_, rules_.weapons, economy_.points[id]))
+        if (zombie_bot_wants_gun(gun, bot.loadout, bot.arsenal, rules_.weapons,
+                                 economy_.points[id]))
             consider(ZombieUse::WallGun, i, gun.position, gun.inward, 1.3f);
     }
     if (!job) {
@@ -325,11 +336,11 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     const auto previous_sight = bot.visible_since;
     bot.visible_since = {};
     senses.position = bot.state.position;
-    senses.weapon_count = arsenal_.size();
+    senses.weapon_count = bot.arsenal.size();
     senses.held_slot = bot.loadout.slot;
     senses.owned = bot.wallet.owned;
     senses.equipped = forced_bot_weapon(mode(), bot.loadout);
-    senses.release_trigger = !arsenal_.at(senses.held_slot).automatic &&
+    senses.release_trigger = !bot.arsenal.at(senses.held_slot).automatic &&
                              bot.loadout.weapons[senses.held_slot].trigger_was_held;
     senses.blind_ticks = bot.blind_ticks;
     if (!bot.alive || senses.blind_ticks > 0)
@@ -559,7 +570,7 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
         }
     } else if (mode() != MatchMode::GunGame &&
                (mode() == MatchMode::Domination || !senses.objective)) {
-        if (const auto supply = pickup_goal(senses.position, bot.health, bot.loadout, arsenal_,
+        if (const auto supply = pickup_goal(senses.position, bot.health, bot.loadout, bot.arsenal,
                                             markers_.pickups, pickup_ticks_)) {
             senses.objective = supply;
         }

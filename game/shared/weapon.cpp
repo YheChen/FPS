@@ -60,7 +60,8 @@ void advance_recoil(RecoilState& recoil, const WeaponConfig& config, bool fired,
             return;
         }
         const Kick kick = pattern[recoil.shots % pattern.size()];
-        const float scale = 0.001f * ads_lerp(0.55f, ads_fraction) * (crouching ? 0.75f : 1.0f);
+        const float scale = 0.001f * ads_lerp(0.55f, ads_fraction) * (crouching ? 0.75f : 1.0f) *
+                            config.recoil_scale;
         recoil.pitch = std::clamp(recoil.pitch + kick.pitch * scale, -0.18f, 0.18f);
         recoil.yaw = std::clamp(recoil.yaw + kick.yaw * scale, -0.08f, 0.08f);
         recoil.shots = static_cast<std::uint8_t>(std::min(32, recoil.shots + 1));

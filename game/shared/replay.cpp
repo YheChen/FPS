@@ -27,7 +27,7 @@ namespace {
 constexpr std::uint8_t kMagic[] = {'F', 'P', 'S', 'R'};
 constexpr std::size_t kMaxMapPath = 128;
 constexpr std::size_t kMaxWeaponText = 64;
-constexpr std::size_t kMaxMessage = 64;  // Three redundant commands fit in 54 bytes.
+constexpr std::size_t kMaxMessage = 64;  // A full hello fits in 60 bytes.
 constexpr std::uint8_t kBotEvent = 3;    // Follows the three NetEvent types.
 
 bool plain_text(std::string_view text, std::size_t limit) {
@@ -93,6 +93,10 @@ bool valid_bots(const BotConfig& config) {
 }
 
 bool valid_weapon(const WeaponConfig& gun) {
+    // Replay headers carry the match arsenal. The roster and class inputs
+    // recreate the per-player modifiers exactly once.
+    if (gun.recoil_scale != 1.0f || gun.suppressed)
+        return false;
     if (!plain_text(gun.name, kMaxWeaponText) || !safe_asset(gun.fire_sound, kMaxWeaponText) ||
         gun.fire_sound.contains('/'))
         return false;
@@ -183,10 +187,7 @@ void write_player(eng::ByteWriter& w, const ReplayPlayer& p) {
     w.u8(p.bot);
     w.u32(p.peer);
     w.u8(static_cast<std::uint8_t>(p.team));
-    w.u8(p.selected.primary);
-    w.u8(p.selected.secondary);
-    w.u8(static_cast<std::uint8_t>(p.selected.tactical));
-    w.u8(static_cast<std::uint8_t>(p.selected.perk));
+    write_class(w, p.selected);
     w.u32(p.sequence);
     w.u8(!p.alias.empty());
     if (!p.alias.empty())
@@ -202,10 +203,10 @@ bool read_player(eng::ByteReader& r, ReplayPlayer& p) {
     const auto bot = r.u8();
     p.peer = r.u32().value_or(0);
     p.team = static_cast<Team>(r.u8().value_or(0));
-    p.selected.primary = r.u8().value_or(0);
-    p.selected.secondary = r.u8().value_or(0);
-    p.selected.tactical = static_cast<GrenadeKind>(r.u8().value_or(0));
-    p.selected.perk = static_cast<Perk>(r.u8().value_or(0));
+    const auto selected = read_class(r);
+    if (!selected)
+        return false;
+    p.selected = *selected;
     p.sequence = r.u32().value_or(0);
     const auto alias = r.u8();
     if (!bot || *bot > 1 || !alias || *alias > 1)

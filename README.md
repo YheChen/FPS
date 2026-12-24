@@ -99,6 +99,9 @@ speaking the same protocol.
 - **Classes** — save three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
   class in the menu, during warmup or while waiting to respawn.
+- **Weapon attachments** — equip a sight, muzzle device, foregrip and
+  extended magazine on compatible class guns. A suppressor limits gunshot
+  notifications and bot hearing to 25 m at the cost of 20% range.
 - **Gun Game** — climb the eight-weapon ladder in free-for-all. Start
   with a pistol and finish with a knife kill that demotes the victim.
   The server locks the current weapon and disables classes and streaks.
@@ -254,7 +257,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 53.
+  Currently protocol 54.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -548,7 +551,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,293 Catch2 test cases (1,280 with client off) + a shell test suite
+tests/            1,310 Catch2 test cases (1,297 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -751,6 +754,25 @@ aims 30% faster. Light Step silences footsteps beyond 4 m. Flak Jacket
 halves damage from frags, rockets and airstrikes. Hardline lowers each
 streak threshold by one kill. `--weapon N` temporarily selects a class
 with that weapon, leaving your saved presets intact.
+
+In **Classes**, open **Primary Mods** or **Sidearm Mods**. Cycle through
+compatible parts to see their costs. Changes apply on your next spawn.
+Changing a gun resets the parts on that gun. Choose **Stock** for the
+original handling. The knife and launcher take no parts.
+
+| Part | Benefit | Cost |
+| --- | --- | --- |
+| Red dot | 15% shorter aim time | Less zoom, 95% of normal field of view |
+| 2× or 4× scope | 50% or 25% of normal field of view | 20% or 40% longer aim time |
+| Suppressor | Muffled shot, audible to 25 m | 20% less range and earlier damage falloff |
+| Compensator | 25% less recoil | 20% wider hip spread |
+| Foregrip | 15% less recoil | 10% longer aim time |
+| Extended magazine | 50% more rounds, rounded up | 25% longer reload |
+
+For a temporary rifle build use `--weapon 1 --optic dot --suppressor
+--foregrip --extended`. Choose `--optic 2x` or `--optic 4x` with `--aim`
+to preview a scope. The server's `--verbose` log lists the human and bot
+recipients of each shot as bit masks indexed by player slot.
 
 Try `fps_client --bots 6 --mode gungame` or `?bots=6&mode=hardpoint`.
 The server also accepts `kc` for `killconfirmed` and `hp` for `hardpoint`.
@@ -1109,8 +1131,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,293 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,280, omitting the Opus and desktop transport tests.
+**1,310 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,297, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1186,7 +1208,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 10 includes house rules, party modes, cover changes, teams, pauses and overtime.** A fresh server consumes the
+- **Replay version 17 records class attachments alongside house rules and match events.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -1225,6 +1247,14 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Each life uses a fresh copy of the match weapon stats with the active
+class applied once. Movement speed stays the same. Fixed weapons in
+Duel, Gun Game, One in the Chamber and the infected team stay stock.
+Suppressed shots can deal damage beyond 25 m. Distant players receive
+damage reports without a muzzle position, gunfire mark or audible shot.
+The public spectator feed omits suppressed shots. CTF bots keep stock
+weapons. Human players can use their saved builds in CTF. Class presets stay local.
 
 The minimap builds floor bands from the loaded collision geometry.
 Footsteps and recent sightings never grant tracking. A dropped bomb is

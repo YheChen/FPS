@@ -77,6 +77,7 @@ add_executable(engine_tests
     game/cosmetics_tests.cpp
     game/rating_tests.cpp
     game/player_class_tests.cpp
+    game/attachment_tests.cpp
     game/player_color_tests.cpp
     game/player_movement_tests.cpp
     game/prediction_tests.cpp

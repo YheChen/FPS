@@ -27,6 +27,7 @@ void ServerGame::launch(std::uint8_t shooter, const InputCommand& command,
     FireEventMsg event;
     event.shooter = shooter;
     event.slot = player.loadout.slot;
+    event.parts = attachments_for(player.active_class, event.slot);
     event.input_sequence = command.sequence;
     event.from = eye;
     event.rays.push_back({eye + rocket.view.velocity, kNoPlayer});
@@ -34,9 +35,7 @@ void ServerGame::launch(std::uint8_t shooter, const InputCommand& command,
         ++player.stats.shots;
         highlight_.fire(tick_, event);
     }
-    eng::ByteWriter writer;
-    write(writer, event);
-    broadcast_reliable({writer.data().begin(), writer.data().end()}, net);
+    send_fire_event(event, net);
     eng::log::debug("Rocket launched by {} at tick {} input {}", shooter, tick_, command.sequence);
 }
 

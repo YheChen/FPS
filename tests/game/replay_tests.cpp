@@ -20,7 +20,9 @@
 #include "engine/net/byte_buffer.h"
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
+#include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/weapon.h"
 #include "game/shared/zombies.h"
 
 namespace {
@@ -231,6 +233,81 @@ TEST_CASE("full match setup, ordered events and timeline round-trip", "[replay]"
     CHECK(replay->marks[0].kill);
     CHECK(replay->marks[1].player == game::kNoPlayer);
     CHECK(replay->marks[2].tick == replay->end_tick);
+}
+
+TEST_CASE("a recorded fitted rifle fires the same shots after playback", "[replay][attachments]") {
+    using Part = game::Attachment;
+    auto live = empty_replay();
+    live.players.push_back({0, "recorder", {}, false, 1});
+    live.players[0].selected.primary_parts = {Part::Scope2x, Part::Suppressor, Part::Foregrip,
+                                              Part::Extended};
+    live.end_tick = 330;
+    for (std::uint32_t tick = 0; tick < live.end_tick; ++tick) {
+        game::InputCommand input;
+        input.sequence = tick + 1;
+        game::set_button(input, game::Button::Fire, true);
+        game::set_button(input, game::Button::Aim, tick < 150);
+        live.events.push_back(input_event(tick, input));
+    }
+    const auto replay = game::decode_replay(game::encode_replay(live));
+    REQUIRE(replay);
+    REQUIRE(replay->players.size() == 1);
+    REQUIRE(replay->events.size() == live.events.size());
+    const auto load = [](const game::Replay& r) {
+        return game::effective_arsenal(r.arsenal, r.players[0].selected);
+    };
+    const auto first = load(live);
+    const auto second = load(*replay);
+    REQUIRE(second.at(game::kRifleSlot).suppressed);
+    game::Loadout a, b;
+    game::reset_loadout(a, first);
+    game::reset_loadout(b, second);
+    const auto step = [](game::Loadout& state, const game::Arsenal& guns,
+                         const game::InputCommand& input) {
+        return game::update_loadout(state, guns, input.weapon_slot,
+                                    game::has_button(input, game::Button::Fire), false,
+                                    game::kTickSeconds, game::has_button(input, game::Button::Aim));
+    };
+    int shots = 0;
+    for (std::size_t i = 0; i < live.events.size(); ++i) {
+        CAPTURE(i);
+        const auto expected = step(a, first, played_input(live.events[i]));
+        const auto actual = step(b, second, played_input(replay->events[i]));
+        if (actual.fired)
+            ++shots;
+        CHECK(expected.fired == actual.fired);
+        CHECK(a.weapons[0].ammo == b.weapons[0].ammo);
+        CHECK(a.ads_fraction == b.ads_fraction);
+        CHECK(a.recoil.pitch == b.recoil.pitch);
+        CHECK(a.recoil.yaw == b.recoil.yaw);
+    }
+    CHECK(shots == 45);
+    live.arsenal = first;
+    CHECK(game::encode_replay(live).empty());
+}
+
+TEST_CASE("a replay preserves gun builds on the roster and later class changes",
+          "[replay][attachments]") {
+    using Part = game::Attachment;
+    auto original = small_replay();
+    auto& choice = original.players[0].selected;
+    choice.primary_parts = {Part::Scope2x, Part::Suppressor, Part::Foregrip, Part::Extended};
+    choice.secondary_parts = {Part::RedDot, Part::Compensator};
+    original.events[1].event = message(2, game::ClientHello{"bob", {}, false, {}, choice});
+    auto replacement = choice;
+    replacement.primary_parts.optic = Part::RedDot;
+    original.events[3].event = message(2, game::ClassChoiceMsg{replacement});
+    const auto bytes = game::encode_replay(original);
+    const auto replay = game::decode_replay(bytes);
+    REQUIRE(replay);
+    REQUIRE(replay->players.size() == 2);
+    CHECK(replay->players[0].selected == choice);
+    REQUIRE(replay->events.size() == original.events.size());
+    for (const auto i : {1u, 3u})
+        CHECK(replay->events[i].event.data == original.events[i].event.data);
+    CHECK(game::encode_replay(*replay) == bytes);
+    choice.primary_parts.optic = Part::Suppressor;
+    CHECK(game::encode_replay(original).empty());
 }
 
 TEST_CASE("a truncated replay is rejected at every length", "[replay]") {

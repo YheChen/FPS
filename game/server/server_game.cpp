@@ -13,6 +13,7 @@
 
 #include "engine/core/log.h"
 #include "engine/core/sha1.h"
+#include "game/shared/attachments.h"
 #include "game/shared/box_map.h"
 #include "game/shared/break_damage.h"
 #include "game/shared/duel.h"
@@ -305,8 +306,10 @@ void ServerGame::join_player(std::uint32_t peer, const std::string& name, std::u
     player.name = name;
     player.profile = profile;
     player.selected = choice;
-    if (player.selected.primary >= arsenal_.size())
+    if (player.selected.primary >= arsenal_.size()) {
         player.selected.primary = kRifleSlot;
+        player.selected.primary_parts = {};
+    }
     const bool returning = held_[slot].saved != nullptr;
     if (returning) {
         if (coop_mode(mode())) {
@@ -617,13 +620,18 @@ bool ServerGame::add_bot(std::string name) {
     if (bot_config_.weapon_slot) {
         // A test pin replaces the matching class slot, never the knife.
         const auto pinned = *bot_config_.weapon_slot;
-        if (pinned == kPistolSlot || pinned == kRocketSlot)
+        if (pinned == kPistolSlot || pinned == kRocketSlot) {
             player.selected.secondary = pinned;
-        else if (pinned < kMaxWeapons && pinned != kKnifeSlot)
+            player.selected.secondary_parts = {};
+        } else if (pinned < kMaxWeapons && pinned != kKnifeSlot) {
             player.selected.primary = pinned;
+            player.selected.primary_parts = {};
+        }
     }
-    if (player.selected.primary >= arsenal_.size())
+    if (player.selected.primary >= arsenal_.size()) {
         player.selected.primary = kRifleSlot;
+        player.selected.primary_parts = {};
+    }
     player.name = std::move(name);
     player.team = assign_team();
     const glm::vec3 spawn = pick_spawn(player.team);
@@ -938,25 +946,23 @@ void ServerGame::tick(eng::IServerTransport& net) {
             }
             if (rules_.grenades)
                 update_grenade_button(id, command, net);
-            const bool secondary = wants_secondary(command, arsenal_.at(command.weapon_slot),
+            const bool secondary = wants_secondary(command, player.arsenal.at(command.weapon_slot),
                                                    player.state.sprinting, armed);
             const auto before_kick = player.loadout.recoil;
             const bool reviewing = phase_ == MatchPhase::Playing && !replaying_;
             auto sample = reviewing ? aim_sample(id, command, fire_held) : AimSample{};
             const WeaponTickResult shot =
-                update_loadout(player.loadout, arsenal_, command.weapon_slot, fire_held, reload,
-                               kTickSeconds, secondary, player.state.crouching);
+                update_loadout(player.loadout, player.arsenal, command.weapon_slot, fire_held,
+                               reload, kTickSeconds, secondary, player.state.crouching);
             player.weapon_sequence = command.sequence;
             if (shot.fired) {
-                if (!arsenal_.at(player.loadout.slot).melee)
-                    bot_noise(id, kGunshotRange);
-                if (arsenal_.at(player.loadout.slot).rocket)
+                if (player.arsenal.at(player.loadout.slot).rocket)
                     launch(id, command, net);
                 else
                     fire_hitscan(id, command, shot.stab, sample, net);
             }
             if (reviewing) {
-                const auto& gun = arsenal_.at(player.loadout.slot);
+                const auto& gun = player.arsenal.at(player.loadout.slot);
                 sample.fired = shot.fired && !gun.melee && !gun.rocket;
                 if (gun.melee || gun.rocket)
                     sample.trigger = sample.hit = sample.head = false;
@@ -1129,7 +1135,7 @@ void ServerGame::step_pickups(eng::IServerTransport& net) {
         for (auto& slot : players_) {
             if (!slot || !slot->alive || glm::distance(slot->state.position, item.position) > 1.1f)
                 continue;
-            if (collect_pickup(item.kind, slot->health, slot->loadout, arsenal_)) {
+            if (collect_pickup(item.kind, slot->health, slot->loadout, slot->arsenal)) {
                 timer = item.respawn_ticks;
                 if (item.kind == PickupKind::Ammo)
                     send_weapon_status(*slot, net);
@@ -1218,6 +1224,8 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         sp.pitch = p.view_pitch;
         sp.flags = p.pose_flags();
         sp.light_step = p.perk == Perk::LightStep;
+        sp.slot = p.loadout.slot;
+        sp.parts = attachments_for(p.active_class, sp.slot);
     }
 
     if (watchable_) {
@@ -1361,6 +1369,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         snapshot.money = slot->wallet.money;
         snapshot.owned = slot->wallet.owned;
         snapshot.perk = slot->perk;
+        snapshot.active_class = slot->active_class;
         for (const auto& rocket : rockets_)
             snapshot.rockets.push_back(rocket.view);
         snapshot.streak = slot->streak.kills;
@@ -1404,11 +1413,52 @@ void ServerGame::broadcast_reliable(const std::vector<std::uint8_t>& data,
     }
 }
 
+void ServerGame::send_fire_event(const FireEventMsg& event, eng::IServerTransport& net) {
+    const auto& weapon = players_[event.shooter]->arsenal.at(event.slot);
+    const bool quiet = weapon.suppressed;
+    last_gunshot_bots_ =
+        weapon.melee ? 0
+                     : bot_noise(event.shooter, quiet ? kSuppressedRange : kGunshotRange, quiet);
+    const auto bytes = encode(event);
+    // The replay checksum always includes the physical shot, once. A
+    // delayed public feed has no listener, so it gets no suppressed shots.
+    if (recording_ || replaying_)
+        record_broadcast(bytes);
+    if (replaying_) {
+        net.broadcast(bytes, eng::NetChannel::Reliable, true);
+        return;
+    }
+    if (!quiet)
+        observe(bytes);
+
+    std::uint16_t humans = 0;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+        const auto& player = players_[id];
+        if (!player || player->is_bot)
+            continue;
+        if (quiet && id != event.shooter) {
+            const auto viewer = viewpoint(id);
+            if (viewer == kNoPlayer)
+                continue;
+            const auto& state = players_[viewer]->state;
+            const auto ear = state.position + glm::vec3{0, eye_height_for(state), 0};
+            if (glm::distance(ear, event.from) > kSuppressedRange)
+                continue;
+        }
+        net.send(player->peer, bytes, eng::NetChannel::Reliable, true);
+        humans |= static_cast<std::uint16_t>(1u << id);
+    }
+    eng::log::debug("Fire receipt: shooter={} suppressed={} humans=0x{:04x} bots=0x{:04x}",
+                    event.shooter, quiet, humans, last_gunshot_bots_);
+}
+
 void ServerGame::send_weapon_status(const Player& player, eng::IServerTransport& net) {
     if (player.is_bot) {
         return;
     }
-    WeaponStatusMsg status = describe_loadout(player.loadout, arsenal_, player.weapon_sequence);
+    WeaponStatusMsg status =
+        describe_loadout(player.loadout, player.arsenal, player.weapon_sequence);
+    status.active_class = player.active_class;
     status.grenades = player.grenades;
     status.tactical = player.wallet.tactical;
     status.cooking = player.cooking;
@@ -1828,7 +1878,7 @@ void ServerGame::explode_cover(glm::vec3 origin, float radius, float damage, flo
 void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& command, bool stab,
                               AimSample& sample, eng::IServerTransport& net) {
     Player& shooter = *players_[shooter_id];
-    const auto weapon = effective_weapon(shooter.loadout, arsenal_, shooter.loadout.slot);
+    const auto weapon = effective_weapon(shooter.loadout, shooter.arsenal, shooter.loadout.slot);
     const glm::vec3 eye =
         shooter.state.position + glm::vec3{0.0f, eye_height_for(shooter.state), 0.0f};
     const glm::vec3 aim = shot_direction(shooter.loadout, command.yaw, command.pitch);
@@ -1841,6 +1891,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
     FireEventMsg event;
     event.shooter = shooter_id;
     event.slot = shooter.loadout.slot;
+    event.parts = attachments_for(shooter.active_class, event.slot);
     event.stab = stab;
     event.input_sequence = command.sequence;
     event.from = eye;
@@ -2002,7 +2053,9 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
 
     if (phase_ == MatchPhase::Playing) {
         // One trigger pull counts once even if several pellets hit.
-        highlight_.fire(tick_, event);
+        // Public highlights have no trusted listener position.
+        if (!weapon.suppressed)
+            highlight_.fire(tick_, event);
         ++shooter.stats.shots;
         if (std::any_of(hit_any.begin(), hit_any.end(), [](bool hit) { return hit; }) ||
             std::any_of(zombie_hit.begin(), zombie_hit.end(), [](bool hit) { return hit; }))
@@ -2011,7 +2064,7 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
     if (rewind_tick != tick_) {
         eng::log::debug("lag comp: shot resolved {} ticks in the past", tick_ - rewind_tick);
     }
-    broadcast_reliable(encode(event), net);
+    send_fire_event(event, net);
 
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (damage_by_victim[id] <= 0.0f || !players_[id]) {
@@ -2351,6 +2404,17 @@ void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
     player.loadout.zombie_perks = mode() == MatchMode::Zombies ? economy_.perks[id] : 0;
     player.loadout.upgrades = mode() == MatchMode::Zombies ? economy_.upgrades[id] : 0;
     player.state.infected = mode() == MatchMode::Infected && player.team == Team::B;
+    const bool fixed = player.state.infected || mode() == MatchMode::Oitc ||
+                       mode() == MatchMode::Duel || mode() == MatchMode::GunGame;
+    player.active_class = fixed ? PlayerClass{} : player.selected;
+    // CTF runners and escorts fight while following routes timed around
+    // the stock weapons. Preserve their accuracy, ADS time and hearing
+    // across rotations without changing the class a human selected.
+    if (player.is_bot && mode() == MatchMode::Ctf) {
+        player.active_class.primary_parts = {};
+        player.active_class.secondary_parts = {};
+    }
+    player.arsenal = effective_arsenal(arsenal_, player.active_class);
     const float base_health = player.state.infected ? static_cast<float>(kInfectedHealth) : 100.0f;
     player.health.max = player.health.current =
         base_health * rules_.health_scale +
@@ -2391,7 +2455,7 @@ void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
         player.perk = Perk::None;
         return;
     }
-    reset_loadout(player.loadout, arsenal_);
+    reset_loadout(player.loadout, player.arsenal);
     player.perk = player.selected.perk;
     player.loadout.quickdraw = player.perk == Perk::Quickdraw;
     // During live Search rounds the shop supplies every item.
@@ -2442,7 +2506,7 @@ void ServerGame::prepare_search_player(Player& player, bool survived) {
 
 void ServerGame::purchase(Player& player, BuyItem item, eng::IServerTransport& net) {
     if (!allowed_purchase(item, rules_) ||
-        !buy(player.wallet, item, player.health, player.grenades, arsenal_))
+        !buy(player.wallet, item, player.health, player.grenades, player.arsenal))
         return;
     player.loadout.owned = player.wallet.owned;
     if (const auto slot = purchase_slot(item))

@@ -84,6 +84,8 @@ struct NetPlayer {
     bool on_ground = false;
     bool crouching = false;
     bool light_step = false;
+    std::uint8_t weapon_slot = 0;
+    Attachments parts{};
     bool seen_in_snapshot = false;
     bool new_track = false;  // interpolation restarted during the latest poll
     bool alive = false;
@@ -259,6 +261,7 @@ public:
     std::uint16_t money() const { return money_; }
     std::uint8_t owned() const { return owned_; }
     bool owns_slot(std::uint8_t slot) const { return owns_weapon(owned_, slot); }
+    const PlayerClass& active_class() const { return active_class_; }
     Perk perk() const { return perk_; }
     bool quickdraw() const { return quickdraw_; }
     std::uint8_t zombie_perks() const { return zombie_perks_; }
@@ -440,6 +443,7 @@ private:
     ZombieTracks zombie_tracks_;
     std::uint16_t money_ = 0;
     std::uint8_t owned_ = 0;
+    PlayerClass active_class_{};
     Perk perk_ = Perk::Quickdraw;
     bool quickdraw_ = false;
     std::uint8_t zombie_perks_ = 0;

@@ -98,6 +98,7 @@ struct SpatialFilter {
     glm::vec3 position{};
     float volume = 0.0f;
     SoundOcclusion occlusion;
+    float max_cutoff = 24000.0f;
 
     static void process(ma_node* node, const float**, ma_uint32*, float**, ma_uint32*) {
         auto& filter = *static_cast<SpatialFilter*>(node);
@@ -151,8 +152,9 @@ struct SpatialFilter {
         const bool first = !occlusion.sampled;
         update_occlusion(occlusion, world, listener, position, dt);
         const auto rate = ma_engine_get_sample_rate(ma_sound_get_engine(&sound));
-        cutoff.store(occlusion_cutoff(occlusion.amount, static_cast<float>(rate)),
-                     std::memory_order_relaxed);
+        cutoff.store(
+            std::min(max_cutoff, occlusion_cutoff(occlusion.amount, static_cast<float>(rate))),
+            std::memory_order_relaxed);
         ma_sound_set_volume(&sound, volume * occlusion_gain(occlusion.amount));
         if (first)
             ma_sound_start(&sound);
@@ -163,6 +165,7 @@ struct OneShot {
     ma_sound sound{};
     bool ready = false;
     std::optional<SpatialFilter> filter;
+    bool positioned = false;
     SoundKind kind = SoundKind::Other;
     float hearing_range = kMaxDistanceMeters;
     std::string trace_path;
@@ -342,13 +345,14 @@ void AudioEngine::set_listener(const glm::vec3& position, const glm::vec3& forwa
     ma_engine_listener_set_world_up(&impl_->engine, 0, up.x, up.y, up.z);
 }
 
-void AudioEngine::play(const std::filesystem::path& path, float volume, float pitch) {
-    start(path, volume, pitch, nullptr, SoundKind::Other, 0.0f);
+void AudioEngine::play(const std::filesystem::path& path, float volume, float pitch, bool muffled) {
+    start(path, volume, pitch, nullptr, SoundKind::Other, 0.0f, muffled);
 }
 
 void AudioEngine::play_at(const std::filesystem::path& path, const glm::vec3& position,
-                          float volume, float pitch, SoundKind kind, float hearing_range) {
-    start(path, volume, pitch, &position, kind, hearing_range);
+                          float volume, float pitch, SoundKind kind, float hearing_range,
+                          bool muffled) {
+    start(path, volume, pitch, &position, kind, hearing_range, muffled);
 }
 
 void AudioEngine::play_voice(std::uint8_t id, std::span<const std::int16_t, 960> pcm,
@@ -371,7 +375,8 @@ void AudioEngine::stop_voice(std::uint8_t id) {
 }
 
 void AudioEngine::start(const std::filesystem::path& path, float volume, float pitch,
-                        const glm::vec3* position, SoundKind kind, float hearing_range) {
+                        const glm::vec3* position, SoundKind kind, float hearing_range,
+                        bool muffled) {
     if (!impl_->engine_ready || volume <= 0.0f) {
         return;
     }
@@ -395,8 +400,11 @@ void AudioEngine::start(const std::filesystem::path& path, float volume, float p
         impl_->templates.emplace(key, std::move(loaded));
     }
 
-    const ma_uint32 flags =
-        position ? MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT : MA_SOUND_FLAG_NO_SPATIALIZATION;
+    ma_uint32 flags = 0;
+    if (!position)
+        flags |= MA_SOUND_FLAG_NO_SPATIALIZATION;
+    if (position || muffled)
+        flags |= MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
     auto instance = std::make_unique<OneShot>();
     auto& sound = instance->sound;
     if (ma_sound_init_copy(&impl_->engine, source, flags, nullptr, &sound) != MA_SUCCESS) {
@@ -408,12 +416,23 @@ void AudioEngine::start(const std::filesystem::path& path, float volume, float p
     if (pitch > 0.0f && pitch != 1.0f) {
         ma_sound_set_pitch(&sound, pitch);
     }
-    if (position) {
+    // Filter this copy only. A suppressed local shot stays centred and
+    // does not dull voice chat, the next shot or any other active sound.
+    if (position || muffled) {
         auto& filter = instance->filter.emplace();
         if (!filter.attach(sound)) {
             log::warn("Audio: failed to connect occlusion filter for '{}'", key);
             return;
         }
+        if (muffled) {
+            volume *= 0.42f;
+            filter.max_cutoff = 1650.0f;
+            filter.cutoff.store(filter.max_cutoff, std::memory_order_relaxed);
+        }
+    }
+    if (position) {
+        auto& filter = *instance->filter;
+        instance->positioned = true;
         filter.position = *position;
         filter.volume = volume;
         instance->kind = kind;
@@ -469,7 +488,7 @@ void AudioEngine::update(const PhysicsWorld& world, float dt) {
         if (ma_sound_at_end(&sound) ||
             (instance->kind == SoundKind::Zombie && !horde.contains(instance.get())))
             return true;
-        if (!instance->filter)
+        if (!instance->positioned)
             return false;
 
         auto& filter = *instance->filter;

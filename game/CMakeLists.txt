@@ -55,6 +55,7 @@ add_library(game_shared STATIC
     shared/ping.h
     shared/ping_budget.h
     shared/penetration.h
+    shared/attachments.h
     shared/player_class.h
     shared/player_color.h
     shared/player_movement.cpp
@@ -220,6 +221,8 @@ endif()
 if(FPS_BUILD_CLIENT)
 
 add_executable(fps_client
+    client/attachment_models.cpp
+    client/attachment_models.h
     client/box_scene.h
     client/break_effects.cpp
     client/break_effects.h
@@ -444,6 +447,7 @@ if(EMSCRIPTEN)
         "${build_id}"
         ${weapon_files}
         "${CMAKE_SOURCE_DIR}/assets/name_cards.txt"
+        "${CMAKE_SOURCE_DIR}/assets/models/attachments.glb"
         "${CMAKE_SOURCE_DIR}/assets/textures/decals.png"
         "${CMAKE_SOURCE_DIR}/assets/textures/decals_sprays.png"
         "${fps_shell}"

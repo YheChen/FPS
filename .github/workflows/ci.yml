@@ -182,6 +182,8 @@ jobs:
           for pass in 1 2; do
             python3 tools/gen_kit_character.py
             python3 tools/gen_weapons.py
+            python3 tools/gen_attachments.py
+            git diff --exit-code -- assets/models/attachments.glb
             git diff --exit-code -- assets/models/character.glb assets/weapons
           done
           python3 - <<'PY'

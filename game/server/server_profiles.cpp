@@ -119,6 +119,8 @@ void ServerGame::restore_player(Player& player, Reservation& entry, std::uint8_t
     player.life_ticks = saved.life_ticks;
     player.wallet = saved.wallet;
     player.selected = saved.selected;
+    player.active_class = saved.active_class;
+    player.arsenal = saved.arsenal;
     player.perk = saved.perk;
     player.last_class_choice = saved.last_class_choice;
     player.ping_budget = saved.ping_budget;

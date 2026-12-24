@@ -29,7 +29,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 53;
+inline constexpr std::uint16_t kProtocolVersion = 54;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -792,6 +792,9 @@ struct SnapshotPlayer {
     std::uint8_t health = 100;
     std::uint8_t armor = 0;
     bool light_step = false;
+    // Only the held weapon is public. The other build belongs to the owner.
+    std::uint8_t slot = 0;
+    Attachments parts{};
 };
 
 struct StrikeView {
@@ -986,6 +989,7 @@ struct Snapshot {
     // The recipient's current life in every mode, independent of any pending choice.
     std::uint8_t owned = class_weapons(PlayerClass{});
     Perk perk = PlayerClass{}.perk;
+    PlayerClass active_class{};
     std::uint64_t broken = 0;  // map marker index, one bit per removed piece
     // Zombies only. The recipient's nearest zombies, sorted by serial.
     std::vector<ZombieView> zombies;
@@ -1020,6 +1024,7 @@ struct FireEventMsg {
     glm::vec3 from{0.0f};
     std::vector<FireRay> rays;  // 1..kMaxPellets
     bool stab = false;          // Server-selected heavy knife attack.
+    Attachments parts{};
 };
 
 inline constexpr std::size_t kMaxPellets = 32;
@@ -1160,6 +1165,7 @@ struct WeaponStatusMsg {
     std::uint8_t owned = class_weapons(PlayerClass{});
     std::uint8_t zombie_perks = 0;
     std::uint8_t upgrades = 0;
+    PlayerClass active_class{};
 };
 
 // Where the live grenades are. Sent at the snapshot rate, unreliably: a
@@ -1193,6 +1199,9 @@ struct FlashedMsg {
 // --- encode ---------------------------------------------------------------
 void write(eng::ByteWriter& w, const ClientHello& m);
 void write(eng::ByteWriter& w, const ClassChoiceMsg& m);
+// The replay roster and the network use the same twelve-byte class record.
+void write_class(eng::ByteWriter& w, const PlayerClass& choice);
+std::optional<PlayerClass> read_class(eng::ByteReader& r);
 // Shared by the room request, authoritative welcome and replay header.
 void write_house_rules(eng::ByteWriter& w, const HouseRules& rules);
 std::optional<HouseRules> read_house_rules(eng::ByteReader& r, MatchMode mode);

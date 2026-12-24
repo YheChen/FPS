@@ -164,7 +164,7 @@ void ServerGame::between_waves(eng::IServerTransport& net) {
                 set_spawn_loadout(saved, id);
             } else {
                 const auto slot = saved.loadout.slot;
-                reset_loadout(saved.loadout, arsenal_);
+                reset_loadout(saved.loadout, saved.arsenal);
                 saved.loadout.slot = slot;
                 saved.health.current = saved.health.max;
             }
@@ -179,7 +179,7 @@ void ServerGame::between_waves(eng::IServerTransport& net) {
             // Surviving a wave keeps purchases. Refill ammunition but let
             // the shop supply armour, grenades and extra weapons.
             const auto slot = p.loadout.slot;
-            reset_loadout(p.loadout, arsenal_);
+            reset_loadout(p.loadout, p.arsenal);
             p.loadout.slot = slot;
             p.health.current = p.health.max;
             p.cooking = false;

@@ -172,6 +172,8 @@ def build_client_hello(name, version):
         out.append(0)  # Guest, so the probe never reserves a reconnect slot.
     if version >= 29:
         out.extend((0, 5, 1, 0))  # Rifle, pistol, smoke, Quickdraw
+    if version >= 54:
+        out += bytes(8)  # Stock builds for both guns.
     if version >= 36:
         out += struct.pack("<BI", 0, 0)  # Player, no public watch target
     return bytes(out)

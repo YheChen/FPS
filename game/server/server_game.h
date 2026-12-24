@@ -137,6 +137,8 @@ public:
     std::uint32_t timeline_tick() const { return tick_ + paused_elapsed_; }
     std::uint32_t current_tick() const { return tick_; }
     std::uint32_t last_snapshot_rays() const { return last_snapshot_rays_; }
+    // Mask of bot slots alerted by the most recent fire event, as in --verbose.
+    std::uint16_t last_gunshot_bots() const { return last_gunshot_bots_; }
 
     // Zombies (M126). The horde as the server holds it, for tests and logs.
     std::span<const std::optional<Zombie>> zombies() const { return zombies_; }
@@ -286,7 +288,10 @@ private:
         bool observing = false;  // joined after the buy phase
         std::uint32_t last_input_tick = 0;
         Loadout loadout;
+        // A class picked mid-life remains pending until the next spawn.
         PlayerClass selected{};
+        PlayerClass active_class{};
+        Arsenal arsenal;
         Perk perk = Perk::Quickdraw;
         std::optional<std::uint32_t> last_class_choice;
         // The newest input sequence whose weapon tick `loadout` includes
@@ -419,7 +424,8 @@ private:
     // decision layer stays a pure function with no world access.
     InputCommand zombie_bot_command(std::uint8_t id);
     BotSenses sense_for_bot(std::uint8_t bot_id, const BotConfig& config);
-    void bot_noise(std::uint8_t source, float radius);
+    std::uint16_t bot_noise(std::uint8_t source, float radius, bool suppressed = false);
+    void send_fire_event(const FireEventMsg& event, eng::IServerTransport& net);
     void bot_step(std::uint8_t source, glm::vec3 from);
     std::vector<glm::vec3> teammate_paths(std::uint8_t id) const;
     bool bomb_spotted_ = false;
@@ -551,6 +557,7 @@ private:
     Arsenal arsenal_;
     std::array<std::optional<Player>, kMaxPlayers> players_;
     BotConfig bot_config_;
+    std::uint16_t last_gunshot_bots_ = 0;
     struct RallyPoint {
         glm::vec3 position;
         std::uint32_t tick;

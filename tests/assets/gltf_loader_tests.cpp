@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <span>
@@ -19,6 +20,7 @@
 #include "engine/animation/skeleton.h"
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
+#include "game/shared/attachments.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
 #include "game/shared/weapon.h"
@@ -309,6 +311,62 @@ TEST_CASE("every shipped map satisfies what the server relies on", "[gltf]") {
 
 // The marker rules are inferred from the same melee and zoom settings as
 // the client. Guns also need the shared atlas and named skin channels.
+TEST_CASE("every allowed attachment has a model and the correct eye or muzzle marker",
+          "[gltf][attachments]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    eng::AssetCache assets{*root};
+    const auto* model = assets.model("models/attachments.glb");
+    REQUIRE(model);
+    const auto find = [](const auto& source, std::string_view name) {
+        return std::ranges::find(source.nodes, name, &eng::GltfNode::name);
+    };
+    for (std::uint8_t slot = 0; slot < game::kMaxWeapons; ++slot) {
+        const auto* gun = assets.model(std::format("weapons/{}.glb", game::kWeaponNames[slot]));
+        REQUIRE(gun);
+        for (const auto part : game::kAttachmentChoices) {
+            if (part == game::Attachment::None)
+                continue;
+            const auto key = std::format("{}_{}", game::kWeaponNames[slot], static_cast<int>(part));
+            CAPTURE(key);
+            const auto node = find(*model, key);
+            const auto allowed = game::attachment_allowed(slot, part);
+            REQUIRE((node != model->nodes.end()) == allowed);
+            if (!allowed)
+                continue;
+            const auto index = static_cast<std::size_t>(node->mesh);
+            REQUIRE(index < model->meshes.size());
+            REQUIRE_FALSE(model->meshes[index].primitives.empty());
+            const auto marker = find(*model, key + "_marker");
+            const auto socket = game::attachment_spec(part).socket;
+            if (socket == game::Socket::Optic) {
+                const auto sight = find(*gun, "sight");
+                REQUIRE(sight != gun->nodes.end());
+                REQUIRE(marker != model->nodes.end());
+                const auto eye = marker->translation;
+                CHECK(eye.x == 0.0f);
+                CHECK(eye.y > sight->translation.y);
+                CHECK(eye.y == node->translation.y);
+                CHECK(eye.z == sight->translation.z);
+            } else if (socket == game::Socket::Muzzle) {
+                const auto muzzle = find(*gun, "muzzle");
+                REQUIRE(muzzle != gun->nodes.end());
+                REQUIRE(marker != model->nodes.end());
+                CHECK(node->translation == muzzle->translation);
+                CHECK(marker->translation.x == 0.0f);
+                CHECK(marker->translation.y == muzzle->translation.y);
+                CHECK(marker->translation.z < muzzle->translation.z);
+                for (const auto& primitive : model->meshes[index].primitives)
+                    CHECK(std::ranges::all_of(primitive.mesh.vertices, [&](const auto& v) {
+                        return v.position.z + node->translation.z > marker->translation.z;
+                    }));
+            } else {
+                CHECK(marker == model->nodes.end());
+            }
+        }
+    }
+}
+
 TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]") {
     static eng::AssetCache cache{*eng::find_assets_root()};
     const auto assets_root = eng::find_assets_root();

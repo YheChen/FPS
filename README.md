@@ -1253,7 +1253,8 @@ class applied once. Movement speed stays the same. Fixed weapons in
 Duel, Gun Game, One in the Chamber and the infected team stay stock.
 Suppressed shots can deal damage beyond 25 m. Distant players receive
 damage reports without a muzzle position, gunfire mark or audible shot.
-The public spectator feed omits suppressed shots. Class presets stay local.
+The public spectator feed omits suppressed shots. CTF bots keep stock
+weapons. Human players can use their saved builds in CTF. Class presets stay local.
 
 The minimap builds floor bands from the loaded collision geometry.
 Footsteps and recent sightings never grant tracking. A dropped bomb is

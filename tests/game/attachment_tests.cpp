@@ -57,7 +57,11 @@ TEST_CASE("Stock builds preserve every slot and validate each socket", "[attachm
                 CHECK(fits == 0);
         }
     }
-    CHECK_FALSE(game::valid_attachments(0, {static_cast<Attachment>(255)}));
+    const auto unknown = static_cast<Attachment>(255);
+    CHECK_FALSE(game::valid_attachments(0, {unknown}));
+    CHECK_FALSE(game::attachment_allowed(0, unknown));
+    CHECK(game::attachment_name(unknown) == "Invalid");
+    CHECK(game::fitted_weapon(base.at(0), 0, {unknown}).ads_seconds == base.at(0).ads_seconds);
     CHECK_FALSE(game::valid_attachments(255, {}));
     CHECK_FALSE(game::attachment_allowed(game::kPistolSlot, Attachment::Scope4x));
 }

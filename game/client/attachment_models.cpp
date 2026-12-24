@@ -48,7 +48,7 @@ bool AttachmentModels::load(eng::AssetCache& assets) {
             auto& mount = mounts_[slot][index];
             mount.local = node->transform;
             mount.mesh = static_cast<std::size_t>(node->mesh);
-            const auto socket = attachment_spec(part)->socket;
+            const auto socket = attachment_spec(part).socket;
             if (socket == Socket::Optic || socket == Socket::Muzzle) {
                 const auto marker = find(key + "_marker");
                 if (marker == model->nodes.end()) {

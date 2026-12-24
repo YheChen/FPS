@@ -4029,14 +4029,16 @@ Protocol 53 → 54. Replay version 17 records both builds.
 Suppressed fire reaches the shooter and listeners within 25 m. A low-pass
 filter muffles the existing sample without affecting other voices. Damage
 still reaches a distant victim. The server log can trace human and bot
-recipients. A compensator on the support bot cost enough hip accuracy to
-stop the Breakwater capture test. Retaining the stock LMG restored the
-capture under the original deadline, alongside the three fitted bot presets.
+recipients. The fitted bot builds stopped some three-minute flag captures
+on Breakwater and Nuketown. CTF bots now keep the original weapon stats.
+The rifle, SMG and shotgun presets use attachments in combat modes.
+Optimised Linux builds also exposed a nullable descriptor lookup. Unknown
+IDs now resolve to a descriptor compatible with no weapon.
 
 **Measured results.** 1,297 server-only tests, 1,310 client-enabled Catch2 cases
 and TLS loopback passed. GCC checked 224 and 281 translation units. Six
 server attachment tests passed 734 assertions, including listeners at 20,
-25, 25.1 and 50 m. A one-minute 12-bot match logged 1,780 shots including
+25, 25.1 and 50 m. An initial one-minute 12-bot match logged 1,780 shots including
 383 suppressed. The seven generated parts share a 128,212-byte model.
 The browser bundle compiled with warnings as errors.
 

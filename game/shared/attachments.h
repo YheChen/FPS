@@ -83,27 +83,28 @@ inline constexpr auto kAttachmentChoices = [] {
     return choices;
 }();
 
-constexpr const AttachmentSpec* attachment_spec(Attachment id) {
+// Malformed IDs always select a descriptor with an empty weapon mask.
+// This keeps display and stat queries safe even before class validation.
+inline constexpr AttachmentSpec kInvalidAttachment{Attachment::None, Socket::Any, 0, "Invalid", ""};
+constexpr const AttachmentSpec& attachment_spec(Attachment id) {
     const auto index = static_cast<std::size_t>(id);
-    return index < attachment_data::specs.size() ? &attachment_data::specs[index] : nullptr;
+    return index < attachment_data::specs.size() ? attachment_data::specs[index]
+                                                 : kInvalidAttachment;
 }
 
 constexpr std::string_view attachment_name(Attachment id) {
-    const auto* spec = attachment_spec(id);
-    return spec ? spec->name : "Invalid";
+    return attachment_spec(id).name;
 }
 constexpr std::string_view attachment_effect(Attachment id) {
-    const auto* spec = attachment_spec(id);
-    return spec ? spec->effect : "";
+    return attachment_spec(id).effect;
 }
 constexpr bool attachment_allowed(std::uint8_t slot, Attachment id) {
-    const auto* spec = attachment_spec(id);
-    return spec && owns_weapon(spec->weapons, slot);
+    return owns_weapon(attachment_spec(id).weapons, slot);
 }
 constexpr bool valid_attachments(std::uint8_t slot, Attachments parts) {
     const auto fits = [slot](Attachment part, Socket socket) {
         return attachment_allowed(slot, part) &&
-               (part == Attachment::None || attachment_spec(part)->socket == socket);
+               (part == Attachment::None || attachment_spec(part).socket == socket);
     };
     return fits(parts.optic, Socket::Optic) && fits(parts.muzzle, Socket::Muzzle) &&
            fits(parts.grip, Socket::Grip) && fits(parts.magazine, Socket::Magazine);
@@ -118,7 +119,7 @@ inline WeaponConfig fitted_weapon(const WeaponConfig& base, std::uint8_t slot, A
     for (const auto id : {parts.optic, parts.muzzle, parts.grip, parts.magazine}) {
         if (id == Attachment::None)
             continue;
-        const auto& mod = *attachment_spec(id);
+        const auto& mod = attachment_spec(id);
         gun.ads_seconds *= mod.aim;
         if (mod.fov > 0.0f)
             gun.ads_fov_scale = mod.fov;

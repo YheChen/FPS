@@ -22,7 +22,7 @@ struct AttachmentOptions {
     AttachmentOptions(std::uint8_t weapon, Socket socket, Attachment equipped) {
         for (const auto part : kAttachmentChoices) {
             if (part != Attachment::None && attachment_allowed(weapon, part) &&
-                attachment_spec(part)->socket == socket) {
+                attachment_spec(part).socket == socket) {
                 if (part == equipped)
                     index = count;
                 values[count++] = part;

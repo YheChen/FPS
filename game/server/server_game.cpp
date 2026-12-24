@@ -2407,6 +2407,13 @@ void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
     const bool fixed = player.state.infected || mode() == MatchMode::Oitc ||
                        mode() == MatchMode::Duel || mode() == MatchMode::GunGame;
     player.active_class = fixed ? PlayerClass{} : player.selected;
+    // CTF runners and escorts fight while following routes timed around
+    // the stock weapons. Preserve their accuracy, ADS time and hearing
+    // across rotations without changing the class a human selected.
+    if (player.is_bot && mode() == MatchMode::Ctf) {
+        player.active_class.primary_parts = {};
+        player.active_class.secondary_parts = {};
+    }
     player.arsenal = effective_arsenal(arsenal_, player.active_class);
     const float base_health = player.state.infected ? static_cast<float>(kInfectedHealth) : 100.0f;
     player.health.max = player.health.current =

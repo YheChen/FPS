@@ -338,7 +338,7 @@ TEST_CASE("every allowed attachment has a model and the correct eye or muzzle ma
             REQUIRE(index < model->meshes.size());
             REQUIRE_FALSE(model->meshes[index].primitives.empty());
             const auto marker = find(*model, key + "_marker");
-            const auto socket = game::attachment_spec(part)->socket;
+            const auto socket = game::attachment_spec(part).socket;
             if (socket == game::Socket::Optic) {
                 const auto sight = find(*gun, "sight");
                 REQUIRE(sight != gun->nodes.end());

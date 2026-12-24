@@ -17,6 +17,7 @@
 #include <glm/glm.hpp>
 
 #include "engine/core/sha1.h"
+#include "game/shared/attachments.h"
 #include "game/shared/box_map.h"
 #include "game/shared/challenges.h"
 #include "game/shared/cosmetics.h"
@@ -31,8 +32,10 @@
 
 namespace {
 
-constexpr std::size_t kSnapshotHeader = 24;                   // full frame, including the type byte
-constexpr std::size_t kEmptySnapshot = kSnapshotHeader + 11;  // TDM without players or pickups
+constexpr std::size_t kClassBytes = 12;
+constexpr std::size_t kSnapshotHeader = 24;  // full frame, including the type byte
+constexpr std::size_t kEmptySnapshot =
+    kSnapshotHeader + 11 + kClassBytes;  // TDM without players or pickups
 constexpr auto kUnknownMode =
     static_cast<game::MatchMode>(static_cast<std::uint8_t>(game::kLastMatchMode) + 1u);
 
@@ -276,9 +279,9 @@ TEST_CASE("profile hello carries the 16 raw bytes after any room code", "[protoc
                               game::ClientHello{std::string(16, 'x'), "ABCD", false, secret}}) {
         check_framing(hello, type, read);
         const auto bytes = encode(hello);
-        REQUIRE(bytes.size() == (hello.room.empty() ? 36u : 52u));
+        REQUIRE(bytes.size() == (hello.room.empty() ? 44u : 60u));
         CHECK(game::valid_replay_message(bytes));
-        const auto secret_start = bytes.size() - 4 - 5 - game::kProfileSecretBytes;
+        const auto secret_start = bytes.size() - kClassBytes - 5 - game::kProfileSecretBytes;
         CHECK(bytes[secret_start - 1] == 16);
         for (std::size_t i = 0; i < 16; ++i)
             CHECK(bytes[secret_start + i] == i * 0x10u);
@@ -311,17 +314,25 @@ TEST_CASE("a malformed profile never falls back to a guest", "[protocol][profile
     }
 }
 
-TEST_CASE("initial and next-spawn classes use the same four choices", "[protocol][class]") {
-    constexpr game::PlayerClass choice{game::kLmgSlot, game::kRocketSlot, game::GrenadeKind::Flash,
-                                       game::Perk::Hardline};
+TEST_CASE("initial and next-spawn classes carry both gun builds",
+          "[protocol][class][attachments]") {
+    using Part = game::Attachment;
+    constexpr game::PlayerClass choice{
+        game::kRifleSlot,
+        game::kPistolSlot,
+        game::GrenadeKind::Flash,
+        game::Perk::Hardline,
+        {Part::Scope4x, Part::Suppressor, Part::Foregrip, Part::Extended},
+        {Part::RedDot, Part::Compensator}};
     const game::ClassChoiceMsg request{choice};
     const auto bytes = encode(request);
-    REQUIRE(bytes == std::vector<std::uint8_t>{38, 6, 7, 2, 3});
+    REQUIRE(bytes == std::vector<std::uint8_t>{38, 0, 5, 2, 3, 3, 4, 6, 7, 1, 5, 0, 0});
     constexpr auto type = game::MessageType::ClassChoice;
     check_framing(request, type, game::read_class_choice);
     const auto decoded = decode(bytes, type, game::read_class_choice);
     REQUIRE(decoded);
     CHECK(decoded->choice == choice);
+    CHECK(game::valid_replay_message(bytes));
 
     const game::ClientHello hello{"alice", "ABCD", false, std::string(32, 'a'), choice};
     const auto initial = decode(encode(hello), game::MessageType::ClientHello,
@@ -352,6 +363,19 @@ TEST_CASE("a forged class is rejected both at join and between spawns", "[protoc
     }
     SECTION("unknown perk") {
         choice.perk = static_cast<game::Perk>(5);
+    }
+    SECTION("unknown attachment") {
+        choice.primary_parts.grip = static_cast<game::Attachment>(255);
+    }
+    SECTION("suppressor in the optic slot") {
+        choice.primary_parts.optic = game::Attachment::Suppressor;
+    }
+    SECTION("a pistol cannot take a rifle scope") {
+        choice.secondary_parts.optic = game::Attachment::Scope4x;
+    }
+    SECTION("a launcher cannot take an extended magazine") {
+        choice.secondary = game::kRocketSlot;
+        choice.secondary_parts.magazine = game::Attachment::Extended;
     }
     CHECK_FALSE(decode(encode(game::ClassChoiceMsg{choice}), game::MessageType::ClassChoice,
                        game::read_class_choice));
@@ -1243,7 +1267,7 @@ TEST_CASE("inputs and owner corrections support all eight weapon slots", "[proto
                            ? game::class_weapons({game::kRifleSlot, game::kRocketSlot})
                            : std::uint8_t{0x7f};  // Search wallet with every purchasable slot
         const auto bytes = encode(status);
-        CHECK(bytes.size() == 118);
+        CHECK(bytes.size() == 118 + kClassBytes);
         const auto correction =
             decode(bytes, game::MessageType::WeaponStatus, game::read_weapon_status);
         REQUIRE(correction);
@@ -1611,6 +1635,22 @@ TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
     CHECK_FALSE(decode(encode(invalid), game::MessageType::PlayerDied, game::read_player_died));
 }
 
+TEST_CASE("gunfire describes the parts actually used for this shot", "[protocol][attachments]") {
+    using Part = game::Attachment;
+    constexpr auto type = game::MessageType::FireEvent;
+    game::FireEventMsg fire{2, game::kRifleSlot, 37, {1, 2, 3}, {{{1, 2, 1}, 3}}};
+    fire.parts = {Part::Scope2x, Part::Suppressor, Part::Foregrip, Part::Extended};
+    check_framing(fire, type, game::read_fire_event);
+    const auto decoded = decode(encode(fire), type, game::read_fire_event);
+    REQUIRE(decoded);
+    CHECK(decoded->parts == fire.parts);
+    fire.parts.grip = Part::Compensator;
+    CHECK_FALSE(decode(encode(fire), type, game::read_fire_event));
+    fire.parts = {Part::RedDot};
+    fire.slot = game::kKnifeSlot;
+    CHECK_FALSE(decode(encode(fire), type, game::read_fire_event));
+}
+
 TEST_CASE("only a knife fire event can carry a stab", "[protocol][weapon]") {
     constexpr auto type = game::MessageType::FireEvent;
     game::FireEventMsg attack{2, game::kKnifeSlot, 37, {1, 2, 3}, {{{1, 2, 1}, 3}}};
@@ -1878,6 +1918,60 @@ TEST_CASE("Survival rejects impossible waves, timers and slot masks",
     CHECK_FALSE(read());
 }
 
+TEST_CASE("weapon changes and owner class updates have independent delta masks",
+          "[protocol][snapshot][attachments]") {
+    using Part = game::Attachment;
+    game::Snapshot base;
+    base.server_tick = 3;
+    base.players.emplace_back();
+    base.players.emplace_back().player_id = 1;
+    base.players.back().parts = {Part::Scope4x, Part::Suppressor};
+    base.active_class.secondary_parts.optic = Part::RedDot;
+    const auto full = receive_snapshot(snapshot_bytes(base, 0), 0);
+    REQUIRE(full);
+    REQUIRE(full->players.size() == 2);
+    CHECK(full->players[1].parts == base.players[1].parts);
+    CHECK(full->active_class == base.active_class);
+
+    auto next = base;
+    next.server_tick += 3;
+    const auto delta = [&] { return snapshot_bytes(next, 0, &base); };
+    const auto read = [&] { return receive_snapshot(delta(), 0, {&*full, 1}); };
+    SECTION("only the held gun and its parts are public") {
+        next.players[1].slot = game::kPistolSlot;
+        next.players[1].parts = {Part::RedDot};
+        CHECK(delta().size() == 20 + 2 + 5);
+        const auto received = read();
+        REQUIRE(received);
+        REQUIRE(received->players.size() == 2);
+        CHECK(received->players[1].slot == game::kPistolSlot);
+        CHECK(received->players[1].parts == next.players[1].parts);
+        CHECK(received->active_class == base.active_class);
+    }
+    SECTION("a change to only the owner's holstered build replaces inventory") {
+        next.active_class.secondary_parts = {};
+        CHECK(delta().size() == 20 + 6 + kClassBytes);
+        const auto received = read();
+        REQUIRE(received);
+        CHECK(received->active_class == next.active_class);
+        REQUIRE(received->players.size() == 2);
+        CHECK(received->players[1].parts == base.players[1].parts);
+    }
+    SECTION("unknown weapon even without parts") {
+        next.players[1].slot = game::kMaxWeapons;
+        next.players[1].parts = {};
+        CHECK_FALSE(read());
+    }
+    SECTION("active slot and parts must agree") {
+        next.players[1].slot = game::kKnifeSlot;
+        CHECK_FALSE(read());
+    }
+    SECTION("private state validates both builds") {
+        next.active_class.secondary_parts.grip = Part::Foregrip;
+        CHECK_FALSE(read());
+    }
+}
+
 TEST_CASE("snapshots keep the owner exact and round remote poses to the nearest step",
           "[protocol][snapshot]") {
     constexpr float pi = std::numbers::pi_v<float>;
@@ -1892,7 +1986,7 @@ TEST_CASE("snapshots keep the owner exact and round remote poses to the nearest 
     p.player_id = 15;
     frame.players.push_back(p);
     const auto bytes = snapshot_bytes(frame, 15);
-    CHECK(bytes.size() == kEmptySnapshot + 23 + 39);
+    CHECK(bytes.size() == kEmptySnapshot + 28 + 44);
     const auto got = receive_snapshot(bytes, 15);
     REQUIRE(got);
     REQUIRE(got->players.size() == 2);
@@ -2053,6 +2147,7 @@ TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never dri
             p.health = 95;
             p.armor = 10;
             p.tech = {0, 0, 1, false, {2.345f, 1.234f, 0.999f}};
+            p.parts.optic = game::Attachment::Scope4x;
             next.strikes.push_back({p.player_id, {}, 0.0f, 30});
             next.sentries.push_back({p.player_id, {}, 0.0f, 900, 50});
             next.rockets.push_back({p.player_id, 1, {}, {0, 0, 30}});
@@ -2063,7 +2158,7 @@ TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never dri
         next.broken = 1;
         next.objectives.tags.resize(game::kMaxTags);
         bytes = snapshot_bytes(next, 0, &raw);
-        CHECK(bytes.size() == 2624);
+        CHECK(bytes.size() == 2716);
         const auto maximum = receive_snapshot(bytes, 0, {&raw, 1});
         REQUIRE(maximum);
         CHECK(snapshot_bytes(*maximum, 0) == snapshot_bytes(next, 0));
@@ -3149,6 +3244,21 @@ TEST_CASE("owner weapon corrections carry reload, cadence and upgrade masks",
     CHECK_FALSE(read());
 }
 
+TEST_CASE("a reliable spawn correction can arrive before its first class snapshot",
+          "[protocol][attachments]") {
+    auto status = full_status();
+    status.active_class = {game::kSmgSlot, game::kRocketSlot};
+    status.active_class.primary_parts = {game::Attachment::Scope2x, game::Attachment::Suppressor,
+                                         game::Attachment::Foregrip, game::Attachment::Extended};
+    constexpr auto type = game::MessageType::WeaponStatus;
+    check_framing(status, type, game::read_weapon_status);
+    const auto decoded = decode(encode(status), type, game::read_weapon_status);
+    REQUIRE(decoded);
+    CHECK(decoded->active_class == status.active_class);
+    status.active_class.secondary_parts.muzzle = game::Attachment::Suppressor;
+    CHECK_FALSE(decode(encode(status), type, game::read_weapon_status));
+}
+
 TEST_CASE("owner corrections reject forged Quickdraw and impossible weapon masks",
           "[protocol][class]") {
     const auto read = [](const std::vector<std::uint8_t>& bytes) {
@@ -3156,7 +3266,7 @@ TEST_CASE("owner corrections reject forged Quickdraw and impossible weapon masks
     };
     auto status = full_status();
     auto bytes = encode(status);
-    bytes.at(bytes.size() - 4) = 2;
+    bytes.at(bytes.size() - kClassBytes - 4) = 2;
     CHECK_FALSE(read(bytes));
     status.owned = 255;  // Survival launcher class plus every purchase
     REQUIRE(read(encode(status)));

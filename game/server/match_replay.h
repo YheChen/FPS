@@ -22,6 +22,7 @@ struct ReplayActor {
     Health health{};
     Loadout loadout{};
     MatchRow stats{};
+    PlayerClass active_class{};
 };
 
 // A replay drives the same server as a public match, but there is only

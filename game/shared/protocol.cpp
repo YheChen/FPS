@@ -49,27 +49,25 @@ std::optional<RankTier> read_tier(eng::ByteReader& r) {
     return static_cast<RankTier>(*value);
 }
 
-void write_class(eng::ByteWriter& w, const PlayerClass& choice) {
-    w.u8(choice.primary);
-    w.u8(choice.secondary);
-    w.u8(static_cast<std::uint8_t>(choice.tactical));
-    w.u8(static_cast<std::uint8_t>(choice.perk));
+void write_parts(eng::ByteWriter& w, const Attachments& parts) {
+    w.u8(static_cast<std::uint8_t>(parts.optic));
+    w.u8(static_cast<std::uint8_t>(parts.muzzle));
+    w.u8(static_cast<std::uint8_t>(parts.grip));
+    w.u8(static_cast<std::uint8_t>(parts.magazine));
 }
 
-std::optional<PlayerClass> read_class(eng::ByteReader& r) {
-    const auto primary = r.u8();
-    const auto secondary = r.u8();
-    const auto tactical = r.u8();
-    const auto perk = r.u8();
-    if (!primary || !secondary || !tactical || !perk) {
+std::optional<Attachments> read_parts(eng::ByteReader& r, std::uint8_t slot) {
+    const auto optic = r.u8();
+    const auto muzzle = r.u8();
+    const auto grip = r.u8();
+    const auto magazine = r.u8();
+    if (!optic || !muzzle || !grip || !magazine || slot >= kMaxWeapons)
         return std::nullopt;
-    }
-    const PlayerClass choice{*primary, *secondary, static_cast<GrenadeKind>(*tactical),
-                             static_cast<Perk>(*perk)};
-    if (!valid_class(choice)) {
+    const Attachments parts{static_cast<Attachment>(*optic), static_cast<Attachment>(*muzzle),
+                            static_cast<Attachment>(*grip), static_cast<Attachment>(*magazine)};
+    if (!valid_attachments(slot, parts))
         return std::nullopt;
-    }
-    return choice;
+    return parts;
 }
 
 // WeaponStatus has no mode and must accept every valid inventory. Survival
@@ -793,7 +791,9 @@ constexpr std::uint16_t kPoseFlags = bit(8);
 constexpr std::uint16_t kMovement = bit(9);
 constexpr std::uint16_t kHealth = bit(10);
 constexpr std::uint16_t kArmor = bit(11);
-constexpr std::uint16_t kAllPlayerFields = 0xffu | kPoseFlags | kMovement | kHealth | kArmor;
+constexpr std::uint16_t kHeldWeapon = bit(12);
+constexpr std::uint16_t kAllPlayerFields =
+    0xffu | kPoseFlags | kMovement | kHealth | kArmor | kHeldWeapon;
 
 using Pose = std::array<float, 8>;
 Pose pose_values(const SnapshotPlayer& p) {
@@ -887,6 +887,8 @@ bool compare_player(PlayerDelta& delta, const SnapshotPlayer& p, const SnapshotP
     if (p.armor != old->armor) {
         delta.fields |= kArmor;
     }
+    if (p.slot != old->slot || p.parts != old->parts)
+        delta.fields |= kHeldWeapon;
     return true;
 }
 
@@ -922,6 +924,10 @@ void write_player(eng::ByteWriter& w, const SnapshotPlayer& p, const PlayerDelta
     }
     if (delta.fields & kArmor) {
         w.u8(p.armor);
+    }
+    if (delta.fields & kHeldWeapon) {
+        w.u8(p.slot);
+        write_parts(w, p.parts);
     }
 }
 
@@ -997,6 +1003,16 @@ bool read_player(eng::ByteReader& r, SnapshotPlayer& p, std::uint16_t fields, bo
         }
         p.armor = *armor;
     }
+    if (fields & kHeldWeapon) {
+        const auto slot = r.u8();
+        if (!slot)
+            return false;
+        const auto parts = read_parts(r, *slot);
+        if (!parts)
+            return false;
+        p.slot = *slot;
+        p.parts = *parts;
+    }
     return true;
 }
 
@@ -1032,7 +1048,7 @@ std::uint16_t changed_sections(const Snapshot& m, const Snapshot& old) {
         mask |= kPickups;
     }
     if (m.streak != old.streak || m.rewards != old.rewards || m.uav_ticks != old.uav_ticks ||
-        m.owned != old.owned || m.perk != old.perk) {
+        m.owned != old.owned || m.perk != old.perk || m.active_class != old.active_class) {
         mask |= kInventory;
     }
     if (m.strikes != old.strikes) {
@@ -1092,6 +1108,34 @@ std::optional<InputCommand> read_command_body(eng::ByteReader& r) {
 }
 
 }  // namespace
+
+void write_class(eng::ByteWriter& w, const PlayerClass& choice) {
+    w.u8(choice.primary);
+    w.u8(choice.secondary);
+    w.u8(static_cast<std::uint8_t>(choice.tactical));
+    w.u8(static_cast<std::uint8_t>(choice.perk));
+    write_parts(w, choice.primary_parts);
+    write_parts(w, choice.secondary_parts);
+}
+
+std::optional<PlayerClass> read_class(eng::ByteReader& r) {
+    const auto primary = r.u8();
+    const auto secondary = r.u8();
+    const auto tactical = r.u8();
+    const auto perk = r.u8();
+    if (!primary || !secondary || !tactical || !perk)
+        return std::nullopt;
+    const auto main_parts = read_parts(r, *primary);
+    const auto side_parts = read_parts(r, *secondary);
+    if (!main_parts || !side_parts)
+        return std::nullopt;
+    const PlayerClass choice{
+        *primary,    *secondary, static_cast<GrenadeKind>(*tactical), static_cast<Perk>(*perk),
+        *main_parts, *side_parts};
+    if (!valid_class(choice))
+        return std::nullopt;
+    return choice;
+}
 
 bool valid_room_code(std::string_view code) {
     return code.size() == kRoomCodeLength &&
@@ -1341,6 +1385,7 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
         w.u16(m.uav_ticks);
         w.u8(m.owned);
         w.u8(static_cast<std::uint8_t>(m.perk));
+        write_class(w, m.active_class);
     }
     if (sections & kStrikes) {
         write_deployments(w, m.strikes);
@@ -1433,6 +1478,7 @@ void write(eng::ByteWriter& w, const FireEventMsg& m) {
         w.f32(ray.to.z);
         w.u8(ray.hit_player);
     }
+    write_parts(w, m.parts);
     w.u8(m.stab ? 1u : 0u);
 }
 
@@ -1775,6 +1821,7 @@ void write(eng::ByteWriter& w, const WeaponStatusMsg& m) {
     w.u8(m.owned);
     w.u8(m.zombie_perks);
     w.u8(m.upgrades);
+    write_class(w, m.active_class);
 }
 
 void write(eng::ByteWriter& w, const GrenadeStateMsg& m) {
@@ -2315,7 +2362,9 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         const auto uav = r.u16();
         const auto owned = r.u8();
         const auto perk = r.u8();
-        if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned || !perk) {
+        const auto active_class = read_class(r);
+        if (!streak || !rewards || *rewards > 7 || !uav || *uav > 600 || !owned || !perk ||
+            !active_class) {
             return std::nullopt;
         }
         m.streak = *streak;
@@ -2323,6 +2372,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         m.uav_ticks = *uav;
         m.owned = *owned;
         m.perk = static_cast<Perk>(*perk);
+        m.active_class = *active_class;
     }
     if (sections & kStrikes) {
         m.strikes.clear();
@@ -2502,10 +2552,12 @@ std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r) {
                                   !valid_rocket_velocity(m.rays[0].to - m.from))) {
         return std::nullopt;
     }
+    const auto parts = read_parts(r, m.slot);
     const auto stab = r.u8();
-    if (!stab || *stab > 1 || (*stab && m.slot != kKnifeSlot) || !r.finished()) {
+    if (!parts || !stab || *stab > 1 || (*stab && m.slot != kKnifeSlot) || !r.finished()) {
         return std::nullopt;
     }
+    m.parts = *parts;
     m.stab = *stab != 0;
     return m;
 }
@@ -3192,9 +3244,11 @@ std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
     const auto owned = r.u8();
     const auto zombie_perks = r.u8();
     const auto upgrades = r.u8();
-    if (!tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch || std::abs(*pitch) > 1.0f || !shots ||
-        *shots > 32 || !valid_timer(idle) || !ads || *ads < 0.0f || *ads > 1.0f || !quickdraw ||
-        *quickdraw > 1 || !owned || !valid_ownership(*owned, std::nullopt, rules) ||
+    const auto active_class = read_class(r);
+    if (!active_class || !tactical || !yaw || std::abs(*yaw) > 1.0f || !pitch ||
+        std::abs(*pitch) > 1.0f || !shots || *shots > 32 || !valid_timer(idle) || !ads ||
+        *ads < 0.0f || *ads > 1.0f || !quickdraw || *quickdraw > 1 || !owned ||
+        !valid_ownership(*owned, std::nullopt, rules) ||
         (!rules.grenades && (*grenades || *cooking || *tactical != GrenadeKind::Frag)) ||
         !owns_weapon(*owned, *slot) || !zombie_perks || !upgrades ||
         !valid_zombie_loadout(*zombie_perks, *upgrades, *owned) || !r.finished()) {
@@ -3212,6 +3266,7 @@ std::optional<WeaponStatusMsg> read_weapon_status_for_rules(eng::ByteReader& r,
     m.owned = *owned;
     m.zombie_perks = *zombie_perks;
     m.upgrades = *upgrades;
+    m.active_class = *active_class;
     return m;
 }
 

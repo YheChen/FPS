@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 53, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 54, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -24,20 +24,20 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 
 | Type | Name | Dir | Ch | Frequency | Max size | Notes |
 |------|------|-----|----|-----------|----------|-------|
-| 1  | ClientHello     | C→S | R | once | 52 B | version, name, room action, optional room code and profile secret, initial class, spectator flag and public room ID |
+| 1  | ClientHello     | C→S | R | once | 60 B | version, name, room action, optional room code and profile secret, initial class, spectator flag and public room ID |
 | 2  | ServerWelcome   | S→C | R | join or private room reset | 104 B | id, rates, tick, map, team, mode and house rules |
 | 3  | ServerReject    | S→C | R | once | 2 B | reason code |
 | 4  | PlayerJoined    | S→C | R | on join or team reassignment | 25 B | id, name, team, bot (u8, 0 or 1), peer (u32) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
-| 7  | Snapshot        | S→C | U | 20/s | 2,624 B | full or delta against this recipient's acknowledged snapshot |
-| 8  | FireEvent       | S→C | R | on attack | 21 + 13·pellets B | shooter, weapon slot, **input sequence**, origin, pellet count, one ray (endpoint + victim, 254 for a zombie since M126) per pellet, stab flag |
+| 7  | Snapshot        | S→C | U | 20/s | 2,716 B | full or delta against this recipient's acknowledged snapshot |
+| 8  | FireEvent       | S→C | R | on attack | 25 + 13·pellets B | shooter, weapon slot, **input sequence**, origin, pellet count, one ray (endpoint + victim, 254 for a zombie since M126) per pellet, four attachment IDs, stab flag |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after (0–150 times the health scale), damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket, 5 zombie) |
 | 11 | PlayerRespawned | S→C | R | on respawn | 14 B | |
 | 12 | ScoreUpdate     | S→C | R | on change | 6 B | per player |
 | 13 | MatchState      | S→C | R | on change + join | 9 B | phase, time remaining, both team scores, mode |
-| 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 118 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw, ownership, Zombies perks and upgrades |
+| 14 | WeaponStatus    | S→**owner** | R | on spawn, shot, reload, switch, grenade edge, purchase or rung change | 130 B | tactical inventory, eight weapon states, recoil, aim progress, latest processed weapon input, Quickdraw, ownership, Zombies perks and upgrades, active class |
 | 15 | Leaderboard     | S→C | R | on join + match end (M29) | 4 + 34·rows B, ≤ 10 rows per list | career records, ratings and earliest escapes |
 | 16 | KillCam         | S→**victim** | R | on death (M30) | 3 + 20·samples B, ≤ 40 samples | the killer's view, oldest first |
 | 17 | RtcOffer        | C→S | R | once per WebRTC join (M19b) | 8195 B | SDP; consumed by the signalling router, never by ServerGame |
@@ -61,7 +61,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 35 | RoomInfo        | S→C | R | private join or settings reply | 109 B | code, recipient's ownership and settings |
 | 36 | ProfileProgress | S→C | R | join, equip, rewards and match end | 18 B | player id, XP, level-up flag, best wave, tier, badge, equipped cosmetics, inventory and best Zombies round |
 | 37 | RocketExploded | S→C | R | on impact | 22 B | shooter, launch input sequence, blast position and server tick |
-| 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 5 B | primary, secondary, tactical and perk for the next spawn |
+| 38 | ClassChoice | C→S | R | rate limited to 1 per 15 ticks | 13 B | primary, secondary, tactical, perk and both attachment sets for the next spawn |
 | 39 | PingRequest | C→S | R | up to 3 per 5 s per player | 2 B | callout only |
 | 40 | Ping | S→**sender's team** | R | once per resolved ping | 16 B | sender, callout, target kind and fixed world position |
 | 41 | MapChunk | C↔S | R | 1–8 per custom map transfer | 8201 B | total file size, offset and JSON bytes |
@@ -89,7 +89,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | room_code        | string | only for action 1, exactly four uppercase ASCII letters excluding I and O |
 | secret_length    | u8     | 0 for a guest or 16 for a profile |
 | secret           | bytes  | exactly `secret_length` raw bytes in recovery code order |
-| player_class     | 4 × u8 | same fields and validation as ClassChoice |
+| player_class     | 12 × u8 | same fields and validation as ClassChoice |
 | spectator        | u8     | 0 = play, 1 = watch an existing room |
 | watch_room       | u32    | public room ID, zero for players and private rooms |
 
@@ -115,9 +115,9 @@ characters. It never logs or echoes the token. ENet sends it unencrypted.
 Guest hellos, including the spectator client and WebSocket smoke probe,
 have no persistent profile or reconnect reservation.
 
-### ClassChoice (M83, protocol 29, C→S, reliable)
+### ClassChoice (M83 and M111, protocol 54, C→S, reliable)
 
-The same four bytes precede the spectator fields in every `ClientHello`.
+The same twelve bytes precede the spectator fields in every `ClientHello`.
 The initial class is available for the first spawn even when joining a
 match in progress. Later choices use message 38.
 
@@ -127,14 +127,35 @@ match in progress. Later choices use message 38.
 | secondary | u8 | 5 pistol, 7 rocket launcher |
 | tactical | u8 | 1 smoke, 2 flash |
 | perk | u8 | 0 Quickdraw, 1 Light Step, 2 Flak Jacket, 3 Hardline |
+| primary_parts | 4 × u8 | optic, muzzle, grip, magazine on the primary |
+| secondary_parts | 4 × u8 | same order on the secondary |
 
-The server identifies the player by connection and validates all four
-fields before accepting a choice. It ignores changes within 15 ticks of
+Each byte is an attachment ID. Zero keeps the stock part in any socket.
+Other values must match both the socket and the gun. Unknown IDs, wrong
+sockets, incompatible guns and truncated records reject the entire message.
+
+| ID | Part | Socket | Guns |
+|---|---|---|---|
+| 1 | red dot | optic | rifle, SMG, shotgun, pistol, LMG |
+| 2 | 2× scope | optic | rifle, SMG, LMG |
+| 3 | 4× scope | optic | rifle, LMG |
+| 4 | suppressor | muzzle | rifle, SMG, sniper, pistol |
+| 5 | compensator | muzzle | rifle, SMG, shotgun, pistol, LMG |
+| 6 | foregrip | grip | all primaries |
+| 7 | extended magazine | magazine | all primaries and the pistol |
+
+Replay version 17 uses the same class record for each player in the
+starting roster, for joining players and for later changes. The replay
+stores the original arsenal. Playback applies each player's modifiers
+once at spawn. Earlier replay versions are rejected.
+
+The server identifies the player by connection and validates the complete
+record before accepting a choice. It ignores changes within 15 ticks of
 the last accepted change. A choice applies at the next spawn. The server
 supplies the knife and frag and derives the weapon mask from the selected
-slots. In Search & Destroy rounds the player keeps only the perk from the
-class. The shop controls weapons and grenades. Gun Game, One in the Chamber
-and team B in Infected ignore classes.
+slots. In Search & Destroy the shop controls ownership. Class parts apply
+to the corresponding guns when bought. Gun Game, Duel, One in the Chamber
+and team B in Infected use stock weapons.
 The hello still requires a valid class, including a perk in the range 0–3.
 
 ### ServerReject (S→C, reliable, once)
@@ -381,7 +402,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 16 replay. The replay stores
+the settings in a room reply and a version 17 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -572,7 +593,7 @@ Rows arrive in ascending slot order. A slot absent from `present` disappears
 immediately, even if it was present at the baseline. A present slot absent
 from `changed` inherits its entire baseline row. A new slot carries a full
 row. A changed slot that existed at the baseline starts with a nonzero u16
-field mask followed by the selected fields in bit order. Bits 12–15 must be
+field mask followed by the selected fields in bit order. Bits 13–15 must be
 zero. Each update gives an absolute replacement value.
 
 | Mask bit | Field | Encoding and limits |
@@ -585,6 +606,7 @@ zero. Each update gives an absolute replacement value.
 | 9 | movement | slide ticks (u8, 0–36), slide cooldown (u8, 0–90), mantle ticks (u8, 0–12), packed jump and teleport state (u8, bit 0 jump held, bits 1–5 teleport cooldown 0–30, bits 6–7 zero), then a finite 3×f32 target only while mantling |
 | 10 | health | u8, maximum 150 for team B in Infected and 100 otherwise, scaled by the announced rules, plus 50 for Hull in Zombies |
 | 11 | armor | u8, 0–100 |
+| 12 | held gun | u8 slot 0–7 and four attachment IDs valid for that slot in ClassChoice order |
 
 For the recipient, bits 0–7 carry finite f32 values for exact reconciliation.
 For everyone else each value takes two bytes, a signed little-endian integer
@@ -595,7 +617,7 @@ the nearest integer. An angle of −32768 is invalid. The server compares
 encoded values, so motion within a rounding interval sends no change and
 crossing an interval always sends the new absolute value.
 
-A full player costs 39 bytes for the recipient and 23 for a remote player,
+A full player costs 44 bytes for the recipient and 28 for a remote player,
 plus 12 while mantling. A delta with all 16 players changing all eight
 pose components and everything else unchanged takes 324 bytes.
 
@@ -610,7 +632,7 @@ bit 6, and only Zombies uses bits 8–10.
 |---|---|---|
 | 0 | mode and objectives | u8 mode followed by CTF 32 B, Domination 51 B, Gun Game 16 B, Kill Confirmed 33 + 15·tags B, Hardpoint 49 or 61 B, Survival and Zombies 32 B, otherwise 0 B |
 | 1 | pickups | u8 count 0–16, then one u16 timer per marker in index order, 0 available or 1–1800 ticks until respawn |
-| 2 | private state | streak (u8), rewards (u8, bits 0 UAV, 1 airstrike, 2 sentry, others zero), UAV ticks (u16, 0–600), owned weapon mask (u8), perk (u8, 4 for Gun Game, One in the Chamber and team B in Infected, 0–3 otherwise) |
+| 2 | private state | streak (u8), rewards (u8, bits 0 UAV, 1 airstrike, 2 sentry, others zero), UAV ticks (u16, 0–600), owned weapon mask (u8), perk (u8, 4 for Gun Game, One in the Chamber and team B in Infected, 0–3 otherwise), active class (12 bytes) |
 | 3 | strikes | u8 count 0–16, then 19 bytes per strike |
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
@@ -618,6 +640,12 @@ bit 6, and only Zombies uses bits 8–10.
 | 9 | Zombies economy | 93 B plus 2 B per modified player and 5 B per active or cooling trap, before hazards |
 | 10 | boss and acid | 1 B plus 6 B for a live boss and 8 B per acid projectile or patch |
 | 8 | zombies | u8 count 0–48, then 7 or 10 bytes per zombie (below), written after every other section |
+
+The active class describes this life. Pending selections stay on the
+server until spawn. The class describes the gun builds even if the shop
+or house rules alter the actual inventory. Only the held gun is public.
+A weapon switch or a change of its parts sets player bit 12. A change of
+the owner's class alone sets section bit 2.
 
 With unrestricted gear, the owner's class mask has exactly one primary, one secondary and the knife.
 Search snapshots also accept a shop mask with a knife and any subset of
@@ -744,7 +772,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 16 uses
+team flags even when a delta inherits those fields. Replay version 17 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -905,7 +933,7 @@ their predicted shots against the same capsules.
 by a zombie, a bloater blast or acid reports kill source 5 and killer
 255. A bloater burst uses GrenadeExploded with thrower 255.
 
-Replay version 16 writes the starting round (u16, 1–999) and optional
+Replay version 17 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
 weapon count. Other modes require 1 and 0 respectively. House rules
 remain part of the recording. Version 15 allows up to three teammates
@@ -988,7 +1016,13 @@ matters: it would let a single message forge a second line in the chat log
 whoever is tailing `journalctl`. Bytes >= 0x80 are kept so accented names
 survive, and truncation never splits a UTF-8 sequence.
 
-## Shot prediction (M57, extended in M120, protocol 43)
+## Shot prediction (M57, M120 and M111, protocol 54)
+
+A suppressor limits delivery of the reliable `FireEvent` to its shooter
+and listeners whose current viewpoint is within 25 m of the origin, inclusive.
+Bots use the same hearing limit. Public spectators have no listening position
+and receive no suppressed shots. The replay still records the shot for its
+checksum. Unsuppressed gunfire retains the normal broadcast.
 
 The client runs the shared weapon tick (`update_loadout`) on every command
 it sends. It predicts the muzzle flash, sound, kick and ammunition count
@@ -1000,7 +1034,8 @@ event or a snapshot.
 | Field | Type | Notes |
 |---|---|---|
 | **FireEvent** `input_sequence` | u32 | after `slot`. The shooter's command the server fired on. The shooter's client pairs the echo with its own prediction of that command (`ShotLedger`, tolerance ±3) and skips the visuals it already drew; an echo matching nothing is drawn in full. Also the pellet seed: `pellet_seed(input_sequence, shooter, pellet)` in `rng.h`, so predicted pellets fly where the server's do |
-| **FireEvent** `stab` | u8 | after all rays. 1 for a heavy knife stab, 0 for all other attacks. Only slot 4 accepts 1. |
+| **FireEvent** `parts` | 4 × u8 | after all rays, the attachments on the firing slot in ClassChoice order |
+| **FireEvent** `stab` | u8 | after the four parts. 1 for a heavy knife stab, 0 for all other attacks. Only slot 4 accepts 1. |
 | **WeaponStatus** `input_sequence` | u32 | after `cooking`. The newest input whose weapon tick the loadout below includes — not `last_processed_input`, because the grenade button sends a status before that tick has run |
 | `switch_remaining_seconds` | f32 | 0–60, else the message is rejected |
 | per weapon, `kMaxWeapons` (8) times | | |
@@ -1033,8 +1068,13 @@ transition on the next input.
 | owned | u8 | any valid Snapshot weapon mask, must include the raised slot |
 | zombie_perks | u8 | bits 0–4, up to four, zero outside Zombies |
 | upgrades | u8 | owned slots except the knife, zero outside Zombies |
+| active_class | 12 × u8 | the same validated class as the current life's snapshot |
 
-The last two bytes in protocol 51 let an owner replay inputs using the new
+The reliable correction carries both gun builds so the owner derives
+magazine capacity and recoil before replaying unacknowledged inputs, even
+if the first snapshot after respawn has yet to arrive.
+
+The two Zombies bytes from protocol 51 let an owner replay inputs using the new
 magazine capacity, reload time and fire rate when a purchase confirmation
 arrives before its corresponding snapshot.
 

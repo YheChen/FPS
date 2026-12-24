@@ -15,6 +15,7 @@
 #include <utility>
 #include <variant>
 
+#include "game/shared/attachments.h"
 #include "game/shared/protocol.h"
 #include "game/shared/secure_random.h"
 
@@ -179,18 +180,31 @@ bool valid_text(std::string_view text, std::size_t limit) {
 // Read the whole preset before replacing it. A damaged field must not leave a
 // mix of a player's choices and fallback weapons or perks.
 void read_class(PlayerClass& target, std::string_view value) {
-    std::array<std::uint8_t, 4> fields{};
-    for (std::size_t i = 0; i < fields.size(); ++i) {
+    // Four fields in legacy saves. New saves append a complete set of
+    // four mounts for each weapon. A truncated set never partially applies.
+    std::array<std::uint8_t, 12> fields{};
+    const auto count = std::count(value.begin(), value.end(), ',');
+    if (count != 3 && count != 11)
+        return;
+    const std::size_t length = count == 3 ? 4u : fields.size();
+    for (std::size_t i = 0; i < length; ++i) {
         const auto comma = value.find(',');
         const auto field = number<std::uint8_t>(value.substr(0, comma));
-        if (!field || (comma == std::string_view::npos) != (i + 1 == fields.size()))
+        if (!field)
             return;
         fields[i] = *field;
         if (comma != std::string_view::npos)
             value.remove_prefix(comma + 1);
     }
-    const PlayerClass choice{fields[0], fields[1], static_cast<GrenadeKind>(fields[2]),
-                             static_cast<Perk>(fields[3])};
+    const auto parts = [&](std::size_t offset) {
+        return Attachments{static_cast<Attachment>(fields[offset]),
+                           static_cast<Attachment>(fields[offset + 1]),
+                           static_cast<Attachment>(fields[offset + 2]),
+                           static_cast<Attachment>(fields[offset + 3])};
+    };
+    const PlayerClass choice{
+        fields[0], fields[1], static_cast<GrenadeKind>(fields[2]), static_cast<Perk>(fields[3]),
+        parts(4),  parts(8)};
     if (valid_class(choice))
         target = choice;
 }
@@ -321,10 +335,15 @@ void reset_preferences(Settings& settings, bool touch) {
 PlayerClass Settings::spawn_class(std::optional<std::uint8_t> weapon) const {
     auto choice = classes[selected_class];
     if (weapon) {
-        if (std::ranges::find(kPrimarySlots, *weapon) != kPrimarySlots.end())
+        if (std::ranges::find(kPrimarySlots, *weapon) != kPrimarySlots.end() &&
+            choice.primary != *weapon) {
             choice.primary = *weapon;
-        else if (std::ranges::find(kSecondarySlots, *weapon) != kSecondarySlots.end())
+            choice.primary_parts = {};
+        } else if (std::ranges::find(kSecondarySlots, *weapon) != kSecondarySlots.end() &&
+                   choice.secondary != *weapon) {
             choice.secondary = *weapon;
+            choice.secondary_parts = {};
+        }
     }
     return choice;
 }
@@ -473,8 +492,13 @@ std::string serialize_settings(const Settings& settings) {
     text += std::format("selected_class={}\n", settings.selected_class);
     for (std::size_t i = 0; i < settings.classes.size(); ++i) {
         const auto& choice = settings.classes[i];
-        text += std::format("class.{}={},{},{},{}\n", i, choice.primary, choice.secondary,
+        text += std::format("class.{}={},{},{},{}", i, choice.primary, choice.secondary,
                             static_cast<int>(choice.tactical), static_cast<int>(choice.perk));
+        for (const auto& parts : {choice.primary_parts, choice.secondary_parts})
+            text += std::format(",{},{},{},{}", static_cast<int>(parts.optic),
+                                static_cast<int>(parts.muzzle), static_cast<int>(parts.grip),
+                                static_cast<int>(parts.magazine));
+        text += '\n';
     }
     for (std::size_t i = 0; i < kActionCount; ++i)
         text += std::format("bind.{}={}\n", kActions[i].key, binding_name(settings.bindings[i]));

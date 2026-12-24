@@ -6,7 +6,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "game/client/class_ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/shared/attachments.h"
 #include "game/shared/protocol.h"
 
 namespace {
@@ -156,6 +158,51 @@ TEST_CASE("three edited classes and the next spawn selection survive a save and 
     CHECK(loaded.classes == s.classes);
     CHECK(loaded.spawn_class() == s.classes[2]);
     CHECK(game::parse_settings("name=Old save").classes == game::kDefaultClasses);
+}
+
+TEST_CASE("class editor only cycles compatible attachments and retains the fitted selection",
+          "[settings][class][attachments]") {
+    using enum game::Attachment;
+    const game::AttachmentOptions optic{game::kRifleSlot, game::Socket::Optic, Scope4x};
+    REQUIRE(optic.count == 4);
+    CHECK(optic.values[0] == None);
+    CHECK(optic.values[optic.index] == Scope4x);
+    const game::AttachmentOptions pistol{game::kPistolSlot, game::Socket::Optic, RedDot};
+    REQUIRE(pistol.count == 2);
+    CHECK(pistol.values[1] == RedDot);
+    const game::AttachmentOptions launcher{game::kRocketSlot, game::Socket::Muzzle, None};
+    REQUIRE(launcher.count == 1);
+    CHECK(launcher.values[0] == None);
+}
+
+TEST_CASE("attachments persist per weapon and CLI overrides leave the preset intact",
+          "[settings][class][attachments]") {
+    using enum game::Attachment;
+    Settings prefs;
+    auto& preset = prefs.classes[0];
+    preset.primary_parts = {Scope4x, Suppressor, Foregrip, Extended};
+    preset.secondary_parts = {RedDot, Compensator, None, Extended};
+    REQUIRE(game::valid_class(preset));
+    auto saved = game::parse_settings(game::serialize_settings(prefs));
+    CHECK(saved == prefs);
+    CHECK(saved.spawn_class(game::kRifleSlot) == preset);
+    CHECK(saved.spawn_class(game::kSniperSlot).primary_parts == game::Attachments{});
+    CHECK(saved.spawn_class(game::kSniperSlot).secondary_parts == preset.secondary_parts);
+    CHECK(saved.spawn_class(game::kRocketSlot).secondary_parts == game::Attachments{});
+    CHECK(saved.spawn_class(game::kRocketSlot).primary_parts == preset.primary_parts);
+    game::reset_preferences(saved, false);
+    CHECK(saved.classes == prefs.classes);
+
+    // A legacy save resets both sets of parts. A broken new row is ignored.
+    const auto text = game::serialize_settings(prefs) + "\nclass.0=";
+    CHECK(game::parse_settings(text + "1,7,2,1").spawn_class().primary_parts ==
+          game::Attachments{});
+    for (const auto& row :
+         {"1,7,2,1,0,0,0,0", "1,7,2,1,0,0,0,0,0,0,0", "1,7,2,1,0,0,0,0,1,0,0,0",
+          "1,7,2,1,255,0,0,0,0,0,0,0", "1,7,2,1,0,1,0,0,0,0,0,0", "1,7,2,1,0,0,0,0,0,0,0,0,0"}) {
+        CAPTURE(row);
+        CHECK(game::parse_settings(text + row).spawn_class() == preset);
+    }
 }
 
 TEST_CASE("bad class fields cannot replace any part of a preset", "[settings][class]") {

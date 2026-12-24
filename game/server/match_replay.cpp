@@ -99,7 +99,8 @@ ReplayActor MatchReplay::actor(std::uint8_t id) const {
     if (id >= kMaxPlayers || !game_->players_[id])
         return {};
     const auto& p = *game_->players_[id];
-    return {true, p.alive, p.team, p.state, p.view_yaw, p.view_pitch, p.health, p.loadout, p.stats};
+    return {true,         p.alive,  p.team,    p.state, p.view_yaw,
+            p.view_pitch, p.health, p.loadout, p.stats, p.active_class};
 }
 
 std::array<std::string, kMaxPlayers> MatchReplay::names() const {

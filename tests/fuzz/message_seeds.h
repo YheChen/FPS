@@ -26,7 +26,12 @@ inline std::vector<std::vector<std::uint8_t>> message_seeds() {
         seeds.emplace_back(writer.data().begin(), writer.data().end());
     };
 
-    constexpr PlayerClass choice{kLmgSlot, kRocketSlot, GrenadeKind::Flash, Perk::Hardline};
+    constexpr PlayerClass choice{
+        kLmgSlot,
+        kRocketSlot,
+        GrenadeKind::Flash,
+        Perk::Hardline,
+        {Attachment::Scope4x, Attachment::Compensator, Attachment::Foregrip, Attachment::Extended}};
     add(ClientHello{"alice", "ABCD", false, std::string(kProfileSecretLength, 'a'), choice});
     add(ServerWelcome{3, 60, 20, 12345, "maps/arena01.glb", Team::B});
     add(ServerReject{RejectReason::ServerFull});
@@ -49,6 +54,9 @@ inline std::vector<std::vector<std::uint8_t>> message_seeds() {
     snapshot.server_tick = 999;
     snapshot.last_processed_input = 42;
     snapshot.players.push_back({1, {1, 2, 3}, {-1, 0, 4}, 0.7f, -0.2f, 1});
+    snapshot.players[0].slot = choice.primary;
+    snapshot.players[0].parts = choice.primary_parts;
+    snapshot.active_class = choice;
     snapshot.objectives.mode = MatchMode::Zombies;
     snapshot.survival = {1, 1};
     snapshot.zombies.push_back(

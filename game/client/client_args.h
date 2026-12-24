@@ -46,7 +46,8 @@ struct ClientArgs {
     // line without this. ONLINE ONLY, and that is not an oversight -- grenades
     // are server-owned and offline practice has no server to own them.
     std::optional<double> grenade_cook;
-    bool tactical = false;                        // --tactical throws one second after joining
+    bool tactical = false;  // --tactical throws one second after joining
+    std::optional<Attachments> parts;
     std::optional<std::uint8_t> weapon;           // start on this slot (1-based, as the keys are)
     std::optional<float> fixed_yaw;               // lock the view yaw (radians)
     std::optional<float> fixed_pitch;             // lock the view pitch (radians, + is up)

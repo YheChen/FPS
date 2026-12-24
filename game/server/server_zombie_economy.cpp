@@ -150,14 +150,14 @@ void ServerGame::zombie_use(std::uint8_t id, bool held, eng::IServerTransport& n
     auto& loadout = player.loadout;
     const auto available = [&](std::uint8_t slot) {
         return slot < arsenal_.size() && owns_weapon(rules_.weapons, slot) &&
-               !arsenal_.at(slot).melee;
+               !player.arsenal.at(slot).melee;
     };
     const auto refill_gun = [&](std::uint8_t slot) {
         player.wallet.owned |= static_cast<std::uint8_t>(1u << slot);
         loadout.owned = player.wallet.owned;
         // Keep the draw timer, trigger state and fire cooldown intact.
         auto& weapon = loadout.weapons[slot];
-        weapon.ammo = weapon_capacity(arsenal_.at(slot), owns_weapon(loadout.upgrades, slot));
+        weapon.ammo = weapon_capacity(player.arsenal.at(slot), owns_weapon(loadout.upgrades, slot));
         weapon.reload_remaining_seconds = 0.0f;
         send_weapon_status(player, net);
     };
@@ -234,8 +234,8 @@ void ServerGame::zombie_use(std::uint8_t id, bool held, eng::IServerTransport& n
             return;
         const bool refill = owns_weapon(player.wallet.owned, gun.weapon);
         const auto price = refill ? gun.ammo_price : gun.price;
-        const auto capacity =
-            weapon_capacity(arsenal_.at(gun.weapon), owns_weapon(loadout.upgrades, gun.weapon));
+        const auto capacity = weapon_capacity(player.arsenal.at(gun.weapon),
+                                              owns_weapon(loadout.upgrades, gun.weapon));
         if (points < price || (refill && loadout.weapons[gun.weapon].ammo >= capacity))
             return;
         points -= price;

@@ -57,6 +57,52 @@ jobs:
             python3 tests/net/caddy_smoke.py --build build --desktop
           fi
 
+      - name: Check optics and suppressed shot delivery on a virtual display
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/optics-profile
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/optics"
+          mkdir -p "$directory" "$FPS_USER_DATA_DIR"
+          capture_optic() {
+            local file="$directory/$1.png"
+            shift
+            xvfb-run -a ./build/game/fps_client --quality low --fixed-yaw 0 --fixed-pitch -0.05 \
+              --weapon 1 --suppressor --foregrip --extended --run-seconds 5 --screenshot "$file" "$@"
+            test -s "$file"
+          }
+          for optic in dot 2x 4x; do
+            capture_optic "$optic" --optic "$optic" --aim
+            capture_optic "$optic-hip" --optic "$optic"
+          done
+          capture_optic team --optic dot --map maps/coldstore.glb --screenshot-marker preview_0 \
+            --screenshot-players standing --fixed-pitch -0.24
+          ./build/game/fps_server --port 18722 --bots 10 --mode tdm --map maps/arena01.glb \
+            --run-seconds 90 --verbose >"$RUNNER_TEMP/attachments-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 2
+          capture_optic match --connect 127.0.0.1:18722 --auto-fire --optic dot --run-seconds 40 \
+            >"$RUNNER_TEMP/attachments-client.log" 2>&1
+          if grep -F 'Server magazine for slot' "$RUNNER_TEMP/attachments-client.log"; then exit 1; fi
+          grep -m1 -F 'shot: echo seq' "$RUNNER_TEMP/attachments-client.log"
+          grep -m5 -E 'Fire receipt: .*suppressed=true .*humans=0x[0-9a-f]*[1-9a-f]' "$RUNNER_TEMP/attachments-server.log"
+          kill -INT "$server"
+          wait "$server"
+          trap - EXIT
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: attachment-screenshots
+          path: ${{ runner.temp }}/optics/*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Capture each minimap and verify live sight filtering
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

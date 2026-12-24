@@ -54,7 +54,8 @@ public:
     // bit-identical, and a few percent of pitch either way costs nothing and
     // makes the repeat inaudible. Do not use it to transpose -- a sound
     // designed at one pitch stops being that sound.
-    void play(const std::filesystem::path& path, float volume = 1.0f, float pitch = 1.0f);
+    void play(const std::filesystem::path& path, float volume = 1.0f, float pitch = 1.0f,
+              bool muffled = false);
 
     // Plays the same file positioned at `position` in world space: panned and
     // attenuated against the listener. For anything that happens elsewhere in
@@ -62,8 +63,8 @@ public:
     // update() using this frame's ears. A sound outside hearing_range drops
     // out of the mix, even if the listener moves mid-sample.
     void play_at(const std::filesystem::path& path, const glm::vec3& position, float volume = 1.0f,
-                 float pitch = 1.0f, SoundKind kind = SoundKind::Other,
-                 float hearing_range = 60.0f);
+                 float pitch = 1.0f, SoundKind kind = SoundKind::Other, float hearing_range = 60.0f,
+                 bool muffled = false);
 
     // One 20 ms block of mono, 48 kHz speech. Each speaker has a continuous
     // spatial stream. Stop it on mute or disconnect to discard queued speech.
@@ -90,7 +91,7 @@ private:
     // Shared body of play()/play_at(); a non-null `position` is what makes an
     // instance spatial.
     void start(const std::filesystem::path& path, float volume, float pitch,
-               const glm::vec3* position, SoundKind kind, float hearing_range);
+               const glm::vec3* position, SoundKind kind, float hearing_range, bool muffled);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

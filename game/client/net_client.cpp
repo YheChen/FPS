@@ -335,6 +335,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 const auto spawn = restricted_weapons(class_weapons(hello_.player_class),
                                                       hello_.player_class.primary, welcome->rules);
                 owned_ = spawn.owned;
+                active_class_ = hello_.player_class;
                 perk_ = hello_.player_class.perk;
                 quickdraw_ = perk_ == Perk::Quickdraw;
                 zombie_perks_ = 0;
@@ -627,6 +628,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 player.on_ground = (sp.flags & kFlagOnGround) != 0;
                 player.crouching = (sp.flags & kFlagCrouching) != 0;
                 player.light_step = sp.light_step;
+                player.weapon_slot = sp.slot;
+                player.parts = sp.parts;
                 player.alive = (sp.flags & kFlagAlive) != 0;
                 player.health = sp.health;
                 player.armor = sp.armor;
@@ -647,6 +650,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     if (self_alive_ == player.alive &&
                         snapshot->last_processed_input >= weapon_sequence_) {
                         owned_ = snapshot->owned;
+                        active_class_ = snapshot->active_class;
                         perk_ = snapshot->perk;
                         quickdraw_ = perk_ == Perk::Quickdraw;
                         zombie_perks_ = snapshot->economy.perks[sp.player_id];
@@ -840,6 +844,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::WeaponStatus: {
             if (const auto m = read_weapon_status_for_rules(reader, rules_)) {
+                active_class_ = m->active_class;
                 owned_ = m->owned;
                 quickdraw_ = m->quickdraw;
                 zombie_perks_ = m->zombie_perks;

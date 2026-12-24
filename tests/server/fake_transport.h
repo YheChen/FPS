@@ -189,11 +189,7 @@ inline std::vector<std::uint8_t> hello_bytes(std::uint16_t version, std::string_
     writer.str(name);
     writer.u8(0);  // Quick Play
     writer.u8(0);  // guest
-    const game::PlayerClass choice{};
-    writer.u8(choice.primary);
-    writer.u8(choice.secondary);
-    writer.u8(static_cast<std::uint8_t>(choice.tactical));
-    writer.u8(static_cast<std::uint8_t>(choice.perk));
+    game::write_class(writer, game::PlayerClass{});
     writer.u8(0);   // player
     writer.u32(0);  // no watch target
     return {writer.data().begin(), writer.data().end()};

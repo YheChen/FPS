@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "game/shared/attachments.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/rng.h"
 #include "game/shared/weapon.h"
@@ -23,6 +24,8 @@ struct PlayerClass {
     std::uint8_t secondary = kPistolSlot;
     GrenadeKind tactical = GrenadeKind::Smoke;
     Perk perk = Perk::Quickdraw;
+    Attachments primary_parts{};
+    Attachments secondary_parts{};
 
     bool operator==(const PlayerClass&) const = default;
 };
@@ -46,7 +49,28 @@ constexpr bool valid_class(PlayerClass choice) {
            std::find(kSecondarySlots.begin(), kSecondarySlots.end(), choice.secondary) !=
                kSecondarySlots.end() &&
            (choice.tactical == GrenadeKind::Smoke || choice.tactical == GrenadeKind::Flash) &&
-           valid_perk(choice.perk);
+           valid_perk(choice.perk) && valid_attachments(choice.primary, choice.primary_parts) &&
+           valid_attachments(choice.secondary, choice.secondary_parts);
+}
+
+constexpr Attachments attachments_for(const PlayerClass& choice, std::uint8_t slot) {
+    if (slot == choice.primary)
+        return choice.primary_parts;
+    if (slot == choice.secondary)
+        return choice.secondary_parts;
+    return {};
+}
+
+inline Arsenal effective_arsenal(const Arsenal& base, const PlayerClass& choice) {
+    Arsenal result = base;
+    if (valid_class(choice)) {
+        for (auto slot : {choice.primary, choice.secondary}) {
+            if (slot < base.size())
+                result.weapons[slot] =
+                    fitted_weapon(base.at(slot), slot, attachments_for(choice, slot));
+        }
+    }
+    return result;
 }
 
 constexpr bool allowed_primary(const PlayerClass& choice, const HouseRules& rules) {
@@ -99,8 +123,23 @@ constexpr bool valid_class_mask(std::uint8_t owned) {
 
 constexpr PlayerClass bot_class(std::uint8_t id) {
     constexpr std::array presets{
-        kDefaultClasses[0], kDefaultClasses[1], kDefaultClasses[2],
-        PlayerClass{kShotgunSlot, kPistolSlot, GrenadeKind::Flash, Perk::Hardline}};
+        PlayerClass{kRifleSlot,
+                    kPistolSlot,
+                    GrenadeKind::Smoke,
+                    Perk::Quickdraw,
+                    {Attachment::Scope2x, Attachment::None, Attachment::Foregrip}},
+        PlayerClass{kSmgSlot,
+                    kPistolSlot,
+                    GrenadeKind::Flash,
+                    Perk::LightStep,
+                    {Attachment::RedDot, Attachment::Suppressor}},
+        // Keep the support gun's hip accuracy while covering moving allies.
+        kDefaultClasses[2],
+        PlayerClass{kShotgunSlot,
+                    kPistolSlot,
+                    GrenadeKind::Flash,
+                    Perk::Hardline,
+                    {Attachment::None, Attachment::None, Attachment::Foregrip}}};
     return presets[hash_u32(id) % presets.size()];
 }
 

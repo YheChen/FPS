@@ -4016,3 +4016,33 @@ debug and use at most four 320×320 RGBA textures. Layout tests exercise
 - Public spectators see only information their stream contains. No team-private
   UAV or ping messages are added to that stream.
 - No full-screen map, new waypoints or changes to the visibility protocol.
+
+## M111 — Weapon attachments ✅
+
+Classes now hold separate parts for each gun. Both the authoritative
+server and the predicting client derive stats from the original arsenal.
+Reliable weapon status carries the active class so a 45-round rifle works
+even before the first snapshot. The snapshot also identifies each visible
+actor's gun and mounted parts. Older four-field presets load as stock.
+Protocol 53 → 54. Replay version 17 records both builds.
+
+Suppressed fire reaches the shooter and listeners within 25 m. A low-pass
+filter muffles the existing sample without affecting other voices. Damage
+still reaches a distant victim. The server log can trace human and bot
+recipients. A compensator on the support bot cost enough hip accuracy to
+stop the Breakwater capture test. Retaining the stock LMG restored the
+capture under the original deadline, alongside the three fitted bot presets.
+
+**Measured results.** 1,297 server-only tests, 1,310 client-enabled Catch2 cases
+and TLS loopback passed. GCC checked 224 and 281 translation units. Six
+server attachment tests passed 734 assertions, including listeners at 20,
+25, 25.1 and 50 m. A one-minute 12-bot match logged 1,780 shots including
+383 suppressed. The seven generated parts share a 128,212-byte model.
+The browser bundle compiled with warnings as errors.
+
+**Not done, deliberately**
+
+- No movement bonuses, paid content or unlock requirements.
+- Public spectator streams have no listener position and omit suppressed
+  fire events. Completed replays retain the simulation.
+- Fixed weapon modes ignore class attachments.

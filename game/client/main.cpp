@@ -57,6 +57,7 @@
 #include "game/shared/protocol.h"
 
 #include "game/client/atmosphere.h"
+#include "game/client/attachment_models.h"
 #include "game/client/box_scene.h"
 #include "game/client/break_effects.h"
 #include "game/client/character_animation.h"
@@ -433,6 +434,7 @@ struct DrawItem {
     int joint_count = 0;
     std::uint8_t weapon_skin = 0;
     bool upgraded = false;
+    game::Attachments parts{};
 };
 
 // Shortest signed step from `from` to `to`, in (-pi, pi]. bot.h has the
@@ -1294,15 +1296,6 @@ int main(int argc, char** argv) {
     };
     std::map<std::uint16_t, ZombieFigure> zombie_figures;
     std::uint32_t zombie_frame = 0;
-    // Which weapon each remote player is drawn holding. A snapshot does not
-    // carry a slot for other players. Infer it from the fire events, which
-    // already say who shot with what.
-    // The limitation is honest and visible: a player who has not fired since
-    // they spawned is drawn with slot 0, and someone who switches to the
-    // sniper and never pulls the trigger keeps carrying the rifle. Every
-    // player who is a threat to you has fired recently by definition.
-    // Value-initialized to 0, which is that same default.
-    std::array<std::uint8_t, game::kMaxPlayers> remote_weapon_slots{};
     // Last frame's hand transform per player, world space, for the muzzle
     // flash: fire events are handled before the draw list is built, so the
     // current frame's hand does not exist yet when the flash needs a place to
@@ -1517,7 +1510,7 @@ int main(int argc, char** argv) {
     std::unordered_map<std::uint8_t, game::FootstepState> remote_footsteps;
 
     // Skipping a missing config would shift every subsequent network slot.
-    game::Arsenal arsenal;
+    game::Arsenal base_arsenal;
     std::vector<WeaponModel> weapon_models;
     for (const char* weapon_name : game::kWeaponNames) {
         const auto text =
@@ -1527,9 +1520,30 @@ int main(int argc, char** argv) {
             eng::log::error("Missing or invalid weapon config: weapons/{}.cfg", weapon_name);
             return 1;
         }
-        arsenal.weapons.push_back(*parsed);
+        base_arsenal.weapons.push_back(*parsed);
         weapon_models.push_back(load_weapon_model(assets, weapon_name, parsed->melee));
     }
+    game::AttachmentModels attachments;
+    if (!attachments.load(assets))
+        return 1;
+    const auto selected_build = [&] {
+        auto choice = settings.spawn_class(args.weapon);
+        if (args.parts && args.weapon) {
+            if (*args.weapon == choice.primary)
+                choice.primary_parts = *args.parts;
+            else if (*args.weapon == choice.secondary)
+                choice.secondary_parts = *args.parts;
+        }
+        return choice;
+    };
+    game::PlayerClass active_class = selected_build();
+    auto arsenal = game::effective_arsenal(base_arsenal, active_class);
+    const auto equip_class = [&](const game::PlayerClass& choice) {
+        if (choice != active_class) {
+            active_class = choice;
+            arsenal = game::effective_arsenal(base_arsenal, choice);
+        }
+    };
     // The weapon whose model to draw, or nullptr when the model failed to load.
     const auto weapon_model_for = [&weapon_models](std::uint8_t slot) -> const WeaponModel* {
         if (slot >= weapon_models.size() || !weapon_models[slot].loaded()) {
@@ -1570,6 +1584,19 @@ int main(int argc, char** argv) {
     // weapon this build does not have. The generic bang is the honest one.
     const auto fire_sound_for = [&arsenal](std::uint8_t slot) -> const char* {
         return slot < arsenal.size() ? arsenal.weapons[slot].fire_sound.c_str() : "fire.wav";
+    };
+
+    const auto gunshot = [&](std::uint8_t slot, bool suppressed,
+                             const glm::vec3* source = nullptr) {
+        if (!audio)
+            return;
+        const auto path = *assets_root / "sounds" / fire_sound_for(slot);
+        const float gain = 0.9f * settings.effects_volume;
+        if (source)
+            audio->play_at(path, *source, gain, 1.0f, eng::SoundKind::Gunfire,
+                           suppressed ? game::kSuppressedRange : 60.0f, suppressed);
+        else
+            audio->play(path, gain, 1.0f, suppressed);
     };
 
     constexpr float kTargetRadius = 0.4f;
@@ -1662,7 +1689,7 @@ int main(int argc, char** argv) {
 #endif
         reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
         spectator = {};
-        reconnect.hello.player_class = settings.spawn_class(args.weapon);
+        reconnect.hello.player_class = selected_build();
         net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
         if (!net) {
             menu_error = "Could not connect. Check the server address or play locally.";
@@ -1683,12 +1710,12 @@ int main(int argc, char** argv) {
             menu_error = "This mode is not enabled in the editor.";
             return false;
         }
-        auto transport = local.start(map_path, *arena, arena_markers, arsenal, match, bots, skill,
-                                     menu_error, active_boxes, rules);
+        auto transport = local.start(map_path, *arena, arena_markers, base_arsenal, match, bots,
+                                     skill, menu_error, active_boxes, rules);
         if (!transport)
             return false;
         game::ClientHello hello{settings.name};
-        hello.player_class = settings.spawn_class(args.weapon);
+        hello.player_class = selected_build();
         net = game::NetClient::attach(std::move(transport), std::move(hello));
         prediction.emplace(world, spawn, arena_markers.traversal);
         return true;
@@ -2319,7 +2346,6 @@ int main(int argc, char** argv) {
                 tracers.clear();
                 decals.clear();
                 ragdolls.clear();
-                remote_weapon_slots = {};
                 remote_animations.clear();
                 remote_footsteps.clear();
                 remote_hand_transforms.clear();
@@ -2340,6 +2366,10 @@ int main(int argc, char** argv) {
             // --- shot prediction bookkeeping (M57) ----------------------
             // Before the tick loop, so the first tick of a new life predicts
             // on a fresh magazine rather than the dead life's.
+            const auto status = net->take_weapon_status();
+            // Reliable status can precede the first snapshot after spawning.
+            // Always reconcile its magazine against the class in that message.
+            equip_class(status ? status->active_class : net->active_class());
             loadout.owned = net->owned();
             loadout.quickdraw = net->quickdraw();
             loadout.zombie_perks = net->zombie_perks();
@@ -2367,7 +2397,7 @@ int main(int argc, char** argv) {
             // MatchState and WeaponStatus share the reliable channel. Restore
             // the no-reload rule before replaying any unacknowledged shots.
             loadout.chamber = net->match_mode() == game::MatchMode::Oitc;
-            if (const auto status = net->take_weapon_status()) {
+            if (status) {
                 const std::uint8_t slot = arsenal.clamp_slot(status->slot);
                 if (net->combat_frozen() || !net->owns_slot(desired_slot)) {
                     desired_slot = slot;
@@ -2530,21 +2560,6 @@ int main(int argc, char** argv) {
                     // A duel starts looking down the arena at the opponent.
                     if (net->match_mode() == game::MatchMode::Duel)
                         face_duel_opponent(respawn.position);
-                }
-                // Remote slots are inferred from fire events. Search
-                // survivors can retain a weapon between rounds.
-                if (respawn.player < game::kMaxPlayers &&
-                    net->match_mode() == game::MatchMode::Duel) {
-                    // The respawn opens the next round before its snapshot.
-                    const auto& round = net->round();
-                    remote_weapon_slots[respawn.player] =
-                        game::duel_weapon(round.phase == game::RoundPhase::Result
-                                              ? game::next_duel_round(round.number)
-                                              : round.number,
-                                          net->rules().weapons);
-                } else if (respawn.player < game::kMaxPlayers &&
-                           net->match_mode() != game::MatchMode::Search) {
-                    remote_weapon_slots[respawn.player] = 0;
                 }
             }
         }
@@ -2761,7 +2776,7 @@ int main(int argc, char** argv) {
                 if (shot.fired) {
                     const auto weapon_config =
                         game::effective_weapon(loadout, arsenal, loadout.slot);
-                    sound(fire_sound_for(loadout.slot), 0.9f);
+                    gunshot(loadout.slot, weapon_config.suppressed);
                     fire_viewmodel(viewmodel, weapon_config, shot.stab);
                     muzzle_flash_armed = !weapon_config.melee;
                     muzzle_flash_seed = input_sequence;
@@ -2932,7 +2947,7 @@ int main(int argc, char** argv) {
                 sound("dry.wav", 0.7f);
             }
             if (shot.fired) {
-                sound(weapon_config.fire_sound.c_str(), 0.9f);
+                gunshot(loadout.slot, weapon_config.suppressed);
                 fire_viewmodel(viewmodel, weapon_config, shot.stab);
                 // The flash comes out of the drawn barrel, which is not
                 // placed until the camera is built further down the frame.
@@ -3081,11 +3096,7 @@ int main(int argc, char** argv) {
                             fire.input_sequence, confirmation.refused, shot_ledger.pending());
                     }
                 }
-                // The only place a snapshot ever reveals what someone is
-                // holding, so it is the only place the third-person model can
-                // learn it.
                 if (!own_shot && fire.shooter < game::kMaxPlayers) {
-                    remote_weapon_slots[fire.shooter] = fire.slot;
                     if (fire.stab)
                         remote_animations[fire.shooter].stab.start(arsenal.at(fire.slot));
                     else if (const auto found = remote_animations.find(fire.shooter);
@@ -3100,9 +3111,11 @@ int main(int argc, char** argv) {
                 // instead of a slot number to remember.
                 const WeaponModel* shooter_weapon =
                     own_shot ? nullptr : weapon_model_for(arsenal.clamp_slot(fire.slot));
-                const auto& fired_weapon = arsenal.at(fire.slot);
+                const auto fired_weapon =
+                    game::fitted_weapon(base_arsenal.at(fire.slot), fire.slot, fire.parts);
                 if (!fired_weapon.melee)
-                    minimap.fired(fire.shooter, fire.from);
+                    minimap.fired(fire.shooter, fire.from,
+                                  fired_weapon.suppressed ? game::kSuppressedRange : 60.0f);
                 const bool shooter_flashes =
                     !fired_weapon.melee &&
                     (shooter_weapon == nullptr || shooter_weapon->muzzle.has_value());
@@ -3110,8 +3123,10 @@ int main(int argc, char** argv) {
                 if (shooter_weapon != nullptr && shooter_weapon->muzzle) {
                     if (const auto hand = remote_hand_transforms.find(fire.shooter);
                         hand != remote_hand_transforms.end()) {
-                        shooter_muzzle =
-                            glm::vec3(hand->second * glm::vec4{*shooter_weapon->muzzle, 1.0f});
+                        shooter_muzzle = glm::vec3(
+                            hand->second * glm::vec4{attachments.muzzle(fire.slot, fire.parts,
+                                                                        *shooter_weapon->muzzle),
+                                                     1.0f});
                     }
                 }
                 const bool bullets = game::fires_bullets(fired_weapon);
@@ -3176,7 +3191,7 @@ int main(int argc, char** argv) {
                     // and panning works off the normalized direction -- so a
                     // 20 cm error pans as hard as a 20 m one, and your own
                     // gun would wander between your ears as you moved.
-                    sound(fire_sound_for(fire.slot), 0.9f);
+                    gunshot(fire.slot, fired_weapon.suppressed);
                     // Kick and flash the gun you are actually holding. Only
                     // reached for a shot the client did NOT predict, so it
                     // lands a round trip late; a predicted one did all of
@@ -3190,8 +3205,7 @@ int main(int argc, char** argv) {
                     // with a hand-rolled volume ramp, which told you a shot
                     // was far away but never which way to turn; the muzzle
                     // position now drives real panning and attenuation.
-                    sound_at(fire_sound_for(fire.slot), fire.from, 0.9f, 1.0f,
-                             eng::SoundKind::Gunfire);
+                    gunshot(fire.slot, fired_weapon.suppressed, &fire.from);
                 }
             }
             for (const auto& hit : net->take_hit_confirms()) {
@@ -3474,7 +3488,15 @@ int main(int argc, char** argv) {
         const auto viewmodel_skin = skin_for(showing_highlight ? highlight.hero_id()
                                              : online          ? net->my_id()
                                                                : game::kNoPlayer);
-        const auto viewmodel_config = game::effective_weapon(equipped, arsenal, viewmodel_slot);
+        const auto view_parts =
+            showing_highlight
+                ? game::Attachments{}
+                : game::attachments_for(
+                      replay_eye ? playback->subject().active_class : active_class, viewmodel_slot);
+        auto viewmodel_config = game::effective_weapon(
+            equipped, replay_eye ? playback->replay.arsenal : arsenal, viewmodel_slot);
+        if (replay_eye)
+            viewmodel_config = game::fitted_weapon(viewmodel_config, viewmodel_slot, view_parts);
         if (mode != Mode::Editor)
             camera.fov_y_degrees =
                 settings.fov_degrees * game::ads_lerp(viewmodel_config.ads_fov_scale, view_ads);
@@ -3534,7 +3556,8 @@ int main(int argc, char** argv) {
             for (const auto& fire : playback->shots) {
                 if (fire.slot >= arsenal.size())
                     continue;
-                const auto& gun = arsenal.at(fire.slot);
+                const auto gun = game::fitted_weapon(playback->replay.arsenal.at(fire.slot),
+                                                     fire.slot, fire.parts);
                 if (game::fires_bullets(gun))
                     for (const auto& ray : fire.rays) {
                         decals.shot(world, fire.from, ray.to, ray.hit_player != game::kNoPlayer);
@@ -3545,9 +3568,9 @@ int main(int argc, char** argv) {
                 if (replay_eye && fire.shooter == playback->follow) {
                     fire_viewmodel(viewmodel, gun, fire.stab);
                     muzzle_flash_armed = !gun.melee;
-                    sound(fire_sound_for(fire.slot), 0.9f);
+                    gunshot(fire.slot, gun.suppressed);
                 } else
-                    sound_at(fire_sound_for(fire.slot), fire.from, 0.9f);
+                    gunshot(fire.slot, gun.suppressed, &fire.from);
             }
             for (const auto& impact : playback->rockets)
                 rocket_burst(impact.position,
@@ -3599,7 +3622,9 @@ int main(int argc, char** argv) {
                              camera.yaw, camera.pitch, static_cast<float>(dt));
             viewmodel_model = viewmodel_transform(
                 viewmodel, camera, held != nullptr ? held->reach : 0.0f, viewmodel_config.melee,
-                view_ads, held != nullptr ? held->sight : std::optional<glm::vec3>{});
+                view_ads,
+                held != nullptr ? attachments.sight(viewmodel_slot, view_parts, held->sight)
+                                : std::optional<glm::vec3>{});
         } else {
             // Hidden means dead, in the menu, or watching someone else. Forget
             // everything, so coming back raises the weapon rather than
@@ -3639,7 +3664,10 @@ int main(int argc, char** argv) {
         if (muzzle_flash_armed) {
             if (viewmodel_visible && held != nullptr && held->muzzle) {
                 emit_muzzle_flash(particles,
-                                  glm::vec3(viewmodel_model * glm::vec4{*held->muzzle, 1.0f}),
+                                  glm::vec3(viewmodel_model *
+                                            glm::vec4{attachments.muzzle(viewmodel_slot, view_parts,
+                                                                         *held->muzzle),
+                                                      1.0f}),
                                   -glm::vec3(viewmodel_model[2]), muzzle_flash_seed);
             }
             muzzle_flash_armed = false;
@@ -3695,7 +3723,8 @@ int main(int argc, char** argv) {
             // --weapon showing both ends of the same gun is the whole point.
             draw_items.push_back({dummy_model * hand, DrawKind::Weapon,
                                   static_cast<int>(arsenal.clamp_slot(loadout.slot)),
-                                  glm::vec3{1.0f}, -1, 0});
+                                  glm::vec3{1.0f}, -1, 0, 0, false,
+                                  game::attachments_for(active_class, loadout.slot)});
         }
 
         if (mode == Mode::MapPreview && args.screenshot_players) {
@@ -3711,7 +3740,9 @@ int main(int argc, char** argv) {
                                       static_cast<int>(character_skeleton->joint_count())});
                 draw_items.push_back(
                     {model * hand, DrawKind::Weapon,
-                     static_cast<int>(arsenal.clamp_slot(args.weapon.value_or(0)))});
+                     static_cast<int>(arsenal.clamp_slot(args.weapon.value_or(0))), glm::vec3{1.0f},
+                     -1, 0, 0, false,
+                     game::attachments_for(active_class, args.weapon.value_or(0))});
             }
         }
 
@@ -3741,7 +3772,10 @@ int main(int argc, char** argv) {
                     {model * hand, DrawKind::Weapon, static_cast<int>(arsenal.clamp_slot(slot)),
                      glm::vec3{1.0f}, -1, 0, skin_for(id),
                      playback && !showing_highlight &&
-                         game::owns_weapon(playback->actors[id].loadout.upgrades, slot)});
+                         game::owns_weapon(playback->actors[id].loadout.upgrades, slot),
+                     playback && !showing_highlight
+                         ? game::attachments_for(playback->actors[id].active_class, slot)
+                         : game::Attachments{}});
             };
             for (std::uint8_t id = 0; id < game::kMaxPlayers; ++id) {
                 if (showing_highlight) {
@@ -3810,7 +3844,8 @@ int main(int argc, char** argv) {
                 draw_items.push_back({model * hand, DrawKind::Weapon,
                                       static_cast<int>(loadout.slot), glm::vec3{1.0f}, -1, 0,
                                       skin_for(net->my_id()),
-                                      game::owns_weapon(loadout.upgrades, loadout.slot)});
+                                      game::owns_weapon(loadout.upgrades, loadout.slot),
+                                      game::attachments_for(active_class, loadout.slot)});
             }
         }
 
@@ -3895,29 +3930,14 @@ int main(int argc, char** argv) {
                 draw_items.push_back({model, DrawKind::Character, -1, body_color(id), offset,
                                       static_cast<int>(character_skeleton->joint_count())});
 
-                // The Gun Game ladder can move a player to a new weapon
-                // before we see a shot from it.
-                std::uint8_t slot =
-                    id < game::kMaxPlayers ? remote_weapon_slots[id] : std::uint8_t{0};
-                if (id < game::kMaxPlayers && net->match_mode() == game::MatchMode::GunGame &&
-                    net->objectives().mode == net->match_mode())
-                    slot = game::kGunLadder[net->objectives().rungs[id]];
-                if (net->match_mode() == game::MatchMode::Infected && remote.team == game::Team::B)
-                    slot = game::kKnifeSlot;
-                if (net->match_mode() == game::MatchMode::Oitc && slot != game::kKnifeSlot)
-                    slot = game::kPistolSlot;
-                if (net->boss(id))
-                    slot = game::kRocketSlot;
-                // Until the first shot reveals a remote player's exact slot,
-                // show a weapon that can actually be held in the current game.
-                if (!game::owns_weapon(net->rules().weapons, slot))
-                    slot = game::restricted_weapons(0, slot, net->rules(), arsenal.size()).slot;
+                // Both values come from this player's replicated lifetime.
+                const auto slot = remote.weapon_slot;
                 const glm::mat4 weapon_model = model * hand;
-                draw_items.push_back({weapon_model, DrawKind::Weapon,
-                                      static_cast<int>(arsenal.clamp_slot(slot)), glm::vec3{1.0f},
-                                      -1, 0, remote.equipped.skin,
-                                      id < game::kMaxPlayers &&
-                                          game::owns_weapon(net->economy().upgrades[id], slot)});
+                draw_items.push_back(
+                    {weapon_model, DrawKind::Weapon, static_cast<int>(arsenal.clamp_slot(slot)),
+                     glm::vec3{1.0f}, -1, 0, remote.equipped.skin,
+                     id < game::kMaxPlayers && game::owns_weapon(net->economy().upgrades[id], slot),
+                     remote.parts});
                 // Kept for the NEXT frame's fire events, which are drained
                 // before this list exists.
                 remote_hand_transforms[id] = weapon_model;
@@ -4178,6 +4198,9 @@ int main(int argc, char** argv) {
                                     .gpu.draw();
                                 ++draw_calls;
                             }
+                            draw_calls += attachments.draw(*depth_shader, item.model,
+                                                           static_cast<std::uint8_t>(item.mesh),
+                                                           item.parts, true);
                         }
                         break;
                 }
@@ -4279,6 +4302,8 @@ int main(int argc, char** argv) {
                         ++draw_calls;
                     }
                     white.bind(0);
+                    draw_calls += attachments.draw(
+                        *lit_shader, item.model, static_cast<std::uint8_t>(item.mesh), item.parts);
                 }
                 continue;
             }
@@ -4446,6 +4471,9 @@ int main(int argc, char** argv) {
                 primitive.gpu.draw();
                 ++draw_calls;
             }
+            white.bind(0);
+            draw_calls +=
+                attachments.draw(*lit_shader, viewmodel_model, viewmodel_slot, view_parts);
         }
 
         // Resolve the HDR scene to the screen. Everything below this point
@@ -4559,6 +4587,7 @@ int main(int argc, char** argv) {
                 // match left in it. The history and the ledger are numbered
                 // by the previous connection's sequences, which restart.
                 loadout = {};
+                equip_class(next == Mode::Offline ? selected_build() : game::PlayerClass{});
                 game::reset_loadout(loadout, arsenal);
                 weapon_history.clear();
                 shot_ledger.clear();
@@ -4905,7 +4934,10 @@ int main(int argc, char** argv) {
             };
 
             if (!hardcore)
-                game::ui::draw_reticle(*overlay, center, gap, 1.0f - scope, settings);
+                game::ui::draw_reticle(
+                    *overlay, center, gap,
+                    1.0f - (view_parts.optic == game::Attachment::RedDot ? view_ads : scope),
+                    settings);
 
             if (scope > 0.0f) {
                 const ImVec2 display = ImGui::GetIO().DisplaySize;

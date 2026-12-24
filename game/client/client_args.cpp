@@ -291,6 +291,27 @@ ClientArgs parse_client_args(int argc, char** argv) {
             args.aim = true;
         } else if (arg == "--auto-walk") {
             args.auto_walk = true;
+        } else if (arg == "--optic" || arg == "--suppressor" || arg == "--foregrip" ||
+                   arg == "--extended") {
+            if (!args.parts)
+                args.parts.emplace();
+            if (arg == "--optic") {
+                const auto value = next_value().value_or("");
+                if (value == "dot")
+                    args.parts->optic = Attachment::RedDot;
+                else if (value == "2x")
+                    args.parts->optic = Attachment::Scope2x;
+                else if (value == "4x")
+                    args.parts->optic = Attachment::Scope4x;
+                else
+                    args.error = "Choose --optic dot, 2x or 4x.";
+            } else if (arg == "--suppressor") {
+                args.parts->muzzle = Attachment::Suppressor;
+            } else if (arg == "--foregrip") {
+                args.parts->grip = Attachment::Foregrip;
+            } else {
+                args.parts->magazine = Attachment::Extended;
+            }
         } else if (arg == "--weapon") {
             if (const auto value = next_value()) {
                 std::uint8_t slot = 0;
@@ -390,6 +411,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
         if (!valid_room_code(*args.room))
             args.error = "Enter four letters for the room code, excluding I and O.";
     }
+    if (args.parts && (!args.weapon || !valid_attachments(*args.weapon, *args.parts)))
+        args.error = "Choose a compatible gun with --weapon to preview attachments.";
     if (args.room && args.create_private)
         args.error = "Choose either --room or --create-private.";
     if ((args.room || args.create_private) && (args.bots || args.replay_path))

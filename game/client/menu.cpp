@@ -30,6 +30,7 @@
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
 #include "game/client/zombie_setup.h"
+#include "game/shared/attachments.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/house_presets.h"
 #include "game/shared/house_rules.h"
@@ -669,33 +670,77 @@ struct Column {
         return MenuAction::None;
     }
 
-    void classes(Settings& prefs, const NetClient* net) const {
+    void attachments(std::uint8_t slot, Attachments& parts) const {
+        text(draw, at(0, 292), 18 * s, accent, action_name(kWeaponActions[slot]), kMiddle, true);
+        if (slot == kRocketSlot) {
+            text(draw, at(0, 338), 20 * s, white, "The launcher takes no attachments.", kMiddle);
+            return;
+        }
+        const auto row = [&](float dy, const char* label, Socket socket, Attachment& selected) {
+            const AttachmentOptions options{slot, socket, selected};
+            if (options.count == 1) {
+                text(draw, at(0, dy), 21 * s, muted, label, kMiddle);
+                text(draw, at(254, dy), 18 * s, muted, "Fixed", kCenter, true);
+                return;
+            }
+            const auto index =
+                choice(dy, label, attachment_name(selected), options.index, options.count);
+            selected = options.values[index];
+            const bool stock = selected == Attachment::None;
+            const auto preview = options.values[1];
+            const auto detail = stock ? std::format("{}   /   {}", attachment_name(preview),
+                                                    attachment_effect(preview))
+                                      : std::string(attachment_effect(selected));
+            const float size = 17 * s;
+            text(draw, at(kWidth, dy + 36),
+                 size * std::min(1.0f, kWidth * s / measure(size, detail).x),
+                 stock ? muted : accent, detail, {1, 0.5f});
+        };
+        row(333, "Optic", Socket::Optic, parts.optic);
+        row(413, "Muzzle", Socket::Muzzle, parts.muzzle);
+        row(493, "Grip", Socket::Grip, parts.grip);
+        row(573, "Magazine", Socket::Magazine, parts.magazine);
+    }
+
+    void classes(Settings& prefs, const NetClient* net, int& section) const {
         title("CLASSES", 143, 67);
         segments(205, nullptr, prefs.selected_class, std::array{"CLASS 1", "CLASS 2", "CLASS 3"});
+        segments(251, nullptr, section, std::array{"LOADOUT", "PRIMARY MODS", "SIDEARM MODS"});
         auto& preset = prefs.classes[prefs.selected_class];
-        const auto weapon = [&](float dy, const char* label, std::uint8_t& slot,
+        if (section != 0) {
+            if (section == 1)
+                attachments(preset.primary, preset.primary_parts);
+            else
+                attachments(preset.secondary, preset.secondary_parts);
+            return;
+        }
+        const auto weapon = [&](float dy, const char* label, std::uint8_t& slot, Attachments& parts,
                                 std::span<const std::uint8_t> slots) {
             const auto index = static_cast<std::size_t>(
                 std::find(slots.begin(), slots.end(), slot) - slots.begin());
-            slot = slots[choice(dy, label, action_name(kWeaponActions[slot]), index, slots.size())];
+            const auto next =
+                choice(dy, label, action_name(kWeaponActions[slot]), index, slots.size());
+            if (next != index) {
+                slot = slots[next];
+                parts = {};
+            }
         };
-        weapon(267, "Primary", preset.primary, kPrimarySlots);
-        weapon(327, "Secondary", preset.secondary, kSecondarySlots);
+        weapon(307, "Primary", preset.primary, preset.primary_parts, kPrimarySlots);
+        weapon(360, "Secondary", preset.secondary, preset.secondary_parts, kSecondarySlots);
         constexpr std::array tacticals{GrenadeKind::Smoke, GrenadeKind::Flash};
         const bool smoke = preset.tactical == GrenadeKind::Smoke;
-        preset.tactical = tacticals[choice(387, "Tactical", smoke ? "Smoke" : "Flash",
+        preset.tactical = tacticals[choice(413, "Tactical", smoke ? "Smoke" : "Flash",
                                            smoke ? 0u : 1u, tacticals.size())];
         const bool restricted =
             net && (net->rules().weapons != HouseRules{}.weapons || !net->rules().grenades);
-        text(draw, at(0, 431), 17 * s, muted,
+        text(draw, at(0, 455), 17 * s, muted,
              restricted ? "House rules limit weapons or grenades this match."
                         : "Every class includes a knife and a frag.",
              kMiddle);
-        draw->AddLine(at(0, 454), at(kWidth, 454), line);
-        preset.perk = static_cast<Perk>(choice(495, "Perk", perk_name(preset.perk),
+        preset.perk = static_cast<Perk>(choice(501, "Perk", perk_name(preset.perk),
                                                static_cast<std::size_t>(preset.perk),
                                                static_cast<std::size_t>(Perk::Hardline) + 1));
-        text(draw, at(0, 539), 17 * s, white, perk_description(preset.perk), kMiddle);
+        text(draw, at(0, 543), 17 * s, white, perk_description(preset.perk), kMiddle);
         draw->AddLine(at(0, 564), at(kWidth, 564), line);
         const bool blocked = net && !allowed_primary(preset, net->rules());
         text(draw, at(0, 592), 20 * s, blocked ? danger : accent,
@@ -1159,6 +1204,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                     players_ = {};
                 if (page == Page::Cosmetics && page_ != page)
                     cosmetics_ = {};
+                if (page == Page::Classes && page_ != page)
+                    class_tab_ = 0;
                 page_ = page;
             }
             const bool hot = ImGui::IsItemHovered();
@@ -1297,7 +1344,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (profile_.restored)
             last_tier_.reset();
     } else if (page_ == Page::Classes) {
-        body.classes(settings, status.net);
+        body.classes(settings, status.net, class_tab_);
     } else if (page_ == Page::Library && status.context == MenuContext::Match && status.net) {
         switch (library_.draw(body.at(0, 0), s, *status.net)) {
             case LibraryChoice::Back:

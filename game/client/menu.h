@@ -138,6 +138,7 @@ private:
     LibraryScreen library_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     int preferences_ = 0;
+    int class_tab_ = 0;
     int controls_ = 0;
     std::optional<Action> capture_;
     std::optional<PadAction> pad_capture_;

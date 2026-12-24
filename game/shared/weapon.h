@@ -113,6 +113,11 @@ struct WeaponConfig {
     // a weapon that says nothing about sound (the knife) audible.
     std::string fire_sound = "fire.wav";
 
+    // Derived only from the active class. Replay files store the base
+    // arsenal and the class separately.
+    float recoil_scale = 1.0f;
+    bool suppressed = false;
+
     float shot_interval_seconds() const { return 60.0f / rounds_per_minute; }
     float stab_seconds() const { return 2.0f * shot_interval_seconds(); }
 };

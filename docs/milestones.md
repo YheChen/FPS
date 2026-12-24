@@ -3986,3 +3986,33 @@ all weapon views and a live ragdoll on a virtual display.
 - Slide holds a crouched stride, mantle mixes jump and crouch, and reload
   uses the existing procedural motion. The kit has no first-person arms.
 - Player skin selection and weapon attachments are outside this milestone.
+
+## M110 — A minimap ✅
+
+The map loader projects collision triangles into up to four floor textures.
+Waist-high slices preserve open doors. Ranking levels by floor area initially
+missed Arena02's elevated gallery. The separation threshold now accounts for
+the last walkable step. The HUD chooses a band at foot height, then draws
+the same transform for the plan, headings, objectives, pings and shot rings.
+
+Hearing a runner puts their pose in a snapshot. Sharing the head anchor,
+frustum, smoke and solid checks with nameplates prevents the minimap from
+turning that into tracking. An earned UAV samples otherwise hidden enemies
+once per sweep. Carried objectives use filtered positions. Shot marks last
+36 ticks and expire on a change of viewer. The watched player's eyes drive
+visibility even from the chase camera. No protocol change.
+
+**Measured results.** The focused suite passed 4,739 assertions in 97 cases.
+All 1,280 server-only tests, 1,293 client-enabled Catch2 cases and TLS
+loopback passed. GCC checked 223 and 279 translation units. A six-bot CTF
+server ran for 60 seconds. The CPU scan found walkable pixels at every
+spawn across all 14 GLBs. Plans took 3.3–31.3 ms to build locally in
+debug and use at most four 320×320 RGBA textures. Layout tests exercise
+11 display sizes and six control sets.
+
+**Not done, deliberately**
+
+- Very small landings share a floor. Windows too small to fit the panel hide it.
+- Public spectators see only information their stream contains. No team-private
+  UAV or ping messages are added to that stream.
+- No full-screen map, new waypoints or changes to the visibility protocol.

@@ -241,8 +241,12 @@ struct Column {
                                 : hot  ? kHover
                                        : kField,
                                 2 * s);
-            text(draw, at(dx + width * 0.5f - 2, dy), 18 * s, chosen ? ink : white, options[i],
-                 kCenter, true);
+            const float pixels = 18 * s;
+            const float measured = measure(pixels, options[i], true).x;
+            const float available = (width - 10) * s;
+            text(draw, at(dx + width * 0.5f - 2, dy),
+                 measured > available ? pixels * available / measured : pixels,
+                 chosen ? ink : white, options[i], kCenter, true);
         }
         ImGui::PopID();
     }
@@ -706,8 +710,8 @@ struct Column {
                   std::optional<RankTier> tier) const {
         title("SETTINGS", 143, 67);
         segments(205, nullptr, section,
-                 std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "PROFILE"});
-        if (section == 4) {
+                 std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "MAP", "PROFILE"});
+        if (section == 5) {
             profile.draw(draw, at(0, 0), kWidth, s, prefs, lobby, tier);
             return;
         }
@@ -778,6 +782,22 @@ struct Column {
                 slider(460, "Outer deadzone", prefs.pad_outer, 0.0f, 0.3f,
                        std::format("{:.0f}%", prefs.pad_outer * 100));
                 toggle(535, "Swap move and look sticks", prefs.pad_swap_sticks);
+                break;
+            case 4:
+                toggle(263, "Show minimap", prefs.minimap);
+                segments(320, "Orientation", prefs.minimap_rotate,
+                         std::array{"NORTH UP", "ROTATE"});
+                slider(372, "Map size", prefs.minimap_size, 0.75f, 1.5f,
+                       std::format("{:.0f}%", prefs.minimap_size * 100));
+                slider(442, "Zoom", prefs.minimap_zoom, 0.5f, 2.0f,
+                       std::format("{:.2f}x", prefs.minimap_zoom));
+                draw->AddLine(at(0, 500), at(kWidth, 500), line);
+                text(draw, at(0, 531), 17 * s, muted,
+                     prefs.minimap_rotate ? "Your view always points up on the map."
+                                          : "The map stays still as you turn.",
+                     kMiddle);
+                text(draw, at(0, 559), 17 * s, muted, "Zoom out to see more of the arena.",
+                     kMiddle);
                 break;
         }
         ImGui::PopID();

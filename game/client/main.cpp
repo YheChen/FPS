@@ -79,6 +79,7 @@
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
+#include "game/client/minimap_view.h"
 #include "game/client/mode_display.h"
 #include "game/client/moderation_ui.h"
 #include "game/client/net_client.h"
@@ -1139,8 +1140,14 @@ int main(int argc, char** argv) {
     eng::log::set_level(args.audio_trace ? eng::log::Level::Trace : eng::log::Level::Debug);
     eng::log::info("FPS client starting (engine {})", eng::version_string());
 
-    auto window =
-        eng::Window::create({.title = "FPS", .width = 1280, .height = 720, .vsync = args.vsync});
+    if ((args.screenshot_phone || args.screenshot_minimap) && !args.screenshot) {
+        eng::log::error("Phone and minimap capture require --screenshot");
+        return 1;
+    }
+    auto window = eng::Window::create({.title = "FPS",
+                                       .width = args.screenshot_phone ? 844 : 1280,
+                                       .height = args.screenshot_phone ? 390 : 720,
+                                       .vsync = args.vsync});
     if (!window) {
         return 1;
     }
@@ -1153,7 +1160,7 @@ int main(int argc, char** argv) {
         game::save_settings(settings);
     }
 #else
-    constexpr bool touch_enabled = false;
+    const bool touch_enabled = args.screenshot_phone;
 #endif
     auto imgui = eng::ImGuiLayer::create(*window);
     // Both vertex stages get the same skinning helper prepended, so the two
@@ -1304,6 +1311,7 @@ int main(int argc, char** argv) {
     std::unordered_map<std::uint8_t, glm::mat4> remote_hand_transforms;
 
     game::MapMarkers arena_markers;
+    game::MinimapView minimap;
     game::BreakState practice_cover;
     bool seen_cover = false;
     game::TraversalEffects traversal_fx;
@@ -1408,10 +1416,15 @@ int main(int argc, char** argv) {
         barriers.apply(world, 0xffff);  // Disabled outside Zombies, including practice.
         seen_cover = false;
         practice_cover = {};
-        if (active_boxes)
+        minimap.reset();
+        if (active_boxes) {
             game::add_box_collision(world, *active_boxes);
-        else
-            game::add_map_collision(world, game::map_meshes(*arena));
+            minimap.hud.upload(game::make_minimap_plan(*active_boxes));
+        } else {
+            const auto meshes = game::map_meshes(*arena);
+            game::add_map_collision(world, meshes);
+            minimap.hud.upload(game::make_minimap_plan(meshes));
+        }
         eng::log::info("Physics: {} static bodies", world.body_count());
 
         spawn = arena_markers.spawns.front();
@@ -1809,6 +1822,7 @@ int main(int argc, char** argv) {
         kill_feed.clear();
         ping_wheel = {};
         ping_markers = {};
+        minimap.reset();
     };
 
     float view_yaw = 0.0f;
@@ -1929,6 +1943,7 @@ int main(int argc, char** argv) {
         kill_feed.clear();
         ping_wheel = {};
         ping_markers = {};
+        minimap.reset();
         recent_commands.clear();
         remote_render_tick = -1.0;
         sync_cursor();
@@ -1986,6 +2001,7 @@ int main(int argc, char** argv) {
     // and the browser's requestAnimationFrame callback (emscripten owns the
     // loop there and code must not block).
     const auto frame = [&]() {
+        minimap.begin_frame();
 #if defined(__EMSCRIPTEN__)
         const auto package = packages.poll();
         if (package == game::WebMaps::State::Loading)
@@ -2275,6 +2291,7 @@ int main(int argc, char** argv) {
             if (net->match_phase() != previous_phase || net->round_result()) {
                 ping_wheel = {};
                 ping_markers = {};
+                minimap.reset();
             }
             if (const auto info = net->take_room_info()) {
                 reconnect.hello.room = info->code;
@@ -3084,6 +3101,8 @@ int main(int argc, char** argv) {
                 const WeaponModel* shooter_weapon =
                     own_shot ? nullptr : weapon_model_for(arsenal.clamp_slot(fire.slot));
                 const auto& fired_weapon = arsenal.at(fire.slot);
+                if (!fired_weapon.melee)
+                    minimap.fired(fire.shooter, fire.from);
                 const bool shooter_flashes =
                     !fired_weapon.melee &&
                     (shooter_weapon == nullptr || shooter_weapon->muzzle.has_value());
@@ -4778,6 +4797,20 @@ int main(int argc, char** argv) {
         const bool hardcore = online && !observing() && net->rules().hardcore;
         const bool scores_open =
             online && (scoreboard_held || net->match_phase() == game::MatchPhase::Ended);
+        if (settings.minimap && !in_menu && !show_debug && !scores_open && !showing_highlight &&
+            !kill_cam_active && !chat_open) {
+            if (online && !net->rules().hardcore && !net->paused() && !net->buy_phase()) {
+                minimap.draw(*net, observing() ? spectator.follow() : watching, camera,
+                             player.position, movement, remote_render_tick, world, ping_markers,
+                             settings, arena_markers, touch_enabled, args.minimap_trace);
+            } else if ((mode == Mode::Offline && !fly_mode) ||
+                       (mode == Mode::MapPreview && args.screenshot_minimap)) {
+                const auto feet = fly_mode ? camera.position - glm::vec3{0, movement.eye_height, 0}
+                                           : player.position;
+                minimap.hud.draw({feet, camera.yaw}, settings, nullptr, arena_markers,
+                                 touch_enabled);
+            }
+        }
         if (showing_highlight && !in_menu) {
             highlight.draw_card();
         } else if (online && !in_menu) {

@@ -221,6 +221,10 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.crosshair_size = 2.0f;
     s.colourblind = true;
     s.sound_cues = true;
+    s.minimap = false;
+    s.minimap_rotate = false;
+    s.minimap_size = 1.3f;
+    s.minimap_zoom = 0.65f;
     game::apply_touch_defaults(s);
     CHECK(s.touch_configured);
     CHECK(s.ao == Quality::Low);
@@ -271,6 +275,33 @@ TEST_CASE("visual sound cues are opt-in and reset with display preferences", "[s
     REQUIRE(s.sound_cues);
     game::reset_preferences(s, true);
     CHECK_FALSE(s.sound_cues);
+}
+
+TEST_CASE("the minimap defaults on, rotates with the player and bounds saved preferences",
+          "[settings][minimap]") {
+    const auto defaults = game::parse_settings("name=Echo");
+    CHECK(defaults.minimap);
+    CHECK(defaults.minimap_rotate);
+    CHECK(defaults.minimap_size == 1.0f);
+    CHECK(defaults.minimap_zoom == 1.0f);
+    const auto invalid =
+        game::parse_settings("minimap=-1\nminimap_rotate=2\nminimap_size=nan\nminimap_zoom=inf");
+    CHECK(invalid == Settings{});
+    auto prefs =
+        game::parse_settings("minimap=0\nminimap_rotate=0\nminimap_size=3\nminimap_zoom=0");
+    CHECK_FALSE(prefs.minimap);
+    CHECK_FALSE(prefs.minimap_rotate);
+    CHECK(prefs.minimap_size == 1.5f);
+    CHECK(prefs.minimap_zoom == 0.5f);
+    CHECK(game::parse_settings(game::serialize_settings(prefs)) == prefs);
+    game::reset_preferences(prefs, true);
+    CHECK(prefs.minimap);
+    CHECK(prefs.minimap_rotate);
+    CHECK(prefs.minimap_size == 1.0f);
+    CHECK(prefs.minimap_zoom == 1.0f);
+    const auto opposite = game::parse_settings("minimap_size=-2\nminimap_zoom=6");
+    CHECK(opposite.minimap_size == 0.75f);
+    CHECK(opposite.minimap_zoom == 2.0f);
 }
 
 TEST_CASE("graphics quality is independent per effect and resets for the device", "[settings]") {

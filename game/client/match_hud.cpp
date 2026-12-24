@@ -17,6 +17,7 @@
 #include "game/client/cosmetic_art.h"
 #include "game/client/duel_hud.h"
 #include "game/client/match_panels.h"
+#include "game/client/minimap_contacts.h"
 #include "game/client/mode_display.h"
 #include "game/client/ping.h"
 #include "game/client/ui.h"
@@ -632,6 +633,7 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
     // A snapshot can include teammates, radar contacts or a recently visible
     // enemy. Only put a label above a head the camera can actually see.
     Markers markers;
+    const MinimapSight sight{world, camera, net.smoke_clouds(), net.server_tick()};
     for (const auto& [id, player] : net.players()) {
         if (id == net.my_id() || id == watching || !player.seen_in_snapshot)
             continue;
@@ -655,12 +657,8 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
         const auto pose = player.history.sample(render_tick);
         if (!pose || !(pose->flags & kFlagAlive))
             continue;
-        const auto head =
-            pose->position + glm::vec3{0, (pose->flags & kFlagCrouching) ? 1.05f : 1.65f, 0};
-        const auto offset = head - camera.position;
-        const auto distance = glm::length(offset);
-        if (distance < 0.01f || world.raycast(camera.position, offset / distance, distance) ||
-            smoke_blocks(net.smoke_clouds(), camera.position, head, net.server_tick()))
+        const auto head = nameplate_head(pose->position, (pose->flags & kFlagCrouching) != 0);
+        if (!sight.visible(head))
             continue;
         if (net.boss(id)) {
             markers.add(camera, head + glm::vec3{0, 0.4f, 0},

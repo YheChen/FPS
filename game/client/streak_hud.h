@@ -78,50 +78,12 @@ inline void text(ImDrawList* draw, ImVec2 center, float size, ImU32 tint, std::s
                   label.data(), label.data() + label.size());
 }
 
-// Camera-relative horizontal offsets, with negative y pointing up the radar.
+// Camera-relative horizontal offsets, with negative y pointing up the screen.
 inline glm::vec2 bearing(const eng::Camera& camera, const glm::vec3& position) {
     const auto delta = position - camera.position;
     const float c = std::cos(camera.yaw);
     const float s = std::sin(camera.yaw);
     return {delta.x * c + delta.z * s, delta.z * c - delta.x * s};
-}
-
-inline void radar(const NetClient& net, const eng::Camera& camera, ImDrawList* draw, float s) {
-    constexpr float range = 36.0f;
-    const float radius = 72 * s;
-    const ImVec2 center{94 * s, (ImGui::GetIO().DisplaySize.x < 720 * s ? 196 : 92) * s};
-    const auto point = [&](float x, float y) {
-        return ImVec2{center.x + x * radius, center.y + y * radius};
-    };
-    draw->AddCircleFilled(center, radius, kPanel, 48);
-    draw->AddCircle(center, radius, kGhost, 48);
-    constexpr ImU32 grid = IM_COL32(127, 203, 244, 88);
-    draw->AddCircle(center, radius * 0.5f, grid, 36);
-    draw->AddLine(point(-1, 0), point(1, 0), grid);
-    draw->AddLine(point(0, -1), point(0, 1), grid);
-    draw->AddTriangleFilled(point(0, -0.10f), point(-0.07f, 0.06f), point(0.07f, 0.06f), kGold);
-
-    // Snapshot history pins blips to one sweep per second even while the
-    // camera turns. Skipped packets interpolate at the same server tick.
-    const int elapsed = (600 - net.uav_ticks()) % 60;
-    const float pulse = static_cast<float>(elapsed) / 60.0f;
-    draw->AddCircle(center, radius * pulse, grid, 48, 2 * s);
-    for (const auto& [id, player] : net.players()) {
-        if (id == net.my_id() || net.same_team(id) || !player.seen_in_snapshot || !player.alive) {
-            continue;
-        }
-        const auto sample = player.history.sample(static_cast<double>(net.server_tick()) - elapsed);
-        if (!sample || (sample->flags & kFlagAlive) == 0) {
-            continue;
-        }
-        const auto delta = bearing(camera, sample->position);
-        const auto unit = delta / std::max(range, glm::length(delta) / 0.94f);
-        const ImVec2 pos = point(unit.x, unit.y);
-        draw->AddCircleFilled(pos, 4.0f * s, kRed);
-        draw->AddCircle(pos, (5.0f + 5.0f * pulse) * s, kRed, 16);
-    }
-    text(draw, point(0, 0.72f), 14 * s, IM_COL32_WHITE,
-         net.infected() ? "SURVIVOR" : std::format("UAV {}s", (net.uav_ticks() + 59) / 60));
 }
 
 inline void rewards(const NetClient& net, ImDrawList* draw, float s) {
@@ -225,9 +187,6 @@ inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera) {
     if (net.self_alive()) {
         if (net.match_mode() != MatchMode::Infected)
             streak_ui::rewards(net, draw, s);
-        if (net.uav_ticks() > 0) {
-            streak_ui::radar(net, camera, draw, s);
-        }
     }
     for (const auto& sentry : net.sentries()) {
         const bool friendly = sentry.owner == net.my_id() || net.same_team(sentry.owner);

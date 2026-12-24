@@ -57,6 +57,59 @@ jobs:
             python3 tests/net/caddy_smoke.py --build build --desktop
           fi
 
+      - name: Capture each minimap and verify live sight filtering
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/map-profile
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/minimaps"
+          mkdir -p "$directory" "$FPS_USER_DATA_DIR"
+          capture_map() {
+            local file="$directory/$1.png"
+            shift
+            xvfb-run -a ./build/game/fps_client --quality low --fixed-yaw 0.25 --fixed-pitch -0.1 \
+              --run-seconds 3 --screenshot "$file" "$@"
+            test -s "$file"
+          }
+          for size in desktop phone; do
+            options=()
+            if [ "$size" = phone ]; then options+=(--screenshot-phone); fi
+            for map in assets/maps/*.glb assets/maps/*.json; do
+              name="${map##*/}"
+              capture_map "${name//./-}-$size" --map "maps/$name" "${options[@]}"
+            done
+            for marker in hill_0 point_2; do
+              capture_map "twinspan-$marker-$size" --map maps/twinspan.glb \
+                --screenshot-marker "$marker" --screenshot-minimap "${options[@]}"
+            done
+          done
+          ./build/game/fps_server --port 18721 --bots 12 --mode tdm --map maps/arena01.glb \
+            --run-seconds 90 >"$RUNNER_TEMP/minimap-server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 2
+          capture_map match --connect 127.0.0.1:18721 --auto-fire --auto-walk --minimap-trace \
+            --screenshot-at 8 --run-seconds 55 >"$RUNNER_TEMP/minimap-client.log" 2>&1
+          grep -F 'Minimap: wall contact hidden, UAV filter admits it: true' "$RUNNER_TEMP/minimap-client.log" || {
+            tail -25 "$RUNNER_TEMP/minimap-client.log"
+            exit 1
+          }
+          kill -INT "$server"
+          wait "$server"
+          trap - EXIT
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: minimap-screenshots
+          path: ${{ runner.temp }}/minimaps/*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Verify the kit players and weapon sights on a virtual display
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

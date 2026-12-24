@@ -95,7 +95,7 @@ built outside this list.
 | [x] | [M103 — Heatmaps and balance reports](#m103--heatmaps-and-weapon-balance-reports) | M | — |
 | — | [R — Split ServerGame and the client by mode](#r--split-servergame-and-the-client-by-mode-on-demand) | M | on demand |
 | [x] | [M109 — Real players and guns, from a CC0 kit](#m109--real-players-and-guns-from-a-cc0-kit) | XL | — |
-| [ ] | [M110 — A minimap](#m110--a-minimap) | M | M86 |
+| [x] | [M110 — A minimap](#m110--a-minimap) | M | M86 |
 | [ ] | [M111 — Weapon attachments](#m111--weapon-attachments) | L | M83, M109 helps |
 | [ ] | [M112 — Doors, lifts and ladders](#m112--doors-lifts-and-ladders) | XL | M99, M107 |
 | [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |

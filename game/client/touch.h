@@ -38,6 +38,7 @@ struct TouchCircle {
 // same circles so resizing or rotating cannot separate labels from hits.
 struct TouchLayout {
     std::array<TouchCircle, kTouchButtonCount> buttons{};
+    glm::vec2 stick_center{};
     float stick_radius = 0.0f;
 };
 
@@ -56,6 +57,8 @@ constexpr TouchKit touch_kit(MatchMode mode, Team team, bool shopping) {
 }
 
 TouchLayout touch_layout(glm::vec2 display, TouchKit kit = TouchKit::Standard);
+// Reserve the full square around the map so corners and labels stay clear of controls.
+TouchCircle minimap_layout(glm::vec2 display, float scale, float size, bool touch);
 glm::vec2 touch_stick(glm::vec2 offset, float radius);
 glm::vec2 touch_drag(glm::vec2 delta, float height, float sensitivity);
 

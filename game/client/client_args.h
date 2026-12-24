@@ -28,6 +28,9 @@ struct ClientArgs {
                                 // block on swap (macOS throttles occluded windows)
     eng::NetSimConfig net_sim;  // --fake-latency/--fake-jitter/--fake-loss
     // Automated-verification hooks (harmless in normal play):
+    bool screenshot_phone = false;
+    bool screenshot_minimap = false;
+    bool minimap_trace = false;
     bool auto_fire = false;   // pull the trigger every other tick
     bool auto_ping = false;   // hold the wheel from 1 to 3 s and release on Defend here
     bool scoreboard = false;  // hold the scoreboard open for a screenshot

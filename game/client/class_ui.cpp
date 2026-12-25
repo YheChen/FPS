@@ -113,9 +113,9 @@ void draw_class_picker(const NetClient& net, const Settings& settings, bool touc
     } else if (search && !warmup) {
         detail = std::format("{}   /   Buy gear next round", perk_name(preset.perk));
     } else {
-        detail = action_name(kWeaponActions[preset.primary]);
+        detail = kWeaponLabels[preset.primary];
         if (owns_weapon(rules.weapons, preset.secondary))
-            detail += std::format("  /  {}", action_name(kWeaponActions[preset.secondary]));
+            detail += std::format("  /  {}", kWeaponLabels[preset.secondary]);
         if (rules.grenades)
             detail += preset.tactical == GrenadeKind::Smoke ? "  /  Smoke" : "  /  Flash";
         detail += std::format("  /  {}", perk_name(preset.perk));

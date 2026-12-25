@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 
+#include "game/client/hotbar.h"
 #include "game/client/match_hud.h"
 #include "game/client/ping.h"
 #include "game/client/touch.h"
@@ -107,8 +108,11 @@ Prompt instruction(Lesson lesson, const Settings& settings, const PlayerState& p
                                 button(Action::Aim, PadAction::Aim, "the crosshair")),
                     TouchButton::Aim};
         case Lesson::Switch: {
-            const auto next = cycle_weapon(loadout.slot, 1, loadout.owned);
-            const auto cycle = button(kWeaponActions[next], PadAction::Cycle, "the double arrows");
+            const Hotbar hotbar{loadout.owned};
+            const auto next = hotbar.index(hotbar.cycle(loadout.slot, 1));
+            if (!next)
+                return {};
+            const auto cycle = button(kWeaponActions[*next], PadAction::Cycle, "the double arrows");
             return {std::format("Tap {}{} to switch weapons", cycle,
                                 touch || controller ? "" : " or scroll"),
                     TouchButton::Cycle};

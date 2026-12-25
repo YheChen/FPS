@@ -17,6 +17,7 @@
 #include "game/client/challenge_ui.h"
 #include "game/client/competition_hud.h"
 #include "game/client/cosmetic_art.h"
+#include "game/client/match_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/scoreboard.h"
@@ -885,7 +886,9 @@ void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double ti
         return;
     }
     float y =
-        display.y - (scores_open || !net.self_alive() ? 20 : (display.x < 656 * s ? 150 : 116)) * s;
+        display.y -
+        (scores_open || !net.self_alive() ? 20 : (display.x < kStackSlotsBelow * s ? 150 : 116)) *
+            s;
     if (open) {
         y -= 72 * s;
         ImGui::SetNextWindowPos({x, y});

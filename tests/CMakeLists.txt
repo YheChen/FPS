@@ -22,6 +22,7 @@ add_executable(engine_tests
     game/surface_tests.cpp
     client/atmosphere_tests.cpp
     client/gamepad_tests.cpp
+    client/grenade_hud_tests.cpp
     client/rocket_view_tests.cpp
     client/weapon_effects_tests.cpp
     client/ping_tests.cpp

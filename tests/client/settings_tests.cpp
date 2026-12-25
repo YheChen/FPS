@@ -1,12 +1,16 @@
 #include "game/client/settings.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/client/class_ui.h"
+#include "game/client/hotbar.h"
 #include "game/client/weapon_controls.h"
 #include "game/shared/attachments.h"
 #include "game/shared/protocol.h"
@@ -23,17 +27,14 @@ TEST_CASE("all eight weapons and the Search shop have distinct usable controls",
     const auto defaults = game::parse_settings("bind.smoke=6\nbind.flash=7");
     CHECK(defaults == Settings{});
     eng::InputState input;
+    constexpr std::array purchases{BuyItem::Rifle,  BuyItem::Smg,   BuyItem::Shotgun,
+                                   BuyItem::Sniper, BuyItem::Armor, BuyItem::Pistol,
+                                   BuyItem::Lmg,    BuyItem::None};
     for (std::size_t i = 0; i < game::kWeaponActions.size(); ++i) {
         input.begin_frame();
         input.apply_key(static_cast<eng::Key>(static_cast<std::size_t>(eng::Key::Num1) + i), true);
         CHECK(defaults.pressed(input, game::kWeaponActions[i]));
-        const auto purchase = game::requested_purchase(defaults, input);
-        if (i == game::kPistolSlot)
-            CHECK(purchase == BuyItem::Pistol);
-        if (i == game::kLmgSlot)
-            CHECK(purchase == BuyItem::Lmg);
-        if (i == game::kRocketSlot)
-            CHECK(purchase == BuyItem::None);
+        CHECK(game::requested_purchase(defaults, input) == purchases[i]);
     }
     input.begin_frame();
     input.apply_key(eng::Key::Num9, true);
@@ -96,14 +97,105 @@ TEST_CASE("a wall purchase keeps a short Use press for exactly one tick", "[zomb
     CHECK_FALSE(game::has_button(command, game::Button::Use));
 }
 
-TEST_CASE("weapon cycling wraps in both directions and skips unowned slots", "[settings]") {
-    CHECK(game::cycle_weapon(0, -1, 0xff) == game::kRocketSlot);
-    CHECK(game::cycle_weapon(game::kRocketSlot, 3, 0xff) == 2);
-    constexpr auto owned = (1u << game::kKnifeSlot) | (1u << game::kLmgSlot);
-    CHECK(game::cycle_weapon(game::kKnifeSlot, 1, owned) == game::kLmgSlot);
-    CHECK(game::cycle_weapon(game::kLmgSlot, -2, owned) == game::kLmgSlot);
-    CHECK(game::cycle_weapon(0, -1, owned) == game::kLmgSlot);
-    CHECK(game::cycle_weapon(0, 1, 0) == 0);
+TEST_CASE("hotbar preserves the primary, secondary and knife positions when a role is missing",
+          "[settings][hotbar]") {
+    const game::PlayerClass custom{game::kSniperSlot, game::kRocketSlot};
+    const game::Hotbar bar{0xff, custom};
+    constexpr std::array expected{game::kSniperSlot, game::kRocketSlot, game::kKnifeSlot,
+                                  game::kRifleSlot,  game::kSmgSlot,    game::kShotgunSlot,
+                                  game::kLmgSlot,    game::kPistolSlot};
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        CHECK(bar.weapon(i) == expected[i]);
+    CHECK_FALSE(bar.weapon(game::kMaxWeapons));
+
+    const game::Hotbar chamber{(1u << game::kPistolSlot) | (1u << game::kKnifeSlot), custom};
+    CHECK_FALSE(chamber.weapon(0));
+    CHECK(chamber.weapon(1) == game::kPistolSlot);
+    CHECK(chamber.weapon(2) == game::kKnifeSlot);
+    CHECK_FALSE(chamber.weapon(3));
+    const game::Hotbar infected{1u << game::kKnifeSlot};
+    CHECK_FALSE(infected.weapon(0));
+    CHECK_FALSE(infected.weapon(1));
+    CHECK(infected.weapon(2) == game::kKnifeSlot);
+    CHECK(infected.cycle(game::kKnifeSlot, 1) == game::kKnifeSlot);
+}
+
+TEST_CASE("every ownership mask shows each owned weapon exactly once in cycle order",
+          "[settings][hotbar]") {
+    for (unsigned mask = 0; mask <= 0xff; ++mask) {
+        CAPTURE(mask);
+        const game::Hotbar bar{static_cast<std::uint8_t>(mask), game::kDefaultClasses[2]};
+        std::uint8_t seen = 0;
+        std::optional<std::uint8_t> previous;
+        for (std::size_t i = 0; i < game::kMaxWeapons; ++i) {
+            const auto slot = bar.weapon(i);
+            if (!slot)
+                continue;
+            REQUIRE(*slot < game::kMaxWeapons);
+            CHECK_FALSE(game::owns_weapon(seen, *slot));
+            CHECK(bar.index(*slot) == i);
+            seen |= static_cast<std::uint8_t>(1u << *slot);
+            if (previous) {
+                CHECK(bar.cycle(*previous, 1) == *slot);
+                CHECK(bar.cycle(*slot, -1) == *previous);
+            }
+            previous = slot;
+        }
+        CHECK(seen == mask);
+    }
+}
+
+TEST_CASE("weapon cycling wraps in both directions and skips unowned slots", "[settings][hotbar]") {
+    const game::Hotbar practice{0xff};
+    CHECK(practice.cycle(game::kRifleSlot, -1) == game::kRocketSlot);
+    CHECK(practice.cycle(game::kRocketSlot, 3) == game::kKnifeSlot);
+    const game::Hotbar bar{(1u << game::kKnifeSlot) | (1u << game::kLmgSlot)};
+    CHECK(bar.cycle(game::kKnifeSlot, 1) == game::kLmgSlot);
+    CHECK(bar.cycle(game::kLmgSlot, -2) == game::kLmgSlot);
+    CHECK(bar.cycle(game::kRifleSlot, -1) == game::kKnifeSlot);
+    CHECK(bar.cycle(game::kRifleSlot, 1) == game::kLmgSlot);
+    CHECK(bar.cycle(game::kRifleSlot, 0) == game::kRifleSlot);
+    CHECK(game::Hotbar{0}.cycle(game::kPistolSlot, 1) == game::kPistolSlot);
+    const game::Hotbar basic{game::class_weapons({})};
+    CHECK(basic.cycle(game::kRifleSlot, std::numeric_limits<std::int64_t>::min()) ==
+          game::kPistolSlot);
+}
+
+TEST_CASE("last weapon alternates between raised guns and forgets a lost weapon",
+          "[settings][hotbar]") {
+    game::PreviousWeapon previous;
+    previous.observe(game::kRifleSlot, 0xff);
+    CHECK_FALSE(previous.slot());
+    previous.observe(game::kPistolSlot, 0xff);
+    previous.observe(game::kPistolSlot, 0xff);
+    REQUIRE(previous.slot() == game::kRifleSlot);
+    previous.observe(*previous.slot(), 0xff);
+    CHECK(previous.slot() == game::kPistolSlot);
+    previous.observe(game::kRifleSlot, 1u << game::kRifleSlot);
+    previous.observe(game::kRifleSlot, 0xff);
+    CHECK_FALSE(previous.slot());
+    previous.observe(game::kKnifeSlot, 0xff);
+    previous.observe(game::kKnifeSlot, 0);
+    previous.observe(game::kPistolSlot, 0xff);
+    CHECK_FALSE(previous.slot());
+}
+
+TEST_CASE("weapon roles and quick swap keep custom bindings across upgrades",
+          "[settings][hotbar]") {
+    eng::InputState input;
+    input.apply_key(eng::Key::F, true);
+    CHECK(Settings{}.pressed(input, Action::LastWeapon));
+    const auto older = game::parse_settings("bind.use=F\nbind.weapon1=Mouse 5");
+    CHECK(older.pressed(input, Action::Use));
+    CHECK_FALSE(older.conflict(Action::LastWeapon));
+    input.begin_frame();
+    input.apply_mouse_button(eng::MouseButton::X2, true);
+    CHECK(older.pressed(input, Action::Weapon1));
+    const auto custom = game::parse_settings("bind.last_weapon=Mouse 5\nbind.weapon3=H");
+    CHECK(custom.pressed(input, Action::LastWeapon));
+    CHECK(game::parse_settings(game::serialize_settings(custom)) == custom);
+    CHECK(game::parse_settings("bind.last_weapon=Q").conflict(Action::LastWeapon) ==
+          Action::Tactical);
 }
 
 TEST_CASE("the intermission shop accepts a single tap or controller purchase",

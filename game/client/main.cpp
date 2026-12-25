@@ -69,9 +69,11 @@
 #include "game/client/fly_camera.h"
 #include "game/client/footfall_audio.h"
 #include "game/client/gamepad.h"
+#include "game/client/grenade_hud.h"
 #include "game/client/highlight_playback.h"
 #include "game/client/hit_feedback.h"
 #include "game/client/horde_benchmark.h"
+#include "game/client/hotbar.h"
 #include "game/client/impact_decals.h"
 #include "game/client/library_ui.h"
 #include "game/client/local_match.h"
@@ -1971,6 +1973,14 @@ int main(int argc, char** argv) {
     bool rating_order = false;
     bool pad_view = false;
     const auto observing = [&] { return online && net->spectator(); };
+    game::PreviousWeapon previous_weapon;
+    // Input reads the last displayed inventory. Rebuild for drawing after
+    // the network poll and prediction in case a purchase or spawn arrived.
+    const auto player_hotbar = [&] {
+        if (tutorial && tutorial->lesson < game::Lesson::Switch)
+            return game::Hotbar{1u << game::kRifleSlot};
+        return game::Hotbar{loadout.owned, tutorial ? game::PlayerClass{} : active_class};
+    };
     const auto sync_cursor = [&] {
         const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
                               mode != Mode::MapPreview && !connecting() && !session_menu &&
@@ -2155,6 +2165,12 @@ int main(int argc, char** argv) {
         }
         const bool scoreboard_held =
             args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
+        const bool can_switch =
+            !fly_mode && (mode == Mode::Offline ||
+                          (online && !observing() && net->self_alive() && !net->combat_frozen() &&
+                           net->match_phase() != game::MatchPhase::Ended && !scoreboard_held));
+        if (can_switch)
+            previous_weapon.observe(loadout.slot, loadout.owned);
         // Claim the shortcut before gameplay sees Reload, then reuse the
         // session menu for cursor capture, touch and gamepad navigation.
         if (online && !local.active() && !observing() && !session_menu && !show_debug &&
@@ -2199,17 +2215,20 @@ int main(int argc, char** argv) {
                 const auto item = shop.update(settings, input, display.x, display.y);
                 if (game::allowed_purchase(item, net->rules()))
                     pending_buy = item;
-            } else {
-                // Keep sending the chosen slot every tick so a dropped packet
-                // cannot lose the switch.
+            } else if (online && net->match_phase() == game::MatchPhase::Ended) {
                 for (std::uint8_t i = 0; i < game::kWeaponActions.size(); ++i) {
-                    if (!settings.pressed(input, game::kWeaponActions[i])) {
-                        continue;
-                    }
-                    if (online && net->match_phase() == game::MatchPhase::Ended) {
+                    if (settings.pressed(input, game::kWeaponActions[i]))
                         net->cast_vote(i);
-                    } else if (i < arsenal.size() && (!online || net->owns_slot(i))) {
-                        desired_slot = i;
+                }
+            } else if (can_switch) {
+                // Keep sending the chosen weapon ID every tick, even if
+                // the packet carrying the original switch was dropped.
+                if (settings.pressed(input, game::Action::LastWeapon) &&
+                    !settings.conflict(game::Action::LastWeapon))
+                    desired_slot = previous_weapon.slot().value_or(desired_slot);
+                for (std::size_t i = 0; i < game::kWeaponActions.size(); ++i) {
+                    if (settings.pressed(input, game::kWeaponActions[i])) {
+                        desired_slot = player_hotbar().weapon(i).value_or(desired_slot);
                     }
                 }
             }
@@ -2274,12 +2293,8 @@ int main(int argc, char** argv) {
             const auto cycle = pad.cycle || touch.cycle ? 1
                                : mouse_ready            ? -input.mouse_wheel()
                                                         : 0;
-            if (!ping_wheel.captures_look() && cycle &&
-                (!online || (!net->combat_frozen() &&
-                             net->match_phase() != game::MatchPhase::Ended && !scoreboard_held))) {
-                const auto owned = online ? net->owned() : loadout.owned;
-                desired_slot = game::cycle_weapon(desired_slot, cycle, owned);
-            }
+            if (!ping_wheel.captures_look() && cycle && can_switch)
+                desired_slot = player_hotbar().cycle(desired_slot, cycle);
 
             const float zoom =
                 game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
@@ -2434,6 +2449,7 @@ int main(int argc, char** argv) {
                 // respawn's own WeaponStatus (sent with it) says exactly
                 // which commands its fresh loadout already includes.
                 game::reset_loadout(loadout, arsenal);
+                previous_weapon = {};
                 loadout.slot = arsenal.clamp_slot(net->self_weapon_slot());
                 desired_slot =
                     args.weapon && net->owns_slot(*args.weapon) ? *args.weapon : loadout.slot;
@@ -4694,6 +4710,7 @@ int main(int argc, char** argv) {
                 // match left in it. The history and the ledger are numbered
                 // by the previous connection's sequences, which restart.
                 loadout = {};
+                previous_weapon = {};
                 equip_class(next == Mode::Offline ? selected_build() : game::PlayerClass{});
                 game::reset_loadout(loadout, arsenal);
                 weapon_history.clear();
@@ -4971,14 +4988,15 @@ int main(int argc, char** argv) {
                     game::draw_match_hud(*net, camera, remote_render_tick,
                                          arena_markers.objectives);
                     if (!hardcore)
-                        game::draw_pickup_hud(*net, camera, arena_markers.pickups);
+                        game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled);
                 }
                 if (!hardcore && audio && (settings.sound_cues || args.sound_cues) &&
                     !kill_cam_active)
                     game::draw_sound_cues(
                         game::sound_cues(audio->playing_sounds(), camera.position, camera.yaw));
                 if (!hardcore && net->rules().killstreaks)
-                    game::draw_streak_hud(*net, camera);
+                    game::draw_streak_hud(*net, camera, settings, touch_enabled,
+                                          pad_view || pad.active);
                 if (!chat_open && !show_debug)
                     game::draw_class_picker(*net, settings, touch_enabled,
                                             input.gamepad_connected());
@@ -5090,8 +5108,19 @@ int main(int argc, char** argv) {
                                      IM_COL32(255, 220, 90, static_cast<int>(255 * fade)), text);
                 }
 
+                game::GrenadeHud grenades;
+                if (online) {
+                    grenades = game::GrenadeHud::match(net->rules().grenades, net->fixed_loadout(),
+                                                       net->self_grenades(), net->self_cooking(),
+                                                       net->self_tactical());
+                } else if (tutorial && tutorial->lesson == game::Lesson::Frag) {
+                    grenades = game::GrenadeHud::lesson(training_frag.grenade.has_value());
+                }
+                grenades.controller = pad_view || pad.active;
+                grenades.touch = touch_enabled;
                 game::draw_player_hud(player, loadout, arsenal, online ? &*net : nullptr, kills,
-                                      deaths, tutorial.has_value());
+                                      deaths, tutorial.has_value(), settings, player_hotbar(),
+                                      grenades);
             }
             if (tutorial)
                 game::draw_tutorial(

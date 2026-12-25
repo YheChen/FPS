@@ -4080,6 +4080,43 @@ Twinspan regenerates at 338,784 bytes.
 - No locks, destructible doors, call buttons or vehicles.
 - The swing is cosmetic. Collision changes on the accepted press.
 
+## M138 — Inventory hotbar and weapon switching ✅
+
+The hotbar reserves `1` for the primary, `2` for the secondary and `3` for
+the knife. A Search player who skips the shop sees just `3`. The client
+uses the active class first, then fills any missing role with an owned gun
+of that type. Other owned guns use `4`–`8`. The wheel, gamepad and touch
+cycle through the same visible cards. Each card shows the binding or slot,
+silhouette and remaining rounds, and the equipped card turns gold.
+
+`F` swaps back to the last different weapon raised in this life. It ignores
+discarded weapons and requests that never took effect. Older saves already
+using `F` keep that binding and get a free key for quick swap. The class
+menus still name individual guns. Purchases, votes, spectator controls and
+replays keep their own shortcuts.
+
+The old ammo panel squeezed both grenades onto one small line. The new
+row gives the frag and tactical their own icons, bindings and counts.
+Pulling the pin spends the frag on the server. The HUD keeps a red cooking
+warning until release and then dims the empty count. Practice offers a
+frag only during the throw lesson. A short phone screen initially put
+streaks behind the touch buttons. The inventory, armour and streaks now
+share a scale that leaves the controls clear.
+
+**Measured results.** Seven focused tests passed 4,923 assertions including
+all 256 ownership masks. The full suites passed 1,334 headless tests and
+1,347 client-enabled Catch2 cases plus TLS loopback. Six CTF bots ran for
+3,600 ticks. Native screenshots covered practice and an SMG with a frag
+cooking. Chrome covered default and remapped keys, empty and purchased
+Search loadouts, One in the Chamber, Gun Game and touch down to 568×320.
+
+**Not done, deliberately**
+
+- No protocol change. Weapon IDs, command-line flags, replay data and
+  server inventory rules stay the same.
+- Hardcore retains its reduced HUD. The practice range still owns all
+  eight weapons. Automatic switching on an empty magazine belongs to M142.
+
 ## M113 — Cascaded shadows and reflections ✅
 
 Low and High divide a single comparison atlas into two or four active
@@ -4099,8 +4136,8 @@ The hosted Mac twice timed out during its first secure join. Drawing only
 the connection screen until welcome lets the game service the socket
 without waiting for the first expensive scene draw.
 
-**Measured results.** 1,335 server-only cases and 1,348 client-enabled
-Catch2 cases plus TLS loopback passed. GCC checked 229 and 286 units and
+**Measured results.** 1,341 server-only cases and 1,354 client-enabled
+Catch2 cases plus TLS loopback passed. GCC checked 230 and 287 units and
 the web build passed. On Arena04's bounds the nearest High tile resolves
 1.89 cm per texel out to 9.61 m. The previous map-wide fit resolved
 4.65 × 6.73 cm. The furthest High tile now resolves 9.30 × 13.46 cm.

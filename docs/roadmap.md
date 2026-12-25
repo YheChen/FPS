@@ -104,7 +104,7 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M110 — A minimap](#m110--a-minimap) | M | M86 |
 | [x] | [M111 — Weapon attachments](#m111--weapon-attachments) | L | M83, M109 helps |
 | [x] | [M112 — Doors, lifts and ladders](#m112--doors-lifts-and-ladders) | XL | M99, M107 |
-| [ ] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
+| [x] | [M113 — Cascaded shadows and reflections](#m113--cascaded-shadows-and-reflections) | L | M88 |
 | [ ] | [M114 — Music and an announcer](#m114--music-and-an-announcer) | L | — |
 | [x] | [M115 — Dust II layout for Search & Destroy](#m115--dust-ii-layout-for-search--destroy) | L | Supplied layout, M112 helps |
 | [x] | [M118 — Updates that don't end matches](#m118--updates-that-dont-end-matches) | L | — |

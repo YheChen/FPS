@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -20,6 +21,7 @@
 #include "engine/animation/skeleton.h"
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
+#include "engine/assets/surface.h"
 #include "game/shared/attachments.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
@@ -473,6 +475,35 @@ TEST_CASE("every shipped weapon satisfies what the viewmodel relies on", "[gltf]
         // move the barrel up and down the screen on every switch.
         CHECK(muzzle->x == Catch::Approx(0.0f).margin(1e-4f));
         CHECK(muzzle->y == Catch::Approx(0.105f).margin(1e-4f));
+    }
+}
+
+TEST_CASE("kit metal reflects more sharply than matte walls", "[gltf][lighting]") {
+    const auto root = eng::find_assets_root();
+    REQUIRE(root);
+    for (const auto* file : {"breakwater.glb", "coldstore.glb", "depot.glb", "drydock.glb",
+                             "dust2.glb", "mirage.glb", "nuketown.glb", "twinspan.glb"}) {
+        CAPTURE(file);
+        const auto model = eng::load_gltf(*root / "maps" / file, false);
+        REQUIRE(model);
+        bool found_metal = false;
+        bool found_matte = false;
+        for (const auto& material : model->materials) {
+            CAPTURE(material.name);
+            if (material.surface == eng::Surface::Metal) {
+                found_metal = true;
+                CHECK(material.metallic > 0.5f);
+                CHECK(material.metallic <= 1.0f);
+                CHECK(material.roughness > 0.0f);
+                CHECK(material.roughness < 0.5f);
+            } else {
+                found_matte = true;
+                CHECK(material.metallic == 0.0f);
+                CHECK(material.roughness >= 0.5f);
+            }
+        }
+        CHECK(found_metal);
+        CHECK(found_matte);
     }
 }
 

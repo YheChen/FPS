@@ -2,6 +2,8 @@
 
 #include "engine/rendering/gl.h"
 
+#include "engine/rendering/environment.h"
+
 #include <cmath>
 #include <string_view>
 #include <utility>
@@ -85,17 +87,50 @@ Sky::~Sky() {
 }
 
 Sky::Sky(Sky&& other) noexcept
-    : shader_(std::move(other.shader_)), empty_vao_(std::exchange(other.empty_vao_, 0u)) {}
+    : environment_(std::move(other.environment_)),
+      shader_(std::move(other.shader_)),
+      empty_vao_(std::exchange(other.empty_vao_, 0u)) {}
 
 Sky& Sky::operator=(Sky&& other) noexcept {
     if (this != &other) {
         if (empty_vao_ != 0) {
             glDeleteVertexArrays(1, &empty_vao_);
         }
+        environment_ = std::move(other.environment_);
         shader_ = std::move(other.shader_);
         empty_vao_ = std::exchange(other.empty_vao_, 0u);
     }
     return *this;
+}
+
+void Sky::bake_environment(const Params& params, const glm::vec3& sun_direction) {
+    const auto to_sun = glm::normalize(-sun_direction);
+    if (environment_ && params == environment_->params) {
+        environment_->to_sun = to_sun;
+        return;
+    }
+    auto bake = bake_sky_environment(params);
+    // The map's ambient colour sets the exposure for upward-facing floors.
+    // Preserve the variation with normal as a ratio to that reference.
+    const auto reference = glm::max(bake.diffuse * glm::vec3{1.0f}, glm::vec3{0.01f});
+    for (int i = 0; i < 3; ++i)
+        bake.diffuse[i] /= reference;
+    // Upload on the base-colour unit to preserve the currently bound AO.
+    glActiveTexture(GL_TEXTURE0);
+    auto texture = Texture2D::from_pixels(static_cast<int>(bake.width),
+                                          static_cast<int>(bake.levels), bake.pixels, false);
+    environment_.emplace(std::move(texture), params, bake.diffuse, bake.peak, to_sun);
+}
+
+void Sky::bind_environment(const Shader& shader, std::uint32_t unit) const {
+    const auto& env = *environment_;
+    env.texture.bind(unit);
+    shader.set_int("u_sky_profile", static_cast<int>(unit));
+    shader.set_mat3("u_sky_diffuse", env.diffuse);
+    shader.set_vec3("u_sky_peak", env.peak);
+    shader.set_vec3("u_sky_to_sun", env.to_sun);
+    shader.set_vec3("u_sky_halo",
+                    env.params.sun_color * env.params.sun_intensity * env.params.halo_intensity);
 }
 
 void Sky::draw(const glm::mat4& view_projection, const glm::vec3& camera_position,

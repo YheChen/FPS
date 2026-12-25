@@ -102,6 +102,7 @@ add_executable(engine_tests
     physics/ragdoll_tests.cpp
     rendering/camera_tests.cpp
     rendering/decal_tests.cpp
+    rendering/environment_tests.cpp
     rendering/light_tests.cpp
     rendering/mesh_data_tests.cpp
     rendering/particle_tests.cpp

@@ -102,6 +102,7 @@
 #include "game/client/sound_cues.h"
 #include "game/client/spectator_hud.h"
 #include "game/client/streak_hud.h"
+#include "game/client/surface_lighting.h"
 #include "game/client/survival_hud.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/theater_hud.h"
@@ -136,6 +137,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/lift_motion.h"
+#include "game/shared/map_chunks.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/penetration.h"
@@ -348,10 +350,11 @@ void main() {
     vec3 n = shading_normal(geometric);
 #endif
     vec3 l = normalize(-u_light_direction);
-    float n_dot_l = max(dot(n, l), 0.0);
-    vec3 view_dir = normalize(u_camera_pos - v_world_pos);
-    vec3 half_dir = normalize(l + view_dir);
-    float spec = pow(max(dot(n, half_dir), 0.0), 32.0) * 0.25;
+    vec3 to_eye = u_camera_pos - v_world_pos;
+    float radius = length(to_eye);
+    vec3 view_dir = to_eye / max(radius, 0.00001);
+    float metal = clamp(u_metallic_roughness.x, 0.0, 1.0);
+    float rough = clamp(u_metallic_roughness.y, 0.16, 1.0);
 
     // The sun and ambient light have independent occlusion terms.
     // The shadow bias is computed from the GEOMETRIC normal, not the mapped
@@ -359,17 +362,18 @@ void main() {
     // in a shadow texel, which is a property of the triangle. Feeding it the
     // bumpy normal would modulate the bias per texel and speckle flat walls
     // with acne.
-    float visibility = sun_visibility(v_world_pos, geometric, l);
-    vec3 direct = u_light_color * n_dot_l * visibility;
+    float visibility = sun_visibility(v_world_pos, geometric, l, radius);
+    vec3 direct = direct_surface(n, view_dir, l, albedo, metal, rough);
     // A blended pane has no surface in the camera depth texture.
     float ao = u_use_ao && !u_blend ? texture(u_ao, gl_FragCoord.xy * u_inv_target).r : 1.0;
-    vec3 color = albedo * (u_ambient * ao + direct) + u_light_color * spec * n_dot_l * visibility;
+    vec3 color = sky_lighting(n, view_dir, albedo, metal, rough, ao, u_ambient);
+    color += direct * u_light_color * visibility;
     for (int i = 0; i < LAMP_COUNT; ++i) {
         vec3 offset = u_lamp_position[i].xyz - v_world_pos;
         float d2 = max(dot(offset, offset), 0.0001);
         float range_m = u_lamp_position[i].w;
         vec3 dir = offset * inversesqrt(d2);
-        float falloff = max(dot(n, dir), 0.0) / max(d2, 0.04);
+        float falloff = 1.0 / max(d2, 0.04);
         if (range_m > 0.0) {
             float ratio = d2 / (range_m * range_m);
             falloff *= max(1.0 - ratio * ratio, 0.0);
@@ -380,7 +384,9 @@ void main() {
             float width = max(u_lamp_color[i].w - outer_cos, 0.00001);
             falloff *= smoothstep(0.0, 1.0, (cone - outer_cos) / width);
         }
-        color += albedo * u_lamp_color[i].rgb * falloff;
+        if (falloff > 0.0)
+            color += direct_surface(n, view_dir, dir, albedo, metal, rough)
+                     * u_lamp_color[i].rgb * falloff;
     }
     o_color = vec4(apply_fog(color + u_emissive, u_camera_pos, v_world_pos),
                    u_blend ? alpha : 1.0);
@@ -1393,6 +1399,8 @@ int main(int argc, char** argv) {
         const auto lamp_count = std::min(loaded->lamps.size(), eng::kMaxLamps);
         const auto source = std::string{"#define LAMP_COUNT "} + std::to_string(lamp_count) + "\n" +
                             std::string{game::kShadowFilterGlsl} + std::string{game::kFogGlsl} +
+                            std::string{eng::kEnvironmentGlsl} +
+                            std::string{game::kSurfaceLightingGlsl} +
                             std::string{kLitFragmentSource};
         const bool masked = std::ranges::any_of(loaded->materials, [](const auto& material) {
             return material.alpha_mode == eng::AlphaMode::Mask;
@@ -4210,372 +4218,401 @@ int main(int argc, char** argv) {
 
         int draw_calls = 0;
 
-        // Window resizes have to reach the off-screen targets too, or the
-        // post chain keeps resolving at the old size and the image stretches.
-        // Skipped while the drawable is degenerate -- the browser canvas
-        // reports 0x0 until it is laid out, and reallocating every frame
-        // against that would churn for nothing.
-        if (window->width_px() > 0 && window->height_px() > 0) {
-            postfx->resize(window->width_px(), window->height_px(), settings.render_scale);
-        }
-        const auto requested_shadows = args.quality.value_or(settings.shadows);
-        if (requested_shadows != shadow_quality) {
-            if (auto target = eng::ShadowMap::create(shadow_resolution(requested_shadows))) {
-                shadow_map = std::move(target);
-                shadow_quality = requested_shadows;
-            } else {
-                settings.shadows = shadow_quality;
+        // Native TLS progresses in poll(). A cold graphics driver may spend
+        // seconds compiling the first world draw underneath the opaque
+        // connection screen. Show the cancellable UI immediately and let
+        // the next frame service the handshake before drawing the arena.
+        const bool awaiting_join = connecting();
+        if (awaiting_join) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, window->width_px(), window->height_px());
+            glClearColor(0.025f, 0.04f, 0.06f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        } else {
+            // Window resizes have to reach the off-screen targets too, or the
+            // post chain keeps resolving at the old size and the image stretches.
+            // Skipped while the drawable is degenerate -- the browser canvas
+            // reports 0x0 until it is laid out, and reallocating every frame
+            // against that would churn for nothing.
+            if (window->width_px() > 0 && window->height_px() > 0) {
+                postfx->resize(window->width_px(), window->height_px(), settings.render_scale);
             }
-        }
-
-        // Uploads a draw item's joint matrices, or turns skinning off. Used
-        // by both passes so they read the same slice of the pool.
-        const auto bind_joints = [&](const eng::Shader& shader, const DrawItem& item) {
-            const bool skinned = item.joint_offset >= 0 && item.joint_count > 0;
-            shader.set_int("u_skinned", skinned ? 1 : 0);
-            shader.set_int("u_joint_texture", 2);
-            if (skinned) {
-                joint_texture->upload_and_bind(
-                    std::span<const glm::mat4>{
-                        joint_pool.data() + static_cast<std::size_t>(item.joint_offset),
-                        static_cast<std::size_t>(item.joint_count)},
-                    2);
+            const auto requested_shadows = args.quality.value_or(settings.shadows);
+            if (requested_shadows != shadow_quality) {
+                if (auto target = eng::ShadowMap::create(shadow_resolution(requested_shadows))) {
+                    shadow_map = std::move(target);
+                    shadow_quality = requested_shadows;
+                } else {
+                    settings.shadows = shadow_quality;
+                }
             }
-        };
 
-        const auto draw_depth = [&](const glm::mat4& depth_matrix, bool cull_front) {
-            depth_shader->bind();
-            depth_shader->set_mat4("u_light_view_projection", depth_matrix);
+            // Uploads a draw item's joint matrices, or turns skinning off. Used
+            // by both passes so they read the same slice of the pool.
+            const auto bind_joints = [&](const eng::Shader& shader, const DrawItem& item) {
+                const bool skinned = item.joint_offset >= 0 && item.joint_count > 0;
+                shader.set_int("u_skinned", skinned ? 1 : 0);
+                shader.set_int("u_joint_texture", 2);
+                if (skinned) {
+                    joint_texture->upload_and_bind(
+                        std::span<const glm::mat4>{
+                            joint_pool.data() + static_cast<std::size_t>(item.joint_offset),
+                            static_cast<std::size_t>(item.joint_count)},
+                        2);
+                }
+            };
+
+            const auto draw_depth = [&](const glm::mat4& depth_matrix, bool cull_front) {
+                depth_shader->bind();
+                depth_shader->set_mat4("u_light_view_projection", depth_matrix);
+                if (mode != Mode::Editor)
+                    draw_calls += map_renderer.depth(*depth_shader, *masked_depth, depth_matrix,
+                                                     white, cull_front);
+                for (const DrawItem& item : draw_items) {
+                    // Keep a conservative envelope around posed arms and carried gear.
+                    // Rigid pieces use the actual transformed unit box.
+                    const float reach =
+                        item.kind == DrawKind::Character || item.kind == DrawKind::Weapon ? 3.0f
+                                                                                          : 0.5f;
+                    if (!game::in_view(depth_matrix * item.model,
+                                       eng::Bounds{glm::vec3{-reach}, glm::vec3{reach}}))
+                        continue;
+                    depth_shader->set_mat4("u_model", item.model);
+                    bind_joints(*depth_shader, item);
+                    switch (item.kind) {
+                        case DrawKind::Character:
+                            draw_calls += character_mesh->depth();
+                            break;
+                        case DrawKind::Fragment:
+                            cover.draw_fragment();
+                            ++draw_calls;
+                            break;
+                        case DrawKind::Hazard:
+                            break;  // a glowing warning casts no shadow
+                        case DrawKind::Barricade:
+                        case DrawKind::WallGun:
+                        case DrawKind::Crate:
+                        case DrawKind::Cube:
+                            cube.draw();
+                            ++draw_calls;
+                            break;
+                        case DrawKind::Weapon:
+                            // A held weapon DOES cast, unlike the viewmodel: this one
+                            // is a real object in the arena, and a figure whose shadow
+                            // is empty-handed is the tell that the gun is a decal.
+                            if (const WeaponModel* weapon =
+                                    weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
+                                for (const WeaponModel::Part& part : weapon->parts) {
+                                    depth_shader->set_mat4("u_model", item.model * part.local);
+                                    weapon->primitives[static_cast<std::size_t>(part.primitive)]
+                                        .gpu.draw();
+                                    ++draw_calls;
+                                }
+                                draw_calls += attachments.draw(*depth_shader, item.model,
+                                                               static_cast<std::uint8_t>(item.mesh),
+                                                               item.parts, true);
+                            }
+                            break;
+                    }
+                }
+                draw_calls += zombie_renderer->draw_depth(depth_matrix, cull_front);
+            };
+
+            // Pass 1: depth from the sun. Front faces are culled so the depth
+            // recorded is the caster's back face, which pushes self-shadowing
+            // acne to surfaces that are facing away from the light anyway.
+            const int cascade_count = shadow_quality == game::Quality::Off    ? 0
+                                      : shadow_quality == game::Quality::High ? 4
+                                                                              : 2;
+            eng::ShadowCascades cascades{{}, glm::vec4{0.0f}};
+            if (cascade_count) {
+                cascades = eng::shadow_cascades(light_view_projection, camera, cascade_count,
+                                                shadow_map->tile_resolution());
+                glEnable(GL_DEPTH_TEST);
+                shadow_map->begin_depth_pass();
+                glEnable(GL_CULL_FACE);
+                glCullFace(GL_FRONT);
+                for (int i = 0; i < cascade_count; ++i) {
+                    shadow_map->select_tile(i);
+                    draw_depth(cascades.matrices[static_cast<std::size_t>(i)], true);
+                }
+                glCullFace(GL_BACK);
+                glDisable(GL_CULL_FACE);
+                shadow_map->end_depth_pass(window->width_px(), window->height_px());
+            }
+
+            // Pass 2: lit, from the camera, into the HDR post-processing target.
+            // The clear colour is black and is never meant to be seen: the sky
+            // pass below fills every pixel the world does not, so flat black in a
+            // frame means something went wrong rather than "that is the
+            // background".
+            postfx->begin_scene({0.0f, 0.0f, 0.0f, 1.0f});
+
+            const auto ao = args.quality.value_or(settings.ao);
+            if (ao != game::Quality::Off) {
+                glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                draw_depth(view_projection, false);
+                postfx->compute_ao(camera.projection(), ao == game::Quality::High);
+            }
+
+            const auto fog = args.quality.value_or(settings.fog);
+            sky->bake_environment(sky_params, arena->lighting.sun_direction);
+            postfx->bind_ao(4);
+            const auto prepare_lit = [&](const eng::Shader& program) {
+                program.bind();
+                program.set_int("u_ao", 4);
+                program.set_int("u_use_ao", ao != game::Quality::Off ? 1 : 0);
+                program.set_vec2("u_inv_target", {1.0f / static_cast<float>(postfx->width()),
+                                                  1.0f / static_cast<float>(postfx->height())});
+                sky->bind_environment(program, 5);
+                game::bind_cascades(program, cascades, cascade_count, shadow_map->resolution());
+                program.set_int("u_fog_quality", static_cast<int>(fog));
+                program.set_vec3("u_fog_color", sky_params.horizon_color);
+                program.set_mat4("u_view_projection", view_projection);
+                game::bind_lighting(program, *arena, camera.position);
+                program.set_vec3("u_camera_pos", camera.position);
+                program.set_int("u_base_color", 0);
+                program.set_int("u_normal_map", 3);
+                program.set_vec2("u_metallic_roughness", {0.0f, 0.70f});
+            };
+            if (cutout_shader)
+                prepare_lit(*cutout_shader);
+            prepare_lit(*lit_shader);
+            shadow_map->bind_depth(1);
+
             if (mode != Mode::Editor)
-                draw_calls += map_renderer.depth(*depth_shader, *masked_depth, depth_matrix, white,
-                                                 cull_front);
+                draw_calls += map_renderer.opaque(*lit_shader, cutout_shader, view_projection,
+                                                  camera.position, white, flat_normal);
+
+            lit_shader->set_vec2("u_metallic_roughness", {0.0f, 0.70f});
+            // Opaque actors use white unless they bind a texture for their draw.
+            white.bind(0);
+            flat_normal.bind(3);
+            lit_shader->set_float("u_normal_strength", 0.0f);
+            lit_shader->set_vec2("u_coverage", {1, 0});
+            lit_shader->set_vec3("u_emissive", glm::vec3{0.0f});
+
             for (const DrawItem& item : draw_items) {
                 if ((item.kind == DrawKind::Barricade || item.kind == DrawKind::WallGun) &&
-                    !game::zombies_ui::prop_in_view(depth_matrix, item.model))
+                    !game::zombies_ui::prop_in_view(view_projection, item.model))
                     continue;
-                depth_shader->set_mat4("u_model", item.model);
-                bind_joints(*depth_shader, item);
-                switch (item.kind) {
-                    case DrawKind::Character:
-                        draw_calls += character_mesh->depth();
-                        break;
-                    case DrawKind::Fragment:
-                        cover.draw_fragment();
-                        ++draw_calls;
-                        break;
-                    case DrawKind::Hazard:
-                        break;  // a glowing warning casts no shadow
-                    case DrawKind::Barricade:
-                    case DrawKind::WallGun:
-                    case DrawKind::Crate:
-                    case DrawKind::Cube:
-                        cube.draw();
-                        ++draw_calls;
-                        break;
-                    case DrawKind::Weapon:
-                        // A held weapon DOES cast, unlike the viewmodel: this one
-                        // is a real object in the arena, and a figure whose shadow
-                        // is empty-handed is the tell that the gun is a decal.
-                        if (const WeaponModel* weapon =
-                                weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
-                            for (const WeaponModel::Part& part : weapon->parts) {
-                                depth_shader->set_mat4("u_model", item.model * part.local);
-                                weapon->primitives[static_cast<std::size_t>(part.primitive)]
-                                    .gpu.draw();
-                                ++draw_calls;
-                            }
-                            draw_calls += attachments.draw(*depth_shader, item.model,
-                                                           static_cast<std::uint8_t>(item.mesh),
-                                                           item.parts, true);
-                        }
-                        break;
-                }
-            }
-            draw_calls += zombie_renderer->draw_depth(depth_matrix, cull_front);
-        };
-
-        // Pass 1: depth from the sun. Front faces are culled so the depth
-        // recorded is the caster's back face, which pushes self-shadowing
-        // acne to surfaces that are facing away from the light anyway.
-        const bool shadows = shadow_quality != game::Quality::Off;
-        if (shadows) {
-            glEnable(GL_DEPTH_TEST);
-            shadow_map->begin_depth_pass();
-            glEnable(GL_CULL_FACE);
-            glCullFace(GL_FRONT);
-            draw_depth(light_view_projection, true);
-            glCullFace(GL_BACK);
-            glDisable(GL_CULL_FACE);
-            shadow_map->end_depth_pass(window->width_px(), window->height_px());
-        }
-
-        // Pass 2: lit, from the camera, into the HDR post-processing target.
-        // The clear colour is black and is never meant to be seen: the sky
-        // pass below fills every pixel the world does not, so flat black in a
-        // frame means something went wrong rather than "that is the
-        // background".
-        postfx->begin_scene({0.0f, 0.0f, 0.0f, 1.0f});
-
-        const auto ao = args.quality.value_or(settings.ao);
-        if (ao != game::Quality::Off) {
-            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            draw_depth(view_projection, false);
-            postfx->compute_ao(camera.projection(), ao == game::Quality::High);
-        }
-
-        const auto fog = args.quality.value_or(settings.fog);
-        postfx->bind_ao(4);
-        const auto prepare_lit = [&](const eng::Shader& program) {
-            program.bind();
-            program.set_int("u_ao", 4);
-            program.set_int("u_use_ao", ao != game::Quality::Off ? 1 : 0);
-            program.set_vec2("u_inv_target", {1.0f / static_cast<float>(postfx->width()),
-                                              1.0f / static_cast<float>(postfx->height())});
-            program.set_float("u_shadow_depth_scale",
-                              eng::shadow_depth_scale(light_view_projection));
-            program.set_int("u_fog_quality", static_cast<int>(fog));
-            program.set_vec3("u_fog_color", sky_params.horizon_color);
-            program.set_mat4("u_view_projection", view_projection);
-            game::bind_lighting(program, *arena, camera.position);
-            program.set_vec3("u_camera_pos", camera.position);
-            program.set_int("u_base_color", 0);
-            program.set_int("u_shadow_map", 1);
-            program.set_int("u_normal_map", 3);
-            program.set_mat4("u_light_view_projection", light_view_projection);
-            program.set_float("u_shadow_texel",
-                              shadows ? 1.0f / static_cast<float>(shadow_map->resolution()) : 0.0f);
-            program.set_int("u_soft_shadows", shadow_quality == game::Quality::High ? 1 : 0);
-        };
-        if (cutout_shader)
-            prepare_lit(*cutout_shader);
-        prepare_lit(*lit_shader);
-        shadow_map->bind_depth(1);
-
-        if (mode != Mode::Editor)
-            draw_calls += map_renderer.opaque(*lit_shader, cutout_shader, view_projection,
-                                              camera.position, white, flat_normal);
-
-        // Opaque actors use white unless they bind a texture for their draw.
-        white.bind(0);
-        flat_normal.bind(3);
-        lit_shader->set_float("u_normal_strength", 0.0f);
-        lit_shader->set_vec2("u_coverage", {1, 0});
-        lit_shader->set_vec3("u_emissive", glm::vec3{0.0f});
-
-        for (const DrawItem& item : draw_items) {
-            if ((item.kind == DrawKind::Barricade || item.kind == DrawKind::WallGun) &&
-                !game::zombies_ui::prop_in_view(view_projection, item.model))
-                continue;
-            lit_shader->set_mat4("u_model", item.model);
-            lit_shader->set_mat3("u_normal_matrix",
-                                 glm::mat3(glm::transpose(glm::inverse(item.model))));
-            bind_joints(*lit_shader, item);
-            if (item.kind == DrawKind::Weapon) {
-                if (const WeaponModel* weapon =
-                        weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
-                    weapon->texture(item.weapon_skin, white).bind(0);
-                    for (const WeaponModel::Part& part : weapon->parts) {
-                        const glm::mat4 model = item.model * part.local;
-                        lit_shader->set_mat4("u_model", model);
-                        lit_shader->set_mat3("u_normal_matrix",
-                                             glm::mat3(glm::transpose(glm::inverse(model))));
-                        const RenderPrimitive& primitive =
-                            weapon->primitives[static_cast<std::size_t>(part.primitive)];
-                        lit_shader->set_vec3(
-                            "u_tint", game::zombies_ui::weapon_finish(
-                                          primitive.colors[item.weapon_skin], item.upgraded));
-                        primitive.gpu.draw();
-                        ++draw_calls;
-                    }
-                    white.bind(0);
-                    draw_calls += attachments.draw(
-                        *lit_shader, item.model, static_cast<std::uint8_t>(item.mesh), item.parts);
-                }
-                continue;
-            }
-            if (item.kind == DrawKind::Character) {
-                draw_calls += character_mesh->lit(*lit_shader, white, item.tint);
-                continue;
-            }
-            lit_shader->set_vec3("u_tint", item.tint);
-            if (item.kind == DrawKind::Hazard) {
-                lit_shader->set_vec3("u_emissive", item.tint);
-                const auto shape = static_cast<game::zombies_ui::Hazard>(item.mesh);
-                const auto& mesh = shape == game::zombies_ui::Hazard::Pool   ? pool_mesh
-                                   : shape == game::zombies_ui::Hazard::Ring ? ring_mesh
-                                                                             : cube;
-                mesh.draw();
-                lit_shader->set_vec3("u_emissive", glm::vec3{0.0f});
-            } else if (item.kind == DrawKind::WallGun) {
-                wall_signs[static_cast<std::size_t>(item.mesh)]->bind(0);
-                cube.draw();
-                white.bind(0);
-            } else if (item.kind == DrawKind::Crate) {
-                cover.draw_crate(cube, white);
-            } else if (item.kind == DrawKind::Fragment) {
-                cover.draw_fragment();
-            } else {
-                cube.draw();
-            }
-            ++draw_calls;
-        }
-
-        if (zombie_renderer->size()) {
-            prepare_lit(zombie_renderer->lit_shader());
-            draw_calls += zombie_renderer->draw_lit();
-            white.bind(0);
-            lit_shader->bind();
-        }
-
-        // Sky last of the opaque work, not first. Its triangle sits exactly
-        // on the far plane (gl_Position.z == w, depth func LEQUAL), so the
-        // depth test throws it away wherever the arena already covered the
-        // pixel and it only ever shades sky you can actually see. Drawing it
-        // first with depth writes off would be a line shorter and would shade
-        // every pixel in the frame, most of them for the world to paint over
-        // immediately. It goes into the HDR target with the rest of the
-        // scene, which is what lets the sun feed bloom.
-        sky->draw(view_projection, camera.position, glm::normalize(arena->lighting.sun_direction),
-                  sky_params);
-        ++draw_calls;
-
-        if (mode != Mode::Editor)
-            draw_calls += map_renderer.glass(*lit_shader, white, flat_normal);
-        if (!showing_highlight && decals.sprays().alive() != 0) {
-            spray_renderer->draw(decals.sprays(), view_projection);
-            ++draw_calls;
-        }
-        if (!showing_highlight && decals.pool().alive() != 0) {
-            decal_renderer->draw(decals.pool(), view_projection);
-            ++draw_calls;
-        }
-        if (mode != Mode::Editor)
-            draw_calls += cover.draw_glass(cube, view_projection, camera.position);
-        if (online && !showing_highlight) {
-            draw_calls += smoke.draw(net->smoke_clouds(), net->server_tick(), view_projection,
-                                     camera.position, static_cast<float>(clock.elapsed()));
-        }
-
-        if (playback)
-            draw_calls += smoke.draw(
-                playback->cursor.smoke_clouds(), playback->cursor.game().current_tick(),
-                view_projection, camera.position,
-                static_cast<float>(playback->cursor.game().current_tick()) * game::kTickSeconds);
-
-        // Particles after the opaque scene so they blend against it, and
-        // before the debug lines so tracers stay readable through smoke.
-        particle_renderer->draw(particles, view_projection, camera.right(),
-                                glm::cross(camera.right(), camera.forward()));
-
-        for (const Tracer& tracer : tracers) {
-            debug_draw->line(tracer.from, tracer.to, {1.0f, 0.9f, 0.4f});
-        }
-
-        // The local player does not exist in a replay, so its capsule and aim
-        // ray would just be debug clutter sitting at the default spawn.
-        if (draw_physics && mode != Mode::Replay) {
-            draw_capsule(
-                *debug_draw, player.position, controller->config().radius,
-                controller->config().height,
-                player.on_ground ? glm::vec3{0.2f, 1.0f, 0.3f} : glm::vec3{1.0f, 0.6f, 0.1f});
-            debug_draw->line(player.position, player.position + player.velocity * 0.3f,
-                             {1.0f, 1.0f, 0.2f});
-            // Aim ray from the eye.
-            const glm::vec3 eye = camera.position;
-            if (const auto hit = world.raycast(eye, camera.forward(), 100.0f)) {
-                debug_draw->line(eye, hit->position, {0.9f, 0.2f, 0.2f});
-                debug_draw->line(hit->position, hit->position + hit->normal * 0.5f,
-                                 {0.2f, 0.6f, 1.0f});
-            }
-        }
-        if (draw_physics) {
-            debug_draw->axes(glm::mat4{1.0f}, 2.0f);
-        }
-        draw_calls += debug_draw->flush(view_projection) > 0 ? 1 : 0;
-
-        // Pass 3: the first-person weapon, still inside the HDR target so its
-        // muzzle flash reaches bloom like everything else in the scene.
-        //
-        // Depth is CLEARED and the gun drawn with its own projection -- same
-        // FOV and aspect, near plane 0.01 instead of the camera's 0.05. That
-        // is the whole anti-clipping mechanism: after the clear there is no
-        // world depth left to lose against, so a player who walks into a wall
-        // gets a gun in front of the wall rather than a barrel through it, and
-        // the tight near plane keeps the stock (which lives inside the
-        // player's head, as it does in every FPS) from clipping. The FOV MUST
-        // match: a point projects to the same pixel in both matrices only if
-        // the x/y scale agrees, and if it does not, the flash lands somewhere
-        // other than the drawn muzzle.
-        //
-        // Deliberately AFTER the particles and debug lines, not before: they
-        // still need the world's depth buffer to be occluded by the world, and
-        // clearing it first would put impact sparks through pillars. The cost
-        // is that the gun overdraws the part of its own flash that falls on
-        // the barrel in screen space -- which is what a real flash does
-        // anyway, since that part is physically behind the barrel.
-        //
-        // It is not in draw_items, so it casts NO shadow: a first-person gun
-        // is not in the world, and a gun-shaped shadow on the floor beside a
-        // player who cannot see their own body would be worse than none. It
-        // does RECEIVE the world's shadows, because its transform is a genuine
-        // world position -- so the gun goes dark when you step into a pillar's
-        // shade, for free.
-        if (viewmodel_visible && held != nullptr) {
-            glClear(GL_DEPTH_BUFFER_BIT);
-            const glm::mat4 viewmodel_projection = glm::perspective(
-                glm::radians(camera.fov_y_degrees), camera.aspect, kViewmodelNear, kViewmodelFar);
-            lit_shader->bind();
-            // The viewmodel uses a separate depth range.
-            lit_shader->set_int("u_use_ao", 0);
-            lit_shader->set_int("u_fog_quality", 0);
-            lit_shader->set_mat4("u_view_projection", viewmodel_projection * camera.view());
-            // The rest of the lit uniforms are program state and survive from
-            // pass 2. These do not, because pass 2 leaves them wherever its
-            // last draw put them: the last item may have been a skinned
-            // character, and unit 0 and unit 3 may still hold whichever arena
-            // material was bound last. The normal map matters more than it
-            // looks -- the loader derives a tangent frame for every mesh with
-            // UVs, so a weapon mesh has a perfectly good one and would happily
-            // wear the concrete's bumps at whatever strength the wall left
-            // behind. Strength 0 disables normal mapping.
-            lit_shader->set_int("u_skinned", 0);
-            lit_shader->set_float("u_normal_strength", 0.0f);
-            held->texture(viewmodel_skin, white).bind(0);
-            flat_normal.bind(3);
-            shadow_map->bind_depth(1);
-            for (const WeaponModel::Part& part : held->parts) {
-                const glm::mat4 model = viewmodel_model * part.local;
-                lit_shader->set_mat4("u_model", model);
+                lit_shader->set_mat4("u_model", item.model);
                 lit_shader->set_mat3("u_normal_matrix",
-                                     glm::mat3(glm::transpose(glm::inverse(model))));
-                const auto& primitive = held->primitives[static_cast<std::size_t>(part.primitive)];
-                lit_shader->set_vec3("u_tint",
-                                     game::zombies_ui::weapon_finish(
-                                         primitive.colors[viewmodel_skin],
-                                         !showing_highlight &&
-                                             game::owns_weapon(equipped.upgrades, viewmodel_slot)));
-                primitive.gpu.draw();
+                                     glm::mat3(glm::transpose(glm::inverse(item.model))));
+                bind_joints(*lit_shader, item);
+                if (item.kind == DrawKind::Weapon) {
+                    if (const WeaponModel* weapon =
+                            weapon_model_for(static_cast<std::uint8_t>(item.mesh))) {
+                        weapon->texture(item.weapon_skin, white).bind(0);
+                        for (const WeaponModel::Part& part : weapon->parts) {
+                            const glm::mat4 model = item.model * part.local;
+                            lit_shader->set_mat4("u_model", model);
+                            lit_shader->set_mat3("u_normal_matrix",
+                                                 glm::mat3(glm::transpose(glm::inverse(model))));
+                            const RenderPrimitive& primitive =
+                                weapon->primitives[static_cast<std::size_t>(part.primitive)];
+                            lit_shader->set_vec3(
+                                "u_tint", game::zombies_ui::weapon_finish(
+                                              primitive.colors[item.weapon_skin], item.upgraded));
+                            primitive.gpu.draw();
+                            ++draw_calls;
+                        }
+                        white.bind(0);
+                        draw_calls +=
+                            attachments.draw(*lit_shader, item.model,
+                                             static_cast<std::uint8_t>(item.mesh), item.parts);
+                    }
+                    continue;
+                }
+                if (item.kind == DrawKind::Character) {
+                    draw_calls += character_mesh->lit(*lit_shader, white, item.tint);
+                    continue;
+                }
+                lit_shader->set_vec3("u_tint", item.tint);
+                if (item.kind == DrawKind::Hazard) {
+                    lit_shader->set_vec3("u_emissive", item.tint);
+                    const auto shape = static_cast<game::zombies_ui::Hazard>(item.mesh);
+                    const auto& mesh = shape == game::zombies_ui::Hazard::Pool   ? pool_mesh
+                                       : shape == game::zombies_ui::Hazard::Ring ? ring_mesh
+                                                                                 : cube;
+                    mesh.draw();
+                    lit_shader->set_vec3("u_emissive", glm::vec3{0.0f});
+                } else if (item.kind == DrawKind::WallGun) {
+                    wall_signs[static_cast<std::size_t>(item.mesh)]->bind(0);
+                    cube.draw();
+                    white.bind(0);
+                } else if (item.kind == DrawKind::Crate) {
+                    cover.draw_crate(cube, white);
+                } else if (item.kind == DrawKind::Fragment) {
+                    cover.draw_fragment();
+                } else {
+                    cube.draw();
+                }
                 ++draw_calls;
             }
-            white.bind(0);
-            draw_calls +=
-                attachments.draw(*lit_shader, viewmodel_model, viewmodel_slot, view_parts);
-        }
 
-        // Resolve the HDR scene to the screen. Everything below this point
-        // (HUD, ImGui) draws straight to the default framebuffer, so it is
-        // never tonemapped, bloomed or blurred -- text must stay crisp.
-        postfx_settings.bloom = settings.bloom;
-        postfx_settings.fxaa = settings.fxaa;
-        postfx->resolve(postfx_settings);
-        draw_calls += postfx->last_pass_count();
+            if (zombie_renderer->size()) {
+                prepare_lit(zombie_renderer->lit_shader());
+                draw_calls += zombie_renderer->draw_lit();
+                white.bind(0);
+                lit_shader->bind();
+            }
+
+            // Sky last of the opaque work, not first. Its triangle sits exactly
+            // on the far plane (gl_Position.z == w, depth func LEQUAL), so the
+            // depth test throws it away wherever the arena already covered the
+            // pixel and it only ever shades sky you can actually see. Drawing it
+            // first with depth writes off would be a line shorter and would shade
+            // every pixel in the frame, most of them for the world to paint over
+            // immediately. It goes into the HDR target with the rest of the
+            // scene, which is what lets the sun feed bloom.
+            sky->draw(view_projection, camera.position,
+                      glm::normalize(arena->lighting.sun_direction), sky_params);
+            ++draw_calls;
+
+            if (mode != Mode::Editor)
+                draw_calls += map_renderer.glass(*lit_shader, white, flat_normal);
+            if (!showing_highlight && decals.sprays().alive() != 0) {
+                spray_renderer->draw(decals.sprays(), view_projection);
+                ++draw_calls;
+            }
+            if (!showing_highlight && decals.pool().alive() != 0) {
+                decal_renderer->draw(decals.pool(), view_projection);
+                ++draw_calls;
+            }
+            if (mode != Mode::Editor)
+                draw_calls += cover.draw_glass(cube, view_projection, camera.position);
+            if (online && !showing_highlight) {
+                draw_calls += smoke.draw(net->smoke_clouds(), net->server_tick(), view_projection,
+                                         camera.position, static_cast<float>(clock.elapsed()));
+            }
+
+            if (playback)
+                draw_calls += smoke.draw(
+                    playback->cursor.smoke_clouds(), playback->cursor.game().current_tick(),
+                    view_projection, camera.position,
+                    static_cast<float>(playback->cursor.game().current_tick()) *
+                        game::kTickSeconds);
+
+            // Particles after the opaque scene so they blend against it, and
+            // before the debug lines so tracers stay readable through smoke.
+            particle_renderer->draw(particles, view_projection, camera.right(),
+                                    glm::cross(camera.right(), camera.forward()));
+
+            for (const Tracer& tracer : tracers) {
+                debug_draw->line(tracer.from, tracer.to, {1.0f, 0.9f, 0.4f});
+            }
+
+            // The local player does not exist in a replay, so its capsule and aim
+            // ray would just be debug clutter sitting at the default spawn.
+            if (draw_physics && mode != Mode::Replay) {
+                draw_capsule(
+                    *debug_draw, player.position, controller->config().radius,
+                    controller->config().height,
+                    player.on_ground ? glm::vec3{0.2f, 1.0f, 0.3f} : glm::vec3{1.0f, 0.6f, 0.1f});
+                debug_draw->line(player.position, player.position + player.velocity * 0.3f,
+                                 {1.0f, 1.0f, 0.2f});
+                // Aim ray from the eye.
+                const glm::vec3 eye = camera.position;
+                if (const auto hit = world.raycast(eye, camera.forward(), 100.0f)) {
+                    debug_draw->line(eye, hit->position, {0.9f, 0.2f, 0.2f});
+                    debug_draw->line(hit->position, hit->position + hit->normal * 0.5f,
+                                     {0.2f, 0.6f, 1.0f});
+                }
+            }
+            if (draw_physics) {
+                debug_draw->axes(glm::mat4{1.0f}, 2.0f);
+            }
+            draw_calls += debug_draw->flush(view_projection) > 0 ? 1 : 0;
+
+            // Pass 3: the first-person weapon, still inside the HDR target so its
+            // muzzle flash reaches bloom like everything else in the scene.
+            //
+            // Depth is CLEARED and the gun drawn with its own projection -- same
+            // FOV and aspect, near plane 0.01 instead of the camera's 0.05. That
+            // is the whole anti-clipping mechanism: after the clear there is no
+            // world depth left to lose against, so a player who walks into a wall
+            // gets a gun in front of the wall rather than a barrel through it, and
+            // the tight near plane keeps the stock (which lives inside the
+            // player's head, as it does in every FPS) from clipping. The FOV MUST
+            // match: a point projects to the same pixel in both matrices only if
+            // the x/y scale agrees, and if it does not, the flash lands somewhere
+            // other than the drawn muzzle.
+            //
+            // Deliberately AFTER the particles and debug lines, not before: they
+            // still need the world's depth buffer to be occluded by the world, and
+            // clearing it first would put impact sparks through pillars. The cost
+            // is that the gun overdraws the part of its own flash that falls on
+            // the barrel in screen space -- which is what a real flash does
+            // anyway, since that part is physically behind the barrel.
+            //
+            // It is not in draw_items, so it casts NO shadow: a first-person gun
+            // is not in the world, and a gun-shaped shadow on the floor beside a
+            // player who cannot see their own body would be worse than none. It
+            // does RECEIVE the world's shadows, because its transform is a genuine
+            // world position -- so the gun goes dark when you step into a pillar's
+            // shade, for free.
+            if (viewmodel_visible && held != nullptr) {
+                glClear(GL_DEPTH_BUFFER_BIT);
+                const glm::mat4 viewmodel_projection =
+                    glm::perspective(glm::radians(camera.fov_y_degrees), camera.aspect,
+                                     kViewmodelNear, kViewmodelFar);
+                lit_shader->bind();
+                // The viewmodel uses a separate depth range.
+                lit_shader->set_int("u_use_ao", 0);
+                lit_shader->set_int("u_fog_quality", 0);
+                lit_shader->set_mat4("u_view_projection", viewmodel_projection * camera.view());
+                // The rest of the lit uniforms are program state and survive from
+                // pass 2. These do not, because pass 2 leaves them wherever its
+                // last draw put them: the last item may have been a skinned
+                // character, and unit 0 and unit 3 may still hold whichever arena
+                // material was bound last. The normal map matters more than it
+                // looks -- the loader derives a tangent frame for every mesh with
+                // UVs, so a weapon mesh has a perfectly good one and would happily
+                // wear the concrete's bumps at whatever strength the wall left
+                // behind. Strength 0 disables normal mapping.
+                lit_shader->set_int("u_skinned", 0);
+                lit_shader->set_float("u_normal_strength", 0.0f);
+                lit_shader->set_vec2("u_metallic_roughness", {0.0f, 0.70f});
+                sky->bind_environment(*lit_shader, 5);
+                held->texture(viewmodel_skin, white).bind(0);
+                flat_normal.bind(3);
+                shadow_map->bind_depth(1);
+                for (const WeaponModel::Part& part : held->parts) {
+                    const glm::mat4 model = viewmodel_model * part.local;
+                    lit_shader->set_mat4("u_model", model);
+                    lit_shader->set_mat3("u_normal_matrix",
+                                         glm::mat3(glm::transpose(glm::inverse(model))));
+                    const auto& primitive =
+                        held->primitives[static_cast<std::size_t>(part.primitive)];
+                    lit_shader->set_vec3(
+                        "u_tint", game::zombies_ui::weapon_finish(
+                                      primitive.colors[viewmodel_skin],
+                                      !showing_highlight &&
+                                          game::owns_weapon(equipped.upgrades, viewmodel_slot)));
+                    primitive.gpu.draw();
+                    ++draw_calls;
+                }
+                white.bind(0);
+                draw_calls +=
+                    attachments.draw(*lit_shader, viewmodel_model, viewmodel_slot, view_parts);
+            }
+
+            // Resolve the HDR scene to the screen. Everything below this point
+            // (HUD, ImGui) draws straight to the default framebuffer, so it is
+            // never tonemapped, bloomed or blurred -- text must stay crisp.
+            postfx_settings.bloom = settings.bloom;
+            postfx_settings.fxaa = settings.fxaa;
+            postfx->resolve(postfx_settings);
+            draw_calls += postfx->last_pass_count();
+        }
 
 #if defined(__EMSCRIPTEN__)
         // Sample the resolved scene before drawing the opaque lobby. Its art
         // would otherwise mask a broken 3D renderer in the web smoke test.
         // Read back once, after startup and the first nonzero canvas size.
         ++web_frames;
-        if (web_distinct_colors == 0 && web_frames >= kSmokeSignatureFrame &&
+        if (!awaiting_join && web_distinct_colors == 0 && web_frames >= kSmokeSignatureFrame &&
             window->width_px() > 0 && window->height_px() > 0) {
             if (const auto signature =
                     eng::read_framebuffer_signature(window->width_px(), window->height_px())) {

@@ -54,6 +54,8 @@ add_library(engine STATIC
     rendering/camera.h
     rendering/decal_pool.cpp
     rendering/decal_pool.h
+    rendering/environment.cpp
+    rendering/environment.h
     rendering/light.cpp
     rendering/light.h
     rendering/mesh_data.cpp

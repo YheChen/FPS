@@ -279,6 +279,8 @@ add_executable(fps_client
     client/challenge_ui.h
     client/match_hud.cpp
     client/match_hud.h
+    client/shadow_filter.h
+    client/surface_lighting.h
     client/survival_hud.h
     client/match_panels.cpp
     client/match_panels.h

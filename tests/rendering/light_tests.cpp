@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
+
+#include "engine/rendering/camera.h"
 
 namespace {
 
@@ -166,6 +169,108 @@ TEST_CASE("degenerate inputs fall back to identity", "[light]") {
     CHECK(eng::directional_light_view_projection({0.0f, -1.0f, 0.0f}, empty) == glm::mat4{1.0f});
     CHECK(eng::directional_light_view_projection({0.0f, 0.0f, 0.0f}, arena_like()) ==
           glm::mat4{1.0f});
+}
+
+// arena04's perimeter, warehouse roof and 2.5 m of headroom.
+constexpr eng::Bounds kFreightYard{{-49.0f, -1.0f, -65.0f}, {49.0f, 10.5f, 65.0f}};
+constexpr glm::vec3 kSun{-0.4f, -1.0f, -0.3f};
+
+TEST_CASE("cascade splits blend linear and log distances in both presets", "[light][cascade]") {
+    const auto arena = eng::directional_light_view_projection(kSun, kFreightYard);
+    eng::Camera camera;
+    camera.far_plane = 100.0f;
+    const auto high = eng::shadow_cascades(arena, camera, 4, 1024);
+    const auto low = eng::shadow_cascades(arena, camera, 2, 512);
+    CHECK(high.splits.w == camera.far_plane);
+    CHECK(low.splits.y == high.splits.w);
+    CHECK(low.splits.x == high.splits.y);
+    float previous = camera.near_plane;
+    for (int i = 0; i < 3; ++i) {
+        const float fraction = static_cast<float>(i + 1) / 4.0f;
+        const float linear = glm::mix(camera.near_plane, camera.far_plane, fraction);
+        const float log_distance =
+            camera.near_plane * std::pow(camera.far_plane / camera.near_plane, fraction);
+        CHECK(high.splits[i] > previous);
+        CHECK(high.splits[i] > log_distance);
+        CHECK(high.splits[i] < linear);
+        previous = high.splits[i];
+    }
+    // An Off preset can still populate the uniforms from its 1x1 dummy texture.
+    const auto disabled = eng::shadow_cascades(arena, camera, 0, 0);
+    for (const auto& projection : disabled.matrices)
+        CHECK(projection == arena);
+}
+
+TEST_CASE("each radial split fits its receivers and preserves off-camera caster depth",
+          "[light][cascade]") {
+    eng::Camera camera;
+    camera.position = {4.153f, 1.68f, 8.972f};
+    for (const auto& sun : {kSun, glm::vec3{0.0f, -1.0f, 0.0f}}) {
+        const auto arena = eng::directional_light_view_projection(sun, kFreightYard);
+        const glm::mat3 basis = glm::transpose(glm::mat3(arena));
+        for (int count : {2, 4}) {
+            const int side = count == 2 ? 512 : 1024;
+            const auto result = eng::shadow_cascades(arena, camera, count, side);
+            for (int i = 0; i < count; ++i) {
+                const auto& projection = result.matrices[static_cast<std::size_t>(i)];
+                CAPTURE(count, i);
+                for (const auto& corner : kFreightYard.corners()) {
+                    const auto receiver = to_ndc(projection, corner);
+                    CHECK(receiver.z == Catch::Approx(to_ndc(arena, corner).z));
+                    if (i == count - 1)
+                        CHECK(inside_ndc(receiver));
+                }
+                if (i == count - 1)
+                    continue;
+                // Extremes along the two light axes bound every point in
+                // the sphere. Leave at least three texels for PCF after snapping.
+                for (int axis = 0; axis < 2; ++axis) {
+                    const auto along = glm::normalize(basis[axis]);
+                    for (float sign : {-1.0f, 1.0f}) {
+                        const auto edge = camera.position + sign * result.splits[i] * along;
+                        const float coordinate = std::abs(to_ndc(projection, edge)[axis]);
+                        CHECK(coordinate <= 1.0f - 6.0f / static_cast<float>(side));
+                        CHECK(coordinate > 0.97f);
+                    }
+                }
+                if (i == 0) {
+                    // Compare world metres per texel against the original,
+                    // single map at twice the side resolution.
+                    CHECK(eng::shadow_depth_scale(projection) * 2.0f <
+                          eng::shadow_depth_scale(arena));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("turning and small camera motions leave the snapped cascade grid fixed",
+          "[light][cascade]") {
+    constexpr int side = 1024;
+    const auto arena = eng::directional_light_view_projection(kSun, kFreightYard);
+    eng::Camera camera;
+    camera.position = kFreightYard.center();
+    const auto start = eng::shadow_cascades(arena, camera, 4, side);
+    camera.yaw = 2.7f;
+    camera.pitch = -0.4f;
+    camera.fov_y_degrees = 40.0f;
+    const auto turned = eng::shadow_cascades(arena, camera, 4, side);
+    CHECK(turned.splits == start.splits);
+    CHECK(turned.matrices == start.matrices);
+
+    const glm::vec3 row = glm::transpose(glm::mat3(start.matrices.front()))[0];
+    const glm::vec3 step = glm::normalize(row) * (2.0f / (side * glm::length(row)));
+    camera.position += 0.4f * step;
+    CHECK(eng::shadow_cascades(arena, camera, 4, side).matrices == start.matrices);
+    camera.position += 0.2f * step;
+    const auto moved = eng::shadow_cascades(arena, camera, 4, side);
+    const auto anchor = kFreightYard.center();
+    const auto shift =
+        to_ndc(start.matrices.front(), anchor) - to_ndc(moved.matrices.front(), anchor);
+    CHECK(shift.x == Catch::Approx(2.0f / side).margin(1e-6f));
+    CHECK(shift.y == 0.0f);
+    CHECK(shift.z == 0.0f);
+    CHECK(moved.matrices.back() == start.matrices.back());
 }
 
 }  // namespace

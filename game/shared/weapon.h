@@ -17,7 +17,8 @@
 // offline) and the authoritative server.
 namespace game {
 
-// Wire slots, input keys and ownership bits all follow this order.
+// Wire slots, command-line IDs and ownership bits follow this order.
+// The client maps the player's hotbar bindings to these slots.
 inline constexpr std::array kWeaponNames{"rifle", "smg",    "shotgun", "sniper",
                                          "knife", "pistol", "lmg",     "rocket"};
 inline constexpr std::size_t kMaxWeapons = kWeaponNames.size();

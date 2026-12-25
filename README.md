@@ -92,6 +92,9 @@ speaking the same protocol.
 - **Eight weapons** — draw a semi-automatic pistol, sustain fire with a
   100-round LMG or launch a rocket. Shoot the ground to trade health for
   height. Bots choose by distance and hold rocket fire within 5 m.
+- **Inventory hotbar** — see only the weapons you carry, with their
+  silhouettes, bindings and remaining rounds. The equipped weapon lights
+  up. Separate frag and tactical indicators show what you can still throw.
 - **Player and weapon models** — read team colours on a runner’s clothing,
   see where their gun is pointing and watch them fall on impact. The seven
   firearms have textured models in first person and in other players’ hands.
@@ -555,7 +558,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,341 Catch2 test cases (1,328 with client off) + a shell test suite
+tests/            1,347 Catch2 test cases (1,334 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -744,8 +747,10 @@ action, 200 for winning and 100 for finishing. Each 1,000 XP adds a level
 up to 50. The highest unlocked colour in `assets/name_cards.txt` applies
 automatically. It has no effect on combat.
 
-Use `6` for the 12-round pistol, `7` for the LMG and `8` for the rocket
-launcher. Scroll through weapons with the mouse wheel. Carrying the LMG
+Press `1` for your primary, `2` for your secondary and `3` for your knife.
+Missing weapons leave their keys free. Extra guns use `4`–`8` in the order
+shown. Press `F` to swap back to the last weapon you held. The mouse wheel,
+gamepad Y and touch cycle button follow the same visible order. Carrying the LMG
 reduces movement speed by 10%. Search sells the pistol for $200 and the
 LMG for $2,800. The launcher stays out of Search.
 
@@ -761,7 +766,9 @@ them. Changes take effect at the next spawn. Quickdraw raises weapons and
 aims 30% faster. Light Step silences footsteps beyond 4 m. Flak Jacket
 halves damage from frags, rockets and airstrikes. Hardline lowers each
 streak threshold by one kill. `--weapon N` temporarily selects a class
-with that weapon, leaving your saved presets intact.
+with that weapon, leaving your saved presets intact. Both `--weapon` and
+`--bot-weapon` keep their original IDs from 1 to 8 in this order — rifle,
+SMG, shotgun, sniper, knife, pistol, LMG and rocket launcher.
 
 In **Classes**, open **Primary Mods** or **Sidearm Mods**. Cycle through
 compatible parts to see their costs. Changes apply on your next spawn.
@@ -982,8 +989,8 @@ and size, or swap X/Z to turn a pane. Try `--map maps/arena04.glb` and
 use `--auto-walk --auto-fire` to log prediction corrections at breaks.
 
 Select a party mode in **Play vs Bots** or run `--bots 6 --mode infected`
-or `--bots 6 --mode oitc`. In One in the Chamber use `5` for the knife
-and `6` for the pistol. A miss leaves you with the knife until a kill or
+or `--bots 6 --mode oitc`. In One in the Chamber use `3` for the knife
+and `2` for the pistol. A miss leaves you with the knife until a kill or
 respawn. Reloading cannot refill the chamber.
 
 Press `Esc`, the controller menu button or the touch menu icon to skip
@@ -1018,26 +1025,28 @@ Useful client flags: `--connect HOST --port N --name X`, `--map`,
 `--auto-walk`, `--aim`, `--weapon N`.
 
 In game: `WASD` + mouse, space to jump, shift to sprint, ctrl to crouch,
-left mouse to fire, right mouse to aim or stab, `1`–`8` or the mouse wheel
-for weapons, `R` to reload, `Tab` for the scoreboard, and `T` or `Enter` for chat.
+left mouse to fire, right mouse to aim or stab, `1`–`3` for primary,
+secondary and knife, `4`–`8` for extras, `F` for last weapon, `R` to reload,
+`Tab` for the scoreboard, and `T` or `Enter` for chat.
 Press `Escape` to close chat or open the session menu. Local matches, practice and replays pause in the menu. Online
 matches continue. In Search & Destroy, hold `E` to plant or defuse at a
 marked site. Use `F1` for the fly camera outside Search & Destroy, `F2` for
 diagnostics and `F3` for physics debug drawing.
 
-With the sniper (`4`) ready, right-click and fire together or shoot during
-the zoom. With the knife (`5`), left-click to slash for 55 base damage or
+With the sniper ready, right-click and fire together or shoot during
+the zoom. With the knife (`3`), left-click to slash for 55 base damage or
 right-click to stab for 110. Hold either button to repeat. To see the
 stab in practice, run `fps_client --run-seconds 5 --weapon 5 --aim`.
 
 During results, press `1`, `2` or `3` to choose a map and mode. Press a
 different number to change your vote. A tie keeps the scheduled rotation.
 
-Throw a tactical with `Q` and cook a frag with `G`. In Search, use `9` for
-smoke ($300) or `0` for a flash ($200) in the buy phase. Keep one unused
-tactical on survival. Gun Game, One in the Chamber and infected players have no
-grenades. Other modes grant the
-tactical selected in your class each life. For an online
+Throw a tactical with `Q`. Hold `G` to cook a frag and release to throw it.
+The HUD shows the frag count, warns while cooking and identifies your smoke
+or flash. In Search, use `9` for smoke ($300) or `0` for a flash ($200) in
+the buy phase. Survive to keep an unused tactical. Gun Game, Duel, One in
+the Chamber and infected players have no grenades. Other modes grant the
+tactical selected in your class each life when grenades are enabled. For an online
 test, `--tactical` requests a throw on command 60.
 
 To check corner visibility, use `--fake-latency 150` on the native client.
@@ -1139,8 +1148,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,341 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,328, omitting the Opus and desktop transport tests.
+**1,347 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,334, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1427,7 +1436,10 @@ tags (including denials) and seconds on a scoring hill, respectively.
 
 Multiplayer and local bot matches enforce class ownership. Search &
 Destroy uses only your perk during rounds and sells equipment separately.
-The practice range keeps every weapon available for testing.
+The practice range keeps every weapon available for testing. The hotbar
+uses the current class and owned gear. Shop purchases, voting, spectator
+controls and replay shortcuts keep their contextual keys. The HUD follows
+remapped bindings and stays hidden under hardcore rules.
 
 The server resolves rocket contact, splash and knockback at 60 Hz. The
 client draws a launch from the fire event and corrects flight from snapshots.

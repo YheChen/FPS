@@ -51,14 +51,14 @@ constexpr ActionInfo<Binding> kActions[] = {
     {"streak", "Streak", Key::K},
     {"scoreboard", "Scoreboard", Key::Tab},
     {"chat", "Chat", Key::T},
-    {"weapon1", "Rifle", Key::Num1},
-    {"weapon2", "SMG", Key::Num2},
-    {"weapon3", "Shotgun", Key::Num3},
-    {"weapon4", "Sniper", Key::Num4},
-    {"weapon5", "Knife", Key::Num5},
-    {"weapon6", "Pistol", Key::Num6},
-    {"weapon7", "LMG", Key::Num7},
-    {"weapon8", "Rocket launcher", Key::Num8},
+    {"weapon1", "Primary", Key::Num1},
+    {"weapon2", "Secondary", Key::Num2},
+    {"weapon3", "Knife", Key::Num3},
+    {"weapon4", "Extra slot 4", Key::Num4},
+    {"weapon5", "Extra slot 5", Key::Num5},
+    {"weapon6", "Extra slot 6", Key::Num6},
+    {"weapon7", "Extra slot 7", Key::Num7},
+    {"weapon8", "Extra slot 8", Key::Num8},
     {"smoke", "Buy smoke", Key::Num9},
     {"flash", "Buy flash", Key::Num0},
     {"push_to_talk", "Push to talk", Key::V},
@@ -66,6 +66,7 @@ constexpr ActionInfo<Binding> kActions[] = {
     {"ping", "Ping / hold for wheel", MouseButton::Middle},
     {"ping_alt", "Ping (alternate)", Key::Z},
     {"spray", "Spray", Key::X},
+    {"last_weapon", "Last weapon", Key::F},
 };
 static_assert(std::size(kActions) == kActionCount);
 
@@ -444,6 +445,7 @@ Settings parse_settings(std::string_view text) {
     Settings settings;
     SavedEffects effects;
     bool legacy = true;
+    bool saved_last_weapon = false;
     while (!text.empty()) {
         const auto nl = text.find('\n');
         auto line = text.substr(0, nl);
@@ -452,6 +454,8 @@ Settings parse_settings(std::string_view text) {
             line.remove_suffix(1);
         if (line.starts_with("bind.weapon6="))
             legacy = false;
+        if (line.starts_with("bind.last_weapon="))
+            saved_last_weapon = true;
         if (const auto eq = line.find('='); eq != std::string_view::npos)
             read_field(settings, effects, line.substr(0, eq), line.substr(eq + 1));
     }
@@ -468,6 +472,16 @@ Settings parse_settings(std::string_view text) {
             smoke = Key::Num9;
         if (flash == Binding{Key::Num7})
             flash = Key::Num0;
+    }
+    // Formerly F was free during play. Respect an existing custom bind
+    // on upgrade, and leave deliberate conflicts in new saves alone.
+    if (!saved_last_weapon && settings.conflict(Action::LastWeapon)) {
+        const auto available = find_binding([&](auto button, std::string_view) {
+            return std::find(settings.bindings.begin(), settings.bindings.end(), Binding{button}) ==
+                   settings.bindings.end();
+        });
+        if (available)
+            settings.bindings[static_cast<std::size_t>(Action::LastWeapon)] = *available;
     }
     return settings;
 }

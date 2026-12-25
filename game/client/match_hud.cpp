@@ -16,14 +16,19 @@
 #include "game/client/competition_hud.h"
 #include "game/client/cosmetic_art.h"
 #include "game/client/duel_hud.h"
+#include "game/client/grenade_hud.h"
+#include "game/client/hotbar.h"
 #include "game/client/match_panels.h"
 #include "game/client/minimap_contacts.h"
 #include "game/client/mode_display.h"
 #include "game/client/ping.h"
+#include "game/client/settings.h"
 #include "game/client/ui.h"
+#include "game/client/weapon_controls.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/grenade.h"
 #include "game/shared/objectives.h"
+#include "game/shared/player_class.h"
 #include "game/shared/player_color.h"
 #include "game/shared/series.h"
 #include "game/shared/weapon.h"
@@ -78,13 +83,14 @@ struct Block {
         ui::text(draw, at(x, y), pixels, color, value, {align, 0.5f}, true);
     }
 
-    void meter(float width, float fraction, ImU32 color, int divisions) const {
+    void meter(float width, float fraction, ImU32 color, int divisions, float y = 51.0f,
+               float height = 6.0f) const {
         const float w = width - 28;
-        rect(14, 51, w, 6, ui::line);
-        rect(14, 51, w * std::clamp(fraction, 0.0f, 1.0f), 6, color);
+        rect(14, y, w, height, ui::line);
+        rect(14, y, w * std::clamp(fraction, 0.0f, 1.0f), height, color);
         for (int i = 1; i < divisions; ++i) {
             const float x = 14 + w * static_cast<float>(i) / static_cast<float>(divisions);
-            rect(x - 0.75f, 51, 1.5f, 6, ui::ink);
+            rect(x - 0.75f, y, 1.5f, height, ui::ink);
         }
     }
 };
@@ -119,8 +125,70 @@ void draw_health(const Block& b, const NetClient* net) {
     }
 }
 
+std::string_view key_name(const Settings& settings, Action action) {
+    return binding_name(settings.bindings[static_cast<std::size_t>(action)]);
+}
+
+float keycap(const Block& b, float x, float y, std::string_view key, ImU32 fill, ImU32 text,
+             float maximum) {
+    const float width = std::clamp(ui::measure(16 * b.s, key, true).x / b.s + 8, 18.0f, maximum);
+    b.rect(x, y - 9, width, 18, fill);
+    b.label(x + width * 0.5f, y, 16, text, key, 0.5f, width - 4);
+    return width;
+}
+
+// Keep both throws visible even while cooking the last frag. The server has
+// already deducted it, so show the in-hand warning in place of the zero.
+void draw_grenades(const Block& b, const Settings& settings, const GrenadeHud& grenades) {
+    const auto item = [&](float x, bool frag, std::string_view name, int count) {
+        const bool cooking = frag && grenades.cooking;
+        const auto ink = cooking ? ui::ink : count ? ui::white : ui::muted;
+        const auto color = cooking ? ui::ink : count ? ui::accent : ui::muted;
+        if (cooking)
+            b.rect(x + 2, 40, 104, 26, ui::danger);
+        float left = x + 9;
+        if (!grenades.touch) {
+            const auto pad = frag ? PadAction::Grenade : PadAction::Tactical;
+            const auto key =
+                grenades.controller
+                    ? binding_name(settings.pad_bindings[static_cast<std::size_t>(pad)])
+                    : key_name(settings, frag ? Action::Grenade : Action::Tactical);
+            left += keycap(b, left, 53, key, color, cooking ? ui::danger : ui::ink, 38) + 6;
+        }
+        // Make room for a long remapped button without shrinking the count.
+        if (left <= x + 37) {
+            b.rect(left + 3, 45, 7, 2, color);
+            b.rect(left + 4, 47, 4, 2, color);
+            if (frag) {
+                b.draw->AddCircleFilled(b.at(left + 6, 55), 6 * b.s, color);
+                b.rect(left + 10, 45, 2, 5, color);
+            } else {
+                b.rect(left + 1, 49, 10, 3, color);
+                b.rect(left + 1, 54, 10, 7, color);
+            }
+            left += 17;
+        }
+        if (cooking) {
+            b.label(left, 53, 16, ink, "COOKING", 0.0f, x + 100 - left);
+        } else {
+            b.label(left, 53, 15, ink, name, 0.0f, x + 85 - left);
+            b.label(x + 99, 53, 20, color, std::to_string(count), 1.0f, 12);
+        }
+    };
+    item(grenades.show_tactical ? 0.0f : 54.0f, true, "FRAG", grenades.frags);
+    if (grenades.show_tactical) {
+        b.rect(108, 44, 1, 18, ui::line);
+        const auto kind = grenades.tactical;
+        item(108, false,
+             kind == GrenadeKind::Smoke   ? "SMOKE"
+             : kind == GrenadeKind::Flash ? "FLASH"
+                                          : "TACTICAL",
+             kind == GrenadeKind::Frag ? 0 : 1);
+    }
+}
+
 void draw_inventory(const Block& b, const WeaponConfig& config, const Loadout& loadout,
-                    const NetClient* net) {
+                    const Settings& settings, const GrenadeHud& grenades) {
     const auto& state = loadout.weapons[loadout.slot];
     const bool reloading = state.reloading();
     const bool low = !config.melee && !reloading && state.ammo <= config.magazine_size / 5;
@@ -140,44 +208,30 @@ void draw_inventory(const Block& b, const WeaponConfig& config, const Loadout& l
         b.meter(216, loaded ? 1.0f : 0.0f, ui::accent, 1);
         return;
     }
-    const bool grenades = net && net->rules().grenades && !net->fixed_loadout();
-    b.label(14, grenades ? 17.0f : 26.0f, 19, reloading ? color : ui::white,
+    const float y = grenades.enabled ? 16.0f : 25.0f;
+    const float bar = grenades.enabled ? 32.0f : 51.0f;
+    const float height = grenades.enabled ? 4.0f : 6.0f;
+    if (grenades.enabled)
+        draw_grenades(b, settings, grenades);
+    b.label(14, y, 19, reloading ? color : ui::white,
             reloading ? "RELOADING" : uppercase(config.name), 0.0f, 92);
-    if (grenades) {
-        const ImU32 icon = net->self_grenades() > 0 ? ui::white : ui::muted;
-        b.rect(14, 29, 17, 16, net->self_cooking() ? ui::danger : icon);
-        b.label(22.5f, 37, 14, ui::ink, "G");
-        if (net->self_cooking()) {
-            b.label(37, 37, 14, ui::danger, "COOKING", 0.0f, 70);
-        } else {
-            b.label(38, 37, 14, icon, std::to_string(net->self_grenades()));
-            const auto kind = net->self_tactical();
-            const ImU32 tactical = kind == GrenadeKind::Frag ? ui::muted : ui::accent;
-            b.rect(50, 29, 17, 16, tactical);
-            b.label(58.5f, 37, 14, ui::ink, "Q");
-            b.label(72, 37, 13, tactical,
-                    kind == GrenadeKind::Smoke   ? "SMOKE"
-                    : kind == GrenadeKind::Flash ? "FLASH"
-                                                 : "0",
-                    0.0f, 36);
-        }
-    }
-    b.rect(112, 12, 1, 28, ui::line);
+    b.rect(112, y - 10, 1, 20, ui::line);
     if (config.melee) {
-        b.label(164, 26, 21, ui::muted, "MELEE");
-        b.rect(14, 51, 188, 6, ui::line);
+        b.label(164, y, 21, ui::muted, "MELEE");
+        b.rect(14, bar, 188, height, ui::line);
         return;
     }
-    b.label(167, 25, 42, low ? color : ui::white, std::to_string(state.ammo), 1.0f, 48);
-    b.label(172, 30, 19, ui::muted, std::format("/ {}", config.magazine_size), 0.0f, 33);
+    b.label(167, y, grenades.enabled ? 32.0f : 42.0f, low ? color : ui::white,
+            std::to_string(state.ammo), 1.0f, 48);
+    b.label(172, y + 3, 19, ui::muted, std::format("/ {}", config.magazine_size), 0.0f, 33);
     if (reloading) {
         const float duration = std::max(config.reload_seconds, 0.001f);
-        b.meter(216, 1.0f - state.reload_remaining_seconds / duration, color, 1);
+        b.meter(216, 1.0f - state.reload_remaining_seconds / duration, color, 1, bar, height);
     } else {
         b.meter(
             216,
             static_cast<float>(state.ammo) / static_cast<float>(std::max(config.magazine_size, 1)),
-            color, std::clamp(config.magazine_size, 1, 40));
+            color, std::clamp(config.magazine_size, 1, 40), bar, height);
     }
 }
 
@@ -194,38 +248,152 @@ std::string_view movement_label(const PlayerState& player) {
     return player.sprinting ? "SPRINT" : "";
 }
 
-void draw_slots(const Block& b, const Arsenal& arsenal, std::uint8_t slot, float screen_width,
-                std::string_view movement, const NetClient* net) {
-    const bool ladder = net && net->match_mode() == MatchMode::GunGame;
-    const bool numbers_only = screen_width < kStackSlotsBelow + kMaxWeapons * (88.0f - 32.0f);
-    const float width = numbers_only ? 32.0f : 88.0f;
-    const float start = -0.5f * width * static_cast<float>(arsenal.size());
-    for (std::size_t i = 0; i < arsenal.size(); ++i) {
-        const float x = start + static_cast<float>(i) * width + 1;
-        const auto weapon = ladder ? kGunLadder[i] : static_cast<std::uint8_t>(i);
-        const bool owned = !net || net->owns_slot(weapon);
-        const bool active = owned && weapon == slot;
-        constexpr auto unavailable = IM_COL32(107, 119, 133, 255);
-        b.rect(x, 0, width - 2, 30, active ? ui::accent : ui::panel);
-        b.label(x + 15, 15, 17,
-                !owned   ? unavailable
-                : active ? ui::ink
-                         : ui::white,
-                std::to_string(i + 1));
-        if (!numbers_only) {
-            b.label(x + 27, 15, 15,
-                    !owned   ? unavailable
-                    : active ? ui::ink
-                             : ui::muted,
-                    uppercase(arsenal.at(weapon).name), 0.0f, width - 34);
+// Side profiles share a 56 x 20 grid. Use the same high-contrast shapes on
+// native and web without depending on the active font or loading textures.
+void weapon_icon(const Block& card, std::uint8_t slot, float cx, float cy, float width,
+                 ImU32 color) {
+    const float scale = width / 56.0f;
+    const Block b{card.draw, card.at(cx - width * 0.5f, cy - 10 * scale), card.s * scale};
+    const auto grip = [&](float x, float y, float w, float shift, float h) {
+        b.draw->AddQuadFilled(b.at(x, y), b.at(x + w, y), b.at(x + w + shift, y + h),
+                              b.at(x + shift, y + h), color);
+    };
+    switch (slot) {
+        case kKnifeSlot:
+            b.rect(3, 7, 16, 6, color);
+            b.rect(18, 3, 3, 14, color);
+            b.rect(21, 6, 22, 8, color);
+            b.draw->AddTriangleFilled(b.at(43, 6), b.at(54, 6), b.at(43, 14), color);
+            break;
+        case kPistolSlot:
+            b.rect(14, 2, 28, 6, color);
+            b.rect(37, 0, 3, 3, color);
+            grip(17, 7, 8, -4, 12);
+            b.rect(22, 12, 10, 2, color);
+            b.rect(30, 7, 2, 6, color);
+            break;
+        case kRocketSlot:
+            b.rect(3, 6, 43, 7, color);
+            b.rect(1, 4, 4, 11, color);
+            b.rect(19, 2, 7, 4, color);
+            grip(17, 12, 5, -2, 7);
+            b.rect(32, 12, 4, 6, color);
+            b.rect(41, 4, 6, 11, color);
+            b.draw->AddTriangleFilled(b.at(47, 4), b.at(56, 9.5f), b.at(47, 15), color);
+            break;
+        case kShotgunSlot:
+            grip(10, 6, 9, -9, 10);
+            b.rect(1, 9, 5, 8, color);
+            b.rect(13, 5, 16, 7, color);
+            b.rect(28, 5, 27, 3, color);
+            b.rect(28, 9, 20, 2, color);
+            b.rect(29, 9, 12, 5, color);
+            break;
+        case kSniperSlot:
+            b.rect(0, 8, 36, 5, color);
+            b.rect(0, 12, 7, 4, color);
+            grip(14, 12, 5, -3, 6);
+            b.rect(23, 12, 5, 5, color);
+            b.rect(35, 8, 21, 2, color);
+            b.rect(14, 2, 18, 3, color);
+            b.rect(28, 1, 5, 5, color);
+            b.rect(20, 5, 5, 4, color);
+            break;
+        case kSmgSlot:
+            b.rect(6, 6, 12, 2, color);
+            b.rect(6, 6, 3, 9, color);
+            b.rect(17, 4, 24, 8, color);
+            b.rect(41, 7, 8, 3, color);
+            grip(20, 11, 5, -2, 7);
+            grip(30, 11, 5, 1, 9);
+            break;
+        case kLmgSlot:
+            b.rect(1, 6, 14, 7, color);
+            b.rect(1, 6, 4, 10, color);
+            b.rect(13, 5, 30, 7, color);
+            b.rect(43, 6, 13, 3, color);
+            b.rect(23, 11, 11, 9, color);
+            grip(15, 11, 5, -2, 7);
+            grip(39, 11, 2, 5, 8);
+            b.rect(18, 2, 12, 4, color);
+            break;
+        case kRifleSlot:
+            b.rect(1, 6, 12, 5, color);
+            b.rect(1, 10, 6, 5, color);
+            b.rect(12, 5, 19, 7, color);
+            b.rect(17, 2, 6, 3, color);
+            b.rect(30, 5, 13, 5, color);
+            b.rect(41, 3, 2, 4, color);
+            b.rect(43, 6, 12, 2, color);
+            grip(16, 11, 5, -3, 7);
+            grip(24, 11, 6, 3, 8);
+            break;
+    }
+}
+
+void draw_slots(const Block& b, const Arsenal& arsenal, const Loadout& loadout, float screen_width,
+                std::string_view movement, const Settings& settings, const Hotbar& hotbar,
+                bool cycling) {
+    // Centre the owned cards as a group. A gap in ownership changes the
+    // group's width, never the binding printed on a later card.
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < kWeaponActions.size(); ++i) {
+        if (hotbar.weapon(i))
+            ++count;
+    }
+    if (!count)
+        return;
+    const bool stacked = screen_width < kStackSlotsBelow;
+    const float available = screen_width - (stacked ? 24.0f : kSlotGutters);
+    const float step = std::min(116.0f, available / static_cast<float>(count));
+    const float width = step - 4;
+    float left = -0.5f * step * static_cast<float>(count);
+    for (std::size_t i = 0; i < kWeaponActions.size(); ++i) {
+        const auto slot = hotbar.weapon(i);
+        if (!slot)
+            continue;
+        const auto& config = arsenal.at(*slot);
+        const bool active = *slot == loadout.slot;
+        const ImU32 ink = active ? ui::ink : ui::white;
+        const ImU32 fill = active ? ui::accent : ui::panel;
+        const Block card{b.draw, b.at(left + 2, stacked ? -102.0f : -46.0f), b.s};
+        left += step;
+        card.rect(0, 0, width, stacked ? 30.0f : 46.0f, fill);
+        const float y = stacked ? 15.0f : 14.0f;
+        float start = 21;
+        if (cycling) {
+            card.label(11, y, 17, ink, std::to_string(i + 1));
+        } else {
+            start = 5 + keycap(card, 5, y, key_name(settings, kWeaponActions[i]), ink,
+                               active ? ui::accent : ui::ink, std::min(width - 31, 42.0f));
+        }
+
+        const auto rounds = loadout.weapons[*slot].ammo;
+        const auto ammo = !rounds && !active ? ui::danger : ink;
+        if (!stacked) {
+            const float space = width - start;
+            weapon_icon(card, *slot, start + space * 0.5f, y, std::min(space - 6, 59.0f), ink);
+            card.label(6, 35, 15, active ? ui::ink : ui::muted, uppercase(config.name), 0.0f,
+                       width - 34);
+            if (!config.melee)
+                card.label(width - 6, 35, 18, ammo, std::to_string(rounds), 1.0f, 22);
+        } else {
+            // Portrait practice can fit eight guns by putting the remaining
+            // rounds below each icon rather than squeezing out the keycaps.
+            const bool below = !config.melee && width - start < 58;
+            const float space = width - start - (below || config.melee ? 0.0f : 23.0f);
+            const float cx = start + space * 0.5f;
+            weapon_icon(card, *slot, cx, below ? 8.0f : y,
+                        std::min(space - 5, below ? 35.0f : 56.0f), ink);
+            if (!config.melee)
+                card.label(below ? cx : width - 5, below ? 22.0f : y, below ? 15.0f : 18.0f, ammo,
+                           std::to_string(rounds), below ? 0.5f : 1.0f, 22);
         }
     }
     if (!movement.empty()) {
-        const bool stacked = screen_width < kStackSlotsBelow;
-        const float x = stacked ? start - 43 : 0;
-        const float y = stacked ? 15.0f : -15.0f;
-        b.rect(x - 39, y - 12, 78, 24, ui::panel);
-        b.label(x, y, 15, ui::accent, movement);
+        const float y = stacked ? 11.0f : -58.0f;
+        b.rect(-39, y - 10, 78, 20, ui::panel);
+        b.label(0, y, 15, ui::accent, movement);
     }
 }
 
@@ -725,10 +893,25 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
         draw_duel_banner(net, s);
 }
 
-void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Arsenal& arsenal,
-                     const NetClient* net, int practice_kills, int practice_deaths, bool tutorial) {
+float inventory_scale(bool touch) {
     const auto display = ImGui::GetIO().DisplaySize;
-    const float s = hud_scale();
+    if (!touch)
+        return std::min(hud_scale(), display.y / 360.0f);
+
+    // The lowest touch buttons reach 78.3% of screen height. Choose the
+    // larger layout that fits below them. On wide screens the streak action
+    // sits beside the rewards. In portrait it needs its own row above them.
+    const float room = display.y * 0.21f;
+    const float wide = std::min(room / kStreakTop, display.x / (kStackSlotsBelow + 1));
+    const float narrow = room / (kStackedStreakTop + kRewardHeight);
+    return std::min(hud_scale(), std::max(wide, narrow));
+}
+
+void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Arsenal& arsenal,
+                     const NetClient* net, int practice_kills, int practice_deaths, bool tutorial,
+                     const Settings& settings, const Hotbar& hotbar, const GrenadeHud& grenades) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const float s = inventory_scale(grenades.touch);
     if (s <= 0.0f || display.y <= 0.0f) {
         return;
     }
@@ -742,9 +925,9 @@ void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Ar
     }
     draw_health({draw, {22 * s, y}, s}, net);
     draw_inventory({draw, {display.x - 238 * s, y}, s},
-                   effective_weapon(loadout, arsenal, loadout.slot), loadout, net);
-    const float slots_y = w < kStackSlotsBelow ? y - 34 * s : bottom - 30 * s;
-    draw_slots({draw, {cx, slots_y}, s}, arsenal, loadout.slot, w, movement_label(player), net);
+                   effective_weapon(loadout, arsenal, loadout.slot), loadout, settings, grenades);
+    draw_slots({draw, {cx, bottom}, s}, arsenal, loadout, w, movement_label(player), settings,
+               hotbar, grenades.touch || grenades.controller);
 }
 
 }  // namespace game

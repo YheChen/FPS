@@ -42,13 +42,12 @@ inline Style style(PickupKind kind) {
     return {};
 }
 
-inline void draw_armor(const NetClient& net) {
+inline void draw_armor(const NetClient& net, bool touch) {
     if (!net.self_alive() || net.self_armor() == 0) {
         return;
     }
     const auto display = ImGui::GetIO().DisplaySize;
-    const float scale = std::min(display.x / 1280.0f, display.y / 720.0f);
-    const float s = std::min(std::clamp(scale, 0.75f, 1.75f), display.x / 480.0f);
+    const float s = inventory_scale(touch);
     if (s <= 0.0f || display.y <= 0.0f) {
         return;
     }
@@ -130,7 +129,7 @@ void submit_pickups(const auto& net, std::span<const PickupSpawn> layout, float 
 }
 
 inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera,
-                            std::span<const PickupSpawn> layout) {
+                            std::span<const PickupSpawn> layout, bool touch) {
     if (!net.has_pickup_state(layout.size()) || net.match_phase() != MatchPhase::Playing) {
         return;
     }
@@ -145,7 +144,7 @@ inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera,
                                       : std::format("{}  {}s", style.name, (ticks + 59) / 60);
         draw_world_label(camera, item.position + glm::vec3{0.0f, 1.16f, 0.0f}, label, style.tint);
     }
-    pickup_ui::draw_armor(net);
+    pickup_ui::draw_armor(net, touch);
 }
 
 }  // namespace game

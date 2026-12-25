@@ -12,6 +12,7 @@
 #include "engine/platform/input.h"
 #include "engine/rendering/texture.h"
 #include "game/client/challenge_ui.h"
+#include "game/client/class_screen.h"
 #include "game/client/cosmetic_ui.h"
 #include "game/client/library_ui.h"
 #include "game/client/moderation_ui.h"
@@ -23,6 +24,8 @@
 namespace game {
 
 class NetClient;
+class WeaponPreview;
+struct Arsenal;
 
 enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots, TutorialComplete };
 enum class SettingsTab { General, Display, Graphics, Gamepad, Map, Audio, Profile };
@@ -39,6 +42,7 @@ enum class MenuAction {
     Edit,
     TestMap,
     Practice,
+    FiringRange,
     Tutorial,
     TutorialBots,
     Replay,
@@ -59,6 +63,8 @@ struct MenuStatus {
     MatchPhase phase = MatchPhase::Playing;
     bool testing = false;
     NetClient* net = nullptr;
+    const Arsenal* arsenal = nullptr;
+    WeaponPreview* preview = nullptr;
 };
 
 class Menu {
@@ -139,7 +145,7 @@ private:
     LibraryScreen library_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     SettingsTab preferences_ = SettingsTab::General;
-    int class_tab_ = 0;
+    ClassScreen classes_;
     int controls_ = 0;
     std::optional<Action> capture_;
     std::optional<PadAction> pad_capture_;

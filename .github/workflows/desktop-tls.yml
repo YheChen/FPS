@@ -25,7 +25,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential openssl libssl-dev xvfb xauth libgl1-mesa-dri \
+          sudo apt-get install -y build-essential openssl libssl-dev xvfb xauth xdotool libgl1-mesa-dri \
             libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxss-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev \
             libgl1-mesa-dev libdrm-dev libgbm-dev
@@ -57,6 +57,10 @@ jobs:
           else
             python3 tests/net/caddy_smoke.py --build build --desktop
           fi
+
+      - name: Check saved classes and fitted weapons across a desktop restart
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1280x720x24" python3 tests/client/class_smoke.py
 
       - name: Verify native match audio in every mode on virtual devices
         if: runner.os == 'Linux' && github.event_name == 'pull_request'

@@ -230,6 +230,8 @@ if(FPS_BUILD_CLIENT)
 add_executable(fps_client
     client/attachment_models.cpp
     client/attachment_models.h
+    client/weapon_preview.cpp
+    client/weapon_preview.h
     client/box_scene.h
     client/break_effects.cpp
     client/break_effects.h
@@ -288,6 +290,8 @@ add_executable(fps_client
     client/match_panels.h
     client/practice_range.h
     client/class_ui.cpp
+    client/class_screen.cpp
+    client/class_screen.h
     client/sound_cues.cpp
     client/ping_hud.cpp
     client/ping_hud.h

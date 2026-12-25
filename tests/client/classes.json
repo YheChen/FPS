@@ -1,0 +1,15 @@
+{
+    "edit": [
+        ["class-primary", 306, 286],
+        ["class-stats", 508, 535],
+        ["class-equipped", 191, 232],
+        ["class-destination", 306, 232],
+        ["class-copy", 155, 232],
+        ["class-confirm", 457, 232],
+        ["class-reset", 191, 232]
+    ],
+    "resume": [
+        ["class-original", 155, 181],
+        ["class-range", 306, 617]
+    ]
+}

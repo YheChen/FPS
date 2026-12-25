@@ -243,13 +243,75 @@ TEST_CASE("three edited classes and the next spawn selection survive a save and 
                     game::Perk::Hardline};
     s.classes[1].perk = game::Perk::FlakJacket;
     s.classes[2].primary = game::kShotgunSlot;
+    REQUIRE(s.rename_class(2, "Breach = CQC"));
     s.selected_class = 2;
     auto loaded = game::parse_settings(game::serialize_settings(s));
     CHECK(loaded == s);
     game::reset_preferences(loaded, true);
     CHECK(loaded.classes == s.classes);
+    CHECK(loaded.class_names == s.class_names);
     CHECK(loaded.spawn_class() == s.classes[2]);
     CHECK(game::parse_settings("name=Old save").classes == game::kDefaultClasses);
+}
+
+TEST_CASE("copying, editing and resetting a class never changes the original after reload",
+          "[settings][class][attachments]") {
+    using enum game::Attachment;
+    Settings prefs;
+    REQUIRE(prefs.rename_class(0, "Recon"));
+    prefs.classes[0].primary_parts = {Scope4x, Suppressor, Foregrip, Extended};
+    prefs.classes[0].secondary_parts = {RedDot, Compensator, None, Extended};
+    prefs.classes[0].perk = game::Perk::Hardline;
+    const auto original = prefs;
+    REQUIRE(prefs.duplicate_class(0, 2));
+    CHECK(prefs.selected_class == 2);
+    CHECK(prefs.class_names[2] == "Recon copy");
+    CHECK(prefs.spawn_class() == original.spawn_class());
+    prefs.classes[2].primary_parts.optic = RedDot;
+    REQUIRE(prefs.rename_class(2, "Scout"));
+    auto loaded = game::parse_settings(game::serialize_settings(prefs));
+    CHECK(loaded == prefs);
+    CHECK(loaded.classes[0] == original.classes[0]);
+    REQUIRE(loaded.reset_class(2));
+    const auto restarted = game::parse_settings(game::serialize_settings(loaded));
+    CHECK(restarted.classes == original.classes);
+    CHECK(restarted.class_names == original.class_names);
+    CHECK(restarted.selected_class == 2);
+    CHECK(restarted.spawn_class() == game::kDefaultClasses[2]);
+}
+
+TEST_CASE("class names migrate independently and malformed entries cannot change settings",
+          "[settings][class]") {
+    auto legacy = game::parse_settings("selected_class=1\nclass.1=1,7,2,1");
+    CHECK(legacy.class_names == Settings{}.class_names);
+    CHECK(legacy.spawn_class().secondary == game::kRocketSlot);
+    const auto before = legacy;
+    CHECK_FALSE(legacy.duplicate_class(0, 0));
+    CHECK_FALSE(legacy.duplicate_class(3, 0));
+    CHECK_FALSE(legacy.duplicate_class(0, 3));
+    CHECK_FALSE(legacy.reset_class(3));
+    CHECK_FALSE(legacy.rename_class(3, "Outside"));
+    for (const auto* label : {"", "  ", "Bad\tname", "Bad\x7f", "X\nselected_class=2"})
+        CHECK_FALSE(legacy.rename_class(1, label));
+    CHECK_FALSE(legacy.rename_class(1, std::string(game::kMaxClassNameLength + 1, 'a')));
+    CHECK(legacy == before);
+    const auto parsed = game::parse_settings(
+        "class_name.1=Scout\nclass_name.1= \n"
+        "class_name.1=bad\tname\nclass_name.3=Invalid");
+    CHECK(parsed.class_names[1] == "Scout");
+    legacy.class_names[1] = "X\nselected_class=2";
+    CHECK(game::parse_settings(game::serialize_settings(legacy)) == before);
+}
+
+TEST_CASE("a duplicate label fits the limit without splitting a UTF-8 character",
+          "[settings][class]") {
+    Settings prefs;
+    const std::string prefix(game::kMaxClassNameLength - 6, 'a');
+    REQUIRE(prefs.rename_class(1, prefix + "\xc3\xa9"
+                                           "lite"));
+    REQUIRE(prefs.duplicate_class(1, 0));
+    CHECK(prefs.class_names[0] == prefix + " copy");
+    CHECK(game::parse_settings(game::serialize_settings(prefs)) == prefs);
 }
 
 TEST_CASE("class editor only cycles compatible attachments and retains the fitted selection",

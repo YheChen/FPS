@@ -443,7 +443,7 @@ async function checkArtifacts(root) {
 
 // ImGui draws into WebGL, so there are no DOM buttons to select. Drive the
 // canvas at a fixed CSS size and confirm each transition in the running client.
-async function checkUi(cdp, sessionId, waitFor, read, nextMap = false) {
+async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLines = []) {
     const send = (method, params) => cdp.send(method, params, sessionId);
     const click = async (x, y) => {
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
@@ -486,6 +486,38 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false) {
         await escape();
     }
     await expect('lobby');
+    const classes = async (phase) => {
+        const steps = JSON.parse(await readFile(new URL('../tests/client/classes.json', import.meta.url)));
+        for (const [name, x, y] of steps[phase]) {
+            await click(x, y);
+            await expect(name, name === 'class-range' ? 'practice' : 'classes');
+            if (name === 'class-copy' || name === 'class-reset') {
+                const { result } = await send('Runtime.evaluate', {
+                    expression: "localStorage.getItem('fps.settings.v1')", returnByValue: true,
+                });
+                const lines = result.value.split('\n');
+                const rifle = '0,5,1,0,0,0,0,7,0,0,0,0';
+                const second = name === 'class-copy' ? rifle : '1,5,2,1,0,0,0,0,0,0,0,0';
+                if (!lines.includes('class.0=' + rifle) || !lines.includes('class.1=' + second) ||
+                    !lines.includes('selected_class=1')) throw new Error(name + ': unexpected presets');
+            }
+        }
+        if (phase !== 'resume') return;
+        if (!consoleLines.some(l => l.text.includes('Firing range rifle ammo=45 reload=2.25')))
+            throw new Error('The restored range rifle does not match the extended magazine preview');
+        await escape();
+        await expect('class-pause', 'pause');
+        await click(232, 450);
+        await expect('class-leave', 'confirm');
+        await click(232, 450);
+        await expect('class-return', 'lobby');
+    };
+    if (nextMap === 'restore-class') {
+        await click(645, 40);
+        await expect('class-restart', 'classes');
+        await classes('resume');
+        return;
+    }
     if (nextMap) {
         await click(232, 527);
         await expect('bots');
@@ -509,6 +541,12 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false) {
     await expect('controls');
     await click(645, 40);
     await expect('classes');
+    await classes('edit');
+    if (!PWA) {
+        await classes('resume');
+        await click(645, 40);
+        await expect('class-reopen', 'classes');
+    }
     await click(258, 40);
     await expect('play', 'lobby');
     await click(232, 471);
@@ -716,7 +754,7 @@ async function main() {
                 await checkVisits({
                     url, site, log, root: ROOT, pwa: PWA, timeout: STARTUP_TIMEOUT_MS, fatal,
                     send: (method, params) => cdp.send(method, params, sessionId),
-                    checkUi: nextMap => checkUi(cdp, sessionId, waitFor, read, nextMap),
+                    checkUi: nextMap => checkUi(cdp, sessionId, waitFor, read, nextMap, consoleLines),
                 });
             } catch (err) {
                 failures.push(err.message);
@@ -880,7 +918,7 @@ async function main() {
             }
             if (UI) {
                 try {
-                    await checkUi(cdp, sessionId, waitFor, read);
+                    await checkUi(cdp, sessionId, waitFor, read, false, consoleLines);
                 } catch (err) {
                     failures.push(err.message);
                 }

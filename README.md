@@ -103,9 +103,10 @@ speaking the same protocol.
   Both knife attacks leave the view clear of bullet tracers.
 - **Cosmetics** — earn three weapon finishes, three emblems and three wall
   sprays at levels 2, 5 and 10. Preview every item beside Classes.
-- **Classes** — save three combinations of primary, secondary, tactical
+- **Classes** — name, duplicate and reset three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
-  class in the menu, during warmup or while waiting to respawn.
+  class in the menu, during warmup or while waiting to respawn. Rotate the
+  fitted weapon, compare stats and try the build in the Firing Range.
 - **Weapon attachments** — equip a sight, muzzle device, foregrip and
   extended magazine on compatible class guns. A suppressor limits gunshot
   notifications and bot hearing to 25 m at the cost of 20% range.
@@ -564,7 +565,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,369 Catch2 test cases (1,356 with client off) + a shell test suite
+tests/            1,372 Catch2 test cases (1,359 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -776,8 +777,11 @@ with that weapon, leaving your saved presets intact. Both `--weapon` and
 `--bot-weapon` keep their original IDs from 1 to 8 in this order — rifle,
 SMG, shotgun, sniper, knife, pistol, LMG and rocket launcher.
 
-In **Classes**, open **Primary Mods** or **Sidearm Mods**. Cycle through
-compatible parts to see their costs. Changes apply on your next spawn.
+In **Classes**, choose **Primary** or **Sidearm** to change parts. Drag
+the gun to rotate it. Compare the saved and proposed stats, then apply
+or discard the changes. **Firing Range** applies the changes and starts
+practice with the selected primary, sidearm and knife. In a match, changes
+take effect at the next spawn.
 Changing a gun resets the parts on that gun. Choose **Stock** for the
 original handling. The knife and launcher take no parts.
 
@@ -1163,8 +1167,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,369 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,356, omitting the Opus and desktop transport tests.
+**1,372 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,359, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1301,7 +1305,9 @@ Duel, Gun Game, One in the Chamber and the infected team stay stock.
 Suppressed shots can deal damage beyond 25 m. Distant players receive
 damage reports without a muzzle position, gunfire mark or audible shot.
 The public spectator feed omits suppressed shots. CTF bots keep stock
-weapons. Human players can use their saved builds in CTF. Class presets stay local.
+weapons. Human players can use their saved builds in CTF. Class names and
+presets stay local. The firing range uses the class weapons and Quickdraw.
+Ordinary practice keeps the full arsenal.
 
 The minimap builds floor bands from the loaded collision geometry.
 Footsteps and recent sightings never grant tracking. A dropped bomb is

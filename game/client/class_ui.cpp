@@ -93,20 +93,28 @@ void draw_class_picker(const NetClient& net, const Settings& settings, bool touc
     const auto preset = settings.spawn_class();
     const auto& rules = net.rules();
     const bool allowed = allowed_primary(preset, rules);
-    ui::text(draw, at(-158, 15), 17 * s, ui::accent,
-             allowed ? std::format("NEXT SPAWN   /   CLASS {}", settings.selected_class + 1)
-                     : "HOUSE LOADOUT",
-             {0, 0.5f}, true);
+    const auto title =
+        allowed ? std::format("NEXT SPAWN   /   {}", settings.class_names[settings.selected_class])
+                : "HOUSE LOADOUT";
     const auto key =
         gamepad
             ? binding_name(settings.pad_bindings[static_cast<std::size_t>(PadAction::NextClass)])
             : binding_name(settings.bindings[static_cast<std::size_t>(Action::NextClass)]);
-    const bool can_cycle = std::any_of(
-        settings.classes.begin(), settings.classes.end(),
-        [&](const auto& choice) { return choice != preset && allowed_primary(choice, rules); });
-    if (can_cycle)
-        ui::text(draw, at(160, 15), 15 * s, ui::muted,
-                 touch ? "TAP LIGHTNING" : std::format("[{}]  CHANGE", key), {1, 0.5f}, true);
+    // Copies with identical equipment can still have different names.
+    const bool can_cycle =
+        std::any_of(settings.classes.begin(), settings.classes.end(), [&](const auto& choice) {
+            return &choice != &settings.classes[settings.selected_class] &&
+                   allowed_primary(choice, rules);
+        });
+    float available = 318 * s;
+    if (can_cycle) {
+        const auto hint = touch ? "TAP LIGHTNING" : std::format("[{}]  CHANGE", key);
+        available -= ui::measure(15 * s, hint, true).x + 10 * s;
+        ui::text(draw, at(160, 15), 15 * s, ui::muted, hint, {1, 0.5f}, true);
+    }
+    const float title_size =
+        17 * s * std::min(1.0f, available / ui::measure(17 * s, title, true).x);
+    ui::text(draw, at(-158, 15), title_size, ui::accent, title, {0, 0.5f}, true);
     std::string detail;
     if (!allowed) {
         detail = "House rules replace your primary weapon.";

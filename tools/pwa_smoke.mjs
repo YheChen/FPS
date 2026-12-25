@@ -101,6 +101,7 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
     await checkUi(); // Includes both practice and starting a real bot match.
     await network(false);
     await visit('reconnected');
+    await checkUi('restore-class');
 
     await deploy(root, site, 2);
     await evaluate('window.dispatchEvent(new Event("online"))');

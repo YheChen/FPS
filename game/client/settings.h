@@ -14,6 +14,7 @@
 namespace game {
 
 inline constexpr std::size_t kAddressCapacity = 256;
+inline constexpr std::size_t kMaxClassNameLength = 20;  // UTF-8 bytes, excluding the terminator
 
 enum class CrosshairStyle { Cross, Dot, Circle };
 enum class CrosshairColour { White, Green, Cyan, Yellow, Red };
@@ -102,7 +103,15 @@ struct Settings {
     std::string last_ip = "127.0.0.1";
     std::string profile_secret;  // Bearer token. Only expose on explicit request.
     std::array<PlayerClass, kDefaultClasses.size()> classes = kDefaultClasses;
+    // Local labels never travel with a spawn request.
+    static std::array<std::string, kDefaultClasses.size()> default_class_names() {
+        return {"Class 1", "Class 2", "Class 3"};
+    }
+    std::array<std::string, kDefaultClasses.size()> class_names = default_class_names();
     std::size_t selected_class = 0;
+    bool rename_class(std::size_t index, std::string_view label);
+    bool duplicate_class(std::size_t from, std::size_t to);
+    bool reset_class(std::size_t index);
     // --weapon can override one weapon for a test run without editing the save.
     PlayerClass spawn_class(std::optional<std::uint8_t> weapon = {}) const;
     CrosshairStyle crosshair_style = CrosshairStyle::Cross;

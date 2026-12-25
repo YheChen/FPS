@@ -180,6 +180,11 @@ bool valid_text(std::string_view text, std::size_t limit) {
            });
 }
 
+bool valid_class_name(std::string_view label) {
+    return valid_text(label, kMaxClassNameLength) &&
+           label.find_first_not_of(' ') != std::string_view::npos;
+}
+
 // Read the whole preset before replacing it. A damaged field must not leave a
 // mix of a player's choices and fallback weapons or perks.
 void read_class(PlayerClass& target, std::string_view value) {
@@ -243,7 +248,10 @@ void read_field(Settings& s, SavedEffects& effects, std::string_view key, std::s
         s.profile_secret = value;
     else if (key == "selected_class")
         read_choice(s.selected_class, value, s.classes.size() - 1);
-    else if (key.starts_with("class.")) {
+    else if (key.starts_with("class_name.")) {
+        if (const auto index = number<std::size_t>(key.substr(11)))
+            s.rename_class(*index, value);
+    } else if (key.starts_with("class.")) {
         if (const auto index = number<std::size_t>(key.substr(6));
             index && *index < s.classes.size())
             read_class(s.classes[*index], value);
@@ -329,10 +337,41 @@ void reset_preferences(Settings& settings, bool touch) {
     defaults.last_ip = settings.last_ip;
     defaults.profile_secret = settings.profile_secret;
     defaults.classes = settings.classes;
+    defaults.class_names = settings.class_names;
     defaults.selected_class = settings.selected_class;
     defaults.bindings = settings.bindings;
     defaults.pad_bindings = settings.pad_bindings;
     settings = defaults;
+}
+
+bool Settings::rename_class(std::size_t index, std::string_view label) {
+    if (index >= classes.size() || !valid_class_name(label))
+        return false;
+    class_names[index] = label;
+    return true;
+}
+
+bool Settings::duplicate_class(std::size_t from, std::size_t to) {
+    if (from >= classes.size() || to >= classes.size() || from == to)
+        return false;
+    constexpr std::string_view suffix = " copy";
+    const auto& source = class_names[from];
+    // Make room for the suffix without cutting a UTF-8 character in half.
+    auto end = kMaxClassNameLength - suffix.size();
+    while (end > 0 && end < source.size() && (source[end] & 0xc0) == 0x80)
+        --end;
+    class_names[to] = source.substr(0, end).append(suffix);
+    classes[to] = classes[from];
+    selected_class = to;
+    return true;
+}
+
+bool Settings::reset_class(std::size_t index) {
+    if (index >= classes.size())
+        return false;
+    classes[index] = kDefaultClasses[index];
+    class_names[index] = default_class_names()[index];
+    return true;
 }
 
 PlayerClass Settings::spawn_class(std::optional<std::uint8_t> weapon) const {
@@ -507,6 +546,8 @@ std::string serialize_settings(const Settings& settings) {
         text += std::format("profile_secret={}\n", settings.profile_secret);
     text += std::format("selected_class={}\n", settings.selected_class);
     for (std::size_t i = 0; i < settings.classes.size(); ++i) {
+        if (valid_class_name(settings.class_names[i]))
+            text += std::format("class_name.{}={}\n", i, settings.class_names[i]);
         const auto& choice = settings.classes[i];
         text += std::format("class.{}={},{},{},{}", i, choice.primary, choice.secondary,
                             static_cast<int>(choice.tactical), static_cast<int>(choice.perk));

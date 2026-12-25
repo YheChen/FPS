@@ -128,7 +128,7 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M136 — Quickscoping and a heavy knife stab](milestones.md#m136--quickscoping-and-a-heavy-knife-stab-) | S | M49, M57 |
 | [x] | [M137 — Pool](maps.md#pool) | M | Supplied plan, M65, M104 |
 | [x] | [M138 — Inventory hotbar and weapon switching](#m138--inventory-hotbar-and-weapon-switching) | S | M83, M127 |
-| [ ] | [M139 — Classes and attachment previews](#m139--classes-and-attachment-previews) | M | M83, M111 |
+| [x] | [M139 — Classes and attachment previews](#m139--classes-and-attachment-previews) | M | M83, M111 |
 | [ ] | [M140 — Damage feedback and death recap](#m140--damage-feedback-and-death-recap) | M | M69, M138 |
 | [ ] | [M141 — Lobby and matchmaking](#m141--lobby-and-matchmaking) | M | M75, M79 |
 | [ ] | [M142 — Movement and control preferences](#m142--movement-and-control-preferences) | S | M73, M138 |

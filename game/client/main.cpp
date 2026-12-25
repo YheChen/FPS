@@ -118,6 +118,7 @@
 #include "game/client/update_retry.h"
 #include "game/client/weapon_controls.h"
 #include "game/client/weapon_effects.h"
+#include "game/client/weapon_preview.h"
 #include "game/client/web_maps.h"
 #include "game/client/zombie_audio.h"
 #include "game/client/zombie_hazards.h"
@@ -417,10 +418,8 @@ void main() {
 }
 )";
 
-struct RenderPrimitive {
-    eng::GpuMesh gpu;
-    game::WeaponTints colors{};
-};
+using game::RenderPrimitive;
+using game::WeaponModel;
 
 // One drawable submission, shared by the shadow pass and the lit pass.
 enum class DrawKind : std::uint8_t {
@@ -652,44 +651,6 @@ void emit_death_burst(eng::ParticlePool& pool, const glm::vec3& position, std::u
 // animation above, the viewmodel runs on the RENDER clock and must never
 // feed back into the fixed tick, or two clients would disagree about where a
 // shot went because one of them had a better frame rate.
-
-// Each kit piece has a grip-local transform and one or more materials.
-struct WeaponModel {
-    // Which primitives to draw and where. `primitive` indexes `primitives`.
-    struct Part {
-        glm::mat4 local{1.0f};
-        int primitive = 0;
-    };
-    std::vector<RenderPrimitive> primitives;
-    std::vector<Part> parts;
-    const eng::GltfModel* geometry = nullptr;  // Owned by the asset cache, used for wall signs.
-    std::optional<eng::Texture2D> atlas;
-
-    // The stock finish samples the kit palette. Equipped skins supply the
-    // full colour of each material, just as they do for the untextured knife.
-    const eng::Texture2D& texture(std::uint8_t skin, const eng::Texture2D& white) const {
-        return skin == 0 && atlas ? *atlas : white;
-    }
-
-    // Grip-local muzzle, from the asset's `muzzle` marker node. Absent on a
-    // melee weapon, and that absence is what stops a knife from spitting
-    // fire: the flash position is a property of the ASSET, so four weapons of
-    // four different lengths need no `if (weapon == ...)` in the client.
-    std::optional<glm::vec3> muzzle;
-    // Grip-local eye position for aiming, from the asset's `sight` marker:
-    // put the camera exactly there and the weapon's own sights line up with
-    // the middle of the screen. Absent on the sniper, which has an optic
-    // rather than irons and is looked THROUGH rather than along, and on the
-    // knife, which has no sights -- and in both cases the absence is what
-    // keeps them on the plain zoom they had before this marker existed.
-    std::optional<glm::vec3> sight;
-    // How far the geometry reaches forward of the grip. The arm extends by
-    // whatever this leaves over, so every weapon presents its business end
-    // at the same distance -- see kViewmodelBusinessEnd.
-    float reach = 0.0f;
-
-    bool loaded() const { return !parts.empty(); }
-};
 
 // Hip position in camera space, in metres. The same drop clears the
 // tallest sight in the kit while keeping the bore below the crosshair.
@@ -1071,6 +1032,7 @@ WeaponModel load_weapon_model(eng::AssetCache& assets, const char* name, bool me
     }
     // -Z is forward, so the furthest-forward geometry is the smallest z.
     if (!extent.empty()) {
+        model.bounds = extent;
         model.reach = std::max(0.0f, -extent.min.z);
     }
 
@@ -1560,6 +1522,7 @@ int main(int argc, char** argv) {
     game::AttachmentModels attachments;
     if (!attachments.load(assets))
         return 1;
+    game::WeaponPreview weapon_preview{weapon_models, attachments, white};
     const auto selected_build = [&] {
         auto choice = settings.spawn_class(args.weapon);
         if (args.parts && args.weapon) {
@@ -4673,11 +4636,11 @@ int main(int argc, char** argv) {
                 action = MenuAction::Tutorial;
 #endif
             else
-                action =
-                    menu.draw({context, message, reconnect.attempts, reconnect.seconds_until,
-                               touch_enabled, net ? net->match_phase() : game::MatchPhase::Playing,
-                               testing_draft, online ? &*net : nullptr},
-                              settings, menu_name, menu_ip, input);
+                action = menu.draw(
+                    {context, message, reconnect.attempts, reconnect.seconds_until, touch_enabled,
+                     net ? net->match_phase() : game::MatchPhase::Playing, testing_draft,
+                     online ? &*net : nullptr, &base_arsenal, &weapon_preview},
+                    settings, menu_name, menu_ip, input);
 #if !defined(__EMSCRIPTEN__)
             if (args.tutorial_capture && tutorial && tutorial->lesson == game::Lesson::Complete &&
                 walkthrough.current == game::Lesson::Complete && walkthrough.captured)
@@ -4753,7 +4716,7 @@ int main(int argc, char** argv) {
                 if (action == MenuAction::Replay)
                     return theater.replay_map();
                 if (action == MenuAction::LibraryBots || action == MenuAction::TestMap ||
-                    action == MenuAction::Tutorial ||
+                    action == MenuAction::Tutorial || action == MenuAction::FiringRange ||
                     (action == MenuAction::Practice && active_boxes))
                     return "maps/arena01.glb";
                 return {};
@@ -4832,6 +4795,24 @@ int main(int argc, char** argv) {
                     start_session(Mode::Online);
                 else
                     leave_session();
+            } else if (action == MenuAction::FiringRange) {
+                reconnect.stop_waiting();
+                if ((!active_boxes && map_path == "maps/arena01.glb") ||
+                    load_arena("maps/arena01.glb")) {
+                    start_session(Mode::Offline);
+                    // Ignore command-line overrides here. The range must match the
+                    // class the player inspected, including its magazine on frame one.
+                    equip_class(settings.spawn_class());
+                    loadout.owned = game::class_weapons(active_class);
+                    loadout.quickdraw = active_class.perk == game::Perk::Quickdraw;
+                    game::reset_loadout(loadout, arsenal);
+                    desired_slot = loadout.slot = active_class.primary;
+                    const auto& primary = arsenal.at(loadout.slot);
+                    eng::log::info("Firing range {} ammo={} reload={:.2f}", primary.name,
+                                   loadout.weapons[loadout.slot].ammo, primary.reload_seconds);
+                } else {
+                    menu_error = "Could not open the firing range.";
+                }
             } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
                 std::string practice_map = "maps/arena01.glb";

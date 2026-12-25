@@ -48,6 +48,11 @@ bool AttachmentModels::load(eng::AssetCache& assets) {
             auto& mount = mounts_[slot][index];
             mount.local = node->transform;
             mount.mesh = static_cast<std::size_t>(node->mesh);
+            mount.bounds = {};
+            for (const auto& primitive : model->meshes[mount.mesh].primitives) {
+                for (const auto& vertex : primitive.mesh.vertices)
+                    mount.bounds.expand(glm::vec3{mount.local * glm::vec4{vertex.position, 1.0f}});
+            }
             const auto socket = attachment_spec(part).socket;
             if (socket == Socket::Optic || socket == Socket::Muzzle) {
                 const auto marker = find(key + "_marker");
@@ -72,6 +77,20 @@ std::optional<glm::vec3> AttachmentModels::sight(std::uint8_t slot, Attachments 
 glm::vec3 AttachmentModels::muzzle(std::uint8_t slot, Attachments parts, glm::vec3 stock) const {
     if (parts.muzzle != Attachment::None && valid_attachments(slot, parts))
         return mounts_[slot][static_cast<std::size_t>(parts.muzzle)].marker;
+    return stock;
+}
+
+eng::Bounds AttachmentModels::fitted_bounds(std::uint8_t slot, Attachments parts,
+                                            eng::Bounds stock) const {
+    if (!valid_attachments(slot, parts))
+        return stock;
+    for (const auto part : {parts.optic, parts.muzzle, parts.grip, parts.magazine}) {
+        if (part == Attachment::None)
+            continue;
+        const auto& bounds = mounts_[slot][static_cast<std::size_t>(part)].bounds;
+        stock.expand(bounds.min);
+        stock.expand(bounds.max);
+    }
     return stock;
 }
 

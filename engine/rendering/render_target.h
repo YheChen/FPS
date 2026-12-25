@@ -39,6 +39,8 @@ public:
     int width() const { return width_; }
     int height() const { return height_; }
     bool hdr() const { return hdr_; }
+    // Borrowed texture name for ImGui. Sample only once this target is unbound.
+    std::uint32_t color_id() const { return color_texture_; }
 
 private:
     RenderTarget() = default;

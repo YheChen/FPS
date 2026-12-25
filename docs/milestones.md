@@ -4183,3 +4183,16 @@ GCC checked 233 and 291 units. The WebAssembly build passed.
 - The selected pack has no bomb, flag, point, hill or last-minute speech.
   The existing objective HUD remains. The last minute gets music.
 - No translated lines, player callouts or adaptive score.
+
+## M139 — Classes and attachment previews ✅
+
+Each slot has its own local name. Rename validates the saved text, Duplicate names its destination before replacing it, and Reset restores that slot’s original build. A separate proposal keeps uncommitted changes out of the settings file and the next server spawn. Both columns use fitted_weapon and the Quickdraw timing used in play.
+
+The preview shares the in-game meshes, mounts and finishes. Stock bounds missed the tips of fitted parts, so the turntable frames their combined bounds. It redraws when the weapon, skin, parts or rotation changes. Narrow screens switch between editing and inspection. Normal practice exposed the full arsenal and started on slot zero, so Firing Range explicitly loads the chosen primary, class ownership, full fitted magazines and Quickdraw after resetting practice. No protocol change.
+
+**Measured results.** 1,359 server-only tests and 1,372 Catch2 cases plus TLS with the client enabled passed. GCC checked 233 and 293 translation units. The web build, header and formatting checks passed. Across 152 legal fits at 360 angles the largest projected extent used 92.6% of the frame. The hosted restart tests copy a rifle with an extended magazine, reset its copy, restart and check the original for 45 rounds and a 2.25 s reload.
+
+**Not done, deliberately**
+
+- Class names stay on the device. The server still receives only a validated build.
+- Practice targets have no opposing team, scorestreaks or tactical inventory.

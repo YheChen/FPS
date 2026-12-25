@@ -1,4 +1,4 @@
-# Roadmap (M65–M137)
+# Roadmap (M65–M147)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -46,6 +46,12 @@ step: the horde, points and buying, an original map, special zombies,
 perks, models and sounds, bot teammates, and a way to win. M116 and M117,
 a 1v1 duel from an invite link and duelists spawning face to face, were
 built outside this list.
+
+M134–M137 add Nuketown, Mirage, quickscoping, a heavy knife stab and Pool.
+M138–M147 focus on quality of life, from switching weapons to getting the
+party into the next match. The high priorities, in suggested order, are
+M138, M142, M139, M140, M146 and M141. M143–M145 and M147 are medium
+priority. The earlier engine milestones can proceed independently.
 
 | Done | Milestone | Size | Needs |
 |---|---|---|---|
@@ -121,6 +127,16 @@ built outside this list.
 | [x] | [M135 — Mirage](#m135--mirage) | L | M107, supplied plan |
 | [x] | [M136 — Quickscoping and a heavy knife stab](milestones.md#m136--quickscoping-and-a-heavy-knife-stab-) | S | M49, M57 |
 | [x] | [M137 — Pool](maps.md#pool) | M | Supplied plan, M65, M104 |
+| [x] | [M138 — Inventory hotbar and weapon switching](#m138--inventory-hotbar-and-weapon-switching) | S | M83, M127 |
+| [ ] | [M139 — Classes and attachment previews](#m139--classes-and-attachment-previews) | M | M83, M111 |
+| [ ] | [M140 — Damage feedback and death recap](#m140--damage-feedback-and-death-recap) | M | M69, M138 |
+| [ ] | [M141 — Lobby and matchmaking](#m141--lobby-and-matchmaking) | M | M75, M79 |
+| [ ] | [M142 — Movement and control preferences](#m142--movement-and-control-preferences) | S | M73, M138 |
+| [ ] | [M143 — HUD customization and accessibility](#m143--hud-customization-and-accessibility) | M | M73, M76, M138 |
+| [ ] | [M144 — Interaction and pickup prompts](#m144--interaction-and-pickup-prompts) | S | M127, M133, M142 helps |
+| [ ] | [M145 — Match results and replay highlights](#m145--match-results-and-replay-highlights) | M | M70, M93, M102, M141 |
+| [ ] | [M146 — Connection reliability and error messages](#m146--connection-reliability-and-error-messages) | M | M81, M118 |
+| [ ] | [M147 — Performance and visual polish](#m147--performance-and-visual-polish) | L | M105, M131 |
 
 ---
 
@@ -4039,3 +4055,156 @@ opposite sides of Mid and make the crossing at Short and Underpass
 playable on both levels. Generate the GLB and [tactical plan](maps.md#mirage)
 together. Check the routes from all sixteen starts, the opening race to
 each site and a bot plant.
+
+---
+
+## M138 — Inventory hotbar and weapon switching
+
+- Reserve `1` for the primary, `2` for the secondary and `3` for the knife.
+  Hide unowned weapons without shifting those keys. Put extra owned guns
+  such as Zombies wall purchases on `4`–`8`. Highlight the equipped weapon
+  and show each weapon's silhouette and binding, plus ammo for each gun.
+- Cycle in the same visible order with the wheel, gamepad and touch.
+  Quick swap (`F` by default) returns to the previous weapon only if it
+  is still owned. Let the player rebind it.
+- Show frag availability, count and cooking state alongside the tactical
+  grenade type. Label each with its actual control (`G` and `Q` by default).
+  Respect house rules and the equipment the server grants.
+- Keep the Search shop, voting, spectating and replay shortcuts separate.
+  Respect Gun Game's ladder and the weapons allowed in Duel, One in the
+  Chamber and Infected. Keep the existing weapon IDs on the wire.
+
+**Verify.** Try a non-rifle class, a knife-only Search start, a purchase,
+a respawn and a grenade throw with remapped controls. Check that switching
+and the hotbar agree throughout.
+
+---
+
+## M139 — Classes and attachment previews
+
+Let players rename, duplicate and reset each of the three saved classes.
+List the equipped parts on the class screen. Rotate the actual 3D weapon
+with its attachments and compare current and proposed stats side by side
+using the same calculations as the game. Add a **Firing Range** button
+that starts practice with the selected class.
+
+**Verify.** Change one attachment, compare the preview to its effect at
+the range and confirm that resetting the copy leaves the original intact
+after restarting on desktop and in the browser.
+
+---
+
+## M140 — Damage feedback and death recap
+
+Show the direction of incoming damage and warn about nearby dangerous
+grenades. Make headshots and eliminations easy to distinguish, even in a
+burst. Add the bound reload key to the low-ammo warning. Beside the
+killcam, show the attacker, weapon, damage dealt and received in that
+exchange and the attacker's health at the time of death.
+
+**Verify.** Compare the recap to server damage events for a duel, crossfire
+and a self-inflicted blast. Respect fog of war and avoid tracking a killer's
+live health after death.
+
+---
+
+## M141 — Lobby and matchmaking
+
+Add one-click **Play Again** and remember the last mode, map and bot
+difficulty. Offer map previews before joining. Show connection progress
+and an estimated wait when the server has enough information to give one.
+Extend room invite links so friends can join a party, see who's ready and
+leave together. List recent players and recently joined rooms.
+
+**Verify.** Join from an invite on a second device, play again together,
+then try an expired room link. Confirm saved local match choices survive
+a restart.
+
+---
+
+## M142 — Movement and control preferences
+
+Offer hold or toggle independently for aiming down sights and crouching.
+Add automatic sprint, separate scoped sensitivity and an option to switch
+to another owned weapon when a gun runs dry. Use current bindings for
+hints throughout the HUD. Let players restore one setting or binding at a
+time and keep existing preferences when loading an older save.
+
+**Verify.** Test remaps and toggles across death, menu entry and loss of
+focus. Check that changing aim behavior preserves the knife's heavy stab
+and that automatic switching respects locked weapons.
+
+---
+
+## M143 — HUD customization and accessibility
+
+Let players scale and fade the HUD, move individual elements and choose a
+minimal preset. Add customizable hitmarker colours and colourblind-friendly
+team palettes to the existing colour options. Offer an optional readout for
+FPS, ping and packet loss. Keep important cues clear of the edges on
+ultrawide displays and clear of touch controls on phones.
+
+**Verify.** Save and reload a layout, change resolution and rotate a phone.
+Check legibility and overlaps with the minimap, equipment and objectives
+visible, including at the largest scale.
+
+---
+
+## M144 — Interaction and pickup prompts
+
+Use consistent prompts in every mode. Highlight the usable object in view,
+show its action and binding, and fill a progress indicator while the player
+holds the control. Explain unavailable actions, such as insufficient funds
+or missing power. Name the weapon a purchase would replace and distinguish
+a refill from a new gun.
+
+**Verify.** Check pickups, bomb sites, revives, repairs and purchases with
+overlapping targets. Confirm that the highlighted action matches what the
+server accepts and that interrupted actions clear their progress.
+
+---
+
+## M145 — Match results and replay highlights
+
+Build on the scoreboard and awards with a match MVP, a personal performance
+breakdown and animated XP and challenge progress. Let players revisit replay
+highlights after Play of the Game. Offer a **Rematch** button and a way to
+return to the lobby with the party intact.
+
+**Verify.** Skip a highlight, cast a vote and try both exits with friends.
+Confirm that replaying a highlight or reopening results never awards XP twice.
+
+---
+
+## M146 — Connection reliability and error messages
+
+- Distinguish a full server, an offline server and an incompatible version.
+  Offer a next step for each. Extend the update retry countdown to temporary
+  disconnects with automatic reconnect, a time limit and a cancel button.
+  Preserve settings across updates.
+- Reproduce persistent input delay after a client stutter. Measure how
+  quickly commands catch up and verify that recovery keeps prediction in
+  sync. Give browser players a clear retry when pointer lock fails.
+- Monitor uptime for the production client and game server. Alert on
+  sustained failures and report recovery.
+
+**Verify.** Simulate each failure, a stalled frame and a version upgrade.
+Check reconnect against the existing slot reservation and test outage and
+recovery alerts without taking production offline.
+
+---
+
+## M147 — Performance and visual polish
+
+Measure frame times on desktop and in the browser on a detailed map and
+in the existing 48-zombie benchmark. Identify the biggest source of slow
+frames, address it and publish comparable before-and-after timings.
+Review matching screenshots at each quality level for flicker, clipping,
+abrupt transitions and hard-to-read effects in busy fights.
+
+**Verify.** Repeat the same camera path and benchmark on the same hardware.
+Record median and 95th-percentile frame times alongside the screenshots
+and run the browser smoke test.
+
+**Split point.** Measure and improve frame times first, then address the
+visual defects found in the comparison.

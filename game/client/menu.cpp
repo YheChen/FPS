@@ -344,15 +344,14 @@ struct Column {
             current == 0 ? std::string("All weapons")
             : current == count
                 ? std::format("{} allowed", std::popcount(mask))
-                : std::format("{} only", current - 1 == kRocketSlot
-                                             ? "Rocket"
-                                             : action_name(kWeaponActions[current - 1]));
+                : std::format("{} only",
+                              current - 1 == kRocketSlot ? "Rocket" : kWeaponLabels[current - 1]);
         const auto selected = choice(top, "Loadout", label, current, count);
         if (selected != current)
             mask = selected == 0 ? HouseRules{}.weapons
                                  : static_cast<std::uint8_t>(1u << (selected - 1));
 
-        for (std::size_t i = 0; i < kWeaponActions.size(); ++i) {
+        for (std::size_t i = 0; i < kWeaponLabels.size(); ++i) {
             const auto bit = static_cast<std::uint8_t>(1u << i);
             const float dx = 102 * static_cast<float>(i % 4);
             const float dy = top + 48 * static_cast<float>(1 + i / 4);
@@ -374,7 +373,7 @@ struct Column {
             if (hot)
                 draw->AddRect(corner, at(dx + 98, dy + 20), white, 2 * s);
             text(draw, at(dx + 49, dy), 18 * s, enabled ? ink : white,
-                 i == kRocketSlot ? "Rocket" : action_name(kWeaponActions[i]), kCenter, true);
+                 i == kRocketSlot ? "Rocket" : kWeaponLabels[i], kCenter, true);
             ImGui::PopID();
         }
         adapt_house_rules(setup.rules, setup.mode);
@@ -671,7 +670,7 @@ struct Column {
     }
 
     void attachments(std::uint8_t slot, Attachments& parts) const {
-        text(draw, at(0, 292), 18 * s, accent, action_name(kWeaponActions[slot]), kMiddle, true);
+        text(draw, at(0, 292), 18 * s, accent, kWeaponLabels[slot], kMiddle, true);
         if (slot == kRocketSlot) {
             text(draw, at(0, 338), 20 * s, white, "The launcher takes no attachments.", kMiddle);
             return;
@@ -718,8 +717,7 @@ struct Column {
                                 std::span<const std::uint8_t> slots) {
             const auto index = static_cast<std::size_t>(
                 std::find(slots.begin(), slots.end(), slot) - slots.begin());
-            const auto next =
-                choice(dy, label, action_name(kWeaponActions[slot]), index, slots.size());
+            const auto next = choice(dy, label, kWeaponLabels[slot], index, slots.size());
             if (next != index) {
                 slot = slots[next];
                 parts = {};
@@ -932,9 +930,10 @@ struct Column {
                                   Action::Grenade, Action::Tactical,   Action::Use,
                                   Action::Streak,  Action::PushToTalk, Action::Ping,
                                   Action::PingAlt, Action::Spray};
-        constexpr Action weapons[]{
-            Action::Weapon1, Action::Weapon2, Action::Weapon3, Action::Weapon4, Action::Weapon5,
-            Action::Weapon6, Action::Weapon7, Action::Weapon8, Action::Smoke,   Action::Flash};
+        constexpr Action weapons[]{Action::Weapon1, Action::Weapon2, Action::Weapon3,
+                                   Action::Weapon4, Action::Weapon5, Action::Weapon6,
+                                   Action::Weapon7, Action::Weapon8, Action::LastWeapon,
+                                   Action::Smoke,   Action::Flash};
         const std::span<const Action> rows = section == 0   ? std::span<const Action>(player)
                                              : section == 1 ? std::span<const Action>(combat)
                                                             : std::span<const Action>(weapons);

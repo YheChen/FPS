@@ -216,8 +216,7 @@ ServerArgs parse_args(int argc, char** argv) {
             if (const auto value = next_value()) {
                 int slot = 0;
                 const auto end = value->data() + value->size();
-                // 1-based on the command line to match the client's --weapon
-                // and the 1-8 keys; 0-based everywhere inside.
+                // Same one-based weapon IDs as --weapon, independent of the hotbar.
                 if (std::from_chars(value->data(), end, slot).ec == std::errc{} && slot >= 1 &&
                     slot <= static_cast<int>(game::kMaxWeapons)) {
                     args.bot_weapon_slot = static_cast<std::uint8_t>(slot - 1);

@@ -16,6 +16,8 @@
 #include "engine/rendering/camera.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
+#include "game/client/settings.h"
+#include "game/client/ui.h"
 #include "game/shared/protocol.h"
 #include "game/shared/streaks.h"
 
@@ -86,27 +88,35 @@ inline glm::vec2 bearing(const eng::Camera& camera, const glm::vec3& position) {
     return {delta.x * c + delta.z * s, delta.z * c - delta.x * s};
 }
 
-inline void rewards(const NetClient& net, ImDrawList* draw, float s) {
+inline void rewards(const NetClient& net, ImDrawList* draw, float s, std::string_view key) {
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float right = display.x - 22 * s;
-    const float top = display.y - (display.x < 656 * s ? 154 : 120) * s;
+    const bool stacked = display.x < kStackSlotsBelow * s;
+    const float top = display.y - (stacked ? kStackedStreakTop : kStreakTop) * s;
     draw->AddRectFilled({right - 216 * s, top}, {right, top + 26 * s}, kPanel);
-    text(draw, {right - 181 * s, top + 13 * s}, 12 * s, IM_COL32_WHITE,
-         std::format("STREAK {}", net.streak()));
+    ui::text(draw, {right - 181 * s, top + 13 * s}, 16 * s, ui::white,
+             std::format("STREAK {}", net.streak()), {0.5f, 0.5f}, true);
     constexpr std::array<std::string_view, 3> names{"UAV", "STRIKE", "SENTRY"};
-    constexpr std::array<std::string_view, 3> actions{
-        "[K]  Scan for enemies", "[K]  Mark airstrike at aim", "[K]  Place sentry"};
+    constexpr std::array<std::string_view, 3> actions{"Scan for enemies", "Mark airstrike at aim",
+                                                      "Place sentry"};
     constexpr std::array<Reward, 3> order{Reward::Uav, Reward::Airstrike, Reward::Sentry};
     const auto next = next_reward({net.streak(), net.rewards(), net.uav_ticks()});
     for (std::size_t i = 0; i < names.size(); ++i) {
         const bool ready = (net.rewards() & (1u << i)) != 0;
         const float x = right - (128.0f - 50.0f * static_cast<float>(i)) * s;
         const auto kills = reward_threshold(order[i], net.perk() == Perk::Hardline);
-        text(draw, {x, top + 13 * s}, 11 * s, ready ? kGold : kGhost,
-             std::format("{} {}", kills, names[i]));
+        ui::text(draw, {x, top + 13 * s}, 15 * s, ready ? kGold : kGhost,
+                 std::format("{} {}", kills, names[i]), {0.5f, 0.5f}, true);
         if (order[i] == next) {
-            draw->AddRectFilled({right - 216 * s, top - 25 * s}, {right, top - 2 * s}, kGold);
-            text(draw, {right - 108 * s, top - 13 * s}, 15 * s, IM_COL32_BLACK, actions[i]);
+            const bool beside = key.empty() && !stacked;
+            const float edge = beside ? right - 220 * s : right;
+            const float y = beside ? top : top - kRewardHeight * s;
+            draw->AddRectFilled({edge - 216 * s, y}, {edge, y + 23 * s}, kGold);
+            const auto prompt =
+                key.empty() ? std::string(actions[i]) : std::format("[{}]  {}", key, actions[i]);
+            const float width = ui::measure(17 * s, prompt, true).x;
+            const float size = 17 * s * std::min(1.0f, 206 * s / std::max(width, 1.0f));
+            ui::text(draw, {edge - 108 * s, y + 12 * s}, size, ui::ink, prompt, {0.5f, 0.5f}, true);
         }
     }
 }
@@ -169,7 +179,8 @@ void submit_sentries(const auto& net, Cube cube) {
     }
 }
 
-inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera) {
+inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera,
+                            const Settings& settings, bool touch, bool controller) {
     if (net.match_mode() == MatchMode::GunGame || net.match_mode() == MatchMode::Oitc ||
         net.match_mode() == MatchMode::Duel || net.match_mode() == MatchMode::Zombies ||
         net.combat_frozen() || net.match_phase() != MatchPhase::Playing ||
@@ -184,9 +195,13 @@ inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera) {
         return;
     }
     auto* draw = ImGui::GetBackgroundDrawList();
-    if (net.self_alive()) {
-        if (net.match_mode() != MatchMode::Infected)
-            streak_ui::rewards(net, draw, s);
+    if (net.self_alive() && net.match_mode() != MatchMode::Infected) {
+        const auto key =
+            touch ? std::string_view{}
+            : controller
+                ? binding_name(settings.pad_bindings[static_cast<std::size_t>(PadAction::Streak)])
+                : binding_name(settings.bindings[static_cast<std::size_t>(Action::Streak)]);
+        streak_ui::rewards(net, draw, inventory_scale(touch), key);
     }
     for (const auto& sentry : net.sentries()) {
         const bool friendly = sentry.owner == net.my_id() || net.same_team(sentry.owner);

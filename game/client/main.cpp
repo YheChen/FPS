@@ -100,6 +100,7 @@
 #include "game/client/sound_cues.h"
 #include "game/client/spectator_hud.h"
 #include "game/client/streak_hud.h"
+#include "game/client/surface_lighting.h"
 #include "game/client/survival_hud.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/theater_hud.h"
@@ -134,6 +135,7 @@
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/lift_motion.h"
+#include "game/shared/map_chunks.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/penetration.h"
@@ -346,10 +348,11 @@ void main() {
     vec3 n = shading_normal(geometric);
 #endif
     vec3 l = normalize(-u_light_direction);
-    float n_dot_l = max(dot(n, l), 0.0);
-    vec3 view_dir = normalize(u_camera_pos - v_world_pos);
-    vec3 half_dir = normalize(l + view_dir);
-    float spec = pow(max(dot(n, half_dir), 0.0), 32.0) * 0.25;
+    vec3 to_eye = u_camera_pos - v_world_pos;
+    float radius = length(to_eye);
+    vec3 view_dir = to_eye / max(radius, 0.00001);
+    float metal = clamp(u_metallic_roughness.x, 0.0, 1.0);
+    float rough = clamp(u_metallic_roughness.y, 0.16, 1.0);
 
     // The sun and ambient light have independent occlusion terms.
     // The shadow bias is computed from the GEOMETRIC normal, not the mapped
@@ -357,17 +360,18 @@ void main() {
     // in a shadow texel, which is a property of the triangle. Feeding it the
     // bumpy normal would modulate the bias per texel and speckle flat walls
     // with acne.
-    float visibility = sun_visibility(v_world_pos, geometric, l);
-    vec3 direct = u_light_color * n_dot_l * visibility;
+    float visibility = sun_visibility(v_world_pos, geometric, l, radius);
+    vec3 direct = direct_surface(n, view_dir, l, albedo, metal, rough);
     // A blended pane has no surface in the camera depth texture.
     float ao = u_use_ao && !u_blend ? texture(u_ao, gl_FragCoord.xy * u_inv_target).r : 1.0;
-    vec3 color = albedo * (u_ambient * ao + direct) + u_light_color * spec * n_dot_l * visibility;
+    vec3 color = sky_lighting(n, view_dir, albedo, metal, rough, ao, u_ambient);
+    color += direct * u_light_color * visibility;
     for (int i = 0; i < LAMP_COUNT; ++i) {
         vec3 offset = u_lamp_position[i].xyz - v_world_pos;
         float d2 = max(dot(offset, offset), 0.0001);
         float range_m = u_lamp_position[i].w;
         vec3 dir = offset * inversesqrt(d2);
-        float falloff = max(dot(n, dir), 0.0) / max(d2, 0.04);
+        float falloff = 1.0 / max(d2, 0.04);
         if (range_m > 0.0) {
             float ratio = d2 / (range_m * range_m);
             falloff *= max(1.0 - ratio * ratio, 0.0);
@@ -378,7 +382,9 @@ void main() {
             float width = max(u_lamp_color[i].w - outer_cos, 0.00001);
             falloff *= smoothstep(0.0, 1.0, (cone - outer_cos) / width);
         }
-        color += albedo * u_lamp_color[i].rgb * falloff;
+        if (falloff > 0.0)
+            color += direct_surface(n, view_dir, dir, albedo, metal, rough)
+                     * u_lamp_color[i].rgb * falloff;
     }
     o_color = vec4(apply_fog(color + u_emissive, u_camera_pos, v_world_pos),
                    u_blend ? alpha : 1.0);
@@ -1391,6 +1397,8 @@ int main(int argc, char** argv) {
         const auto lamp_count = std::min(loaded->lamps.size(), eng::kMaxLamps);
         const auto source = std::string{"#define LAMP_COUNT "} + std::to_string(lamp_count) + "\n" +
                             std::string{game::kShadowFilterGlsl} + std::string{game::kFogGlsl} +
+                            std::string{eng::kEnvironmentGlsl} +
+                            std::string{game::kSurfaceLightingGlsl} +
                             std::string{kLitFragmentSource};
         const bool masked = std::ranges::any_of(loaded->materials, [](const auto& material) {
             return material.alpha_mode == eng::AlphaMode::Mask;
@@ -4234,8 +4242,12 @@ int main(int argc, char** argv) {
                 draw_calls += map_renderer.depth(*depth_shader, *masked_depth, depth_matrix, white,
                                                  cull_front);
             for (const DrawItem& item : draw_items) {
-                if ((item.kind == DrawKind::Barricade || item.kind == DrawKind::WallGun) &&
-                    !game::zombies_ui::prop_in_view(depth_matrix, item.model))
+                // Keep a conservative envelope around posed arms and carried gear.
+                // Rigid pieces use the actual transformed unit box.
+                const float reach =
+                    item.kind == DrawKind::Character || item.kind == DrawKind::Weapon ? 3.0f : 0.5f;
+                if (!game::in_view(depth_matrix * item.model,
+                                   eng::Bounds{glm::vec3{-reach}, glm::vec3{reach}}))
                     continue;
                 depth_shader->set_mat4("u_model", item.model);
                 bind_joints(*depth_shader, item);
@@ -4281,13 +4293,21 @@ int main(int argc, char** argv) {
         // Pass 1: depth from the sun. Front faces are culled so the depth
         // recorded is the caster's back face, which pushes self-shadowing
         // acne to surfaces that are facing away from the light anyway.
-        const bool shadows = shadow_quality != game::Quality::Off;
-        if (shadows) {
+        const int cascade_count = shadow_quality == game::Quality::Off    ? 0
+                                  : shadow_quality == game::Quality::High ? 4
+                                                                          : 2;
+        eng::ShadowCascades cascades{{}, glm::vec4{0.0f}};
+        if (cascade_count) {
+            cascades = eng::shadow_cascades(light_view_projection, camera, cascade_count,
+                                            shadow_map->tile_resolution());
             glEnable(GL_DEPTH_TEST);
             shadow_map->begin_depth_pass();
             glEnable(GL_CULL_FACE);
             glCullFace(GL_FRONT);
-            draw_depth(light_view_projection, true);
+            for (int i = 0; i < cascade_count; ++i) {
+                shadow_map->select_tile(i);
+                draw_depth(cascades.matrices[static_cast<std::size_t>(i)], true);
+            }
             glCullFace(GL_BACK);
             glDisable(GL_CULL_FACE);
             shadow_map->end_depth_pass(window->width_px(), window->height_px());
@@ -4308,6 +4328,7 @@ int main(int argc, char** argv) {
         }
 
         const auto fog = args.quality.value_or(settings.fog);
+        sky->bake_environment(sky_params, arena->lighting.sun_direction);
         postfx->bind_ao(4);
         const auto prepare_lit = [&](const eng::Shader& program) {
             program.bind();
@@ -4315,20 +4336,16 @@ int main(int argc, char** argv) {
             program.set_int("u_use_ao", ao != game::Quality::Off ? 1 : 0);
             program.set_vec2("u_inv_target", {1.0f / static_cast<float>(postfx->width()),
                                               1.0f / static_cast<float>(postfx->height())});
-            program.set_float("u_shadow_depth_scale",
-                              eng::shadow_depth_scale(light_view_projection));
+            sky->bind_environment(program, 5);
+            game::bind_cascades(program, cascades, cascade_count, shadow_map->resolution());
             program.set_int("u_fog_quality", static_cast<int>(fog));
             program.set_vec3("u_fog_color", sky_params.horizon_color);
             program.set_mat4("u_view_projection", view_projection);
             game::bind_lighting(program, *arena, camera.position);
             program.set_vec3("u_camera_pos", camera.position);
             program.set_int("u_base_color", 0);
-            program.set_int("u_shadow_map", 1);
             program.set_int("u_normal_map", 3);
-            program.set_mat4("u_light_view_projection", light_view_projection);
-            program.set_float("u_shadow_texel",
-                              shadows ? 1.0f / static_cast<float>(shadow_map->resolution()) : 0.0f);
-            program.set_int("u_soft_shadows", shadow_quality == game::Quality::High ? 1 : 0);
+            program.set_vec2("u_metallic_roughness", {0.0f, 0.70f});
         };
         if (cutout_shader)
             prepare_lit(*cutout_shader);
@@ -4339,6 +4356,7 @@ int main(int argc, char** argv) {
             draw_calls += map_renderer.opaque(*lit_shader, cutout_shader, view_projection,
                                               camera.position, white, flat_normal);
 
+        lit_shader->set_vec2("u_metallic_roughness", {0.0f, 0.70f});
         // Opaque actors use white unless they bind a texture for their draw.
         white.bind(0);
         flat_normal.bind(3);
@@ -4524,6 +4542,8 @@ int main(int argc, char** argv) {
             // behind. Strength 0 disables normal mapping.
             lit_shader->set_int("u_skinned", 0);
             lit_shader->set_float("u_normal_strength", 0.0f);
+            lit_shader->set_vec2("u_metallic_roughness", {0.0f, 0.70f});
+            sky->bind_environment(*lit_shader, 5);
             held->texture(viewmodel_skin, white).bind(0);
             flat_normal.bind(3);
             shadow_map->bind_depth(1);

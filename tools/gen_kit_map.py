@@ -39,6 +39,15 @@ PIECES = {
     "gutter-vertical": ("metal", (.44, .61, .65)),
     "detail-pipe": ("metal", (1, .75, .36)),
 }
+# Metallic and roughness factors. Exposed metal catches a tighter highlight
+# than the painted panels and posts. Keep the impact surface independent.
+METAL_FINISHES = {
+    "detail-pipe": (.95, .25),
+    "gutter-vertical": (.95, .3),
+    "plating-detailed-wide": (.85, .38),
+    "box_chrome": (1, .22),
+    "wheel_chrome": (1, .22),
+}
 # A dot is pavement. A room has a wall, doorway or window on each exposed
 # edge, as listed clockwise from north. Adjacent rooms open into one another.
 ROOMS = {"h": "####", "d": "D#D#", "e": "#D#D", "w": "#W#W",
@@ -375,7 +384,11 @@ class Arena:
         packed = struct.pack("<" + str(len(indices)) + "H", *indices)
         index = self.builder.add_accessor(self.builder.add_view(packed, 34963),
                                           5123, len(indices), "SCALAR")
-        pbr = {"baseColorFactor": [*rgb, 1], "metallicFactor": 0, "roughnessFactor": .85}
+        metallic, roughness = 0, .85
+        if surface == "metal":
+            metallic, roughness = METAL_FINISHES.get(name, (.65, .48))
+        pbr = {"baseColorFactor": [*rgb, 1], "metallicFactor": metallic,
+               "roughnessFactor": roughness}
         if texture is not None:
             pbr["baseColorTexture"] = {"index": texture}
         material = {"name": material_name, "extras": {"surface": surface},

@@ -4079,3 +4079,34 @@ Twinspan regenerates at 338,784 bytes.
 
 - No locks, destructible doors, call buttons or vehicles.
 - The swing is cosmetic. Collision changes on the accepted press.
+
+## M113 — Cascaded shadows and reflections ✅
+
+Low and High divide a single comparison atlas into two or four active
+tiles. Moving the eye scrolls each near projection in whole texels.
+Radial distance keeps a turn in place stable. Each cascade culls geometry
+against its light frustum, retains the full caster depth and blends into
+the next over the last tenth of its range. The four- and nine-tap filters
+stay inside their own tiles.
+
+The sun and lamps use GGX, including for alpha-masked materials. Sky
+irradiance uses three spherical harmonic bands. A 129 × 9 texture holds
+the filtered gradient and halo for nine levels of roughness. Occlusion
+dims both diffuse and reflected sky light. Sampling the small solar halo
+could introduce visible rings. Constraining the sampled falloff removed
+the reversals. The loader tests check the authored metals on kit maps.
+
+**Measured results.** 1,335 server-only cases and 1,348 client-enabled
+Catch2 cases plus TLS loopback passed. GCC checked 229 and 286 units and
+the web build passed. On Arena04's bounds the nearest High tile resolves
+1.89 cm per texel out to 9.61 m. The previous map-wide fit resolved
+4.65 × 6.73 cm. The furthest High tile now resolves 9.30 × 13.46 cm.
+The default sky averaged 2.72 ms over 81 optimized CPU bakes, excluding
+upload. Regenerating eight GLBs added 192 bytes for 70 metal materials.
+The binary chunks and all eight plans stayed byte-identical.
+
+**Not done, deliberately**
+
+- No local reflection probes, screen-space reflections or baked map lighting.
+- All active tiles refresh every frame. The far tile trades detail for
+  a fixed atlas memory budget.

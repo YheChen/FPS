@@ -209,6 +209,14 @@ jobs:
       - name: Check installability, offline matches and client updates
         run: node tools/web_smoke.mjs --pwa
 
+      - name: Measure the shadow presets in SwiftShader
+        if: github.event_name == 'pull_request'
+        run: |
+          for quality in off low high; do
+            echo "Arena 04 lighting $quality"
+            node tools/web_smoke.mjs --map maps/arena04.glb --quality "$quality"
+          done
+
       - name: Measure 48 zombies in headless Chrome
         if: github.event_name == 'pull_request'
         run: |

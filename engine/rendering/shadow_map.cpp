@@ -93,6 +93,12 @@ void ShadowMap::begin_depth_pass() const {
     glClear(GL_DEPTH_BUFFER_BIT);
 }
 
+void ShadowMap::select_tile(int index) const {
+    ENG_ASSERT(index >= 0 && index < 4 && tile_resolution() > 0, "invalid shadow atlas tile");
+    const int side = tile_resolution();
+    glViewport((index % 2) * side, (index / 2) * side, side, side);
+}
+
 void ShadowMap::end_depth_pass(int viewport_width, int viewport_height) const {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, viewport_width, viewport_height);

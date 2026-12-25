@@ -252,7 +252,7 @@ the complete change, including the extra mesh detail. Browser timings
 come from the smoke test's eight-second sample. Native timings skip the
 first twelve frames with vertical sync disabled.
 
-## Ambient occlusion and shadows (M13, M88)
+## Ambient occlusion, shadows and reflections (M13, M88, M113)
 
 All three geometry passes share a `DrawItem` list and joint poses for
 actors. The map renderer uploads static batches once per map load.
@@ -261,8 +261,13 @@ caster can still shade the player. Both depth passes use the same alpha
 cutoff as the colour pass. Blended glass leaves depth untouched.
 
 1. With shadows enabled, render casters from the sun into a 1024² (Low)
-   or 2048² (High) comparison texture. Project each map's bounds along
-   three possible pairs of light-space axes and pick the smallest area.
+   or 2048² (High) depth atlas. Project each map's bounds along three
+   pairs of light-space axes and pick the smallest area. The far tile
+   keeps this projection. The other tiles crop its XY axes around the
+   eye and keep the full caster depth. Low uses two tiles and High four.
+   The split distances mix 80% logarithmic and 20% linear spacing.
+   Snap each crop to whole texels and use radial distance to blend over
+   the final tenth of each range. A turn in place leaves the grid still.
 2. With ambient occlusion enabled, render camera depth into the scene's
    nearest-filtered 24-bit depth texture. Reconstruct view positions and
    normals at half resolution, sampling six (Low) or twelve (High)
@@ -270,9 +275,20 @@ cutoff as the colour pass. Blended glass leaves depth untouched.
    These passes borrow bloom's two buffers until the lit draw finishes.
 3. Clear depth and draw opaque and masked surfaces with the sun, ambient
    and up to eight nearby lamps, then the sky and back-to-front glass.
-   Only the ambient term receives occlusion. The sun shadow affects direct
+   Occlusion darkens diffuse sky light and sky reflections. The sun shadow affects direct
    sunlight alone. The viewmodel receives shadows but uses a separate
    projection and skips screen-space occlusion.
+
+### Metal and roughness
+
+The same GGX distribution, Smith masking and Schlick Fresnel term light
+a material under the sun and each lamp. Metallic controls the fraction
+of coloured reflection. Roughness broadens the highlight and picks a
+filtered sky row. Baking the sky once per parameter change keeps the
+map's horizon, zenith and sun direction consistent. Diffuse irradiance
+uses spherical harmonics scaled by the authored ambient colour.
+The sharp solar highlight comes from direct lighting. Sky sampling uses
+a 2D texture on unit 5 in the desktop and WebGL shaders.
 
 ### Acne, and what fixes it here
 

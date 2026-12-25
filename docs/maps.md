@@ -54,6 +54,12 @@ each view so a large wall extending beyond its cell remains visible.
 They draw after the sky, back to front, with depth writes disabled, and cast
 no shadows. `emissiveFactor` adds light to the material before bloom.
 
+Set `metallicFactor` and `roughnessFactor` in `pbrMetallicRoughness` from
+0 to 1. A lower roughness gives sharper highlights and sky reflections.
+The kit generator gives pipes a roughness of 0.25, plating 0.38 and
+painted metal 0.48. The separate `extras.surface` tag determines impact
+marks and bullet penetration.
+
 The active scene can supply any subset of these defaults in `extras`.
 Colours are linear RGB in [0, 1]. Sun rays travel along `sun_direction`.
 The direction must be nonzero. The sun intensity scales the direct light.

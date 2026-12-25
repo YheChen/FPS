@@ -5,11 +5,9 @@
 
 namespace eng {
 
-// Depth-only render target for a single directional-light shadow map.
+// Depth-only atlas for directional shadows. Each cascade occupies one
+// quadrant. Low uses the bottom row and High uses both rows.
 // Move-only, RAII.
-//
-// One map, no cascades. directional_light_view_projection in light.h fits
-// the projection to the current arena independently of texture resolution.
 //
 // The depth texture is created with comparison sampling enabled, so shaders
 // sample it as a `sampler2DShadow` and get filtered in/out results directly
@@ -26,9 +24,10 @@ public:
     ShadowMap(const ShadowMap&) = delete;
     ShadowMap& operator=(const ShadowMap&) = delete;
 
-    // Binds the framebuffer, sets the viewport to the map, and clears
-    // depth. Draw the shadow casters between begin() and end().
+    // Bind and clear the entire atlas once, then select a viewport for
+    // each cascade in row-major order starting at the lower left.
     void begin_depth_pass() const;
+    void select_tile(int index) const;
 
     // Restores the default framebuffer and the given viewport.
     void end_depth_pass(int viewport_width, int viewport_height) const;
@@ -36,6 +35,7 @@ public:
     void bind_depth(std::uint32_t unit) const;
 
     int resolution() const { return resolution_; }
+    int tile_resolution() const { return resolution_ / 2; }
 
 private:
     ShadowMap() = default;

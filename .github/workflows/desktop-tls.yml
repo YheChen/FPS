@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Install Linux build and headless display dependencies
         if: runner.os == 'Linux'
@@ -56,6 +57,49 @@ jobs:
           else
             python3 tests/net/caddy_smoke.py --build build --desktop
           fi
+
+      - name: Compare High lighting with the base revision
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/lighting-profile
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$BASE" HEAD -- engine/rendering/{light,shadow_map,sky,environment}.{h,cpp} \
+              game/client/{shadow_filter,surface_lighting}.h game/client/map_renderer.cpp; then exit 0; fi
+          directory="$RUNNER_TEMP/lighting"
+          baseline="$RUNNER_TEMP/lighting-base"
+          mkdir -p "$directory" "$baseline" "$FPS_USER_DATA_DIR"
+          git archive "$BASE" | tar -x -C "$baseline"
+          cmake -S "$baseline" -B "$baseline/build" -DCMAKE_BUILD_TYPE=Release \
+            -DFPS_BUILD_TESTS=OFF -DFPS_BUILD_CLIENT=ON
+          cmake --build "$baseline/build" --parallel 4 --target fps_client
+          capture_light() {
+            local label=$1
+            shift
+            xvfb-run -a ./build/game/fps_client --quality high --run-seconds 4 \
+              --screenshot "$directory/$label-$version.png" "$@"
+            test -s "$directory/$label-$version.png"
+          }
+          for version in before after; do
+            (
+              if [ "$version" = before ]; then cd "$baseline"; fi
+              capture_light yard --map maps/arena04.glb --screenshot-marker spawn_0 --fixed-yaw 0.01666 --fixed-pitch -0.10
+              capture_light mid --map maps/mirage.glb --screenshot-marker hill_0 --fixed-yaw -1.5 --fixed-pitch 0.05
+              capture_light metal --map maps/nuketown.glb --screenshot-marker site_a --fixed-yaw -0.79 --fixed-pitch -0.05
+            )
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: lighting-screenshots
+          path: ${{ runner.temp }}/lighting
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Verify Twinspan travel and delayed door prediction on a virtual display
         if: runner.os == 'Linux' && github.event_name == 'pull_request'

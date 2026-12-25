@@ -2,19 +2,21 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #include <glm/glm.hpp>
 
 #include "engine/rendering/shader.h"
+#include "engine/rendering/texture.h"
 
 namespace eng {
 
 // Procedural sky for the background of the 3D pass. Move-only, RAII.
 //
-// No cubemap and no texture: a horizon-to-zenith gradient and a sun disc are
+// The background stays procedural. A horizon-to-zenith gradient and a sun disc are
 // cheaper to evaluate than they are to fetch, and they cost nothing in
 // download size -- which matters when every asset byte is baked into the
-// browser build's MEMFS.
+// browser build's MEMFS. For surfaces, bake a tiny lookup texture in memory.
 //
 // The point of the sun disc is agreement. The scene is lit by one directional
 // light and everything in it casts a shadow away from that light; with a flat
@@ -66,9 +68,16 @@ public:
         // the sky saturated for 20-odd degrees around the sun and read as a
         // white hole rather than as a sun.
         float halo_falloff = 220.0f;
+
+        bool operator==(const Params&) const = default;
     };
 
     static std::optional<Sky> create();
+
+    // The bake is cached across frames, including while the camera rotates.
+    // The same texture serves any sun direction.
+    void bake_environment(const Params& params, const glm::vec3& sun_direction);
+    void bind_environment(const Shader& shader, std::uint32_t unit) const;
 
     ~Sky();
     Sky(Sky&& other) noexcept;
@@ -90,8 +99,49 @@ public:
 private:
     Sky() = default;
 
+    struct Environment {
+        Texture2D texture;
+        Params params;
+        glm::mat3 diffuse;
+        glm::vec3 peak;
+        glm::vec3 to_sun;
+    };
+    std::optional<Environment> environment_;
     std::optional<Shader> shader_;
     std::uint32_t empty_vao_ = 0;  // core profile needs a VAO bound to draw
 };
+
+// Each profile spans the centres of the first and last texels. Always
+// sample level zero so hardware mips never merge distinct roughness rows.
+inline constexpr std::string_view kEnvironmentGlsl = R"(
+uniform sampler2D u_sky_profile;
+uniform mat3 u_sky_diffuse;
+uniform vec3 u_sky_peak;
+uniform vec3 u_sky_to_sun;
+uniform vec3 u_sky_halo;
+
+vec3 sky_lighting(vec3 n, vec3 view_dir, vec3 albedo, float metallic,
+                  float roughness, float ao, vec3 ambient) {
+    vec3 sh = u_sky_diffuse * vec3(1.0, n.y, 1.5 * n.y * n.y - 0.5);
+    vec3 diffuse = ambient * clamp(sh, 0.0, 2.0);
+
+    vec3 ray = reflect(-view_dir, n);
+    float chord = sqrt(clamp(0.5 - 0.5 * dot(ray, u_sky_to_sun), 0.0, 1.0));
+    vec2 size = vec2(textureSize(u_sky_profile, 0));
+    vec2 uv = (clamp(vec2(ray.y * 0.5 + 0.5, roughness), 0.0, 1.0) * (size - 1.0) + 0.5) / size;
+    vec3 sky = textureLod(u_sky_profile, uv, 0.0).rgb * u_sky_peak;
+    uv.x = (chord * (size.x - 1.0) + 0.5) / size.x;
+    float halo = textureLod(u_sky_profile, uv, 0.0).a;
+    sky += u_sky_halo * (halo * halo);
+
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);
+    float grazing = 1.0 - clamp(dot(n, view_dir), 0.0, 1.0);
+    float g2 = grazing * grazing;
+    vec3 fresnel = mix(f0, max(vec3(1.0 - roughness), f0), g2 * g2 * grazing);
+    vec3 body = (1.0 - metallic) * (1.0 - fresnel) * albedo * diffuse;
+    // Suppress reflected sky especially strongly in occluded corners.
+    return ao * (body + ao * fresnel * sky);
+}
+)";
 
 }  // namespace eng

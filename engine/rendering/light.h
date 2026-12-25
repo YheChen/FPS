@@ -10,6 +10,8 @@
 // `engine_platform`.
 namespace eng {
 
+struct Camera;
+
 // Axis-aligned bounding box. `min > max` on any axis means "empty".
 struct Bounds {
     glm::vec3 min{std::numeric_limits<float>::max()};
@@ -39,6 +41,18 @@ struct Bounds {
 // `light_direction` points the way the light travels (down, for a sun); it
 // need not be normalized. An empty `bounds` yields the identity matrix.
 glm::mat4 directional_light_view_projection(const glm::vec3& light_direction, const Bounds& bounds);
+
+// Select a tile using radial distance from the eye in metres. Each tile
+// covers the map within that radius, including the inner tile's blend interval.
+struct ShadowCascades {
+    std::array<glm::mat4, 4> matrices;
+    glm::vec4 splits;
+};
+
+// arena_light is the whole-map projection above, computed once per map.
+// tile_resolution is the width of one quadrant of the depth atlas.
+ShadowCascades shadow_cascades(const glm::mat4& arena_light, const Camera& camera, int count,
+                               int tile_resolution);
 
 // Converts a UV distance into a depth bias for the fitted orthographic
 // projection. Multiply by 1 / resolution for one texel along the wider axis.

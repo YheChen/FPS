@@ -126,6 +126,7 @@ void MapRenderer::draw(const Batch& batch, const eng::Shader& shader, const eng:
     shader.set_float("u_normal_strength", m.normal_image < 0 ? 0.0f : m.normal_scale);
     shader.set_vec3("u_tint", glm::vec3{m.base_color});
     shader.set_vec3("u_emissive", m.emissive);
+    shader.set_vec2("u_metallic_roughness", {m.metallic, m.roughness});
     shader.set_vec2("u_coverage", coverage(m));
     batch.mesh.draw();
 }

@@ -38,6 +38,7 @@ EM_JS(int, fps_audio_running, (int index), {
 #include <vector>
 
 #include "engine/audio/audio_listener.h"
+#include "engine/audio/mix.h"
 #include "engine/audio/nearest_sounds.h"
 #include "engine/audio/occlusion.h"
 #include "engine/core/log.h"
@@ -161,6 +162,29 @@ struct SpatialFilter {
     }
 };
 
+// File-backed music and announcements never occupy a spatial effect
+// slot. Each instance and the group it feeds must stay at a stable address.
+struct Track {
+    ma_sound sound{};
+    bool initialized = false;
+    bool music = false;
+
+    bool active() const {
+        return initialized && ma_sound_is_playing(&sound) && !ma_sound_at_end(&sound);
+    }
+
+    ~Track() {
+        if (initialized)
+            ma_sound_uninit(&sound);
+    }
+};
+
+ma_uint64 fade_milliseconds(float seconds) {
+    if (!(seconds > 0.0f))
+        return 0;
+    return static_cast<ma_uint64>(std::min(seconds, 60.0f) * 1000.0f);
+}
+
 struct OneShot {
     ma_sound sound{};
     bool ready = false;
@@ -259,27 +283,48 @@ struct AudioEngine::Impl {
     ma_engine engine{};
     bool engine_ready = false;
 
+    ma_sound_group music{};
+    ma_sound_group announcer{};
+    bool groups_ready = false;
+    MusicDuck duck;
+    std::uint64_t next_id = 1;
+    std::unordered_map<std::uint64_t, Track> tracks;
+
+    bool open_groups() {
+        if (ma_sound_group_init(&engine, 0, nullptr, &music) != MA_SUCCESS)
+            return false;
+        if (ma_sound_group_init(&engine, 0, nullptr, &announcer) != MA_SUCCESS) {
+            ma_sound_group_uninit(&music);
+            return false;
+        }
+        groups_ready = true;
+        return true;
+    }
+
     // Only the target crosses threads. The mixer owns all filter history and
     // the stable Impl address survives moves of the AudioEngine handle.
     std::atomic<float> muffle{0.0f};
     std::array<float, MA_MAX_CHANNELS> low{};
+    MixLimiter limiter;
 
     static void filter(void* context, float* output, ma_uint64 frames) {
         auto& audio = *static_cast<Impl*>(context);
         const float amount = audio.muffle.load(std::memory_order_relaxed);
-        if (amount == 0)
-            return;
         const auto channels = ma_engine_get_channels(&audio.engine);
-        // One pole near 600 Hz at 48 kHz. Blend toward a quieter, band-limited
-        // signal even for sounds already playing when the effect starts.
-        for (ma_uint64 i = 0; i < frames; ++i) {
-            for (ma_uint32 ch = 0; ch < channels; ++ch) {
-                float& history = audio.low[ch];
-                history += 0.075f * (*output - history);
-                *output += amount * (0.2f * history - *output);
-                ++output;
+        const std::span<float> samples{output, static_cast<std::size_t>(frames) * channels};
+        if (amount > 0.0f) {
+            // One pole near 600 Hz at 48 kHz. Blend toward a quieter, band-limited
+            // signal even for sounds already playing when the effect starts.
+            for (ma_uint64 i = 0; i < frames; ++i) {
+                for (ma_uint32 ch = 0; ch < channels; ++ch) {
+                    float& history = audio.low[ch];
+                    history += 0.075f * (*output - history);
+                    *output += amount * (0.2f * history - *output);
+                    ++output;
+                }
             }
         }
+        audio.limiter.process(samples, channels, ma_engine_get_sample_rate(&audio.engine));
     }
 
     // Mirrors what was last pushed into miniaudio's listener. Kept so a
@@ -297,6 +342,11 @@ struct AudioEngine::Impl {
     std::unordered_map<std::uint8_t, VoiceStream> voices;
 
     ~Impl() {
+        tracks.clear();
+        if (groups_ready) {
+            ma_sound_group_uninit(&announcer);
+            ma_sound_group_uninit(&music);
+        }
         voices.clear();
         // Instances must die before their templates, templates before engine.
         playing.clear();
@@ -322,6 +372,8 @@ std::optional<AudioEngine> AudioEngine::create() {
         return std::nullopt;
     }
     audio.impl_->engine_ready = true;
+    if (!audio.impl_->open_groups())
+        log::warn("Audio: music and announcer groups unavailable");
     log::info("Audio engine initialized");
     return audio;
 }
@@ -353,6 +405,84 @@ void AudioEngine::play_at(const std::filesystem::path& path, const glm::vec3& po
                           float volume, float pitch, SoundKind kind, float hearing_range,
                           bool muffled) {
     start(path, volume, pitch, &position, kind, hearing_range, muffled);
+}
+
+bool AudioEngine::ready() const {
+    return impl_->groups_ready && playback_running(impl_->engine);
+}
+
+void AudioEngine::set_music_volume(float volume) {
+    if (impl_->groups_ready)
+        ma_sound_group_set_volume(&impl_->music, std::clamp(volume, 0.0f, 1.0f));
+}
+
+void AudioEngine::set_announcer_volume(float volume) {
+    if (impl_->groups_ready)
+        ma_sound_group_set_volume(&impl_->announcer, std::clamp(volume, 0.0f, 1.0f));
+}
+
+SoundHandle AudioEngine::play_music(const std::filesystem::path& path, bool loop,
+                                    float fade_in_seconds) {
+    return start_track(path, true, loop, fade_in_seconds);
+}
+
+SoundHandle AudioEngine::announce(const std::filesystem::path& path) {
+    return start_track(path, false, false, 0.0f);
+}
+
+SoundHandle AudioEngine::start_track(const std::filesystem::path& path, bool music, bool loop,
+                                     float fade_in_seconds) {
+    if (!ready())
+        return {};
+    // Set looping before the decoder fills the first two stream pages,
+    // including for short tracks that fit entirely inside that window.
+    auto config = ma_sound_config_init_2(&impl_->engine);
+#if defined(_WIN32)
+    config.pFilePathW = path.c_str();
+#else
+    config.pFilePath = path.c_str();
+#endif
+    config.flags =
+        MA_SOUND_FLAG_NO_SPATIALIZATION | (music ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE);
+    config.isLooping = loop ? MA_TRUE : MA_FALSE;
+    config.pInitialAttachment = music ? &impl_->music : &impl_->announcer;
+
+    const SoundHandle handle{impl_->next_id++};
+    auto& track = impl_->tracks[handle.id];
+    if (ma_sound_init_ex(&impl_->engine, &config, &track.sound) != MA_SUCCESS) {
+        log::warn("Audio: failed to load track '{}'", path.string());
+        impl_->tracks.erase(handle.id);
+        return {};
+    }
+    track.initialized = true;
+    track.music = music;
+    if (!music) {
+        std::erase_if(impl_->tracks, [&](const auto& entry) {
+            return !entry.second.music && entry.first != handle.id;
+        });
+    }
+    if (const auto fade = fade_milliseconds(fade_in_seconds))
+        ma_sound_set_fade_in_milliseconds(&track.sound, 0.0f, 1.0f, fade);
+    if (ma_sound_start(&track.sound) != MA_SUCCESS) {
+        impl_->tracks.erase(handle.id);
+        return {};
+    }
+    return handle;
+}
+
+bool AudioEngine::playing(SoundHandle handle) const {
+    const auto it = impl_->tracks.find(handle.id);
+    return it != impl_->tracks.end() && it->second.active();
+}
+
+void AudioEngine::stop(SoundHandle handle, float fade_out_seconds) {
+    const auto it = impl_->tracks.find(handle.id);
+    if (it == impl_->tracks.end())
+        return;
+    if (const auto fade = fade_milliseconds(fade_out_seconds))
+        ma_sound_stop_with_fade_in_milliseconds(&it->second.sound, fade);
+    else
+        impl_->tracks.erase(it);
 }
 
 void AudioEngine::play_voice(std::uint8_t id, std::span<const std::int16_t, 960> pcm,
@@ -466,11 +596,25 @@ void AudioEngine::update(const PhysicsWorld& world, float dt) {
     if (!playback_running(impl_->engine)) {
         impl_->playing.clear();
         impl_->voices.clear();
+        impl_->tracks.clear();
         return;
     }
     const auto listener = impl_->listener_position;
     for (auto& [id, voice] : impl_->voices)
         voice.filter.update(voice.sound, world, listener, dt);
+
+    if (impl_->groups_ready) {
+        std::erase_if(impl_->tracks, [](const auto& entry) { return !entry.second.active(); });
+        const bool announced = ma_sound_group_get_volume(&impl_->announcer) > 0.0f &&
+                               std::ranges::any_of(impl_->tracks, [](const auto& entry) {
+                                   return !entry.second.music;
+                               });
+        const bool chat = std::ranges::any_of(
+            impl_->voices, [](const auto& entry) { return entry.second.filter.volume > 0.0f; });
+        if (const auto fade = impl_->duck.update(announced, chat, dt))
+            ma_sound_group_set_fade_in_milliseconds(&impl_->music, -1.0f, fade->target,
+                                                    fade->milliseconds);
+    }
 
     // Rank against this frame's ears before starting any positioned
     // samples. Expired voices and those outside their own hearing range

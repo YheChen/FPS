@@ -96,6 +96,8 @@ struct Settings {
     float volume = 1.0f;
     float effects_volume = 1.0f;
     float voice_volume = 1.0f;
+    float music_volume = 0.25f;
+    float announcer_volume = 0.6f;
     std::string name = "player";
     std::string last_ip = "127.0.0.1";
     std::string profile_secret;  // Bearer token. Only expose on explicit request.

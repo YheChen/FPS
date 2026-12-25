@@ -157,6 +157,7 @@ endif()
 add_library(engine_platform STATIC
     audio/audio_engine.cpp
     audio/audio_engine.h
+    audio/mix.h
     audio/audio_listener.h
     audio/occlusion.h
     audio/microphone.cpp

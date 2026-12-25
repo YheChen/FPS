@@ -25,6 +25,7 @@ namespace game {
 class NetClient;
 
 enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots, TutorialComplete };
+enum class SettingsTab { General, Display, Graphics, Gamepad, Map, Audio, Profile };
 enum class MenuAction {
     None,
     Join,
@@ -137,7 +138,7 @@ private:
     ModerationScreen players_;
     LibraryScreen library_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
-    int preferences_ = 0;
+    SettingsTab preferences_ = SettingsTab::General;
     int class_tab_ = 0;
     int controls_ = 0;
     std::optional<Action> capture_;

@@ -13,6 +13,8 @@ add_executable(engine_tests
     assets/gltf_loader_tests.cpp
     assets/paths_tests.cpp
     audio/audio_listener_tests.cpp
+    audio/mix_tests.cpp
+    client/announcer_tests.cpp
     audio/occlusion_tests.cpp
     client/moving_scenery_tests.cpp
     client/sound_cues_tests.cpp

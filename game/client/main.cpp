@@ -79,6 +79,7 @@
 #include "game/client/local_match.h"
 #include "game/client/map_editor.h"
 #include "game/client/map_preview.h"
+#include "game/client/match_audio.h"
 #include "game/client/match_hud.h"
 #include "game/client/match_panels.h"
 #include "game/client/menu.h"
@@ -1497,6 +1498,7 @@ int main(int argc, char** argv) {
 
     // --- gameplay: weapon, targets, audio ---------------------------------
     auto audio = eng::AudioEngine::create();  // optional: game runs silent if it fails
+    game::MatchAudio match_audio(*assets_root);
     game::ZombieAmbience zombie_ambience;
     game::ReplayZombieAudio replay_zombie_audio;
     // Two deliberately separate paths. sound() is head-relative: it is for
@@ -2007,6 +2009,7 @@ int main(int argc, char** argv) {
         chat_log.clear();
         menu.reset();
         menu.leave_room();
+        match_audio.leave(audio ? &*audio : nullptr);
         net.reset();
         local.stop();
         prediction.reset();
@@ -2348,6 +2351,7 @@ int main(int argc, char** argv) {
             if (net->server_map() == map_path)
                 net->set_door_count(arena_markers.traversal.doors.size());
             net->poll();
+            match_audio.observe(*net);
             // A first map download can defer the rest of this frame.
             if (was_connecting && !connecting()) {
                 session_menu = reconnect.hello.create_private && !local.active();
@@ -3342,6 +3346,7 @@ int main(int argc, char** argv) {
                 }
             }
             for (const auto& event : net->take_objective_events()) {
+                match_audio.objective(event);
                 kill_feed.push_back(
                     {game::kNoPlayer,
                      game::kNoPlayer,
@@ -4210,6 +4215,9 @@ int main(int argc, char** argv) {
                     {model, DrawKind::Cube, -1, {0.9f, 0.15f + 0.6f * hp, 0.15f}, -1, 0});
             }
         }
+
+        match_audio.update(audio ? &*audio : nullptr, settings, mode == Mode::Menu,
+                           static_cast<float>(dt));
 
         // The listener and every emitter now refer to this frame. The HUD
         // reads only the instances that actually made it into the mixer.
@@ -5166,6 +5174,8 @@ int main(int argc, char** argv) {
             game::draw_library_feedback(*net);
         if (online && !local.active())
             game::draw_moderation_feedback(net->moderation(), in_menu);
+        if (online && !in_menu && !chat_open)
+            match_audio.draw_caption(!scores_open && net->buy_phase() && net->self_alive());
         imgui->end_frame();
 #if !defined(__EMSCRIPTEN__)
         glEnable(GL_FRAMEBUFFER_SRGB);

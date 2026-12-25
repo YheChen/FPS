@@ -135,6 +135,9 @@ speaking the same protocol.
 - **Cascaded shadows and reflections** — nearby shadows sharpen as you
   approach. Sunlight and lamps catch pipes and plating, with the map's
   sky reflected in polished surfaces.
+- **Music and captioned announcements** — hear a looping menu theme,
+  cues for the start, final minute, rounds and results, and short calls
+  for matches and rounds. Voice chat and the announcer lower the music.
 - **Directional audio** — walls soften distant shots and footsteps. Listen
   for wood, metal and concrete underfoot or turn on visual sound cues.
 - **Arena03 shortcuts** — amber pads launch you over the lane walls onto
@@ -561,7 +564,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,354 Catch2 test cases (1,341 with client off) + a shell test suite
+tests/            1,369 Catch2 test cases (1,356 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -815,6 +818,13 @@ Use `--quality off|low|high` or `?quality=low` to try all three effects
 together without overwriting your saved graphics settings. Low uses two
 shadow regions and High uses four. Off skips shadow and occlusion passes.
 Metallic surfaces use the same lighting model at all three settings.
+
+Open **Settings → Audio** for Master, Effects, Voice chat, Music and
+Announcer. Music starts at 25% and the announcer at 60%. Muting speech
+leaves captions visible. Browser playback starts after a user gesture.
+A bot match such as `--bots 3 --mode search` logs each selected announcement
+and whether its speech and music started. Rebuild the clips with
+`python3 tools/gen_music.py` and compare them with `--check`.
 
 Enable **Settings → Display → Visual sound cues** or launch with
 `--sound-cues`. The top of the screen means ahead. Gold strokes mark
@@ -1118,7 +1128,7 @@ can hear you. Free-for-all uses distance alone. Hold the scoreboard
 or unmute chat, voice and pings. Mutes last until either player disconnects. Rebind push to
 talk under **Controls → Combat**. If another action already uses that key,
 choose an unused one to enable the microphone. Adjust playback under
-**Settings → General → Voice volume**.
+**Settings → Audio → Voice chat volume**.
 
 **Browser client** (Emscripten + WebGL 2):
 
@@ -1153,8 +1163,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,354 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,341, omitting the Opus and desktop transport tests.
+**1,369 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,356, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1269,6 +1279,12 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+The [menu music and six cues](tools/music/) are edited from an original
+instrumental recording. The [seven CC0 lines](tools/kits/kenney-voiceover-fighter/)
+cover match and round starts, wins, losses and ties. The pack has no bomb,
+flag, point, hill or last-minute line. Objective notifications keep their
+existing HUD text. The one-minute warning uses music alone.
 
 Reflections show the sky and direct highlights. They omit nearby buildings
 and players. The shadow atlas spends more resolution close to the camera

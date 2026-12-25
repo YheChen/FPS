@@ -36,6 +36,7 @@
 //   --pwa          also verify installation, offline play and updates.
 //   --zombie-run   play Cold Store offline with three allied bots to round ten.
 //   --horde PATH   benchmark 48 actors in the courtyard (baseline or instanced).
+//   --callouts M   join a bot match and log caption and music events for mode M.
 //   --quality Q    override AO, shadows and fog together (off, low, high).
 //   --bots N       start a local TDM match and check that the player joins.
 //   --full-match   wait for the authoritative scoreboard with --bots.
@@ -101,6 +102,11 @@ const UI = has('--ui') || PWA;
 const MAP = flag('--map');
 const HORDE = flag('--horde');
 const ZOMBIE_RUN = has('--zombie-run');
+const CALLOUTS = flag('--callouts');
+if (has('--callouts') && (!/^[a-z]+$/.test(CALLOUTS ?? '') || MAP || HORDE || ZOMBIE_RUN ||
+                          UI || has('--connect') || has('--bots') || MEASURE)) {
+    throw new Error('Use --callouts MODE with --quality');
+}
 if (ZOMBIE_RUN && (HORDE || MAP || UI || has('--connect') || has('--bots') || MEASURE)) {
     throw new Error('Use --zombie-run on its own with --quality');
 }
@@ -495,6 +501,10 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false) {
     await expect('skip-tutorial', 'lobby');
     await click(381, 40);
     await expect('settings');
+    await click(400, 205);
+    await expect('settings-audio');
+    await click(109, 205);
+    await expect('settings-general', 'settings');
     await click(517, 40);
     await expect('controls');
     await click(645, 40);
@@ -633,17 +643,18 @@ async function main() {
             }, sessionId);
         }
 
-        if (ZOMBIE_RUN) {
+        if (ZOMBIE_RUN || CALLOUTS) {
             // Keep the 60 Hz server advancing on a software rasterizer.
             // This leaves the game's tick rate and difficulty untouched.
             await cdp.send('Emulation.setDeviceMetricsOverride', {
                 width: 480, height: 270, deviceScaleFactor: 1, mobile: false,
             }, sessionId);
         }
-        const bots = ZOMBIE_RUN ? 3 : Number(flag('--bots', 0));
+        const bots = CALLOUTS === 'duel' ? 1 : (ZOMBIE_RUN || CALLOUTS) ? 3 : Number(flag('--bots', 0));
         const page = new URL(`http://127.0.0.1:${port}/${PAGE}`);
         if (bots) page.searchParams.set('bots', String(bots));
         if (ZOMBIE_RUN) page.searchParams.set('mode', 'zombies');
+        if (CALLOUTS) page.searchParams.set('mode', CALLOUTS);
         if (has('--quality')) {
             const quality = flag('--quality', '');
             if (!['off', 'low', 'high'].includes(quality)) throw new Error('Invalid --quality');
@@ -817,8 +828,22 @@ async function main() {
                     'enough that only a pathological regression trips it');
             }
             if (bots) {
-                if (after.ui !== 'match' || !consoleLines.some(l => l.text.includes(`: ${bots} bots, skill`)))
-                    failures.push('Local match did not start with the requested number of bots');
+                // Survival creates its bot waves after the player's join.
+                const expected = CALLOUTS === 'survival' ? 'Local survival on' : `: ${bots} bots, skill`;
+                if (CALLOUTS) {
+                    const calls = consoleLines.filter(l => l.text.includes(`Match audio: mode=${CALLOUTS} `));
+                    for (const call of calls) log(call.text);
+                    if (!calls.some(l => l.text.includes('cue=match_start caption=Begin!')))
+                        failures.push(`No opening caption for ${CALLOUTS}`);
+                }
+                // A short Survival or party match can finish inside the sample
+                // window. Require both a real summary and its result cue.
+                const completed = CALLOUTS && after.ui === 'scoreboard' &&
+                    consoleLines.some(l => l.text.includes('Match summary received:')) &&
+                    consoleLines.some(l => l.text.includes(`Match audio: mode=${CALLOUTS} `) &&
+                        /cue=(victory|defeat|draw) /.test(l.text));
+                if ((after.ui !== 'match' && !completed) || !consoleLines.some(l => l.text.includes(expected)))
+                    failures.push(`Expected a bot match (${expected}), got ${after.ui}`);
                 if (ZOMBIE_RUN && !failures.length) {
                     const started = consoleLines.some(l => l.text.includes("Local match on 'maps/coldstore.glb': 3 bots"));
                     if (!started) failures.push('Cold Store did not load');

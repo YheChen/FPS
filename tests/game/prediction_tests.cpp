@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
+#include "game/shared/door_collision.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
 
 namespace {
@@ -76,6 +79,150 @@ TEST_CASE("prediction matches the server exactly on a clean network", "[predicti
     }
     CHECK(max_error == Approx(0.0f).margin(1e-5f));
     CHECK(prediction.pending().size() == 4);  // the in-flight tail
+}
+
+TEST_CASE("Use predicts one door edge and an authoritative refusal survives replay",
+          "[prediction][door]") {
+    TestArena local;
+    game::Traversal traversal;
+    traversal.doors.push_back({{0, 1.75f, -1.5f}, {1.8f, 3.5f, 0.1f}});
+    game::DoorCollision doors;
+    doors.install(local.world, traversal.doors);
+    game::Prediction prediction{local.world, {}, traversal};
+    prediction.track_doors(doors, 0);
+    const auto start = prediction.state();
+    game::InputCommand command{};
+    command.sequence = 1;
+    game::set_button(command, game::Button::Use, true);
+    prediction.tick(command);
+    REQUIRE(prediction.open_doors() == 1);
+    const auto acknowledged = prediction.state();
+    ++command.sequence;
+    prediction.tick(command);
+    CHECK(prediction.open_doors() == 1);
+    prediction.track_doors(doors, 0);
+    CHECK(prediction.reconcile(start, 0, std::nullopt, 10).replayed == 2);
+    CHECK(prediction.open_doors() == 1);
+    CHECK_FALSE(local.world.raycast({0, 1, 0}, {0, 0, -1}, 2.0f));
+    prediction.track_doors(doors, 0);
+    CHECK(prediction.reconcile(acknowledged, 1, std::nullopt, 11).replayed == 1);
+    CHECK(prediction.open_doors() == 0);
+    CHECK(local.world.raycast({0, 1, 0}, {0, 0, -1}, 2.0f));
+    ++command.sequence;
+    prediction.tick(command);
+    CHECK(prediction.open_doors() == 0);
+}
+
+TEST_CASE("replaying the first open-door snapshot removes the block even at 150 ms each way",
+          "[prediction][door]") {
+    TestArena local;
+    TestArena remote;
+    const game::Door leaves[] = {{{0, 1.75f, -0.9f}, {1.8f, 3.5f, 0.1f}}};
+    game::DoorCollision local_doors;
+    game::DoorCollision remote_doors;
+    local_doors.install(local.world, leaves);
+    remote_doors.install(remote.world, leaves);
+    game::Prediction prediction{local.world, {}};
+    FakeServer server{remote.world, {}};
+    // Only the server knows the door opened on input 1. At 60 Hz and
+    // 150 ms each way, its first 20 Hz update arrives 18 commands later.
+    constexpr std::uint32_t delay = 9;
+    constexpr std::uint32_t first = game::kSnapshotDivisor + 2 * delay;
+    for (std::uint32_t seq = 1; seq <= first + game::kSnapshotDivisor; ++seq) {
+        prediction.tick(forward_command(seq));
+        if (seq <= 2 * delay)
+            continue;
+        const auto ack = seq - 2 * delay;
+        remote_doors.apply(remote.world, 1);
+        server.process(remote.world, forward_command(ack));
+        if (ack % game::kSnapshotDivisor != 0)
+            continue;
+        local_doors.apply(local.world, 1);
+        const auto result = prediction.reconcile(server.state, ack, std::nullopt, ack + delay);
+        CHECK(result.replayed == 2 * delay);
+        if (seq == first) {
+            CHECK(result.error_meters == Approx(1.103f).margin(0.01f));
+            CHECK(prediction.state().position.z < -0.9f);
+        } else {
+            CHECK_FALSE(result.corrected);
+        }
+    }
+}
+
+TEST_CASE("replay from mid-climb starts the same mantle on the same tick", "[prediction][ladder]") {
+    TestArena arena;
+    arena.world.add_static_box({0, 3.9f, -2}, {2, 0.1f, 1.5f});
+    game::Traversal traversal;
+    traversal.ladders.push_back({{0, 2, 0}, {1.5f, 4, 1}});
+    game::Prediction prediction{arena.world, {}, traversal};
+    FakeServer server{arena.world, {}};
+    game::PlayerState climbing;
+    for (std::uint32_t seq = 1; seq <= 60; ++seq) {
+        const auto command = forward_command(seq);
+        prediction.tick(command);
+        server.process(arena.world, command, traversal);
+        if (seq == 48)
+            climbing = server.state;
+    }
+    REQUIRE(climbing.tech.mantle_ticks == 0);
+    REQUIRE(climbing.velocity.y == Approx(game::kLadderSpeed));
+    REQUIRE(server.state.tech.mantle_ticks > 0);
+    const auto result = prediction.reconcile(climbing, 48, std::nullopt, 48);
+    CHECK(result.replayed == 12);
+    CHECK_FALSE(result.corrected);
+    CHECK(prediction.state().tech.mantle_ticks == server.state.tech.mantle_ticks);
+    CHECK(prediction.state().tech.mantle_target == server.state.tech.mantle_target);
+    CHECK(prediction.state().position == server.state.position);
+}
+
+TEST_CASE("a mid-ride acknowledgement corrects the lift clock and replays at each deck height",
+          "[prediction][lift]") {
+    TestArena local;
+    TestArena remote;
+    game::Traversal traversal;
+    traversal.lifts.push_back({{0, -0.12f, 0}, {2.4f, 0.24f, 2.4f}, {0, 4.08f, 0}});
+    game::Prediction prediction{local.world, {}, traversal};
+    FakeServer server{remote.world, {}};
+    // The server repeated a held command for nine ticks (150 ms) before
+    // processing the first input. Both players start on the lower landing.
+    constexpr std::uint32_t delay = 9;
+    constexpr std::uint32_t start = game::kLiftDwellTicks - 1;
+    prediction.reset({}, false, start - delay);
+    std::vector<game::PlayerState> snapshots;
+    for (std::uint32_t seq = 1; seq <= 510; ++seq) {
+        game::InputCommand command;
+        command.sequence = seq;
+        prediction.tick(command);
+        game::advance_player(server.state, command, game::kTickSeconds, server.controller,
+                             remote.world, server.movement, traversal, start + seq);
+        snapshots.push_back(server.state);
+        if (seq < 60 || seq % 30 != 0)
+            continue;
+        CAPTURE(seq);
+        const auto ack = seq - delay;
+        const auto result =
+            prediction.reconcile(snapshots[ack - 1], ack, std::nullopt, start + ack);
+        REQUIRE(result.replayed == delay);
+        REQUIRE(prediction.predicted_tick() == start + seq);
+        if (seq == 60) {
+            CHECK(result.error_meters == Approx(0.21f).margin(0.001f));
+            CHECK(prediction.smoothing_offset().y == Approx(-0.21f).margin(0.001f));
+        } else {
+            CHECK_FALSE(result.corrected);
+        }
+        REQUIRE(prediction.state().position == server.state.position);
+        REQUIRE(prediction.state().on_ground);
+        const auto deck = local.world.raycast({0, 6, 0}, {0, -1, 0}, 7.0f);
+        REQUIRE(deck);
+        CHECK(deck->position.y == Approx(server.state.position.y).margin(0.02f));
+    }
+    // Even a fully acknowledged snapshot must reposition world collision.
+    const auto result = prediction.reconcile(snapshots[180], 510, std::nullopt,
+                                             game::kLiftCycleTicks + start + 181);
+    CHECK(result.replayed == 0);
+    const auto deck = local.world.raycast({0, 6, 0}, {0, -1, 0}, 7.0f);
+    REQUIRE(deck);
+    CHECK(deck->position.y == Approx(4.2f).margin(0.001f));
 }
 
 TEST_CASE("house rules scale speed, gravity and jump height without changing the defaults",

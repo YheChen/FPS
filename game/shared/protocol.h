@@ -21,6 +21,7 @@
 #include "game/shared/player_class.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/rating.h"
+#include "game/shared/traversal.h"
 #include "game/shared/weapon.h"
 
 // Wire protocol (docs/packet-format.md is the human-readable spec; keep in
@@ -29,7 +30,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 54;
+inline constexpr std::uint16_t kProtocolVersion = 55;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -38,6 +39,12 @@ inline constexpr int kSnapshotDivisor = 3;           // 60 Hz ticks -> 20 Hz sna
 inline constexpr std::size_t kSnapshotHistory = 32;  // per recipient, after visibility filtering
 inline constexpr std::size_t kInputRedundancy = 3;
 inline constexpr std::uint32_t kMaxInputAhead = 64;  // seq window
+
+// All 32 bits are legal on the wire. Check against the loaded map before
+// applying a snapshot or replay to its collision geometry.
+constexpr bool valid_door_mask(std::uint32_t mask, std::size_t door_count) {
+    return door_count <= kMaxDoors && (door_count == kMaxDoors || (mask >> door_count) == 0);
+}
 
 enum class MessageType : std::uint8_t {
     ClientHello = 1,
@@ -990,7 +997,8 @@ struct Snapshot {
     std::uint8_t owned = class_weapons(PlayerClass{});
     Perk perk = PlayerClass{}.perk;
     PlayerClass active_class{};
-    std::uint64_t broken = 0;  // map marker index, one bit per removed piece
+    std::uint64_t broken = 0;      // map marker index, one bit per removed piece
+    std::uint32_t open_doors = 0;  // bit i is set when traversal.doors[i] is open
     // Zombies only. The recipient's nearest zombies, sorted by serial.
     std::vector<ZombieView> zombies;
     ZombieEconomy economy{};
@@ -1277,8 +1285,10 @@ std::optional<PlayerLeft> read_player_left(eng::ByteReader& r);
 std::optional<InputPacket> read_input_packet(eng::ByteReader& r);
 std::optional<Snapshot> read_snapshot(eng::ByteReader& r);
 // History contains only successfully reconstructed snapshots for this recipient.
+// Pass the loaded map's door count when known to reject nonexistent slots.
 std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
-                                            std::uint8_t recipient, const HouseRules& rules = {});
+                                            std::uint8_t recipient, const HouseRules& rules = {},
+                                            std::size_t door_count = kMaxDoors);
 std::optional<ObjectiveEventMsg> read_objective_event(eng::ByteReader& r);
 std::optional<FireEventMsg> read_fire_event(eng::ByteReader& r);
 std::optional<PlayerDamagedMsg> read_player_damaged(eng::ByteReader& r);

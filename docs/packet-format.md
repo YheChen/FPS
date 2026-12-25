@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 54, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 55, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -30,7 +30,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 4  | PlayerJoined    | S→C | R | on join or team reassignment | 25 B | id, name, team, bot (u8, 0 or 1), peer (u32) |
 | 5  | PlayerLeft      | S→C | R | on leave | 2 B | |
 | 6  | Input           | C→S | U | 60/s | 54 B | redundant window of 3 and snapshot acknowledgement |
-| 7  | Snapshot        | S→C | U | 20/s | 2,716 B | full or delta against this recipient's acknowledged snapshot |
+| 7  | Snapshot        | S→C | U | 20/s | 2,720 B | full or delta against this recipient's acknowledged snapshot |
 | 8  | FireEvent       | S→C | R | on attack | 25 + 13·pellets B | shooter, weapon slot, **input sequence**, origin, pellet count, one ray (endpoint + victim, 254 for a zombie since M126) per pellet, four attachment IDs, stab flag |
 | 9  | PlayerDamaged   | S→C | R | on hit | 12 B | victim, attacker, health after (0–150 times the health scale), damage dealt, and **hit zone** (M35): 0 torso, 1 head, 2 arm, 3 leg. One shot reports one zone — for a shotgun, the best any pellet reached. A zone byte above 3 rejects the message. |
 | 10 | PlayerDied      | S→C | R | on death | 4 B | victim, killer, source (u8, 0 weapon, 1 grenade, 2 airstrike, 3 sentry, 4 rocket, 5 zombie) |
@@ -144,7 +144,7 @@ sockets, incompatible guns and truncated records reject the entire message.
 | 6 | foregrip | grip | all primaries |
 | 7 | extended magazine | magazine | all primaries and the pistol |
 
-Replay version 17 uses the same class record for each player in the
+Replay version 18 uses the same class record for each player in the
 starting roster, for joining players and for later changes. The replay
 stores the original arsenal. Playback applies each player's modifiers
 once at spawn. Earlier replay versions are rejected.
@@ -402,7 +402,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 17 replay. The replay stores
+the settings in a room reply and a version 18 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -573,11 +573,13 @@ acknowledges a partially decoded frame.
 | recipient | u8 | player ID 0–15 required in the presence mask, or 255 for spectators |
 | present | u16 | bit i set when slot i is visible now |
 | changed | u16 | deltas only, a subset of present including every newly visible slot |
-| sections | u16 | deltas only, bits 0–6 select replacement sections below, bit 7 replaces broken, bit 8 the zombies (M126), bit 9 the Zombies economy (M127), bit 10 boss and acid (M129), bits 11–15 zero |
+| sections | u16 | deltas only, bits 0–6 select replacement sections below, bit 7 replaces broken, bit 8 the zombies (M126), bit 9 the Zombies economy (M127), bit 10 boss and acid (M129), bit 11 open_doors (M112), bits 12–15 zero |
 | broken | 2 × u32 | full frames and deltas with bit 7 set, low word first, before player rows |
+| open_doors | u32 | full frames and deltas with bit 11 set, after any broken mask and before player rows |
 
-The complete header including message type is 24 bytes for a full frame
-and 20 for a delta plus 8 whenever the broken mask changes. Protocol 48
+The complete header including message type is 28 bytes for a full frame
+and 20 for a delta plus 8 whenever the broken mask changes and 4 whenever
+the open door mask changes. Protocol 48
 widened the section mask to two bytes when the zombies took the ninth bit. In protocol
 39, bit i is set when glass or crate i has broken. All 64 bits are legal.
 The server clears the mask at match start and each Search round. Clients
@@ -586,6 +588,24 @@ Partial crate health stays on the server. A full frame sets no explicit change m
 every present row and every applicable section. Recipient 255 encodes
 every row as remote. Spectators send no inputs or acknowledgements and
 receive only full frames. Players require their own ID.
+
+#### Doors, ladders and lifts (M112, protocol 55)
+
+A press of Use (bit 12) requests a door toggle. The server selects the
+door by testing the player's view within 2 m. Clients send no door ID.
+Bit i of `open_doors` is one when door i is open, in the map's marker
+order. The mask replaces all 32 slots together, including when the last
+door closes. An omitted delta section inherits the acknowledged mask.
+The client rejects bits outside the loaded map's door count and applies
+the mask to collision before replaying pending inputs.
+
+Replay version 18 stores the starting mask (u32) after the Zombies crowd
+size and before the weapon count. Control 9 opens a door and 10 closes
+one. Each carries a zero-based door index (0–31) in the peer field and
+two zero bytes after the control code. Playback checks the mask and
+indices against the map and applies the recorded states in order.
+Ladders use the map's fixed geometry. Lift positions follow the same
+server tick cycle in simulation, prediction and playback.
 
 #### Player rows
 
@@ -772,7 +792,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 17 uses
+team flags even when a delta inherits those fields. Replay version 18 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -933,9 +953,9 @@ their predicted shots against the same capsules.
 by a zombie, a bloater blast or acid reports kill source 5 and killer
 255. A bloater burst uses GrenadeExploded with thrower 255.
 
-Replay version 17 writes the starting round (u16, 1–999) and optional
+Replay version 18 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
-weapon count. Other modes require 1 and 0 respectively. House rules
+open door mask. Other modes require 1 and 0 respectively. House rules
 remain part of the recording. Version 15 allows up to three teammates
 within eight seats. The simulation restores late entry and tracks whether
 the solo rescue has been spent. It replays the Use edges and holds

@@ -11,6 +11,7 @@ add_library(game_shared STATIC
     shared/breakables.cpp
     shared/breakables.h
     shared/break_collision.h
+    shared/door_collision.h
     shared/break_damage.cpp
     shared/break_damage.h
     shared/bot.cpp
@@ -20,6 +21,8 @@ add_library(game_shared STATIC
     shared/footsteps.h
     shared/traversal.cpp
     shared/traversal.h
+    shared/lift_motion.cpp
+    shared/lift_motion.h
     shared/survival.cpp
     shared/survival.h
     shared/zombie_economy.cpp
@@ -175,6 +178,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/ping.cpp
         client/ping.h
         client/mode_display.h
+        client/moving_scenery.cpp
+        client/moving_scenery.h
         client/weapon_controls.h
         client/settings.cpp
         client/settings.h

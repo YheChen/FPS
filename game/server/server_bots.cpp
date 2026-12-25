@@ -150,18 +150,27 @@ InputCommand ServerGame::zombie_bot_command(std::uint8_t id) {
     // current threat when regrouping while firing.
     const auto approach = [&](glm::vec3 goal, bool fighting = false) {
         state.pad_flight = state.pad_flight && !bot.state.on_ground;
+        nav_.set_lift_tick(tick_);
         const auto step = navigate(state, nav_, feet, goal, config, kTickSeconds,
                                    hash_combine(tick_, id), {}, move_)
                               .value_or(goal);
         const auto heading = glm::vec2{step.x - feet.x, step.z - feet.z};
-        if (glm::length(heading) < 0.05f)
-            return;
-        if (!fighting) {
-            cmd.yaw = yaw_towards(feet, step);
-            cmd.pitch = 0;
-            set_button(cmd, Button::Sprint, glm::distance(feet, goal) > 4.0f);
+        if (glm::length(heading) >= 0.05f) {
+            if (!fighting) {
+                cmd.yaw = yaw_towards(feet, step);
+                cmd.pitch = 0;
+                set_button(cmd, Button::Sprint, glm::distance(feet, goal) > 4.0f);
+            }
+            press_toward(cmd, glm::normalize(heading), cmd.yaw);
         }
-        press_toward(cmd, glm::normalize(heading), cmd.yaw);
+        BotSenses senses;
+        senses.position = feet;
+        senses.eye_height = eye_height;
+        senses.waypoint = step;
+        senses.has_waypoint = true;
+        senses.navigation = &nav_;
+        senses.used_last_tick = has_button(bot.last_command, Button::Use);
+        follow_moving_route(cmd, state, senses);
     };
 
     std::optional<glm::vec3> hazard;
@@ -345,6 +354,9 @@ BotSenses ServerGame::sense_for_bot(std::uint8_t bot_id, const BotConfig& config
     senses.blind_ticks = bot.blind_ticks;
     if (!bot.alive || senses.blind_ticks > 0)
         return senses;
+    senses.navigation = &nav_;
+    nav_.set_lift_tick(tick_);
+    senses.used_last_tick = has_button(bot.last_command, Button::Use);
     senses.yaw = bot.view_yaw;
     senses.on_ground = bot.state.on_ground;
     senses.sliding = bot.state.tech.slide_ticks > 0;

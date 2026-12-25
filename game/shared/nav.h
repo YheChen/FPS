@@ -61,12 +61,16 @@ struct NavCell {
 
 struct Breakable;
 
-// Every cell covered by the same trigger leads to the same landing.
+// Pads and gates fire on contact. A ladder or lift is an optional step.
+enum class NavLinkKind { Trigger, Ladder, Lift };
+inline constexpr std::uint32_t kLiftBoardTicks = 20;  // clear the edge before departure
 struct NavLink {
     glm::vec3 entry;
     glm::vec3 exit;
     NavCell destination;
     float cost;  // travel time in equivalent metres of walking
+    NavLinkKind kind = NavLinkKind::Trigger;
+    std::size_t marker = 0;  // index in traversal().ladders or traversal().lifts
 };
 
 class NavGrid {
@@ -118,10 +122,22 @@ public:
     void block_breakables(std::span<const Breakable> pieces, std::uint64_t broken,
                           std::span<const Breakable> closed_barriers = {});
 
+    // Closed doors cost time but leave the path connected. Door ids here
+    // are one-based so zero can mean "no need to open a door".
+    void set_open_doors(std::uint32_t open) { open_doors_ = open; }
+    std::uint32_t open_doors() const { return open_doors_; }
+    std::uint8_t closed_door(NavCell cell) const;
+
     // A trigger replaces the ordinary outgoing steps on its footprint.
     bool has_links() const { return !links_.empty(); }
     const NavLink* link_from(NavCell cell) const;
-    bool is_link(glm::vec3 from, glm::vec3 to) const;
+    const NavLink* link_between(glm::vec3 from, glm::vec3 to) const;
+    bool is_link(glm::vec3 from, glm::vec3 to) const { return link_between(from, to) != nullptr; }
+    const Traversal& traversal() const { return traversal_; }
+    // Planning and command generation agree on the current lift phase.
+    void set_lift_tick(std::uint32_t tick) { lift_tick_ = tick; }
+    std::uint32_t lift_tick() const { return lift_tick_; }
+    float crossing_cost(const NavLink& link, float approach) const;
     float estimate_cost(NavCell from, NavCell goal) const;
 
     std::span<const std::size_t> walkable_cells() const { return walkable_cells_; }
@@ -141,6 +157,8 @@ private:
     friend void add_traversal_links(NavGrid& grid, const Traversal& traversal);
     void rebuild_regions();
     void rebuild_links();
+    void mark_box(glm::vec3 center, glm::vec3 size, std::span<std::uint8_t> cells,
+                  std::uint8_t value) const;
 
     glm::vec2 origin_{0.0f};  // world X/Z of the corner of cell (0, 0)
     NavParams params_;
@@ -158,6 +176,9 @@ private:
     // region_cells_[r] is the cells of region r + 1 (region 0 is "none").
     std::vector<std::vector<std::size_t>> region_cells_;
     Traversal traversal_;
+    std::uint32_t open_doors_ = 0;
+    std::uint32_t lift_tick_ = 0;
+    std::vector<std::uint8_t> doors_;
     std::vector<NavLink> links_;
     // Only allocated on maps with traversal. Zero means no trigger.
     std::vector<std::size_t> trigger_;

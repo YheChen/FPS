@@ -77,6 +77,24 @@ class Plan:
 
     def marker(self, x, y, key):
         kind, _, label = key.partition("_")
+        if kind == "door":
+            self.box(x, y, 26, 12, INK)
+            self.box(x, y, 22, 6, SITE)
+            return
+        if kind == "ladder":
+            self.box(x, y, 22, 26, INK)
+            for offset in (-7, 7):
+                self.box(x + offset, y, 3, 22, SITE)
+                self.box(x, y + offset, 14, 2, SITE)
+            self.box(x, y, 14, 2, SITE)
+            return
+        if kind == "lift":
+            self.box(x, y, 34, 34, INK)
+            for sign in (-1, 1):
+                for i in range(6):
+                    self.box(x, y + sign * (11 - i), 1 + i * 2, 1, SITE)
+            self.box(x, y, 24, 4, SITE)
+            return
         if kind == "pickup":
             for thickness, color in ((8, INK), (4, MUTED)):
                 self.box(x, y, 10 + thickness, thickness, color)
@@ -177,10 +195,13 @@ class Plan:
                         kind = "window"
                     self.wall(x + dx * CELL // 2, y + dy * CELL // 2, bool(dx), kind)
 
-    def legend(self, x, y):
+    def legend(self, x, y, markers):
         self.text(x - 20, y, "MARKERS", MUTED)
         for key, label in (("spawn_0", "Spawn"), ("flag_a", "CTF flag"), ("site_a", "Bomb site"),
-                           ("point_1", "Domination"), ("pickup_", "Pickup")):
+                           ("point_1", "Domination"), ("pickup_", "Pickup"),
+                           ("door_0", "Door"), ("ladder_0", "Ladder"), ("lift_0", "Lift")):
+            if key in ("site_a", "door_0", "ladder_0", "lift_0") and key not in markers:
+                continue
             y += 52
             self.marker(x, y, key)
             self.text(x + 44, y, label)
@@ -217,7 +238,7 @@ def write_plan(path: Path, name: str, storeys: list[list[str]],
     for i in range(17):
         plan.box(plan.width - 50, 28 + i, 1 + i, 1, TEXT)
     plan.box(plan.width // 2, 78, plan.width - 72, 2, LINE)
-    plan.legend(plan.width - 200, top + 12)
+    plan.legend(plan.width - 200, top + 12, markers)
     for index, grid in enumerate(storeys):
         left = 36 + index * (width + 36)
         if len(storeys) > 1:

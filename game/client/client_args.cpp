@@ -250,6 +250,20 @@ ClientArgs parse_client_args(int argc, char** argv) {
             args.horde_benchmark = args.zombie_baseline || path == "instanced";
             if (!args.horde_benchmark)
                 args.error = "Choose baseline or instanced for the horde benchmark.";
+        } else if (arg == "--auto-door") {
+            args.auto_door = true;
+        } else if (arg == "--preview-doors" || arg == "--preview-tick") {
+            const auto value = next_value();
+            std::uint32_t number{};
+            if (value && !value->empty()) {
+                const auto end = value->data() + value->size();
+                const auto parsed = std::from_chars(value->data(), end, number);
+                if (parsed.ec == std::errc{} && parsed.ptr == end) {
+                    (arg == "--preview-doors" ? args.preview_doors : args.preview_tick) = number;
+                    continue;
+                }
+            }
+            args.error = "Door mask and map tick must be unsigned integers.";
         } else if (arg == "--screenshot-phone") {
             args.screenshot_phone = true;
         } else if (arg == "--screenshot-minimap") {
@@ -423,6 +437,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
         !fps_confirm_profile_server(args.connect_host->c_str(), args.port))
         args.error = "Connection cancelled. Your profile code was not shared.";
 #endif
+    if ((args.preview_doors || args.preview_tick) && !args.screenshot_marker)
+        args.error = "Choose a screenshot marker to preview moving objects.";
     return args;
 }
 

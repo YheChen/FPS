@@ -172,6 +172,7 @@ public:
 
     bool spectator() const { return hello_.spectator; }
     bool has_snapshot() const { return !snapshots_.frames().empty(); }
+    std::uint32_t open_doors() const { return open_doors_; }
     std::optional<std::uint64_t> broken() const { return broken_; }
     std::uint8_t my_id() const { return my_id_; }
     std::uint32_t server_tick() const { return latest_server_tick_; }
@@ -179,6 +180,7 @@ public:
     // the welcome arrives. The client loads its map before connecting, so
     // this is what it has to be checked against -- playing a match against
     // geometry the server is not simulating is silently, unfixably wrong.
+    void set_door_count(std::size_t count) { door_count_ = count; }
     const std::string& server_map() const { return server_map_; }
     std::uint32_t last_processed_input() const { return last_processed_input_; }
     std::uint32_t rtt_ms() const { return transport_->rtt_ms(); }
@@ -402,7 +404,9 @@ private:
     std::uint8_t my_id_ = 0;
     std::uint32_t latest_server_tick_ = 0;
     SnapshotHistory snapshots_;
+    std::uint32_t open_doors_ = 0;
     std::optional<std::uint64_t> broken_;
+    std::size_t door_count_ = kMaxDoors;
     std::string server_map_;
     MapTransfer download_;
     LibraryState library_;

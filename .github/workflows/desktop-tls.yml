@@ -57,6 +57,67 @@ jobs:
             python3 tests/net/caddy_smoke.py --build build --desktop
           fi
 
+      - name: Verify Twinspan travel and delayed door prediction on a virtual display
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/moving-profile
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/moving"
+          mkdir -p "$directory" "$FPS_USER_DATA_DIR"
+          capture_scenery() {
+            local file="$directory/$1.png"
+            shift
+            xvfb-run -a ./build/game/fps_client --quality low --map maps/twinspan.glb \
+              --run-seconds 4 --screenshot "$file" "$@"
+            test -s "$file"
+          }
+          for pose in closed open; do
+            mask=0
+            if [ "$pose" = open ]; then mask=1; fi
+            capture_scenery "$pose" --screenshot-marker preview_0 --fixed-yaw 0 --fixed-pitch 0.03 --preview-doors "$mask"
+          done
+          for pose in bottom top; do
+            tick=0
+            if [ "$pose" = top ]; then tick=300; fi
+            capture_scenery "$pose" --screenshot-marker preview_1 --fixed-yaw 3.14159265 --fixed-pitch 0.09 --preview-tick "$tick"
+          done
+          capture_scenery ladder --screenshot-marker preview_2 --fixed-yaw 0 --fixed-pitch 0.09
+          if cmp -s "$directory/closed.png" "$directory/open.png"; then exit 1; fi
+          if cmp -s "$directory/bottom.png" "$directory/top.png"; then exit 1; fi
+
+          # Generate a disposable copy with the solo start facing the south leaf.
+          PYTHONPATH=tools python3 - <<'PY'
+          import gen_kit_map as kit
+          layout = kit.MAPS["twinspan"]
+          kit.MAPS["doorcheck"] = dict(layout, spawns=[(-12, .1, 7.5), *layout["spawns"][1:]])
+          kit.generate("doorcheck")
+          PY
+          ./build/game/fps_server --port 18725 --mode tdm --map maps/doorcheck.glb \
+            --run-seconds 40 >"$directory/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          sleep 2
+          xvfb-run -a ./build/game/fps_client --map maps/doorcheck.glb --connect 127.0.0.1:18725 \
+            --fake-latency 150 --auto-walk --auto-door --fixed-yaw 0 --fixed-pitch 0 --quality low \
+            --run-seconds 10 --screenshot "$directory/match.png" >"$directory/client.log" 2>&1
+          grep -m3 -E 'door: .*open=1 ' "$directory/client.log"
+          grep -m1 -E 'door: .*open=1 .*server_z=[0-5]\.' "$directory/client.log"
+          kill -INT "$server"
+          wait "$server"
+          trap - EXIT
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: moving-screenshots
+          path: ${{ runner.temp }}/moving
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Check optics and suppressed shot delivery on a virtual display
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

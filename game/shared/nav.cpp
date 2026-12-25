@@ -150,7 +150,8 @@ std::size_t NavGrid::storage_bytes() const {
                          bytes(walkable_) + bytes(permanent_walkable_) + bytes(region_) +
                          bytes(walkable_cells_) + bytes(region_cells_) + bytes(traversal_.pads) +
                          bytes(traversal_.teleporters) + bytes(links_) + bytes(trigger_) +
-                         bytes(link_lower_bound_);
+                         bytes(link_lower_bound_) + bytes(traversal_.doors) + bytes(doors_) +
+                         bytes(traversal_.ladders) + bytes(traversal_.lifts);
     for (const auto& cells : region_cells_)
         memory += bytes(cells);
     return memory;
@@ -178,7 +179,9 @@ glm::vec3 NavGrid::center_of(NavCell cell) const {
 }
 
 bool NavGrid::can_step(NavCell from, NavCell to) const {
-    if (!walkable(from) || !walkable(to) || link_from(from))
+    if (!walkable(from) || !walkable(to))
+        return false;
+    if (const auto* link = link_from(from); link && link->kind == NavLinkKind::Trigger)
         return false;
     const int dx = to.x - from.x;
     const int dz = to.y - from.y;
@@ -364,6 +367,36 @@ NavGrid build_nav_grid(std::span<const MapMesh> meshes, const NavParams& params)
     return grid;
 }
 
+void NavGrid::mark_box(glm::vec3 center, glm::vec3 size, std::span<std::uint8_t> cells,
+                       std::uint8_t value) const {
+    const glm::vec3 half =
+        0.5f * size + glm::vec3{params_.agent_radius, 0.0f, params_.agent_radius};
+    const glm::vec3 lo = center - half;
+    const glm::vec3 hi = center + half;
+    int x0, x1, z0, z1;
+    cell_range(lo.x, hi.x, origin_.x, params_.cell_size, width_, x0, x1);
+    cell_range(lo.z, hi.z, origin_.y, params_.cell_size, depth_, z0, z1);
+    for (int z = z0; z <= z1; ++z) {
+        for (int x = x0; x <= x1; ++x) {
+            const auto layers = layer_count(x, z);
+            for (std::size_t layer = 0; layer < layers; ++layer) {
+                const NavCell cell{x, z, layer};
+                const auto p = center_of(cell);
+                if (p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z &&
+                    p.y + params_.agent_height > lo.y && p.y + params_.step_height < hi.y)
+                    cells[index_of(cell)] = value;
+            }
+        }
+    }
+}
+
+std::uint8_t NavGrid::closed_door(NavCell cell) const {
+    if (doors_.empty() || !in_bounds(cell))
+        return 0;
+    const auto id = doors_[index_of(cell)];
+    return id && !(open_doors_ & (std::uint32_t{1} << (id - 1))) ? id : 0;
+}
+
 void NavGrid::block_breakables(std::span<const Breakable> pieces, std::uint64_t broken,
                                std::span<const Breakable> closed_barriers) {
     if (walkable_.empty() ||
@@ -377,25 +410,7 @@ void NavGrid::block_breakables(std::span<const Breakable> pieces, std::uint64_t 
     else
         walkable_ = permanent_walkable_;
     const auto block = [&](const Breakable& piece) {
-        const glm::vec3 half =
-            0.5f * piece.size + glm::vec3{params_.agent_radius, 0.0f, params_.agent_radius};
-        const glm::vec3 lo = piece.center - half;
-        const glm::vec3 hi = piece.center + half;
-        int x0, x1, z0, z1;
-        cell_range(lo.x, hi.x, origin_.x, params_.cell_size, width_, x0, x1);
-        cell_range(lo.z, hi.z, origin_.y, params_.cell_size, depth_, z0, z1);
-        for (int z = z0; z <= z1; ++z) {
-            for (int x = x0; x <= x1; ++x) {
-                const auto layers = layer_count(x, z);
-                for (std::size_t layer = 0; layer < layers; ++layer) {
-                    const NavCell cell{x, z, layer};
-                    const auto p = center_of(cell);
-                    if (p.x >= lo.x && p.x <= hi.x && p.z >= lo.z && p.z <= hi.z &&
-                        p.y + params_.agent_height > lo.y && p.y + params_.step_height < hi.y)
-                        walkable_[index_of(cell)] = 0;
-                }
-            }
-        }
+        mark_box(piece.center, piece.size, walkable_, 0);
     };
     for (std::size_t i = 0; i < std::min(pieces.size(), kMaxBreakables); ++i) {
         if ((broken & (std::uint64_t{1} << i)) == 0)
@@ -512,6 +527,16 @@ std::optional<NavCell> nearest_walkable(const NavGrid& grid, const glm::vec3& po
 
 void add_traversal_links(NavGrid& grid, const Traversal& traversal) {
     grid.traversal_ = traversal;
+    grid.set_open_doors(0);
+    grid.set_lift_tick(0);
+    grid.doors_.clear();
+    if (!traversal.doors.empty() && grid.slot_count() != 0) {
+        grid.doors_.resize(grid.slot_count());
+        for (std::size_t i = 0; i < std::min(traversal.doors.size(), kMaxDoors); ++i) {
+            const auto& door = traversal.doors[i];
+            grid.mark_box(door.center, door.size, grid.doors_, static_cast<std::uint8_t>(i + 1));
+        }
+    }
     grid.rebuild_links();
 }
 
@@ -519,7 +544,8 @@ void NavGrid::rebuild_links() {
     links_.clear();
     trigger_.clear();
     link_lower_bound_.clear();
-    if (empty() || (traversal_.pads.empty() && traversal_.teleporters.empty())) {
+    if (empty() || (traversal_.pads.empty() && traversal_.teleporters.empty() &&
+                    traversal_.ladders.empty() && traversal_.lifts.empty())) {
         return;
     }
     trigger_.assign(slot_count(), 0);
@@ -564,6 +590,71 @@ void NavGrid::rebuild_links() {
     for (const Teleporter& gate : traversal_.teleporters) {
         add(gate.entry, gate.exit, false, 0.0f);
     }
+
+    const auto connect = [&](NavCell from, NavCell to, glm::vec3 entry, float seconds,
+                             NavLinkKind kind, std::size_t marker) {
+        if (from == to || trigger_[index_of(from)] != 0)
+            return;
+        // Walking around a lift or past a ladder remains possible. These
+        // links cost at least a direct walk, so they cannot shorten the
+        // octile heuristic or the lower bound to a compulsory trigger.
+        const auto exit = center_of(to);
+        const float cost = std::max(seconds * params_.walk_speed,
+                                    kSqrt2 * horizontal_distance(center_of(from), exit));
+        links_.push_back({entry, exit, to, cost, kind, marker});
+        trigger_[index_of(from)] = links_.size();
+    };
+    for (std::size_t i = 0; i < traversal_.ladders.size(); ++i) {
+        const auto& ladder = traversal_.ladders[i];
+        const glm::vec3 rise{0, ladder.size.y, 0};
+        const auto foot = ladder.center - 0.5f * rise;
+        const auto lip = foot + rise - ladder.outward;
+        const auto bottom = nearest_walkable(*this, foot, kTraversalRadius);
+        const auto top = nearest_walkable(*this, lip, kTraversalRadius);
+        if (bottom && top && !blocked(foot) && !blocked(lip) &&
+            std::abs(floor_height(*bottom) - foot.y) <= params_.step_height &&
+            std::abs(floor_height(*top) - lip.y) <= params_.step_height)
+            connect(*bottom, *top, foot, ladder.size.y / kLadderSpeed, NavLinkKind::Ladder, i);
+    }
+
+    for (std::size_t i = 0; i < traversal_.lifts.size(); ++i) {
+        const auto& lift = traversal_.lifts[i];
+        // The wait point is on adjacent permanent flooring, outside the
+        // platform. Never pick a tile directly beneath a descending lift.
+        const auto stop = [&](glm::vec3 center) {
+            const auto half = lift.size * 0.5f;
+            std::optional<NavCell> best;
+            float distance = kInfinity;
+            for (const auto index : walkable_cells()) {
+                const auto cell = cell_at_index(index);
+                const auto offset = glm::abs(center_of(cell) - center);
+                if (std::abs(floor_height(cell) - center.y - half.y) > params_.step_height)
+                    continue;
+                const bool along_x =
+                    offset.x <= half.x && offset.z >= half.z + params_.agent_radius;
+                const bool along_z =
+                    offset.z <= half.z && offset.x >= half.x + params_.agent_radius;
+                if (!along_x && !along_z)
+                    continue;
+                const float gap = along_x ? offset.z - half.z : offset.x - half.x;
+                const float side = along_x ? offset.x : offset.z;
+                if (gap <= params_.agent_radius + 2.0f * params_.cell_size &&
+                    gap + side < distance) {
+                    best = cell;
+                    distance = gap + side;
+                }
+            }
+            return best;
+        };
+        const auto bottom = stop(lift.center);
+        const auto top = stop(lift.top);
+        if (bottom && top) {
+            // A* adds the time waiting at the stop upon arrival.
+            constexpr float seconds = kLiftTravelTicks * kTickSeconds;
+            connect(*bottom, *top, center_of(*bottom), seconds, NavLinkKind::Lift, i);
+            connect(*top, *bottom, center_of(*top), seconds, NavLinkKind::Lift, i);
+        }
+    }
 }
 
 const NavLink* NavGrid::link_from(NavCell cell) const {
@@ -574,9 +665,27 @@ const NavLink* NavGrid::link_from(NavCell cell) const {
     return id == 0 ? nullptr : &links_[id - 1];
 }
 
-bool NavGrid::is_link(glm::vec3 from, glm::vec3 to) const {
-    return std::any_of(links_.begin(), links_.end(),
-                       [&](const NavLink& link) { return link.entry == from && link.exit == to; });
+const NavLink* NavGrid::link_between(glm::vec3 from, glm::vec3 to) const {
+    for (const auto& link : links_) {
+        if (link.entry == from && link.exit == to)
+            return &link;
+    }
+    return nullptr;
+}
+
+float NavGrid::crossing_cost(const NavLink& link, float approach) const {
+    if (link.kind != NavLinkKind::Lift || params_.walk_speed <= 0.0f)
+        return link.cost;
+    // The upper stop follows the same timetable half a cycle later.
+    // Include the walk to the stop. Missing the boarding window by even
+    // one tick can make a nearby ramp much faster.
+    const auto offset = link.entry.y < link.exit.y ? 0u : kLiftCycleTicks / 2;
+    const auto arrival = static_cast<std::uint32_t>(std::fmod(
+        approach / (params_.walk_speed * kTickSeconds), static_cast<float>(kLiftCycleTicks)));
+    const auto phase = (lift_tick_ % kLiftCycleTicks + offset + arrival) % kLiftCycleTicks;
+    const auto wait = (phase + kLiftBoardTicks <= kLiftDwellTicks ? 0u : kLiftCycleTicks) +
+                      kLiftDwellTicks - phase;
+    return link.cost + static_cast<float>(wait) * kTickSeconds * params_.walk_speed;
 }
 
 // Octile distance bounds a walk, but can overestimate a route through
@@ -675,7 +784,8 @@ bool clear_leg(const NavGrid& grid, NavCell from, NavCell to, std::span<const st
         // Pull straight within a lane, but preserve the turns that leave
         // or rejoin a teammate's lane. Otherwise a shortcut across open
         // floor would undo the detour A* just found.
-        if (!busy.empty() && busy[grid.index_of(*next)] != busy[grid.index_of(from)]) {
+        if (grid.closed_door(*next) != grid.closed_door(from) ||
+            (!busy.empty() && busy[grid.index_of(*next)] != busy[grid.index_of(from)])) {
             return false;
         }
         current = *next;
@@ -741,7 +851,11 @@ std::vector<NavCell> astar(const NavGrid& grid, NavCell start, NavCell goal,
                 return;
             }
             const float weight = !busy.empty() && busy[next_index] ? 2.0f : 1.0f;
-            const float next_cost = cost[index] + distance * weight;
+            // Charge once on entry, not once per half-metre cell. An
+            // unblocked lane wins a short detour, a lone doorway still works.
+            const auto door = grid.closed_door(next);
+            const float opening = door && door != grid.closed_door(current) ? 2.0f : 0.0f;
+            const float next_cost = cost[index] + distance * weight + opening;
             if (next_cost < cost[next_index]) {
                 cost[next_index] = next_cost;
                 parent[next_index] = node.index;
@@ -750,8 +864,9 @@ std::vector<NavCell> astar(const NavGrid& grid, NavCell start, NavCell goal,
             }
         };
         if (const auto* link = grid.link_from(current)) {
-            visit(link->destination, link->cost);
-            continue;
+            visit(link->destination, grid.crossing_cost(*link, cost[index]));
+            if (link->kind == NavLinkKind::Trigger)
+                continue;
         }
         for (const glm::ivec2& offset : kNeighbours) {
             if (const auto next = grid.neighbour(current, offset)) {
@@ -802,23 +917,29 @@ std::vector<glm::vec3> find_path(const NavGrid& grid, const glm::vec3& from, con
     // straight line to the cell after it is still walkable, then emit the
     // furthest cell reached. Greedy, so a concave bend costs one extra
     // waypoint, which is nothing against walking 0.5 m cell to cell.
+    // A walk past the foot of a ladder need not use the ladder. Preserve
+    // only links that A* actually took.
+    const auto crossing = [&](std::size_t at) -> const NavLink* {
+        const auto* link = grid.link_from(cells[at]);
+        return link && at + 1 < cells.size() && link->destination == cells[at + 1] ? link : nullptr;
+    };
     std::vector<glm::vec3> points;
     std::size_t anchor = 0;
     while (anchor + 1 < cells.size()) {
         // Pull the walking stretches independently. Even if there is a
         // clear line all the way to the goal, the bot needs the trigger.
-        if (const auto* link = grid.link_from(cells[anchor])) {
+        if (const auto* link = crossing(anchor)) {
             points.push_back(link->entry);
             points.push_back(link->exit);
             ++anchor;
             continue;
         }
         std::size_t far = anchor + 1;
-        while (far + 1 < cells.size() && !grid.link_from(cells[far]) &&
+        while (far + 1 < cells.size() && !crossing(far) &&
                clear_leg(grid, cells[anchor], cells[far + 1], busy)) {
             ++far;
         }
-        if (far + 1 == cells.size() || !grid.link_from(cells[far])) {
+        if (far + 1 == cells.size() || !crossing(far)) {
             points.push_back(grid.center_of(cells[far]));
         }
         anchor = far;

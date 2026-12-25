@@ -26,6 +26,7 @@
 #include "game/shared/player_class.h"
 #include "game/shared/replay.h"
 #include "game/shared/series.h"
+#include "game/shared/traversal.h"
 #include "game/shared/weapon.h"
 #include "game/shared/zombies.h"
 #include "tests/fuzz/message_seeds.h"
@@ -33,7 +34,7 @@
 namespace {
 
 constexpr std::size_t kClassBytes = 12;
-constexpr std::size_t kSnapshotHeader = 24;  // full frame, including the type byte
+constexpr std::size_t kSnapshotHeader = 28;  // full frame, including the type byte
 constexpr std::size_t kEmptySnapshot =
     kSnapshotHeader + 11 + kClassBytes;  // TDM without players or pickups
 constexpr auto kUnknownMode =
@@ -1798,9 +1799,10 @@ std::vector<std::uint8_t> snapshot_bytes(const game::Snapshot& frame, std::uint8
 }
 
 auto receive_snapshot(std::span<const std::uint8_t> bytes, std::uint8_t recipient,
-                      std::span<const game::Snapshot> history = {}) {
+                      std::span<const game::Snapshot> history = {},
+                      std::size_t door_count = game::kMaxDoors) {
     return decode(bytes, game::MessageType::Snapshot, [&](eng::ByteReader& r) {
-        return game::read_snapshot_delta(r, history, recipient);
+        return game::read_snapshot_delta(r, history, recipient, {}, door_count);
     });
 }
 
@@ -2045,6 +2047,66 @@ TEST_CASE("All 64 breakable slots survive full, delta and restore snapshots",
     }
 }
 
+TEST_CASE("Door snapshots replace all open slots independently of broken cover",
+          "[protocol][snapshot][doors]") {
+    game::Snapshot first;
+    first.server_tick = 10;
+    first.broken = 1;
+    first.open_doors = 0x80000001u;
+    constexpr auto observer = game::kNoPlayer;
+    const auto full_bytes = snapshot_bytes(first, observer);
+    const auto full = receive_snapshot(full_bytes, observer);
+    REQUIRE(full);
+    CHECK(full->open_doors == first.open_doors);
+    CHECK(full->broken == first.broken);
+    for (std::size_t cut = kSnapshotHeader - 4; cut < kSnapshotHeader; ++cut)
+        CHECK_FALSE(receive_snapshot(std::span{full_bytes}.first(cut), observer));
+
+    auto next = first;
+    ++next.server_tick;
+    for (const auto mask : {0x80000001u, 0xffffffffu, 0u}) {
+        next.open_doors = mask;
+        auto bytes = snapshot_bytes(next, observer, &*full);
+        auto frame = receive_snapshot(bytes, observer, {&*full, 1});
+        REQUIRE(frame);
+        CHECK(frame->open_doors == mask);
+        CHECK(frame->broken == first.broken);
+        CHECK(bytes.size() == (mask == first.open_doors ? 20 : 24));
+        bytes.push_back(0);
+        CHECK_FALSE(receive_snapshot(bytes, observer, {&*full, 1}));
+        bytes.pop_back();
+        while (bytes.size() > 20) {
+            bytes.pop_back();
+            CHECK_FALSE(receive_snapshot(bytes, observer, {&*full, 1}));
+        }
+    }
+}
+
+TEST_CASE("Door state cannot refer to a slot outside the current map", "[protocol][doors]") {
+    CHECK(game::valid_door_mask(0, 0));
+    CHECK_FALSE(game::valid_door_mask(1, 0));
+    CHECK(game::valid_door_mask(5, 3));
+    CHECK_FALSE(game::valid_door_mask(8, 3));
+    CHECK_FALSE(game::valid_door_mask(0x80000000u, 31));
+    CHECK(game::valid_door_mask(0xffffffffu, 32));
+    CHECK_FALSE(game::valid_door_mask(0, 33));
+
+    constexpr auto observer = game::kNoPlayer;
+    game::Snapshot base;
+    base.server_tick = 10;
+    base.open_doors = 4;
+    const auto full = snapshot_bytes(base, observer);
+    CHECK(receive_snapshot(full, observer, {}, 3));
+    CHECK_FALSE(receive_snapshot(full, observer, {}, 2));
+    auto next = base;
+    ++next.server_tick;
+    const auto inherited = snapshot_bytes(next, observer, &base);
+    CHECK_FALSE(receive_snapshot(inherited, observer, {&base, 1}, 2));
+    next.open_doors = 8;
+    const auto replacement = snapshot_bytes(next, observer, &base);
+    CHECK_FALSE(receive_snapshot(replacement, observer, {&base, 1}, 3));
+}
+
 TEST_CASE("delta snapshots add, hide and update slots against the named history entry",
           "[protocol][snapshot]") {
     game::Snapshot base;
@@ -2156,9 +2218,10 @@ TEST_CASE("16-player deltas stay bounded and repeated sub-step changes never dri
         next.streak = 2;
         next.pickup_ticks.back() = 5;
         next.broken = 1;
+        next.open_doors = 1;
         next.objectives.tags.resize(game::kMaxTags);
         bytes = snapshot_bytes(next, 0, &raw);
-        CHECK(bytes.size() == 2716);
+        CHECK(bytes.size() == 2720);
         const auto maximum = receive_snapshot(bytes, 0, {&raw, 1});
         REQUIRE(maximum);
         CHECK(snapshot_bytes(*maximum, 0) == snapshot_bytes(next, 0));

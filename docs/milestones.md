@@ -4048,3 +4048,34 @@ The browser bundle compiled with warnings as errors.
 - Public spectator streams have no listener position and omit suppressed
   fire events. Completed replays retain the simulation.
 - Fixed weapon modes ignore class attachments.
+
+## M112 — Doors, lifts and ladders ✅
+
+Twinspan's two warehouses each have a wood door, a metal door, a ladder
+and an automatic lift. Use toggles the leaf under the crosshair within
+2 m. A closed leaf blocks sight, muffles sound and charges penetration
+according to its material. The client predicts the press, replays pending
+edges after correction and swings the visible leaf over 250 ms. The server
+refuses a close on an occupant. Opening a door could also buy the weapon
+behind it. Consuming the successful press leaves held actions intact.
+
+A ladder leads into the existing mantle. A kinematic deck carries grounded
+players from the previous tick's height. Bots can walk past either link,
+open a shortcut or take stairs if the lift has left. Protocol 54 → 55
+adds four bytes to full snapshots and to deltas with a changed mask.
+Replay 18 records the initial mask and absolute door transitions. The
+simulation tick keeps paused playback and lift positions in step.
+
+**Measured results.** 1,328 server-only and 1,341 client-enabled Catch2
+cases plus TLS loopback passed. GCC checked 227 and 284 units. The web
+build passed. At 150 ms each way a remote opening corrected a blocked
+walker by 1.103 m and then 0 m. A nine-tick error on a 4.2 m ride cost
+0.210 m. A ten-bot CTF minute dipped to 54.6 Hz during compilation.
+Repeated alone, its five-second reports were 59.9–60.0 Hz and 4.10–5.97 ms
+per tick. A flag runner opened the only route and captured the flag.
+Twinspan regenerates at 338,784 bytes.
+
+**Not done, deliberately**
+
+- No locks, destructible doors, call buttons or vehicles.
+- The swing is cosmetic. Collision changes on the accepted press.

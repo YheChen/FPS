@@ -118,6 +118,26 @@ are visual. A closed wedge handles movement and shots. A wall measures
 The perimeter has both physical walls and continuous clips. Kill height
 is −6 m. Register any new map in the marker, nav and bot suites.
 
+## Doors, ladders and lifts
+
+Use empty nodes with world-space centres. Set each box's scale to its full
+dimensions in metres, with positive values and no rotation or shear. Number
+each type consecutively from 0. Leave the space clear of static collision and
+visual meshes. The game supplies the door leaf, ladder and platform.
+
+| Node | Optional `extras` | Placement |
+| --- | --- | --- |
+| `door_0` | `{"metal":true}` for metal, wood by default | Fit the closed leaf inside a doorway. Keep its nearest face at least 4 m from each bomb site. Up to 32 doors fit in a map. |
+| `ladder_0` | `{"outward":"+z"}` by default, also `-z`, `+x` or `-x` | Span the space a climber occupies from the lower floor to the upper lip. The direction points from the wall towards the climber. Leave headroom at the top. |
+| `lift_0` | Omit | Centre of the platform at the lower stop. Its upper face should be flush with the floor. |
+| `lift_0_top` | Omit | Centre of the same platform directly above the lower stop, at the same X and Z. Use a point here. The platform takes its size from `lift_0`. |
+
+Grid layouts in `tools/gen_kit_map.py` take `doors` entries of
+`(center, size, metal)`, `ladders` of `(center, size, outward)`
+and `lifts` of `(center, size, top)`. See [Twinspan](#twinspan) for a
+working example. Its 0.24 m thick lifts have centre heights of −0.12 m
+and 4.08 m to match the ground and the 4.2 m deck.
+
 ## Zombies markers
 
 Zombies needs player starts, at least one window and at least one horde
@@ -313,9 +333,25 @@ The bases and four staircases mirror across the middle of the yard.
 Two bridges link the control rooms above the warehouses. Take the stairs
 to reach A or C, or run the flags under the bridges past B. The outer
 lanes offer long sightlines. Health sits on the bridges, armour below.
-Twinspan supports every mode except Search. The hills rotate B, A, C.
+
+Each warehouse has a wooden south door and a metal north door. Face a
+door within 2 m and tap **Use** to open or close it. The east and west
+entrances remain open. Face the ladder on the south wall and move forward
+to climb, back to descend or jump to let go. The north lift waits two
+seconds at each stop and takes three seconds to travel between floors.
+
+Twinspan has no bomb sites. The hills rotate B, A, C.
 
 ![Plan of Twinspan](screenshots/twinspan-plan.png)
+
+For a close view, use `--screenshot-marker`, `--fixed-yaw` and
+`--fixed-pitch` with these angles in radians.
+
+| View | Marker | Yaw | Pitch |
+| --- | --- | ---: | ---: |
+| West wooden door | `preview_0` | 0 | 0.03 |
+| East lift | `preview_1` | 3.14159265 | 0.09 |
+| West ladder | `preview_2` | 0 | 0.09 |
 
 These native views use `--screenshot-marker` and `--fixed-yaw`. Angles are in radians.
 

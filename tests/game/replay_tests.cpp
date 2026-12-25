@@ -128,6 +128,42 @@ TEST_CASE("Replay cover events are bounded and separate from pause controls",
     bytes.at(bytes.size() - 7) = 1;
     CHECK_FALSE(game::decode_replay(bytes));
 }
+
+TEST_CASE("Replays keep the starting door mask and ordered changes at both index limits",
+          "[replay][doors]") {
+    auto replay = empty_replay();
+    replay.start_tick = 20;
+    replay.end_tick = 40;
+    replay.open_doors = 0x80000000u;
+    replay.events = {{21, {}, {}, game::ReplayControl::OpenDoor},
+                     {21, {}, {}, game::ReplayControl::CloseDoor}};
+    replay.events.back().event.peer = 31;
+    auto bytes = game::encode_replay(replay);
+    const auto loaded = game::decode_replay(bytes);
+    REQUIRE(loaded);
+    CHECK(loaded->open_doors == replay.open_doors);
+    REQUIRE(loaded->events.size() == 2);
+    CHECK(loaded->events.front().control == game::ReplayControl::OpenDoor);
+    CHECK(loaded->events.front().event.peer == 0);
+    CHECK(loaded->events.back().control == game::ReplayControl::CloseDoor);
+    CHECK(loaded->events.back().event.peer == 31);
+
+    SECTION("index outside the bit mask") {
+        replay.events.back().event.peer = 32;
+        bytes.at(bytes.size() - 7) = 32;
+    }
+    SECTION("control above the last known code") {
+        replay.events.back().control = static_cast<game::ReplayControl>(11);
+        bytes.at(bytes.size() - 3) = 11;
+    }
+    SECTION("unexpected control payload") {
+        replay.events.back().event.data.push_back(1);
+        bytes.back() = 1;
+    }
+    CHECK(game::encode_replay(replay).empty());
+    CHECK_FALSE(game::decode_replay(bytes));
+}
+
 TEST_CASE("timeouts preserve order, duration and overtime settings in replays",
           "[replay][competitive]") {
     auto replay = empty_replay();
@@ -402,7 +438,7 @@ TEST_CASE("Zombies replay seats obey the live squad limits", "[replay][zombies][
 TEST_CASE("a corrupt setup or oversized event count fails before playback", "[replay]") {
     auto bytes = game::encode_replay(empty_replay());
     const auto mode = 9 + empty_replay().map_path.size();
-    REQUIRE(bytes.size() > mode + 22);
+    REQUIRE(bytes.size() > mode + 26);
     SECTION("path escapes asset root") {
         bytes[9] = '.';
         bytes[10] = '.';
@@ -429,7 +465,7 @@ TEST_CASE("a corrupt setup or oversized event count fails before playback", "[re
         bytes[mode + 21] = game::kMaxZombieCrowd + 1u;
     }
     SECTION("no weapons") {
-        bytes[mode + 22] = 0;
+        bytes[mode + 26] = 0;
     }
     SECTION("advertised count does not fit in the file") {
         bytes.back() = 0xff;

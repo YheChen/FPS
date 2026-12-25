@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 
 #include "game/shared/house_rules.h"
+#include "game/shared/lift_motion.h"
 #include "game/shared/weapon.h"
 
 namespace game {
@@ -61,6 +63,19 @@ float forward_input(const InputCommand& command) {
     return axis;
 }
 
+constexpr float kMantleHeight = 1.3f;
+
+bool clear_mantle(const glm::vec3& feet, const eng::RayHit& top,
+                  const eng::CharacterController& controller, eng::PhysicsWorld& world) {
+    if (top.normal.y < std::cos(glm::radians(controller.config().max_slope_degrees)) ||
+        top.position.y - feet.y > kMantleHeight + 0.001f) {
+        return false;
+    }
+    const glm::vec3 raised{feet.x, top.position.y, feet.z};
+    return controller.standing_path_clear(world, feet, raised) &&
+           controller.standing_path_clear(world, raised, top.position);
+}
+
 // Find a face above step height, then a walkable top far enough behind the
 // face for the capsule. A ray alone would happily climb into a low ceiling
 // or through an overhang touching only the player's shoulder.
@@ -68,7 +83,6 @@ std::optional<glm::vec3> mantle_landing(const glm::vec3& feet, float yaw,
                                         const eng::CharacterController& controller,
                                         eng::PhysicsWorld& world) {
     constexpr glm::vec3 up{0.0f, 1.0f, 0.0f};
-    constexpr float max_height = 1.3f;
     const glm::vec3 forward{std::sin(yaw), 0.0f, -std::cos(yaw)};
     const float step = controller.config().step_height;
     const auto face = world.raycast(feet + up * (step + 0.01f), forward, 0.9f);
@@ -76,17 +90,52 @@ std::optional<glm::vec3> mantle_landing(const glm::vec3& feet, float yaw,
         return std::nullopt;
     }
     const glm::vec3 above = feet + forward * (face->distance + controller.config().radius + 0.05f) +
-                            up * (max_height + 0.1f);
-    const auto top = world.raycast(above, -up, max_height + 0.1f - step);
-    if (!top || top->normal.y < std::cos(glm::radians(controller.config().max_slope_degrees)) ||
-        top->position.y - feet.y > max_height + 0.001f) {
+                            up * (kMantleHeight + 0.1f);
+    const auto top = world.raycast(above, -up, kMantleHeight + 0.1f - step);
+    if (!top || !clear_mantle(feet, *top, controller, world)) {
         return std::nullopt;
     }
-    const glm::vec3 raised{feet.x, top->position.y, feet.z};
-    if (!controller.standing_path_clear(world, feet, raised) ||
-        !controller.standing_path_clear(world, raised, top->position)) {
-        return std::nullopt;
+    return top->position;
+}
+
+const Ladder* ladder_at(const PlayerState& state, const InputCommand& command,
+                        const Traversal& traversal) {
+    if (traversal.ladders.empty() || (state.on_ground && forward_input(command) <= 0.0f)) {
+        return nullptr;
     }
+    const glm::vec3 look{std::sin(command.yaw), 0.0f, -std::cos(command.yaw)};
+    for (const Ladder& ladder : traversal.ladders) {
+        const auto offset = glm::abs(state.position - ladder.center);
+        const auto half = ladder.size * 0.5f;
+        if (offset.x > half.x || offset.z > half.z || offset.y > half.y + 0.01f ||
+            glm::dot(look, -ladder.outward) < 0.7f) {
+            continue;
+        }
+        // Let a jump carry the player clear, even after the button is
+        // released. Back explicitly takes hold to descend from above.
+        if (glm::dot(state.velocity, ladder.outward) <= 0.1f || forward_input(command) < 0.0f) {
+            return &ladder;
+        }
+    }
+    return nullptr;
+}
+
+// A ladder may end on the lip of a thin deck with no wall below it.
+// Probe just inside the upper floor, then use the same two sweeps and
+// snapshot-backed mantle as a player vaulting an ordinary ledge.
+std::optional<glm::vec3> ladder_landing(glm::vec3 feet, const Ladder& ladder,
+                                        const eng::CharacterController& controller,
+                                        eng::PhysicsWorld& world) {
+    const float height = ladder.center.y + ladder.size.y * 0.5f;
+    if (height - feet.y > kMantleHeight)
+        return std::nullopt;
+    const float depth = glm::dot(glm::abs(ladder.outward), ladder.size) * 0.5f;
+    const float gap = glm::dot(feet - ladder.center, ladder.outward) + depth;
+    glm::vec3 above = feet - ladder.outward * (gap + controller.config().radius + 0.35f);
+    above.y = height + 0.1f;
+    const auto top = world.raycast(above, {0.0f, -1.0f, 0.0f}, 0.2f);
+    if (!top || !clear_mantle(feet, *top, controller, world))
+        return std::nullopt;
     return top->position;
 }
 
@@ -185,7 +234,12 @@ bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
 
 TraversalEvent advance_player(PlayerState& state, const InputCommand& command, float dt,
                               eng::CharacterController& controller, eng::PhysicsWorld& world,
-                              const MoveConfig& config, const Traversal& traversal) {
+                              const MoveConfig& config, const Traversal& traversal,
+                              std::uint32_t server_tick) {
+    sync_lifts(world, traversal, server_tick);
+    if (state.on_ground) {
+        state.position += lift_displacement(traversal, server_tick, state.position);
+    }
     MovementTech& tech = state.tech;
     const bool jump = has_button(command, Button::Jump);
     const bool pressed_jump = jump && !tech.jump_held;
@@ -203,8 +257,16 @@ TraversalEvent advance_player(PlayerState& state, const InputCommand& command, f
     if (!wants_crouch || !state.on_ground || jump) {
         tech.slide_ticks = 0;
     }
-    if (tech.mantle_ticks == 0 && pressed_jump && state.on_ground && !wants_crouch &&
-        !state.crouching) {
+    const Ladder* ladder = !wants_crouch && !state.crouching && tech.mantle_ticks == 0
+                               ? ladder_at(state, command, traversal)
+                               : nullptr;
+    if (ladder && !jump && forward_input(command) > 0.0f) {
+        if (auto landing = ladder_landing(state.position, *ladder, controller, world)) {
+            tech.mantle_target = *landing;
+            tech.mantle_ticks = kMantleTicks;
+        }
+    } else if (!ladder && tech.mantle_ticks == 0 && pressed_jump && state.on_ground &&
+               !wants_crouch && !state.crouching) {
         if (auto landing = mantle_landing(state.position, command.yaw, controller, world)) {
             tech.mantle_target = *landing;
             tech.mantle_ticks = kMantleTicks;
@@ -213,6 +275,28 @@ TraversalEvent advance_player(PlayerState& state, const InputCommand& command, f
     if (tech.mantle_ticks > 0) {
         advance_mantle(state, controller, world);
         return state.on_ground ? traverse(state, traversal, controller, world) : TraversalEvent{};
+    }
+
+    if (ladder && !jump) {
+        state.sprinting = false;
+        tech.slide_ticks = 0;
+        // A blocked or missing landing leaves the climber at the last rung.
+        const float remaining = ladder->center.y + 0.5f * ladder->size.y - state.position.y;
+        const float speed =
+            std::min(kLadderSpeed * forward_input(command), std::max(remaining, 0.0f) / dt);
+        controller.set_position(state.position);
+        controller.set_crouched(world, false);
+        controller.set_velocity({0.0f, speed, 0.0f});
+        controller.refresh_ground(world);
+        controller.update(world, dt, {});
+        state.position = controller.position();
+        state.velocity = controller.velocity();
+        state.on_ground = controller.on_ground() && speed <= 0.0f;
+        return traverse(state, traversal, controller, world);
+    }
+    if (ladder && pressed_jump) {
+        state.velocity = ladder->outward * (config.max_speed * 0.75f);
+        state.velocity.y = config.jump_speed;
     }
 
     glm::vec2 horizontal{state.velocity.x, state.velocity.z};

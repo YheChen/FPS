@@ -55,6 +55,10 @@ speaking the same protocol.
   through four service buildings. All modes support bots.
 - **Multi-floor bot routes** — bots follow stairways, distinguish a bridge
   from the corridor below it and remember the floor of a last sighting.
+- **Moving routes** — tap Use (E, controller X or touch USE) within 2 m
+  of a door on Twinspan to swing it open or shut. Face a ladder and move
+  forward to climb or back to descend. Jump to let go. Step aboard either
+  lift to ride to the deck. Bots can use all three routes.
 - **[Twinspan](docs/maps.md#twinspan) and [Drydock](docs/maps.md#drydock)**
   — carry the flag under two bridges, fight over upstairs control rooms
   or plant on a loading platform above the defenders' route.
@@ -257,7 +261,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 54.
+  Currently protocol 55.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -551,7 +555,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,310 Catch2 test cases (1,297 with client off) + a shell test suite
+tests/            1,341 Catch2 test cases (1,328 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -652,6 +656,10 @@ build. The controls and protocol remain unchanged.
 Use `--map maps/breakwater.glb` on both binaries. For offline native
 screenshots, `--screenshot-marker spawn_0` selects a spawn or objective by
 name. Combine it with `--screenshot`, `--fixed-yaw` and `--run-seconds`.
+On Twinspan, pair `--screenshot-marker preview_0` with `--preview-doors 1`
+to open the first wooden door. Use `preview_1` with `--fixed-yaw 3.14159`
+and `--preview-tick 0` or `--preview-tick 300` for the lift stops.
+For a network test, `--auto-door` taps Use at input 120 and logs corrections.
 To compare both team colours in a screenshot, use `--map maps/coldstore.glb`
 with `--screenshot-marker preview_0 --screenshot-players standing`. Replace
 `standing` with `crouched` or `running` for the other poses. Playing uses
@@ -1131,8 +1139,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,310 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,297, omitting the Opus and desktop transport tests.
+**1,341 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,328, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1208,7 +1216,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 17 records class attachments alongside house rules and match events.** A fresh server consumes the
+- **Replay version 18 records doors and class attachments alongside house rules and match events.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -1247,6 +1255,11 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Twinspan has four doors, two ladders and two automatic lifts. Doors block
+sight and muffle sound when shut. Their wood or metal determines penetration.
+A player standing in a doorway prevents it closing. Lifts pause for two
+seconds at each stop and take three seconds to travel between floors.
 
 Each life uses a fresh copy of the match weapon stats with the active
 class applied once. Movement speed stays the same. Fixed weapons in

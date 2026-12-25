@@ -19,6 +19,7 @@
 #include "game/shared/duel.h"
 #include "game/shared/hitscan.h"
 #include "game/shared/interpolation.h"
+#include "game/shared/lift_motion.h"
 #include "game/shared/penetration.h"
 #include "game/shared/rng.h"
 #include "game/shared/shot_prediction.h"
@@ -119,6 +120,8 @@ ServerGame::ServerGame(const MapGeometry& map, Arsenal arsenal, bool warmup, Hou
         add_box_collision(world_, *map.custom);
     else
         game::add_map_collision(world_, map.meshes);
+    door_collision_.install(world_, markers_.traversal.doors);
+    install_lifts(world_, markers_.traversal);
     configure_jump_pads(markers_.traversal, move_);
     nav_ = build_nav(map.meshes, map_name_, markers_.traversal, move_);
     objectives_.reset(map.mode, markers_.objectives, rules_.score_limit);
@@ -261,6 +264,7 @@ void ServerGame::resume_players(const ServerGame& previous, eng::IServerTranspor
     // Clients discard snapshots older than their latest tick. Likewise,
     // resetting the input window rejects all subsequent commands past 64.
     tick_ = previous.tick_;
+    sync_lifts(world_, markers_.traversal, tick_);
     const auto bot_count = [](const auto& roster) {
         return std::count_if(roster.begin(), roster.end(),
                              [](const auto& player) { return player && player->is_bot; });
@@ -736,6 +740,8 @@ void ServerGame::tick(eng::IServerTransport& net) {
         return;
     }
     ++tick_;
+    // Bot sight, bullets and explosions see the deck even with no riders.
+    sync_lifts(world_, markers_.traversal, tick_);
     expire_reservations();
     if (!std::exchange(replay_first_tick_, false))
         update_match(net);
@@ -774,6 +780,7 @@ void ServerGame::tick(eng::IServerTransport& net) {
         mode() != MatchMode::Duel && mode() != MatchMode::Zombies && !party_mode(mode()))
         step_rewards(net);
 
+    std::uint32_t toggled_doors = 0;
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         if (!players_[id]) {
             continue;
@@ -890,10 +897,12 @@ void ServerGame::tick(eng::IServerTransport& net) {
             continue;
         }
 
+        if (player.use_pressed && !frozen && phase_ != MatchPhase::Ended)
+            use_door(id, command, toggled_doors);
         const auto before = player.state.position;
         const auto traversal =
             advance_player(player.state, command, kTickSeconds, *player.controller, world_, move_,
-                           markers_.traversal);
+                           markers_.traversal, tick_);
         if (traversal.launched && player.is_bot)
             player.bot_state.pad_flight = true;
         if (traversal.exit_yaw) {
@@ -1232,6 +1241,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         Snapshot all;
         all.server_tick = tick_;
         all.broken = cover_.broken;
+        all.open_doors = open_doors_;
         all.objectives = objectives_.state;
         if (!party_mode(mode()) && mode() != MatchMode::Zombies)
             all.pickup_ticks = pickup_ticks_;
@@ -1327,6 +1337,7 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         Snapshot snapshot;
         snapshot.server_tick = tick_;
         snapshot.broken = cover_.broken;
+        snapshot.open_doors = open_doors_;
         snapshot.last_processed_input = slot->last_processed_input;
         snapshot.players.reserve(kMaxPlayers);
         int enemies = 0;
@@ -1839,6 +1850,74 @@ void ServerGame::frag_blast(glm::vec3 origin, std::uint8_t attacker, Team team, 
                           HitZone::Torso, net);
     }
     explode_cover(origin, kGrenadeBlastRadius, kGrenadeDamage, kGrenadeRadius);
+}
+
+void ServerGame::use_door(std::uint8_t id, const InputCommand& command, std::uint32_t& toggled) {
+    auto& player = *players_[id];
+    const auto index = usable_door(markers_.traversal, world_, player.state, command, move_);
+    if (!index || *index >= kMaxDoors)
+        return;
+    const auto bit = std::uint32_t{1} << *index;
+    // Two people reaching for the same door on one tick should open it once.
+    if (toggled & bit)
+        return;
+
+    // Existing holds get first refusal, including the first tick of a hold.
+    // The bomb can be planted at the edge of its site, near a doorway.
+    const auto feet = player.state.position;
+    if (phase_ == MatchPhase::Playing && mode() == MatchMode::Search) {
+        if (round_.phase == RoundPhase::Planted && player.team != round_.attackers &&
+            glm::distance(feet, round_.bomb) <= 2.0f)
+            return;
+        if (round_.phase == RoundPhase::Live && round_.carrier == id)
+            for (const auto& site : markers_.sites)
+                if (glm::distance(feet, site) <= 3.0f)
+                    return;
+    }
+    if (phase_ == MatchPhase::Playing && coop_mode(mode()) && player.team == Team::A) {
+        for (const auto& casualty : players_)
+            if (casualty && casualty->down.bleed_ticks &&
+                glm::distance(feet, casualty->state.position) <= kReviveRadius)
+                return;
+        if (mode() == MatchMode::Zombies) {
+            const auto target =
+                zombie_target(markers_, economy_, feet, view_direction(command.yaw, command.pitch),
+                              eye_height_for(player.state));
+            if (target.kind != ZombieUse::None && zombie_sight(world_, feet, target))
+                return;
+        }
+    }
+
+    if (open_doors_ & bit) {
+        const auto& door = markers_.traversal.doors[*index];
+        for (const auto& occupant : players_)
+            if (occupant && (occupant->alive || occupant->down.bleed_ticks) &&
+                blocks_door(door, occupant->state))
+                return;
+    }
+    // A wall purchase behind the leaf may become visible after movement.
+    // Opening the leaf has spent this press, but keep the held command.
+    player.use_pressed = false;
+    toggled |= bit;
+    set_open_doors(open_doors_ ^ bit);
+}
+
+void ServerGame::set_open_doors(std::uint32_t opened) {
+    auto changed = opened ^ open_doors_;
+    if (!changed)
+        return;
+    open_doors_ = opened;
+    door_collision_.apply(world_, opened);
+    nav_.set_open_doors(opened);
+    invalidate_routes();
+    while (recording_ && changed) {
+        const auto index = static_cast<std::uint32_t>(std::countr_zero(changed));
+        const bool open = (opened & (std::uint32_t{1} << index)) != 0;
+        ReplayEvent event{tick_, {}, {}, open ? ReplayControl::OpenDoor : ReplayControl::CloseDoor};
+        event.event.peer = index;
+        record_event(std::move(event));
+        changed &= changed - 1;
+    }
 }
 
 void ServerGame::sync_cover(std::uint64_t previous) {
@@ -2556,6 +2635,7 @@ void ServerGame::step_search(eng::IServerTransport& net) {
         // count every win independently and control when the match ends.
         const auto next = round_.number == 254 ? 2 * objectives_.goal - 1 : round_.number + 1;
         restore_cover();
+        set_open_doors(0);
         start_round(round_, static_cast<std::uint8_t>(next), rules_.score_limit);
         if (balance_)
             balance_->first = {};  // Includes reserved seats that missed the round.
@@ -2629,6 +2709,7 @@ void ServerGame::step_duel(eng::IServerTransport& net) {
         if (round_.ticks != 0)
             return;
         restore_cover();
+        set_open_doors(0);
         start_duel_round(round_, next_duel_round(round_.number));
         grenades_.clear();
         rockets_.clear();
@@ -2983,10 +3064,13 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
     else
         game::add_map_collision(world_, next.meshes);
     nav_ = rotation_nav_[rotation_index_];
+    nav_.set_open_doors(0);
     nav_.block_breakables(next.markers.breakables, 0);
     flow_.unlink();
 
     markers_ = next.markers;
+    door_collision_.install(world_, markers_.traversal.doors);
+    sync_lifts(world_, markers_.traversal, tick_);
     map_name_ = next.name;
     shared_json_ = next.shared_json;
     objectives_.reset(next.mode, markers_.objectives, rules_.score_limit);
@@ -3026,6 +3110,7 @@ bool ServerGame::advance_map(eng::IServerTransport& net) {
 void ServerGame::restart_match(eng::IServerTransport& net) {
     held_ = {};
     restore_cover();
+    set_open_doors(0);
     highlight_.clear();
     highlight_kill_ = false;
     const bool rotate = phase_ == MatchPhase::Ended;

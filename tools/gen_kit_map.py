@@ -164,10 +164,19 @@ MAPS = {
     "twinspan": {
         "storeys": [TWINSPAN_GROUND, TWINSPAN_DECK],
         "signs": {"point_0": "A", "point_2": "C"},
+        # The square doorways are 1.8 m across and 3.5 m high. Keep both
+        # ends of the cross-yard route open and mirror the shortcuts in X.
+        "doors": [((x, 1.75, z), (1.8, 3.5, .1), z < 0)
+                  for x in (-12, 12) for z in (6, -6)],
+        "ladders": [((x, RISE / 2, 6.8), (1.5, RISE, 1), "+z") for x in (-16, 16)],
+        "lifts": [((x, -.12, -7.5), (2.4, .24, 2.4), (x, RISE - .12, -7.5))
+                  for x in (-16, 16)],
         "spawns": [(x, .1, z) for x in (-32, 32) for z in (12, -12, 4, -4)],
         "markers": {
             "flag_a": (-32, 0, 0), "flag_b": (32, 0, 0),
             "point_0": (-12, RISE, 0), "point_1": (0, 0, 0), "point_2": (12, RISE, 0),
+            "preview_0": (-12, 0, 10), "preview_1": (16, 0, -13),
+            "preview_2": (-16, 0, 11.5),
             "pickup_armor_0": (-12, 0, 0), "pickup_armor_1": (12, 0, 0),
             "pickup_large_health_2": (0, RISE, -4), "pickup_large_health_3": (0, RISE, 4),
             "pickup_ammo_4": (-16, 0, -16), "pickup_ammo_5": (16, 0, -16),
@@ -620,6 +629,16 @@ class Arena:
             node["extras"] = extras
         self.nodes.append(node)
 
+    def door(self, index, center, size, metal=False):
+        self.marker(f"door_{index}", center, size=size, metal=metal)
+
+    def ladder(self, index, center, size, outward="+z"):
+        self.marker(f"ladder_{index}", center, size=size, outward=outward)
+
+    def lift(self, index, center, size, top):
+        self.marker(f"lift_{index}", center, size=size)
+        self.marker(f"lift_{index}_top", top)
+
     def wallgun(self, index, weapon, position, yaw, price, ammo_price):
         self.marker(f"wallgun_{weapon}_{index}", position, yaw=yaw, price=price,
                     ammo_price=ammo_price)
@@ -696,8 +715,22 @@ def generate(name):
     hills = ((markers["point_1"], markers["point_0"], markers["point_2"])
              if "point_1" in markers else ((0, 0, 0), markers["site_a"], markers["site_b"]))
     markers.update({f"hill_{i}": pos for i, pos in enumerate(hills)})
+    # The plan shows both landings, including the upper end of a ladder.
+    plan = markers.copy()
+    for i, (center, size, metal) in enumerate(layout.get("doors", ())):
+        arena.door(i, center, size, metal)
+        plan[f"door_{i}"] = center
+    for i, (center, size, outward) in enumerate(layout.get("ladders", ())):
+        arena.ladder(i, center, size, outward)
+        x, y, z = center
+        plan[f"ladder_{i}"] = (x, y - size[1] / 2, z)
+        plan[f"ladder_{i}_top"] = (x, y + size[1] / 2, z)
+    for i, (center, size, top) in enumerate(layout.get("lifts", ())):
+        arena.lift(i, center, size, top)
+        plan[f"lift_{i}"] = center
+        plan[f"lift_{i}_top"] = top
     arena.export(ROOT / "assets/maps" / (name + ".glb"), name, markers, layout["lighting"])
-    write_plan(ROOT / "docs/screenshots" / (name + "-plan.png"), name, storeys, markers)
+    write_plan(ROOT / "docs/screenshots" / (name + "-plan.png"), name, storeys, plan)
 
 
 if __name__ == "__main__":

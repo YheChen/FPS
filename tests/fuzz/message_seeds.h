@@ -53,6 +53,7 @@ inline std::vector<std::vector<std::uint8_t>> message_seeds() {
     Snapshot snapshot;
     snapshot.server_tick = 999;
     snapshot.last_processed_input = 42;
+    snapshot.open_doors = 0x80000001u;
     snapshot.players.push_back({1, {1, 2, 3}, {-1, 0, 4}, 0.7f, -0.2f, 1});
     snapshot.players[0].slot = choice.primary;
     snapshot.players[0].parts = choice.primary_parts;

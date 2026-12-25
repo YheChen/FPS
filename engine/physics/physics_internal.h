@@ -7,10 +7,12 @@
 
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Body/BodyID.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
 
 #include <array>
+#include <vector>
 
 #include "engine/physics/physics_world.h"
 
@@ -21,11 +23,12 @@ namespace layers {
 constexpr JPH::ObjectLayer kNonMoving = 0;
 constexpr JPH::ObjectLayer kMoving = 1;
 constexpr JPH::ObjectLayer kPlayerClip = 2;
+constexpr JPH::ObjectLayer kPlatform = 3;
 }  // namespace layers
 
 // Broadphase layers.
 namespace bp_layers {
-constexpr JPH::BroadPhaseLayer kNonMoving{0};
+constexpr JPH::BroadPhaseLayer kMap{0};
 constexpr JPH::BroadPhaseLayer kMoving{1};
 constexpr JPH::uint kCount = 2;
 }  // namespace bp_layers
@@ -35,13 +38,14 @@ public:
     JPH::uint GetNumBroadPhaseLayers() const override { return bp_layers::kCount; }
 
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer layer) const override {
-        // Ordinary geometry and player clips share the static tree.
-        return layer == layers::kMoving ? bp_layers::kMoving : bp_layers::kNonMoving;
+        // Character queries see the map tree (geometry, clips and
+        // tick-positioned platforms). The dynamic tree is cosmetic only.
+        return layer == layers::kMoving ? bp_layers::kMoving : bp_layers::kMap;
     }
 
 #if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
     const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer layer) const override {
-        return layer == bp_layers::kNonMoving ? "NON_MOVING" : "MOVING";
+        return layer == bp_layers::kMap ? "MAP" : "MOVING";
     }
 #endif
 };
@@ -50,19 +54,19 @@ class ObjectVsBroadPhaseFilter final : public JPH::ObjectVsBroadPhaseLayerFilter
 public:
     bool ShouldCollide(JPH::ObjectLayer object_layer,
                        JPH::BroadPhaseLayer broadphase_layer) const override {
-        if (object_layer == layers::kNonMoving) {
-            return broadphase_layer == bp_layers::kMoving;  // static vs moving only
+        if (object_layer == layers::kNonMoving || object_layer == layers::kPlatform) {
+            return broadphase_layer == bp_layers::kMoving;
         }
-        return object_layer == layers::kMoving && broadphase_layer == bp_layers::kNonMoving;
+        return object_layer == layers::kMoving && broadphase_layer == bp_layers::kMap;
     }
 };
 
 class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter {
 public:
-    // Dynamic bodies and map rays interact only with ordinary geometry.
+    // Dynamic bodies and map rays ignore player clips.
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        return (a == layers::kMoving && b == layers::kNonMoving) ||
-               (a == layers::kNonMoving && b == layers::kMoving);
+        return (a == layers::kMoving && (b == layers::kNonMoving || b == layers::kPlatform)) ||
+               (b == layers::kMoving && (a == layers::kNonMoving || a == layers::kPlatform));
     }
 };
 
@@ -83,6 +87,7 @@ struct PhysicsWorld::Impl {
     JPH::JobSystemSingleThreaded job_system{JPH::cMaxPhysicsJobs};
     JPH::PhysicsSystem system;
     std::array<JPH::Ref<JPH::Ragdoll>, kMaxRagdolls> ragdolls{};
+    std::vector<JPH::BodyID> platforms;
     bool broadphase_dirty = false;
 };
 

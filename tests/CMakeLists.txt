@@ -14,6 +14,7 @@ add_executable(engine_tests
     assets/paths_tests.cpp
     audio/audio_listener_tests.cpp
     audio/occlusion_tests.cpp
+    client/moving_scenery_tests.cpp
     client/sound_cues_tests.cpp
     game/survival_tests.cpp
     game/zombie_economy_tests.cpp

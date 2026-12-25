@@ -1030,8 +1030,10 @@ constexpr std::uint16_t kBroken = 1u << 7;
 constexpr std::uint16_t kZombies = 1u << 8;
 constexpr std::uint16_t kEconomy = 1u << 9;
 constexpr std::uint16_t kHazards = 1u << 10;
+constexpr std::uint16_t kOpenDoors = 1u << 11;
 constexpr std::uint16_t kAllSections = kObjectives | kPickups | kInventory | kStrikes | kSentries |
-                                       kRockets | kRound | kBroken | kZombies | kEconomy | kHazards;
+                                       kRockets | kRound | kBroken | kZombies | kEconomy |
+                                       kHazards | kOpenDoors;
 
 constexpr bool has_round_section(MatchMode mode) {
     return round_mode(mode) || coop_mode(mode);
@@ -1041,6 +1043,8 @@ std::uint16_t changed_sections(const Snapshot& m, const Snapshot& old) {
     std::uint16_t mask = 0;
     if (m.broken != old.broken)
         mask |= kBroken;
+    if (m.open_doors != old.open_doors)
+        mask |= kOpenDoors;
     if (m.objectives != old.objectives) {
         mask |= kObjectives;
     }
@@ -1361,6 +1365,8 @@ void write_snapshot(eng::ByteWriter& w, const Snapshot& m, std::uint8_t recipien
         w.u32(static_cast<std::uint32_t>(m.broken));
         w.u32(static_cast<std::uint32_t>(m.broken >> 32));
     }
+    if (sections & kOpenDoors)
+        w.u32(m.open_doors);
     for (std::size_t id = 0; id < current.size(); ++id) {
         if (changed & bit(id)) {
             if (old[id]) {
@@ -2262,7 +2268,8 @@ std::optional<Snapshot> read_snapshot(eng::ByteReader& r) {
 }
 
 std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const Snapshot> history,
-                                            std::uint8_t recipient, const HouseRules& rules) {
+                                            std::uint8_t recipient, const HouseRules& rules,
+                                            std::size_t door_count) {
     const auto tick = r.u32();
     const auto last_input = r.u32();
     const auto base_tick = r.u32();
@@ -2303,6 +2310,14 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
             return std::nullopt;
         m.broken = *low | (static_cast<std::uint64_t>(*high) << 32);
     }
+    if (sections & kOpenDoors) {
+        const auto open_doors = r.u32();
+        if (!open_doors)
+            return std::nullopt;
+        m.open_doors = *open_doors;
+    }
+    if (!valid_door_mask(m.open_doors, door_count))
+        return std::nullopt;
     m.server_tick = *tick;
     m.last_processed_input = *last_input;
     m.players.reserve(static_cast<std::size_t>(std::popcount(*present)));

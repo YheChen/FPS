@@ -7,6 +7,51 @@
 
 namespace game {
 
+glm::vec3 lift_position(const Lift& lift, std::uint32_t tick) {
+    const auto phase = tick % kLiftCycleTicks;
+    const auto leg = phase % (kLiftCycleTicks / 2);
+    const bool ascending = phase < kLiftCycleTicks / 2;
+    if (leg <= kLiftDwellTicks)
+        return ascending ? lift.center : lift.top;
+    const float fraction =
+        static_cast<float>(leg - kLiftDwellTicks) / static_cast<float>(kLiftTravelTicks);
+    return glm::mix(lift.center, lift.top, ascending ? fraction : 1.0f - fraction);
+}
+
+std::optional<std::size_t> door_in_reach(std::span<const Door> doors, glm::vec3 eye, glm::vec3 aim,
+                                         float clear_distance) {
+    if (!(glm::dot(aim, aim) > 0.0f))
+        return std::nullopt;
+    std::optional<std::size_t> nearest;
+    // A closed door is itself a solid hit. Allow a millimetre of
+    // disagreement between the physics query and the marker's box.
+    float range = std::min(kDoorUseRange, clear_distance + 0.001f);
+    for (std::size_t i = 0; i < std::min(doors.size(), kMaxDoors); ++i) {
+        const auto half = doors[i].size * 0.5f;
+        const auto delta = doors[i].center - eye;
+        float enter = 0.0f;
+        float leave = range;
+        for (int axis = 0; axis < 3; ++axis) {
+            if (std::abs(aim[axis]) < 1e-6f) {
+                if (std::abs(delta[axis]) > half[axis]) {
+                    leave = -1.0f;
+                    break;
+                }
+                continue;
+            }
+            const float a = (delta[axis] - half[axis]) / aim[axis];
+            const float b = (delta[axis] + half[axis]) / aim[axis];
+            enter = std::max(enter, std::min(a, b));
+            leave = std::min(leave, std::max(a, b));
+        }
+        if (enter <= leave && (!nearest || enter < range)) {
+            nearest = i;
+            range = enter;
+        }
+    }
+    return nearest;
+}
+
 bool in_traversal_trigger(const glm::vec3& position, const glm::vec3& entry, bool pad) {
     const glm::vec3 offset = position - entry;
     return offset.y >= -0.25f && offset.y <= (pad ? 0.25f : 1.5f) &&

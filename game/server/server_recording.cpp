@@ -68,6 +68,7 @@ void ServerGame::begin_replay(bool restarted) {
     replay.overtime = overtime_;
     paused_elapsed_ = 0;
     replay.start_tick = restarted ? tick_ - 1 : tick_;
+    replay.open_doors = open_doors_;
     replay.end_tick = replay.start_tick;
     replay.arsenal = arsenal_;
     replay.bots = bot_config_;
@@ -179,6 +180,13 @@ void ServerGame::finish_replay_tick() {
     const auto scalar = [&](float value) { mix(std::bit_cast<std::uint32_t>(value)); };
     const auto state = match_state();
     mix(tick_);
+    mix(open_doors_);
+    for (const auto& lift : markers_.traversal.lifts) {
+        const auto position = lift_position(lift, tick_);
+        scalar(position.x);
+        scalar(position.y);
+        scalar(position.z);
+    }
     mix(static_cast<std::uint32_t>(cover_.broken));
     mix(static_cast<std::uint32_t>(cover_.broken >> 32));
     mix(state.score_a);

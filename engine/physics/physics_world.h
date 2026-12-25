@@ -76,6 +76,12 @@ public:
     // The world keeps the body and its material until destruction.
     void set_static_box_enabled(StaticBoxId box, bool enabled);
 
+    // Map-order slots are local to this world. First use creates the
+    // platform with fixed dimensions and material. Subsequent calls set
+    // its absolute position, including on prediction rewind.
+    void set_platform(std::size_t slot, glm::vec3 center, glm::vec3 half_extents,
+                      std::uint32_t material);
+
     // Call once after all static geometry is added (broadphase rebuild).
     void optimize();
 
@@ -94,7 +100,7 @@ public:
     std::vector<SurfaceCrossing> crossings(glm::vec3 from, glm::vec3 direction,
                                            float max_distance) const;
 
-    // Cosmetic dynamics collide only with static geometry. The world owns
+    // Cosmetic dynamics collide with map geometry and platforms. The world owns
     // each slot until removal. Impulse (N s) is delivered to the torso.
     std::optional<std::size_t> add_ragdoll(const RagdollBones& bones, glm::vec3 velocity = {},
                                            glm::vec3 impulse = {});

@@ -408,6 +408,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 pending_map_change_ = change->map;
                 snapshots_ = {};
                 broken_.reset();
+                open_doors_ = 0;
+                door_count_ = kMaxDoors;  // Validate against new markers once the map loads.
                 highlight_.reset();
                 for (auto& [id, player] : players_) {
                     player.seen_in_snapshot = false;
@@ -574,7 +576,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::Snapshot: {
             if (state_ != State::InGame)
                 return;
-            auto snapshot = read_snapshot_delta(reader, snapshots_.frames(), my_id_, rules_);
+            auto snapshot =
+                read_snapshot_delta(reader, snapshots_.frames(), my_id_, rules_, door_count_);
             // A pause freezes the tick. Allow repeated frames for players
             // joining or leaving, including our first pose after a reconnect.
             if (!snapshot || snapshot->server_tick < latest_server_tick_ ||
@@ -585,6 +588,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             // takes ownership of its lists.
             snapshots_.remember(*snapshot);
             broken_ = snapshot->broken;
+            open_doors_ = snapshot->open_doors;
             latest_server_tick_ = snapshot->server_tick;
             rockets_.snapshot(std::move(snapshot->rockets), latest_server_tick_);
             objectives_ = std::move(snapshot->objectives);

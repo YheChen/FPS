@@ -25,6 +25,10 @@ void ServerGame::refresh_routes() {
         block_zombie_routes(nav_, markers_, cover_.broken, economy_.opened);
     else
         nav_.block_breakables(markers_.breakables, cover_.broken);
+    invalidate_routes();
+}
+
+void ServerGame::invalidate_routes() {
     flow_.unlink();
     for (auto& player : players_)
         if (player && player->is_bot)

@@ -5774,6 +5774,218 @@ TEST_CASE("An explosion removes its first crate but that crate shields the next 
     CHECK(state.health[1] < 100.0f);
 }
 
+TEST_CASE("A door changes visibility for both teams only on a reachable Use press",
+          "[server][moving][doors][visibility]") {
+    auto map = box_map(flat_floor(25), {{0, 0.1f, 1.8f}, {0, 0.1f, -8}});
+    map.markers.traversal.doors = {{{0, 1.5f, 0}, {3, 3, 0.1f}}};
+    Harness h(map);
+    REQUIRE(h.join(1, "near") == 0);
+    REQUIRE(h.join(2, "far") == 1);
+    h.tick(12);
+    REQUIRE(h.observed(1, 0));
+    CHECK_FALSE(h.observed(1, 1));
+    CHECK_FALSE(h.observed(2, 0));
+
+    auto away = aim_at({0, 0, -8}, {0, 0, 0}, false);
+    game::set_button(away, game::Button::Use, true);
+    h.drive_tick(2, away);  // facing the leaf, too far away
+    h.drive_tick(1, away);  // in range, facing away
+    CHECK(h.game.open_doors() == 0);
+    h.drive_tick(1, {});
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    h.drive(1, use, 12);
+    CHECK(h.game.open_doors() == 1);
+    CHECK(h.observed(1, 1));
+    CHECK(h.observed(2, 0));
+    for (auto peer : {1u, 2u}) {
+        const auto frames = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        CHECK(frames.back().open_doors == 1);
+    }
+    h.drive_tick(1, {});
+    h.drive_tick(1, use);
+    h.tick(36);  // past the last-sighting grace period
+    CHECK(h.game.open_doors() == 0);
+    CHECK_FALSE(h.observed(1, 1));
+    CHECK_FALSE(h.observed(2, 0));
+}
+
+TEST_CASE("Simultaneous presses open a door once and a player in the way prevents closing",
+          "[server][moving][doors]") {
+    auto map = box_map(flat_floor(25), {{0, 0.1f, 1.8f}, {0, 0.1f, -1.8f}});
+    map.markers.traversal.doors = {{{0, 1.5f, 0}, {3, 3, 0.1f}, true}};
+    Harness h(map);
+    REQUIRE(h.join(1, "runner") == 0);
+    REQUIRE(h.join(2, "watcher") == 1);
+    h.tick(12);
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    auto other = aim_at({0, 0, -1.8f}, {0, 0, 0}, false);
+    game::set_button(other, game::Button::Use, true);
+    h.net.queue_message(1, test::input_bytes(++h.sequence[1], use, 0), eng::NetChannel::Sequenced);
+    h.drive_tick(2, other);
+    REQUIRE(h.game.open_doors() == 1);
+    h.drive_tick(2, {});
+
+    game::InputCommand walk;
+    game::set_button(walk, game::Button::Forward, true);
+    for (int i = 0; i < 40; ++i) {
+        h.drive_tick(1, walk);
+        if (const auto runner = h.observed(1, 0); runner && std::abs(runner->position.z) < 0.2f)
+            break;
+    }
+    REQUIRE(h.observed(1, 0));
+    REQUIRE(std::abs(h.observed(1, 0)->position.z) < 0.2f);
+    h.drive_tick(2, other);
+    CHECK(h.game.open_doors() == 1);
+    h.drive(1, walk, 12);
+    REQUIRE(h.observed(1, 0)->position.z < -0.5f);
+    h.drive_tick(2, {});
+    h.drive_tick(2, other);
+    CHECK(h.game.open_doors() == 0);
+}
+
+TEST_CASE("A flag runner opens the only route through a closed door",
+          "[server][moving][doors][bot]") {
+    auto map = box_map({test::box({0, -0.5f, 0}, {50, 1, 4})}, {{-16, 0.1f, 0}, {16, 0.1f, 0}});
+    map.mode = game::MatchMode::Ctf;
+    map.markers.traversal.doors = {{{0, 1.5f, 0}, {0.1f, 3, 4}}};
+    Harness h(map);
+    REQUIRE(h.game.add_bot("runner"));
+    REQUIRE(h.join(5, "watcher"));
+    h.tick(60 * 25);
+    CHECK(h.game.open_doors() == 1);
+    const auto events =
+        decode_to(h.net.sent, 5, MsgType::ObjectiveEvent, game::read_objective_event);
+    CHECK(std::any_of(events.begin(), events.end(), [](const auto& event) {
+        return event.kind == game::ObjectiveKind::Captured && event.player == 0;
+    }));
+}
+
+TEST_CASE("Plant and defuse holds win over a nearby door and the next round closes it",
+          "[server][moving][doors][search]") {
+    auto map = box_map(flat_floor(25), {{-0.8f, 0.1f, 1.8f}, {0.8f, 0.1f, 1.8f}});
+    map.mode = game::MatchMode::Search;
+    map.markers.sites[0] = {0, 0, 4.3f};
+    map.markers.traversal.doors = {{{0, 1.5f, 0}, {3, 3, 0.1f}}};
+    Harness h(map, search_arsenal());
+    REQUIRE(h.join(1, "attacker") == 0);
+    REQUIRE(h.join(2, "defender") == 1);
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    h.drive_tick(1, use);
+    CHECK(h.game.open_doors() == 0);  // frozen in the buy phase
+    h.tick_until(603);
+    h.drive(1, use, 180);
+    CHECK(h.game.open_doors() == 0);
+    const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+    REQUIRE_FALSE(frames.empty());
+    REQUIRE(frames.back().round.phase == game::RoundPhase::Planted);
+
+    h.drive_tick(1, {});
+    h.drive_tick(1, use);
+    REQUIRE(h.game.open_doors() == 1);
+    h.drive(2, use, 420);
+    CHECK(h.game.open_doors() == 1);
+    h.tick(240);
+    CHECK(h.game.open_doors() == 0);
+}
+
+TEST_CASE("Opening a door cannot also buy the wall weapon behind it",
+          "[server][moving][doors][zombies]") {
+    auto map = zombie_room({{0, 1, 0}});
+    map.markers.wallguns = {{{0, 1.5f, -2}, game::kSmgSlot, 300, 75}};
+    map.markers.traversal.doors = {{{0, 1.5f, -1}, {3, 3, 0.1f}}};
+    Harness h(map);
+    REQUIRE(h.join(1, "buyer") == 0);
+    h.tick(30);
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    h.drive(1, use, 6);
+    REQUIRE(h.game.open_doors() == 1);
+    CHECK(h.game.economy().points[0] == game::kZombieStartPoints);
+    h.drive_tick(1, {});
+    h.drive_tick(1, use);
+    CHECK(h.game.open_doors() == 1);
+    CHECK(h.game.economy().points[0] == game::kZombieStartPoints - 300);
+}
+
+TEST_CASE("A recording started in play restores an open door before the first movement",
+          "[server][moving][doors][replay]") {
+    auto map = box_map(flat_floor(25), {{0, 0.1f, 1.8f}});
+    map.markers.traversal.doors = {{{8, 1.5f, 0}, {3, 3, 0.1f}}, {{0, 1.5f, 0}, {3, 3, 0.1f}}};
+    Harness h(map);
+    REQUIRE(h.join(1, "runner") == 0);
+    h.tick(12);
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    h.drive_tick(1, use);
+    h.drive_tick(1, {});
+    REQUIRE(h.game.open_doors() == 2);
+    TempDir dir;
+    const auto path = dir.file("open.replay");
+    h.game.start_recording(path);
+    game::InputCommand walk;
+    game::set_button(walk, game::Button::Forward, true);
+    h.drive(1, walk, 36);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    game::MatchReplay cursor(map, *replay);
+    REQUIRE(cursor.open_doors() == 2);
+    while (!cursor.finished())
+        cursor.step();
+    CHECK(cursor.actor(0).state.position.z < -0.5f);
+    cursor.restart();
+    CHECK(cursor.open_doors() == 2);
+}
+
+TEST_CASE("A replay follows door toggles and carries the rider at the original lift tick",
+          "[server][moving][doors][lift][replay]") {
+    auto map = box_map(flat_floor(25), {{0, 0.1f, 1.8f}, {8, 0.1f, 0}});
+    map.markers.traversal.doors = {{{0, 1.5f, 0}, {3, 3, 0.1f}}};
+    map.markers.traversal.lifts = {{{0, -0.12f, 1.8f}, {2.4f, 0.24f, 2.4f}, {0, 4.08f, 1.8f}}};
+    Harness h(map);
+    TempDir dir;
+    const auto path = dir.file("moving.replay");
+    h.game.start_recording(path);
+    REQUIRE(h.join(1, "rider") == 0);
+    h.tick(12);
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    h.drive_tick(1, use);
+    const auto opened = h.game.current_tick();
+    REQUIRE(h.game.open_doors() == 1);
+    h.drive(1, {}, 6);
+    h.drive_tick(1, use);
+    const auto closed = h.game.current_tick();
+    REQUIRE(h.game.open_doors() == 0);
+    h.tick_until(300);
+    const auto top = h.observed(1, 0);
+    REQUIRE(top);
+    CHECK(std::abs(top->position.y - 4.2f) < 0.05f);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    REQUIRE(std::any_of(replay->events.begin(), replay->events.end(), [&](const auto& event) {
+        return event.control == game::ReplayControl::OpenDoor && event.tick == opened &&
+               event.event.peer == 0;
+    }));
+    REQUIRE(std::any_of(replay->events.begin(), replay->events.end(), [&](const auto& event) {
+        return event.control == game::ReplayControl::CloseDoor && event.tick == closed &&
+               event.event.peer == 0;
+    }));
+    game::MatchReplay cursor(map, *replay);
+    while (!cursor.finished()) {
+        cursor.step();
+        REQUIRE(cursor.open_doors() ==
+                (cursor.tick() >= opened && cursor.tick() < closed ? 1u : 0u));
+    }
+    CHECK(std::abs(cursor.actor(0).state.position.y - top->position.y) < 0.01f);
+    CHECK(cursor.checksum() == replay->checksum);
+}
+
 TEST_CASE("A replay repeats Search cover loss and restoration on their exact ticks",
           "[server][replay][breakables]") {
     auto map = box_map(flat_floor(25), {{-8, 0.1f, 0}, {8, 0.1f, 0}});

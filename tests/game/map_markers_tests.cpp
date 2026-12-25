@@ -144,6 +144,46 @@ TEST_CASE("Twinspan mirrors the two teams' spawns, flags and control points",
     CHECK(west.x < 0.0f);
     CHECK(mirror(west) == east);
     const auto& points = markers.objectives.points;
+    const auto& routes = markers.traversal;
+    REQUIRE(routes.doors.size() == 4);
+    REQUIRE(routes.ladders.size() == 2);
+    REQUIRE(routes.lifts.size() == 2);
+    CHECK(routes.doors[0].center == glm::vec3(-12, 1.75f, 6));
+    CHECK(routes.doors[0].size == glm::vec3(1.8f, 3.5f, 0.1f));
+    CHECK(routes.doors[1].center == glm::vec3(-12, 1.75f, -6));
+    for (std::size_t i = 0; i < 2; ++i) {
+        CHECK(mirror(routes.doors[i].center) == routes.doors[i + 2].center);
+        CHECK_FALSE(routes.doors[2 * i].metal);
+        CHECK(routes.doors[2 * i + 1].metal);
+        const auto& climb = routes.ladders[i];
+        CHECK(climb.outward == glm::vec3(0, 0, 1));
+        CHECK(climb.center.y - climb.size.y * 0.5f == 0.0f);
+        CHECK(climb.center.y + climb.size.y * 0.5f == points[0].y);
+        const auto& lift = routes.lifts[i];
+        CHECK(lift.center.y + lift.size.y * 0.5f == 0.0f);
+        CHECK(lift.top.y + lift.size.y * 0.5f == Catch::Approx(points[0].y));
+    }
+    CHECK(mirror(routes.ladders[0].center) == routes.ladders[1].center);
+    CHECK(mirror(routes.lifts[0].center) == routes.lifts[1].center);
+
+    // Only the switchable leaf should block the gap. The static frame
+    // stays solid beside it and neither vertical route may have a ceiling.
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, arena->first);
+    for (const auto& door : routes.doors) {
+        const auto start = door.center + glm::vec3{0, 0, 1};
+        CHECK_FALSE(world.movement_raycast(start, {0, 0, -1}, 2));
+        for (float offset : {-1.2f, 1.2f})
+            CHECK(world.movement_raycast(start + glm::vec3{offset, 0, 0}, {0, 0, -1}, 2));
+    }
+    const auto clear = [&](glm::vec3 center) {
+        return !world.movement_raycast({center.x, 0.1f, center.z}, {0, 1, 0},
+                                       points[0].y + game::kMove.stand_height);
+    };
+    for (const auto& ladder : routes.ladders)
+        CHECK(clear(ladder.center));
+    for (const auto& lift : routes.lifts)
+        CHECK(clear(lift.center));
     CHECK(mirror(points[0]) == points[2]);
     CHECK(points[1].x == 0.0f);
     for (const auto& spawn : markers.spawns) {
@@ -735,7 +775,8 @@ TEST_CASE("duplicate markers fail even when two different pickup kinds share an 
           "[markers]") {
     for (const auto* name :
          {"spawn_0", "flag_a", "flag_b", "point_2", "hill_0", "site_b", "pickup_ammo_0",
-          "kill_height", "jumppad_0", "jumppad_0_target", "teleport_0_in", "teleport_0_out"}) {
+          "kill_height", "jumppad_0", "jumppad_0_target", "teleport_0_in", "teleport_0_out",
+          "door_0", "ladder_0", "lift_0", "lift_0_top"}) {
         CAPTURE(name);
         const std::array nodes{marker(name), marker(name, {2, 0, 0})};
         std::string error;
@@ -757,7 +798,8 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
         marker("kill_height", {0, std::numeric_limits<float>::quiet_NaN(), 0}),
         marker("flag_a", {0, std::numeric_limits<float>::infinity(), 0}),
         marker("spawn_0", {0, 0, std::numeric_limits<float>::quiet_NaN()})};
-    for (const auto* name : {"site_a", "kill_height"}) {
+    for (const auto* name :
+         {"site_a", "kill_height", "door_0", "ladder_0", "lift_0", "lift_0_top"}) {
         bad.push_back(marker(name));
         bad.back().mesh = 0;
     }
@@ -784,6 +826,14 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
                              "teleport_-1_in",
                              "teleport_00_in",
                              "teleport_0_out_extra",
+                             "door_a",
+                             "door_00",
+                             "door_-1",
+                             "ladder_",
+                             "ladder_00",
+                             "lift_00",
+                             "lift_0_end",
+                             "lift_0_top_extra",
                              "pickup_ammo_1",
                              "pickup_small_health_",
                              "pickup_test_0",
@@ -797,6 +847,83 @@ TEST_CASE("malformed marker names, gaps, nonfinite positions and mesh markers fa
         CHECK_FALSE(game::parse_map_markers(std::span{&node, 1}, error));
         CHECK_FALSE(error.empty());
     }
+}
+
+TEST_CASE("doors, ladders and lift stops have independent numbered slots", "[markers][traversal]") {
+    auto metal = marker("door_1");
+    metal.extras = R"({"metal":true})";
+    auto ladder = marker("ladder_0");
+    ladder.extras = R"({"outward":"-x"})";
+    auto lift = marker("lift_0", {2, 0, 3});
+    lift.transform[0].x = 2;
+    lift.transform[1].y = 0.25f;
+    const auto top = marker("lift_0_top", {2, 4, 3});
+    std::vector nodes{metal, top, ladder, marker("door_0"), marker("ladder_1"), lift};
+    for (std::size_t i = 2; i < game::kMaxDoors; ++i)
+        nodes.push_back(marker("door_" + std::to_string(i)));
+    std::string error;
+    const auto map = game::parse_map_markers(nodes, error);
+    REQUIRE(map);
+    const auto& routes = map->traversal;
+    REQUIRE(routes.doors.size() == game::kMaxDoors);
+    CHECK_FALSE(routes.doors[0].metal);
+    CHECK(routes.doors[1].metal);
+    REQUIRE(routes.ladders.size() == 2);
+    CHECK(routes.ladders[0].outward == glm::vec3(-1, 0, 0));
+    CHECK(routes.ladders[1].outward == glm::vec3(0, 0, 1));
+    REQUIRE(routes.lifts.size() == 1);
+    CHECK(routes.lifts.front().center == glm::vec3(2, 0, 3));
+    CHECK(routes.lifts.front().size == glm::vec3(2, 0.25f, 1));
+    CHECK(routes.lifts.front().top == glm::vec3(2, 4, 3));
+    nodes.push_back(marker("door_32"));
+    CHECK_FALSE(game::parse_map_markers(nodes, error));
+    CHECK(error.contains("door_32"));
+}
+
+TEST_CASE("traversal boxes reject gaps, invalid metadata and unsafe lift paths",
+          "[markers][traversal]") {
+    const auto reject = [](const std::vector<eng::GltfNode>& nodes) {
+        std::string error;
+        CHECK_FALSE(game::parse_map_markers(nodes, error));
+        CHECK_FALSE(error.empty());
+    };
+    for (const auto* name : {"door_1", "ladder_1", "lift_0", "lift_0_top"})
+        reject({marker(name), marker("spawn_0")});
+    reject({marker("lift_1"), marker("lift_1_top", {0, 1, 0})});
+    for (const auto* name : {"door_0", "ladder_0", "lift_0"}) {
+        CAPTURE(name);
+        std::vector nodes{marker(name)};
+        if (nodes.front().name == "lift_0")
+            nodes.push_back(marker("lift_0_top", {0, 4, 0}));
+        auto& box = nodes.front();
+        box.transform[0].x = -1;
+        reject(nodes);
+        box.transform[0].x = 1;
+        box.extras = R"({"unknown":2})";
+        reject(nodes);
+    }
+    auto door = marker("door_0");
+    for (const auto* extras : {R"({"metal":1})", R"({"metal":true,"metal":false})", "{"}) {
+        door.extras = extras;
+        reject({door});
+    }
+    auto ladder = marker("ladder_0");
+    for (const auto* extras : {R"({"outward":"+y"})", R"({"outward":1})"}) {
+        ladder.extras = extras;
+        reject({ladder});
+    }
+    for (glm::vec3 to : {glm::vec3{0, -1, 0}, glm::vec3{0, 0, 0}, glm::vec3{2, 4, 0},
+                         glm::vec3{0, 4, 1}, glm::vec3{0, 127.75f, 0}})
+        reject({marker("lift_0"), marker("lift_0_top", to)});
+}
+
+TEST_CASE("a closed door must clear each site by at least four metres", "[markers][traversal]") {
+    auto door = marker("door_0", {5, 0, 0});
+    door.transform[0].x = 2;
+    std::string error;
+    CHECK(game::parse_map_markers(std::array{door, marker("site_a")}, error));
+    CHECK_FALSE(game::parse_map_markers(std::array{marker("site_b", {0.1f, 0, 0}), door}, error));
+    CHECK(error.contains("site_b"));
 }
 
 TEST_CASE("traversal markers pair by number and use the exit's world facing",

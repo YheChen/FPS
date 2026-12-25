@@ -351,6 +351,8 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.volume = 0.27f;
     s.effects_volume = 0.5f;
     s.voice_volume = 0.69f;
+    s.music_volume = 0.17f;
+    s.announcer_volume = 0.84f;
     s.bindings[static_cast<std::size_t>(Action::PushToTalk)] = eng::Key::P;
     s.name = "P = Q";
     s.profile_secret = "abcdef0123456789abcdef0123456789";
@@ -384,6 +386,34 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.bindings[static_cast<std::size_t>(Action::Fire)] = eng::Key::V;
     s.bindings[static_cast<std::size_t>(Action::Sprint)] = eng::MouseButton::X1;
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+}
+
+TEST_CASE("older audio preferences keep their levels when Music and Announcer are added",
+          "[settings][audio]") {
+    auto saved =
+        game::parse_settings("volume=0\neffects_volume=0.4\nvoice_volume=0.7\ntouch_configured=1");
+    CHECK(saved.volume == 0.0f);
+    CHECK(saved.effects_volume == 0.4f);
+    CHECK(saved.voice_volume == 0.7f);
+    CHECK(saved.music_volume == Settings{}.music_volume);
+    CHECK(saved.announcer_volume == Settings{}.announcer_volume);
+    saved.music_volume = 0.0f;
+    saved.announcer_volume = 1.0f;
+    CHECK(game::parse_settings(game::serialize_settings(saved)) == saved);
+    game::reset_preferences(saved, true);
+    CHECK(saved.music_volume == Settings{}.music_volume);
+    CHECK(saved.announcer_volume == Settings{}.announcer_volume);
+}
+
+TEST_CASE("music and announcer volumes reject malformed fields and clamp independently",
+          "[settings][audio]") {
+    const auto bounded =
+        game::parse_settings("music_volume=3\nannouncer_volume=-0.4\nvoice_volume=0.2");
+    CHECK(bounded.music_volume == 1.0f);
+    CHECK(bounded.announcer_volume == 0.0f);
+    CHECK(bounded.voice_volume == 0.2f);
+    CHECK(game::parse_settings("music_volume=nan\nannouncer_volume=inf") == Settings{});
+    CHECK(game::parse_settings("music_volume=0.5abc\nannouncer_volume=") == Settings{});
 }
 
 TEST_CASE("the first tutorial offer persists even when skipped or preferences reset",

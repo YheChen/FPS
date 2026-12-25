@@ -14,6 +14,14 @@ class PhysicsWorld;
 
 enum class SoundKind { Other, Footstep, Gunfire, Zombie };
 
+// IDs belong to the issuing engine. A stopped or expired sound is safe
+// to query and never refers to another instance of the same file.
+struct SoundHandle {
+    std::uint64_t id = 0;
+    explicit operator bool() const { return id != 0; }
+    bool operator==(const SoundHandle&) const = default;
+};
+
 struct PlayingSound {
     glm::vec3 position{};
     float loudness = 0.0f;
@@ -66,6 +74,18 @@ public:
                  float pitch = 1.0f, SoundKind kind = SoundKind::Other, float hearing_range = 60.0f,
                  bool muffled = false);
 
+    // Music uses the streaming decoder. Announcements replace the previous
+    // line and never feed positional cues. The browser can suspend playback
+    // until the first gesture. Retry the menu loop once ready() becomes true.
+    bool ready() const;
+    SoundHandle play_music(const std::filesystem::path& path, bool loop = false,
+                           float fade_in_seconds = 0.0f);
+    SoundHandle announce(const std::filesystem::path& path);
+    bool playing(SoundHandle handle) const;
+    void stop(SoundHandle handle, float fade_out_seconds = 0.0f);
+    void set_music_volume(float volume);
+    void set_announcer_volume(float volume);
+
     // One 20 ms block of mono, 48 kHz speech. Each speaker has a continuous
     // spatial stream. Stop it on mute or disconnect to discard queued speech.
     void play_voice(std::uint8_t id, std::span<const std::int16_t, 960> pcm, glm::vec3 position,
@@ -92,6 +112,9 @@ private:
     // instance spatial.
     void start(const std::filesystem::path& path, float volume, float pitch,
                const glm::vec3* position, SoundKind kind, float hearing_range, bool muffled);
+
+    SoundHandle start_track(const std::filesystem::path& path, bool music, bool loop,
+                            float fade_in_seconds);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

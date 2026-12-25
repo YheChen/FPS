@@ -58,6 +58,40 @@ jobs:
             python3 tests/net/caddy_smoke.py --build build --desktop
           fi
 
+      - name: Verify native match audio in every mode on virtual devices
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/callout-profile
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/match-audio"
+          mkdir -p "$directory" "$FPS_USER_DATA_DIR"
+          # miniaudio can use ALSA independently of SDL. Run a null PCM
+          # device so no speaker is required for the decoder path.
+          export ALSA_CONFIG_PATH="$directory/alsa.conf"
+          echo 'pcm.!default { type null }' > "$ALSA_CONFIG_PATH"
+          for mode in ffa tdm ctf domination search gungame killconfirmed hardpoint survival infected oitc duel zombies; do
+            bots=3
+            if [ "$mode" = duel ]; then bots=1; fi
+            log="$directory/$mode.log"
+            xvfb-run -a ./build/game/fps_client --mode "$mode" --bots "$bots" \
+              --quality off --run-seconds 15 --auto-fire --screenshot-at 1.1 --screenshot "$directory/$mode.png" >"$log" 2>&1
+            grep -F "Match audio: mode=$mode " "$log"
+            grep -qF "cue=match_start caption=Begin! voice=true music=true" "$log"
+            if grep -F "failed to load track" "$log"; then exit 1; fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: match-audio
+          path: ${{ runner.temp }}/match-audio
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Compare High lighting with the base revision
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

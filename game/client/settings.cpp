@@ -126,6 +126,8 @@ constexpr Slider kSliders[] = {
     {"volume", &Settings::volume, 0.0f, 1.0f},
     {"voice_volume", &Settings::voice_volume, 0.0f, 1.0f},
     {"effects_volume", &Settings::effects_volume, 0.0f, 1.0f},
+    {"music_volume", &Settings::music_volume, 0.0f, 1.0f},
+    {"announcer_volume", &Settings::announcer_volume, 0.0f, 1.0f},
     {"crosshair_size", &Settings::crosshair_size, 0.5f, 3.0f},
     {"minimap_size", &Settings::minimap_size, 0.75f, 1.5f},
     {"minimap_zoom", &Settings::minimap_zoom, 0.5f, 2.0f},

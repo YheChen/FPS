@@ -405,6 +405,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 if (!install_map(change->map))
                     return;
                 server_map_ = change->map;
+                has_match_state_ = false;
                 pending_map_change_ = change->map;
                 snapshots_ = {};
                 broken_.reset();
@@ -787,6 +788,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         }
         case MessageType::MatchState: {
             if (const auto m = read_match_state(reader)) {
+                has_match_state_ = true;
                 match_mode_ = m->mode;
                 if (match_phase_ != m->phase) {
                     if (match_phase_ == MatchPhase::Ended)

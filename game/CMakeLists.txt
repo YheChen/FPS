@@ -181,6 +181,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/moving_scenery.cpp
         client/moving_scenery.h
         client/weapon_controls.h
+        client/announcer.cpp
+        client/announcer.h
         client/settings.cpp
         client/settings.h
         client/server_address.cpp
@@ -295,6 +297,8 @@ add_executable(fps_client
     client/objective_models.h
     client/profile_ui.cpp
     client/profile_ui.h
+    client/match_audio.cpp
+    client/match_audio.h
     client/menu.cpp
     client/menu.h
     client/touch_hud.h
@@ -430,6 +434,7 @@ if(EMSCRIPTEN)
         "${CMAKE_SOURCE_DIR}/assets/sounds/crate.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/jumppad.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/teleport.wav"
+        "${CMAKE_SOURCE_DIR}/assets/score/*.wav"
         "${CMAKE_SOURCE_DIR}/assets/sounds/zombie_*.wav")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     file(GLOB arena_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/assets/maps/*.glb")

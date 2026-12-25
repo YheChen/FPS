@@ -4150,3 +4150,32 @@ The binary chunks and all eight plans stayed byte-identical.
 - No local reflection probes, screen-space reflections or baked map lighting.
 - All active tiles refresh every frame. The far tile trades detail for
   a fixed atlas memory budget.
+
+## M114 — Music and an announcer ✅
+
+The lobby streams a loop and fades it out on entry. Six excerpts mark
+a match start, the last minute, round outcomes and final results.
+The original recording left quiet gaps between cues, so packaging uses
+measured edit points, a short overlap at the seam and headroom for speech.
+The seven Kenney Fighter lines ship as mono WAVs. Decoding the CC0 sources
+once keeps the browser decoder and the asset build small.
+
+The client waits for real match state before announcing a start. It infers
+round, bomb and clock transitions from successive views and distinguishes
+the owner of a flag from the team gaining a point. A delayed summary wins
+over stale objective chatter. One line plays at a time with captions,
+including when muted or before the browser accepts a gesture. Music ducks
+to 28% for speech and the final linked limiter caps peaks at 0.98. The
+Audio tab keeps all five volume controls together. No protocol change.
+
+**Measured results.** The 14 repeatable clips total 2,847,346 bytes before
+compression and 2,141,543 bytes as a single gzip stream. Two builds gave
+identical bytes. All 74 focused cases passed 6,178 assertions. Full runs
+passed 1,356 server-only and 1,369 client-enabled cases plus TLS loopback.
+GCC checked 233 and 291 units. The WebAssembly build passed.
+
+**Not done, deliberately**
+
+- The selected pack has no bomb, flag, point, hill or last-minute speech.
+  The existing objective HUD remains. The last minute gets music.
+- No translated lines, player callouts or adaptive score.

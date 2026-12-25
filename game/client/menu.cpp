@@ -749,19 +749,17 @@ struct Column {
              kMiddle);
     }
 
-    void settings(Settings& prefs, int& section, bool touch, ProfileEditor& profile, bool lobby,
-                  std::optional<RankTier> tier) const {
+    void settings(Settings& prefs, SettingsTab& section, bool touch, ProfileEditor& profile,
+                  bool lobby, std::optional<RankTier> tier) const {
         title("SETTINGS", 143, 67);
-        segments(205, nullptr, section,
-                 std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "MAP", "PROFILE"});
-        if (section == 5) {
-            profile.draw(draw, at(0, 0), kWidth, s, prefs, lobby, tier);
-            return;
-        }
-        profile = {};
-        ImGui::PushID(section);
+        segments(
+            205, nullptr, section,
+            std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "MAP", "AUDIO", "PROFILE"});
+        if (section != SettingsTab::Profile)
+            profile = {};
+        ImGui::PushID(static_cast<int>(section));
         switch (section) {
-            case 0:
+            case SettingsTab::General:
                 if (touch) {
                     slider(259, "Touch sensitivity", prefs.touch_sensitivity, 0.1f, 3.0f,
                            std::format("{:.2f}x", prefs.touch_sensitivity));
@@ -772,15 +770,8 @@ struct Column {
                 slider(315, "Aim sensitivity", prefs.ads_multiplier, 0.1f, 2.0f,
                        std::format("{:.2f}x", prefs.ads_multiplier));
                 toggle(372, "Invert Y axis", prefs.invert_y);
-                draw->AddLine(at(0, 398), at(kWidth, 398), line);
-                slider(421, "Master volume", prefs.volume, 0.0f, 1.0f,
-                       std::format("{:.0f}%", prefs.volume * 100));
-                slider(478, "Effects volume", prefs.effects_volume, 0.0f, 1.0f,
-                       std::format("{:.0f}%", prefs.effects_volume * 100));
-                slider(536, "Voice volume", prefs.voice_volume, 0.0f, 1.0f,
-                       std::format("{:.0f}%", prefs.voice_volume * 100));
                 break;
-            case 1:
+            case SettingsTab::Display:
                 slider(259, "Field of view", prefs.fov_degrees, 50.0f, 120.0f,
                        std::format("{:.0f}°", prefs.fov_degrees));
                 segments(335, "Crosshair", prefs.crosshair_style,
@@ -801,7 +792,7 @@ struct Column {
                 toggle(505, "Colourblind team colours", prefs.colourblind);
                 toggle(551, "Visual sound cues", prefs.sound_cues);
                 break;
-            case 2: {
+            case SettingsTab::Graphics: {
                 constexpr std::array quality{"OFF", "LOW", "HIGH"};
                 segments(256, "Ambient occlusion", prefs.ao, quality);
                 segments(302, "Shadows", prefs.shadows, quality);
@@ -815,7 +806,7 @@ struct Column {
                      "Lower the render scale for a higher frame rate.", kMiddle);
                 break;
             }
-            case 3:
+            case SettingsTab::Gamepad:
                 slider(259, "Look speed", prefs.pad_sensitivity, 45.0f, 540.0f,
                        std::format("{:.0f}°/s", prefs.pad_sensitivity));
                 slider(326, "Response curve", prefs.pad_curve, 1.0f, 3.0f,
@@ -826,7 +817,7 @@ struct Column {
                        std::format("{:.0f}%", prefs.pad_outer * 100));
                 toggle(535, "Swap move and look sticks", prefs.pad_swap_sticks);
                 break;
-            case 4:
+            case SettingsTab::Map:
                 toggle(263, "Show minimap", prefs.minimap);
                 segments(320, "Orientation", prefs.minimap_rotate,
                          std::array{"NORTH UP", "ROTATE"});
@@ -842,9 +833,26 @@ struct Column {
                 text(draw, at(0, 559), 17 * s, muted, "Zoom out to see more of the arena.",
                      kMiddle);
                 break;
+            case SettingsTab::Audio: {
+                const auto volume = [&](float dy, const char* label, float& gain) {
+                    slider(dy, label, gain, 0.0f, 1.0f, std::format("{:.0f}%", gain * 100));
+                };
+                volume(259, "Master volume", prefs.volume);
+                draw->AddLine(at(0, 310), at(kWidth, 310), line);
+                volume(334, "Effects volume", prefs.effects_volume);
+                volume(392, "Voice chat volume", prefs.voice_volume);
+                volume(450, "Music volume", prefs.music_volume);
+                volume(508, "Announcer volume", prefs.announcer_volume);
+                text(draw, at(0, 566), 17 * s, muted,
+                     "Music gets quieter during voice chat and announcements.", kMiddle);
+                break;
+            }
+            case SettingsTab::Profile:
+                profile.draw(draw, at(0, 0), kWidth, s, prefs, lobby, tier);
+                break;
         }
         ImGui::PopID();
-        if (button(608, "RESTORE DEFAULTS", Icon::Back))
+        if (section != SettingsTab::Profile && button(608, "RESTORE DEFAULTS", Icon::Back))
             reset_preferences(prefs, touch);
     }
 
@@ -1088,7 +1096,7 @@ const char* Menu::page_name(bool paused) const {
         case Page::Challenges:
             return challenges_.achievements ? "achievements" : "challenges";
         case Page::Settings:
-            return "settings";
+            return preferences_ == SettingsTab::Audio ? "settings-audio" : "settings";
         case Page::Controls:
             return "controls";
         case Page::Classes:

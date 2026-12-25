@@ -308,6 +308,7 @@ public:
     std::vector<ObjectiveEventMsg> take_objective_events() {
         return std::exchange(objective_events_, {});
     }
+    bool has_match_state() const { return has_match_state_; }
     MatchPhase match_phase() const { return match_phase_; }
     std::uint16_t match_seconds() const { return match_seconds_; }
     const std::optional<MatchSummaryMsg>& summary() const { return summary_; }
@@ -455,6 +456,7 @@ private:
     std::uint32_t weapon_sequence_ = 0;
     ObjectiveState objectives_;
     std::vector<ObjectiveEventMsg> objective_events_;
+    bool has_match_state_ = false;
     MatchPhase match_phase_ = MatchPhase::Playing;
     std::optional<MatchSummaryMsg> summary_;
     std::array<NameCard, kMaxPlayers> summary_cards_{};

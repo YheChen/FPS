@@ -207,7 +207,25 @@ jobs:
         run: node tools/web_smoke.mjs --zero-canvas
 
       - name: Check installability, offline matches and client updates
-        run: node tools/web_smoke.mjs --pwa
+        run: node tools/web_smoke.mjs --pwa --screenshots "$RUNNER_TEMP/audio-screen"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: audio-settings
+          path: ${{ runner.temp }}/audio-screen/*settings*.png
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Check repeatable music edits and the download budget
+        run: python3 tools/gen_music.py --check
+
+      - name: Check browser announcer captions in every mode
+        if: github.event_name == 'pull_request'
+        run: |
+          for mode in ffa tdm ctf domination search gungame killconfirmed hardpoint survival infected oitc duel zombies; do
+            node tools/web_smoke.mjs --callouts "$mode" --quality off
+          done
 
       - name: Measure the shadow presets in SwiftShader
         if: github.event_name == 'pull_request'

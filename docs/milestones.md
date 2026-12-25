@@ -4095,6 +4095,9 @@ the filtered gradient and halo for nine levels of roughness. Occlusion
 dims both diffuse and reflected sky light. Sampling the small solar halo
 could introduce visible rings. Constraining the sampled falloff removed
 the reversals. The loader tests check the authored metals on kit maps.
+The hosted Mac twice timed out during its first secure join. Drawing only
+the connection screen until welcome lets the game service the socket
+without waiting for the first expensive scene draw.
 
 **Measured results.** 1,335 server-only cases and 1,348 client-enabled
 Catch2 cases plus TLS loopback passed. GCC checked 229 and 286 units and

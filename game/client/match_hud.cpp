@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 
+#include "game/client/combat_feedback.h"
 #include "game/client/competition_hud.h"
 #include "game/client/cosmetic_art.h"
 #include "game/client/duel_hud.h"
@@ -23,6 +24,8 @@
 #include "game/client/mode_display.h"
 #include "game/client/ping.h"
 #include "game/client/settings.h"
+#include "game/client/touch.h"
+#include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
 #include "game/shared/cosmetics.h"
@@ -191,7 +194,7 @@ void draw_inventory(const Block& b, const WeaponConfig& config, const Loadout& l
                     const Settings& settings, const GrenadeHud& grenades) {
     const auto& state = loadout.weapons[loadout.slot];
     const bool reloading = state.reloading();
-    const bool low = !config.melee && !reloading && state.ammo <= config.magazine_size / 5;
+    const bool low = low_ammo(config, loadout);
     const ImU32 color = low ? ui::danger : ui::accent;
     b.rect(0, 0, 216, 68, ui::panel);
     if (loadout.chamber) {
@@ -213,8 +216,23 @@ void draw_inventory(const Block& b, const WeaponConfig& config, const Loadout& l
     const float height = grenades.enabled ? 4.0f : 6.0f;
     if (grenades.enabled)
         draw_grenades(b, settings, grenades);
-    b.label(14, y, 19, reloading ? color : ui::white,
-            reloading ? "RELOADING" : uppercase(config.name), 0.0f, 92);
+    if (low) {
+        // Replace the weapon label in place. The count, meter and grenade
+        // controls keep their space even with a long remapped button.
+        float x = 14;
+        if (grenades.touch) {
+            draw_touch_button(*b.draw, TouchButton::Reload, b.at(x + 10, y), 10 * b.s, false);
+            x += 26;
+        } else {
+            x +=
+                keycap(b, x, y, reload_binding(settings, grenades.controller), color, ui::ink, 44) +
+                5;
+        }
+        b.label(x, y, 18, color, "RELOAD", 0.0f, 108 - x);
+    } else {
+        b.label(14, y, 19, reloading ? color : ui::white,
+                reloading ? "RELOADING" : uppercase(config.name), 0.0f, 92);
+    }
     b.rect(112, y - 10, 1, 20, ui::line);
     if (config.melee) {
         b.label(164, y, 21, ui::muted, "MELEE");

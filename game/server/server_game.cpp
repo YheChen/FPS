@@ -2159,6 +2159,12 @@ void ServerGame::fire_hitscan(std::uint8_t shooter_id, const InputCommand& comma
             damage_zombie(z, shooter_id, damage_by_zombie[z], zone_by_zombie[z], net, weapon.melee);
 }
 
+void ServerGame::clear_exchange(std::uint8_t id) {
+    exchange_[id] = {};
+    for (auto& received : exchange_)
+        received[id] = 0.0f;
+}
+
 void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount,
                                HitZone zone, eng::IServerTransport& net, KillSource source,
                                std::uint8_t weapon) {
@@ -2175,14 +2181,16 @@ void ServerGame::damage_player(std::uint8_t victim_id, std::uint8_t attacker, fl
     const float absorbed = absorbed_damage(victim.health, amount, zone);
     const float before = victim.health.current;
     const bool died = apply_damage(victim.health, amount, zone);
-    if (before > victim.health.current)
-        balance_combat(victim_id, attacker, source, weapon, zone == HitZone::Head,
-                       before - victim.health.current, absorbed);
+    const float dealt = before - victim.health.current;
+    if (dealt > 0.0f) {
+        balance_combat(victim_id, attacker, source, weapon, zone == HitZone::Head, dealt, absorbed);
+        auto& received = exchange_[victim_id][std::min(attacker, kMaxPlayers)];
+        received = std::min(kMaxRecapDamage, received + dealt);
+    }
     if (phase_ == MatchPhase::Playing && attacker < kMaxPlayers && attacker != victim_id &&
         players_[attacker]) {
         // No overkill or absorbed damage. Keep fractional pellet damage
         // until the final summary so the assist threshold stays exact.
-        const float dealt = before - victim.health.current;
         players_[attacker]->damage_dealt += dealt;
         victim.assists.hit(attacker, dealt, tick_);
     }
@@ -2219,6 +2227,22 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
                              eng::IServerTransport& net, KillSource source, bool headshot,
                              std::uint8_t weapon) {
     Player& victim = *players_[victim_id];
+    const bool credited = killer_id < kMaxPlayers && killer_id != victim_id && players_[killer_id];
+    if (!victim.is_bot) {
+        // Send once, before the death notification and any team or loadout
+        // changes. Never publish a hidden killer's health in the public feed.
+        DeathRecapMsg recap;
+        recap.killer = killer_id;
+        recap.source = source;
+        if (source == KillSource::Weapon && weapon < kMaxWeapons)
+            recap.weapon = weapon;
+        recap.received = exchange_[victim_id][std::min(killer_id, kMaxPlayers)];
+        if (credited) {
+            recap.dealt = exchange_[killer_id][victim_id];
+            recap.health = players_[killer_id]->health.current;
+        }
+        net.send(victim.peer, encode(recap), eng::NetChannel::Reliable, true);
+    }
     victim.alive = false;
     victim.streak = {};
     victim.health.current = 0.0f;
@@ -2247,7 +2271,6 @@ void ServerGame::kill_player(std::uint8_t victim_id, std::uint8_t killer_id,
     }
     if (mode() == MatchMode::KillConfirmed)
         objectives_.drop_tag(victim.team, victim.state.position);
-    const bool credited = killer_id != kNoPlayer && killer_id != victim_id && players_[killer_id];
     if (credited) {
         if (!victim.is_bot)
             challenge_kill(killer_id, source, weapon, headshot, net);
@@ -2478,6 +2501,9 @@ void ServerGame::restrict_loadout(Player& player) const {
 }
 
 void ServerGame::set_spawn_loadout(Player& player, std::uint8_t id) {
+    // Covers both new occupants of a slot and repeat lives. Reconnecting
+    // to a reserved life preserves the ongoing exchange.
+    clear_exchange(id);
     player.repairing.reset();
     player.repair_ticks = 0;
     player.loadout.zombie_perks = mode() == MatchMode::Zombies ? economy_.perks[id] : 0;

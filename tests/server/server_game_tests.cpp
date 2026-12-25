@@ -1385,6 +1385,80 @@ TEST_CASE("the killcam goes to the victim and nobody else", "[server]") {
     CHECK(h.net.count_to(duel.shooter_peer, MsgType::KillCam) == 0);
 }
 
+TEST_CASE("a private death recap isolates the killer's share of crossfire", "[server][recap]") {
+    Harness h(60, {{0, 1, 0}, {8, 1, 0}, {4, 1, 6}});
+    const auto d = set_up_duel(h);
+    const auto third = h.join(3, "helper");
+    REQUIRE(third);
+    REQUIRE(h.game.team_for(*third) == h.game.team_for(d.shooter_id));
+    h.tick(60);
+    const auto helper = h.observed(3, *third);
+    const auto target = h.observed(d.victim_peer, d.victim_id);
+    REQUIRE(helper);
+    REQUIRE(target);
+    h.net.clear();
+    h.drive_tick(3, aim_at(helper->position, target->position, true));
+    h.drive_tick(3, {});
+    REQUIRE(h.drive_until(d.shooter_peer, d.fire, MsgType::PlayerDied, 120) > 0);
+
+    const auto hits =
+        decode_to(h.net.sent, d.victim_peer, MsgType::PlayerDamaged, game::read_player_damaged);
+    REQUIRE(hits.size() == 4);
+    REQUIRE(hits.front().attacker == *third);
+    REQUIRE(hits.front().health == 75.0f);
+    REQUIRE(hits.back().health == 0.0f);
+    const auto recaps =
+        decode_to(h.net.sent, d.victim_peer, MsgType::DeathRecap, game::read_death_recap);
+    REQUIRE(recaps.size() == 1);
+    CHECK(h.net.count(MsgType::DeathRecap) == 1);
+    CHECK(recaps[0].killer == d.shooter_id);
+    CHECK(recaps[0].received == hits.front().health - hits.back().health);
+    CHECK(recaps[0].dealt == 0.0f);
+    CHECK(recaps[0].health == 100.0f);
+}
+
+TEST_CASE("the next exchange starts clean when either seat gets a new life", "[server][recap]") {
+    Harness h;
+    const auto d = set_up_duel(h);
+    const auto shooter = h.observed(d.shooter_peer, d.shooter_id);
+    const auto target = h.observed(d.victim_peer, d.victim_id);
+    REQUIRE(shooter);
+    REQUIRE(target);
+    h.drive_tick(d.victim_peer, aim_at(target->position, shooter->position, true));
+    h.drive_tick(d.victim_peer, {});
+    h.drive_tick(d.shooter_peer, d.fire);
+    h.drive_tick(d.shooter_peer, d.hold_still);
+    REQUIRE(h.net.count_to(d.victim_peer, MsgType::PlayerDamaged) == 2);
+    auto peer = d.shooter_peer;
+    float remaining = 100.0f;
+    SECTION("a replacement inherits neither side of the old shooter's exchange") {
+        h.net.queue_disconnect(peer);
+        h.pump();
+        peer = 3;
+        REQUIRE(h.join(peer, "replacement") == d.shooter_id);
+        remaining = 75.0f;
+    }
+    SECTION("a respawn resets both sides of the pair even while the shooter survives") {
+        REQUIRE(h.drive_until(peer, d.fire, MsgType::PlayerDied, 120) > 0);
+        h.drive_tick(peer, d.hold_still);
+        h.tick(200);
+        REQUIRE(h.net.count_to(peer, MsgType::PlayerRespawned) == 1);
+    }
+    h.tick(60);
+    const auto now = h.observed(peer, d.shooter_id);
+    const auto other = h.observed(d.victim_peer, d.victim_id);
+    REQUIRE(now);
+    REQUIRE(other);
+    h.net.clear();
+    REQUIRE(h.drive_until(peer, aim_at(now->position, other->position, true), MsgType::PlayerDied,
+                          120) > 0);
+    const auto recaps =
+        decode_to(h.net.sent, d.victim_peer, MsgType::DeathRecap, game::read_death_recap);
+    REQUIRE(recaps.size() == 1);
+    CHECK(recaps[0].dealt == 0.0f);
+    CHECK(recaps[0].received == remaining);
+}
+
 TEST_CASE("a dead player respawns after kRespawnSeconds", "[server]") {
     Harness h;
     const Duel duel = set_up_duel(h);
@@ -4652,6 +4726,18 @@ TEST_CASE("holding the grenade cooks it, and cooking it too long kills you", "[s
     REQUIRE_FALSE(deaths.empty());
     CHECK(deaths.back().victim == *id);
 
+    // A self-hit counts once, for the HP lost, even when the blast
+    // delivers more damage than the player had left.
+    const auto hits = decode_to(h.net.sent, 1, MsgType::PlayerDamaged, game::read_player_damaged);
+    const auto recaps = decode_to(h.net.sent, 1, MsgType::DeathRecap, game::read_death_recap);
+    REQUIRE(hits.size() == 1);
+    REQUIRE(recaps.size() == 1);
+    CHECK(recaps[0].killer == *id);
+    CHECK(recaps[0].source == game::KillSource::Grenade);
+    CHECK(recaps[0].received == std::min(100.0f, hits[0].amount));
+    CHECK(recaps[0].dealt == 0.0f);
+    CHECK(recaps[0].health == 0.0f);
+
     // And it never became a grenade in the world: it detonated in hand, so
     // there is nothing to have seen flying.
     const auto states = decode_all(h.net.sent, MsgType::GrenadeState, game::read_grenade_state);
@@ -7890,6 +7976,41 @@ int win_duel_round(Harness& h, const Duel& d) {
 }
 
 }  // namespace
+
+TEST_CASE("a duel recap freezes return fire and the killer's health at death",
+          "[server][duel][recap]") {
+    auto guns = test_arsenal();
+    guns.weapons[game::kPistolSlot] = guns.weapons[game::kRifleSlot];
+    Harness h(duel_map(), std::move(guns));
+    const auto d = set_up_duel(h);
+    h.tick(game::kDuelFreezeTicks);
+    const auto shooter = h.observed(d.shooter_peer, d.shooter_id);
+    const auto target = h.observed(d.victim_peer, d.victim_id);
+    REQUIRE(shooter);
+    REQUIRE(target);
+    h.net.clear();
+    h.drive_tick(d.victim_peer, aim_at(target->position, shooter->position, true));
+    h.drive_tick(d.victim_peer, {});
+    REQUIRE(h.drive_until(d.shooter_peer, d.fire, MsgType::PlayerDied, 120) > 0);
+    const auto hits =
+        decode_to(h.net.sent, d.victim_peer, MsgType::PlayerDamaged, game::read_player_damaged);
+    REQUIRE(hits.size() == 5);
+    REQUIRE(hits[0].attacker == d.victim_id);
+    REQUIRE(hits[0].amount == 25.0f);
+    const auto recaps =
+        decode_to(h.net.sent, d.victim_peer, MsgType::DeathRecap, game::read_death_recap);
+    REQUIRE(recaps.size() == 1);
+    const auto& recap = recaps.front();
+    CHECK(recap.killer == d.shooter_id);
+    CHECK(recap.weapon == game::kPistolSlot);
+    CHECK(recap.source == game::KillSource::Weapon);
+    CHECK(recap.dealt == hits[0].amount);
+    CHECK(recap.received == 100.0f - hits.back().health);
+    CHECK(recap.health == 100.0f - hits[0].amount);
+    h.tick(game::kDuelResultTicks + 10);
+    CHECK(h.net.count(MsgType::DeathRecap) == 1);
+    CHECK(h.net.count(MsgType::KillCam) == 0);
+}
 
 TEST_CASE("A one-round Duel equips the same forced weapon and ends on elimination",
           "[server][house][duel]") {

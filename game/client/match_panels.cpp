@@ -24,6 +24,7 @@
 #include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
+#include "game/client/weapon_controls.h"
 #include "game/client/zombies_hud.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/objectives.h"
@@ -795,15 +796,34 @@ void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeed
     }
 }
 
+std::string_view killing_weapon(const DeathRecapMsg& death) {
+    switch (death.source) {
+        case KillSource::Weapon:
+            return death.killer == kNoPlayer ? "Environment" : kWeaponLabels[death.weapon];
+        case KillSource::Grenade:
+            return "Frag";
+        case KillSource::Rocket:
+            return "Rocket";
+        case KillSource::Airstrike:
+            return "Airstrike";
+        case KillSource::Sentry:
+            return "Sentry";
+        case KillSource::Zombie:
+            return "Horde";
+    }
+    return {};
+}
+
 void draw_death(ImDrawList* draw, const NetClient& net) {
     const auto display = ImGui::GetIO().DisplaySize;
-    const float s = std::min(ui::scale(), display.x / 390);
+    const float s = std::min({ui::scale(), display.x / 390, display.y / 540});
     const float x = display.x * 0.5f;
-    const float y = display.y * 0.68f;
-    const bool replay = !net.kill_cam().empty();
+    const auto& recap = net.death_recap();
+    const float y = display.y * (recap ? 0.61f : 0.68f);
+    const bool replay = !net.kill_cam().empty() && !net.uses_team_camera();
     const float left = x - 180 * s;
     const float right = x + 180 * s;
-    draw->AddRectFilled({left, y}, {right, y + (replay ? 93 : 58) * s}, ui::panel);
+    draw->AddRectFilled({left, y}, {right, y + (recap ? 145 : replay ? 93 : 58) * s}, ui::panel);
     draw->AddRectFilled({left, y}, {right, y + 3 * s}, ui::danger);
     const auto title =
         net.match_mode() == MatchMode::Oitc && net.match_phase() == MatchPhase::Playing
@@ -811,7 +831,29 @@ void draw_death(ImDrawList* draw, const NetClient& net) {
         : net.infected() ? "YOU ARE INFECTED"
                          : "ELIMINATED";
     ui::text(draw, {x, y + 30 * s}, 32 * s, ui::white, title, {0.5f, 0.5f}, true);
-    if (replay) {
+    if (recap) {
+        const bool self = recap->killer == net.my_id();
+        const bool world = recap->killer == kNoPlayer;
+        const std::string_view name = self                                  ? "Self"
+                                      : recap->source == KillSource::Zombie ? "Zombie"
+                                      : world ? "World"
+                                              : std::string_view(net.recap_name());
+        const float row = y + 63 * s;
+        cell(draw, {left + 13 * s, row}, 200 * s, 19 * s, ui::white,
+             std::format("{}{}", replay ? "KILL CAM  /  " : "", name), false, true);
+        cell(draw, {right - 13 * s, row}, 122 * s, 19 * s, ui::accent, killing_weapon(*recap), true,
+             true);
+        draw->AddLine({left + 13 * s, y + 82 * s}, {right - 13 * s, y + 82 * s}, ui::line);
+        const auto column = [&](float offset, std::string_view label, std::string_view value) {
+            ui::text(draw, {x + offset * s, y + 99 * s}, 14 * s, ui::muted, label, {0.5f, 0.5f},
+                     true);
+            ui::text(draw, {x + offset * s, y + 123 * s}, 22 * s, ui::white, value, {0.5f, 0.5f},
+                     true);
+        };
+        column(-117, "DEALT", std::format("{:.0f}", recap->dealt));
+        column(0, "RECEIVED", std::format("{:.0f}", recap->received));
+        column(117, "KILLER HP", world || self ? "—" : std::format("{:.0f}", recap->health));
+    } else if (replay) {
         const auto id = net.kill_cam_killer();
         const auto name = net.player_name(id);
         const float width = std::min(212 * s, ui::measure(18 * s, name).x);
@@ -862,7 +904,8 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
     } else {
         if (net.spectator() || !net.rules().hardcore)
             draw_feed(draw, net, feed, notice ? &*notice : nullptr);
-        if (!net.spectator() && !net.self_alive() && !net.uses_team_camera()) {
+        if (!net.spectator() && !net.self_alive() &&
+            (!net.uses_team_camera() || net.death_recap())) {
             draw_death(draw, net);
         }
         if (net.competition().pause_team != kNoPlayer)

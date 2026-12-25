@@ -4196,3 +4196,16 @@ The preview shares the in-game meshes, mounts and finishes. Stock bounds missed 
 
 - Class names stay on the device. The server still receives only a validated build.
 - Practice targets have no opposing team, scorestreaks or tactical inventory.
+
+## M140 — Damage feedback and death recap ✅
+
+Protocol 55 → 56 adds one private death recap. The server counts actual health lost between the pair and freezes the killer's HP when the victim dies. A running match total included crossfire and overkill, so each fresh life, revive or slot reuse clears both sides of the exchange. Death does not change the replay inputs.
+
+A fading arc uses a bearing fixed at impact. Hidden or unknown attackers give a ring. Frag warnings check chest distance, allies, house rules and cover. A short white hit marker, amber head chevron and red kill ring have independent timers, so a burst can show all three. The low-ammo label shows the bound key, pad control or touch symbol.
+
+**Measured results.** Duel reported 25 dealt, 100 received and 75 HP left on the killer. Crossfire excluded a helper’s 25 HP. A cooked frag reported 0 dealt and 100 lost. 1,369 client-off cases and 1,382 Catch2 cases plus TLS passed. GCC checked 235 and 296 units, WebAssembly linked and six CTF bots held 60 Hz for a minute.
+
+**Not done, deliberately**
+
+- No attacker coordinates in the recap, live HP updates or spectator copies.
+- Warnings describe the current blast area without predicting the next bounce.

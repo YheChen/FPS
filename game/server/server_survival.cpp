@@ -120,6 +120,7 @@ void ServerGame::revive(std::uint8_t id, eng::IServerTransport& net) {
     if (has_zombie_perk(p.loadout.zombie_perks, ZombiePerk::Hull))
         p.health.max += kZombieHullBonus;
     p.health.current = p.health.max * 0.5f;
+    clear_exchange(id);
     p.assists = {};
     p.history = {};
     p.trail.clear();

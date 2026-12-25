@@ -286,6 +286,8 @@ add_executable(fps_client
     client/shadow_filter.h
     client/surface_lighting.h
     client/survival_hud.h
+    client/damage_cues.h
+    client/damage_cues.cpp
     client/match_panels.cpp
     client/match_panels.h
     client/practice_range.h

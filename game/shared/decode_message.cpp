@@ -38,6 +38,8 @@ bool decode_message(std::span<const std::uint8_t> bytes) {
             return complete(read_player_damaged(reader));
         case MessageType::PlayerDied:
             return complete(read_player_died(reader));
+        case MessageType::DeathRecap:
+            return complete(read_death_recap(reader));
         case MessageType::PlayerRespawned:
             return complete(read_player_respawned(reader));
         case MessageType::ScoreUpdate:

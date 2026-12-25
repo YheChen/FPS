@@ -210,6 +210,13 @@ void NetClient::choose_class(PlayerClass choice) {
     pending_class_.reset();
 }
 
+void NetClient::clear_death_view() {
+    kill_cam_.clear();
+    kill_cam_killer_ = kNoPlayer;
+    death_recap_.reset();
+    recap_name_.clear();
+}
+
 void NetClient::poll() {
     for (auto& [id, player] : players_) {
         player.new_track = false;
@@ -235,6 +242,8 @@ void NetClient::poll() {
                 break;
         }
     }
+    if (state_ != State::InGame)
+        clear_death_view();
     if (pending_class_ && !fixed_loadout())
         choose_class(*pending_class_);
 }
@@ -404,6 +413,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 // frame using the map named in a welcome from ago.
                 if (!install_map(change->map))
                     return;
+                clear_death_view();
                 server_map_ = change->map;
                 has_match_state_ = false;
                 pending_map_change_ = change->map;
@@ -518,6 +528,16 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 leaderboard_ = std::move(*board);
                 eng::log::info("Leaderboard: {} career records, {} ranked",
                                leaderboard_.entries.size(), leaderboard_.rated.size());
+            }
+            break;
+        }
+        case MessageType::DeathRecap: {
+            // The private packet can arrive on either side of PlayerDied.
+            if (const auto recap = read_death_recap(reader);
+                recap && state_ == State::InGame && !spectator()) {
+                death_recap_ = *recap;
+                recap_name_ =
+                    recap->source == KillSource::Zombie ? "Zombie" : player_name(recap->killer);
             }
             break;
         }
@@ -762,8 +782,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     if (has_zombie_perk(zombie_perks_, ZombiePerk::Hull))
                         self_health_ += kZombieHullBonus;
                     self_armor_ = 0;
-                    kill_cam_.clear();
-                    kill_cam_killer_ = kNoPlayer;
+                    // Search and Duel also send a reliable respawn for every new round.
+                    clear_death_view();
                     loadout_reset_pending_ = true;
                 }
                 if (auto player = players_.find(m->player); player != players_.end()) {
@@ -791,6 +811,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 has_match_state_ = true;
                 match_mode_ = m->mode;
                 if (match_phase_ != m->phase) {
+                    if (m->phase != MatchPhase::Ended)
+                        clear_death_view();
                     if (match_phase_ == MatchPhase::Ended)
                         level_up_ = false;
                     pings_.clear();

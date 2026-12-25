@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 55, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 56, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -78,6 +78,7 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 52 | LibraryRequest | C→S | R | on request | 6 or 63 B | list, publish, download, vote, report or moderate a map |
 | 53 | LibraryPage | S→C | R | on listing | ≤ 726 B | up to four shared maps |
 | 54 | LibraryResult | S→C | R | on action or listing error | 4 or 61 B | action, status and map identifier |
+| 55 | DeathRecap | S→**victim** | R | on death (M140) | 16 B | killer, source, weapon, HP dealt, HP received and killer HP |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -1111,6 +1112,29 @@ The server sends `HitConfirm` reliably to the shooter. The first u8 selects
 the marker and sound (0 body, 1 headshot, 2 kill). The second u8 identifies
 the victim (0–15), or 254 for a zombie (M126). A lethal hit takes precedence over its hit zone. The
 client waits for this message before showing the marker.
+
+## Death recap (M140, protocol 56)
+
+The server sends one reliable `DeathRecap` to the victim only. The public
+`PlayerDied` packet stays unchanged. The recap contains no position or
+direction and never subscribes the victim to the killer’s health.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| killer | u8 | player 0–15, or 255 for a non-player cause |
+| source | u8 | same 0–5 values as PlayerDied. Zombie requires killer 255 |
+| weapon | u8 | slot 0–7 for a weapon kill, zero for all other sources |
+| dealt | f32 | HP the victim took from the killer |
+| received | f32 | HP the victim lost to this killer |
+| health | f32 | killer HP at the lethal hit, 0–225 |
+
+Damage counts actual HP loss during the two players’ overlapping lives.
+It excludes armour absorption, overkill and hits involving other players.
+Healing can push the totals above starting HP. Each total is finite and
+saturates at 65,535. A self-kill records zero dealt and zero health.
+Killer 255 also requires zero dealt and zero health. The victim freezes
+the name at receipt and clears the recap on respawn, including a new
+round, or when leaving the match.
 
 ## Warmup, results and voting (M67, protocol 21)
 

@@ -30,7 +30,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 55;
+inline constexpr std::uint16_t kProtocolVersion = 56;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -133,6 +133,7 @@ enum class MessageType : std::uint8_t {
     LibraryRequest = 52,     // player -> server, reliable
     LibraryPage = 53,        // server -> requesting player, reliable
     LibraryResult = 54,      // server -> requesting player, reliable
+    DeathRecap = 55,         // server -> victim only, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -147,7 +148,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::LibraryResult;
+inline constexpr MessageType kLastMessageType = MessageType::DeathRecap;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -1065,6 +1066,18 @@ struct PlayerDiedMsg {
     KillSource source = KillSource::Weapon;
 };
 
+// A private receipt from the victim's perspective, fixed at the lethal tick.
+// Regeneration and pickups can make the exchange exceed either maximum HP.
+inline constexpr float kMaxRecapDamage = 65535.0f;
+struct DeathRecapMsg {
+    std::uint8_t killer = kNoPlayer;
+    KillSource source = KillSource::Weapon;
+    std::uint8_t weapon = 0;  // weapon slot for Weapon, zero for other causes
+    float dealt = 0.0f;
+    float received = 0.0f;
+    float health = 0.0f;  // killer's remaining HP
+};
+
 struct PlayerRespawnedMsg {
     std::uint8_t player = 0;
     glm::vec3 position{0.0f};
@@ -1232,6 +1245,7 @@ void write(eng::ByteWriter& w, const FireEventMsg& m);
 void write(eng::ByteWriter& w, const PlayerDamagedMsg& m);
 void write(eng::ByteWriter& w, const HitConfirmMsg& m);
 void write(eng::ByteWriter& w, const PlayerDiedMsg& m);
+void write(eng::ByteWriter& w, const DeathRecapMsg& m);
 void write(eng::ByteWriter& w, const PlayerRespawnedMsg& m);
 void write(eng::ByteWriter& w, const ScoreUpdateMsg& m);
 void write(eng::ByteWriter& w, const MatchStateMsg& m);
@@ -1296,6 +1310,7 @@ std::optional<PlayerDamagedMsg> read_player_damaged_for_rules(eng::ByteReader& r
                                                               const HouseRules& rules);
 std::optional<HitConfirmMsg> read_hit_confirm(eng::ByteReader& r);
 std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r);
+std::optional<DeathRecapMsg> read_death_recap(eng::ByteReader& r);
 std::optional<PlayerRespawnedMsg> read_player_respawned(eng::ByteReader& r);
 std::optional<ScoreUpdateMsg> read_score_update(eng::ByteReader& r);
 std::optional<MatchStateMsg> read_match_state(eng::ByteReader& r);

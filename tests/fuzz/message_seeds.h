@@ -68,6 +68,7 @@ inline std::vector<std::vector<std::uint8_t>> message_seeds() {
         2, 1, 0x0A0B0C0Du, {1, 1.6f, 3}, {{{5, 1.2f, -8}, kNoPlayer}, {{6, 1.3f, -8.5f}, 3}}});
     add(PlayerDamagedMsg{1, 0, 75.0f, 25.0f});
     add(PlayerDiedMsg{3, kNoPlayer});
+    add(DeathRecapMsg{4, KillSource::Weapon, kSmgSlot, 42.25f, 100.0f, 57.75f});
     add(PlayerRespawnedMsg{4, {1, 2, 3}});
     add(ScoreUpdateMsg{1, 12, 7});
     add(MatchStateMsg{MatchPhase::Ended, 8, 13, 21});

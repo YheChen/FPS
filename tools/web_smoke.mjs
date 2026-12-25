@@ -836,8 +836,14 @@ async function main() {
                     if (!calls.some(l => l.text.includes('cue=match_start caption=Begin!')))
                         failures.push(`No opening caption for ${CALLOUTS}`);
                 }
-                if (after.ui !== 'match' || !consoleLines.some(l => l.text.includes(expected)))
-                    failures.push('Local match did not start with the requested number of bots');
+                // A short Survival or party match can finish inside the sample
+                // window. Require both a real summary and its result cue.
+                const completed = CALLOUTS && after.ui === 'scoreboard' &&
+                    consoleLines.some(l => l.text.includes('Match summary received:')) &&
+                    consoleLines.some(l => l.text.includes(`Match audio: mode=${CALLOUTS} `) &&
+                        /cue=(victory|defeat|draw) /.test(l.text));
+                if ((after.ui !== 'match' && !completed) || !consoleLines.some(l => l.text.includes(expected)))
+                    failures.push(`Expected a bot match (${expected}), got ${after.ui}`);
                 if (ZOMBIE_RUN && !failures.length) {
                     const started = consoleLines.some(l => l.text.includes("Local match on 'maps/coldstore.glb': 3 bots"));
                     if (!started) failures.push('Cold Store did not load');

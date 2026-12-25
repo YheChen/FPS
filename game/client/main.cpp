@@ -5175,7 +5175,7 @@ int main(int argc, char** argv) {
         if (online && !local.active())
             game::draw_moderation_feedback(net->moderation(), in_menu);
         if (online && !in_menu && !chat_open)
-            match_audio.draw_caption();
+            match_audio.draw_caption(!scores_open && net->buy_phase() && net->self_alive());
         imgui->end_frame();
 #if !defined(__EMSCRIPTEN__)
         glEnable(GL_FRAMEBUFFER_SRGB);

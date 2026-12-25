@@ -20,7 +20,7 @@ public:
     void objective(const ObjectiveEventMsg& event) { announcements_.objective(event); }
     void update(eng::AudioEngine* mixer, const Settings& settings, bool lobby, float dt);
     void leave(eng::AudioEngine* mixer);
-    void draw_caption() const;
+    void draw_caption(bool shopping) const;
 
 private:
     std::filesystem::path folder_;

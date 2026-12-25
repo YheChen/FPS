@@ -12,6 +12,7 @@
 #include "game/client/net_client.h"
 #include "game/client/settings.h"
 #include "game/client/ui.h"
+#include "game/client/weapon_controls.h"
 #include "game/shared/objectives.h"
 
 namespace game {
@@ -117,7 +118,7 @@ void MatchAudio::update(eng::AudioEngine* mixer, const Settings& settings, bool 
                    info.music != MusicCue::None && static_cast<bool>(sting_));
 }
 
-void MatchAudio::draw_caption() const {
+void MatchAudio::draw_caption(bool shopping) const {
     if (caption_time_ <= 0.0f || caption_.empty())
         return;
     const auto screen = ImGui::GetIO().DisplaySize;
@@ -127,8 +128,13 @@ void MatchAudio::draw_caption() const {
     const auto text = ImGui::CalcTextSize(begin, end);
     const float scale = ui::scale();
     const float x = (screen.x - text.x) * 0.5f;
-    const float y = screen.y * 0.72f - text.y * 0.5f;
     const float pad = 6.0f * scale;
+    float y = screen.y * 0.72f - text.y * 0.5f;
+    if (shopping) {
+        const float bottom =
+            screen.y * 0.5f + ShopControls::kHalfHeight * ShopControls::scale(screen.x, screen.y);
+        y = std::min(screen.y - text.y - pad, bottom + 2.0f * pad);
+    }
     layer->AddRectFilled({x - 2 * pad, y - pad}, {x + text.x + 2 * pad, y + text.y + pad},
                          IM_COL32(8, 16, 25, 220), 4.0f * scale);
     layer->AddText({x, y}, ui::accent, begin, end);

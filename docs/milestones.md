@@ -4166,7 +4166,11 @@ the owner of a flag from the team gaining a point. A delayed summary wins
 over stale objective chatter. One line plays at a time with captions,
 including when muted or before the browser accepts a gesture. Music ducks
 to 28% for speech and the final linked limiter caps peaks at 0.98. The
-Audio tab keeps all five volume controls together. No protocol change.
+Audio tab keeps all five volume controls together. A hosted Search capture
+caught a caption over the purchase instructions. While shopping, the
+caption now follows the bottom edge of the shop. Survival finished before
+the browser sampled its last frame. The announcer check verifies the match
+summary and result cue when it reaches a scoreboard. No protocol change.
 
 **Measured results.** The 14 repeatable clips total 2,847,346 bytes before
 compression and 2,141,543 bytes as a single gzip stream. Two builds gave

@@ -19,6 +19,7 @@
 
 #include "engine/assets/paths.h"
 #include "engine/net/byte_buffer.h"
+#include "game/shared/traversal.h"
 #include "game/shared/zombies.h"
 
 namespace game {
@@ -224,8 +225,10 @@ bool valid_event(const ReplayEvent& entry) {
          event.data.front() != static_cast<std::uint8_t>(MessageType::ClientHello)))
         return false;
     if (entry.control != ReplayControl::None) {
-        if (!entry.add_bot.empty() || !event.data.empty())
+        if (!entry.add_bot.empty() || !event.data.empty() || entry.team_a)
             return false;
+        if (entry.control == ReplayControl::OpenDoor || entry.control == ReplayControl::CloseDoor)
+            return event.peer < kMaxDoors;
         if (entry.control == ReplayControl::BreakCover)
             return event.peer > 0 && event.peer <= kMaxBreakables;
         return entry.control >= ReplayControl::PauseA &&
@@ -384,6 +387,7 @@ std::vector<std::uint8_t> encode_replay(const Replay& replay) {
     w.u32(replay.checksum);
     w.u16(replay.zombie_round);
     w.u8(replay.zombie_crowd);
+    w.u32(replay.open_doors);
     w.u8(static_cast<std::uint8_t>(replay.arsenal.size()));
     for (const auto& gun : replay.arsenal.weapons) {
         if (!valid_weapon(gun))
@@ -442,6 +446,10 @@ std::optional<Replay> decode_replay(std::span<const std::uint8_t> bytes) {
     replay.checksum = r.u32().value_or(0);
     replay.zombie_round = r.u16().value_or(0);
     replay.zombie_crowd = r.u8().value_or(0xff);
+    const auto open_doors = r.u32();
+    if (!open_doors)
+        return std::nullopt;
+    replay.open_doors = *open_doors;
     const auto weapons = r.u8();
     if (!warmup || *warmup > 1 || !restarted || (*restarted & ~5) || !weapons ||
         !valid_header(replay, *weapons))

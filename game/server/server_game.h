@@ -29,6 +29,7 @@
 #include "game/shared/breakables.h"
 #include "game/shared/challenges.h"
 #include "game/shared/cosmetics.h"
+#include "game/shared/door_collision.h"
 #include "game/shared/grenade.h"
 #include "game/shared/health.h"
 #include "game/shared/highlight.h"
@@ -97,6 +98,7 @@ public:
     static bool supports_rules(const HouseRules& rules, MatchMode mode, std::size_t weapon_count);
     const HouseRules& rules() const { return rules_; }
     std::uint64_t broken() const { return cover_.broken; }
+    std::uint32_t open_doors() const { return open_doors_; }
     MatchMode mode() const { return objectives_.state.mode; }
 
     // Supply the current map and its successors in rotation order.
@@ -493,6 +495,7 @@ private:
     void reset_zombie_wallet(std::uint8_t id, std::uint32_t points);
     void lose_latest_perk(std::uint8_t id, eng::IServerTransport& net);
     void refresh_routes();
+    void invalidate_routes();
     void zombie_use(std::uint8_t id, bool held, eng::IServerTransport& net);
     void give_points(std::uint8_t id, std::uint32_t amount);
     std::vector<ZombieView> zombie_views(std::uint8_t viewer) const;
@@ -544,6 +547,10 @@ private:
     NavGrid nav_;
     std::vector<NavGrid> rotation_nav_;
     MapMarkers markers_;
+    DoorCollision door_collision_;
+    std::uint32_t open_doors_ = 0;
+    void set_open_doors(std::uint32_t opened);
+    void use_door(std::uint8_t id, const InputCommand& command, std::uint32_t& toggled);
     BreakState cover_;
     BreakCollision cover_collision_;
     void sync_cover(std::uint64_t previous);

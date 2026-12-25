@@ -5,12 +5,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
+#include "engine/assets/surface.h"
+#include "game/shared/door_collision.h"
 #include "game/shared/input_command.h"
+#include "game/shared/lift_motion.h"
 #include "game/shared/map_geometry.h"
+#include "game/shared/protocol.h"
 #include "game/shared/traversal.h"
+#include "game/shared/visibility.h"
 #include "game/shared/weapon.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
@@ -454,6 +460,143 @@ TEST_CASE("both arena03 pads clear the walls and land on target from the centre 
             CHECK(glm::distance(player.position, pad.target) < 0.5f);
         }
     }
+}
+
+TEST_CASE("opening a solid door clears the path and reveals an opponent",
+          "[movement][door][visibility]") {
+    TestArena arena;
+    const game::Door leaves[] = {{{0, 1.75f, -1}, {1.8f, 3.5f, 0.1f}},
+                                 {{4, 1.75f, -1}, {1.8f, 3.5f, 0.1f}, true}};
+    game::DoorCollision doors;
+    doors.install(arena.world, leaves);
+    game::VisibilityQuery query;
+    query.viewer.flags = query.target.flags = game::kFlagAlive | game::kFlagOnGround;
+    query.target.player_id = 1;
+    query.target.position.z = -5.0f;
+    std::uint32_t rays = 0;
+    const std::vector<game::InputCommand> walk(40, command_with(kForward));
+    const auto wood = arena.world.raycast({0, 1, 0}, {0, 0, -1}, 2.0f);
+    REQUIRE(wood);
+    CHECK(wood->material == static_cast<std::uint32_t>(eng::Surface::Wood));
+    CHECK_FALSE(game::should_replicate(query, arena.world, {}, rays));
+    CHECK(simulate(arena, walk, {}).position.z > -0.6f);
+    doors.apply(arena.world, 1);
+    CHECK(game::should_replicate(query, arena.world, {}, rays));
+    CHECK(simulate(arena, walk, {}).position.z < -2.0f);
+    const auto metal = arena.world.raycast({4, 1, 0}, {0, 0, -1}, 2.0f);
+    REQUIRE(metal);
+    CHECK(metal->material == static_cast<std::uint32_t>(eng::Surface::Metal));
+    doors.apply(arena.world, 2);
+    CHECK_FALSE(game::should_replicate(query, arena.world, {}, rays));
+    CHECK_FALSE(arena.world.raycast({4, 1, 0}, {0, 0, -1}, 2.0f));
+}
+
+TEST_CASE("ladder movement requires facing the rungs and jump lets go", "[movement][ladder]") {
+    TestArena arena;
+    game::Traversal traversal;
+    traversal.ladders.push_back({{0, 2, 0}, {1.5f, 4, 1}});
+    game::PlayerState player;
+    player.on_ground = true;
+    eng::CharacterController controller{arena.world, player.position};
+    const auto move = [&](game::InputCommand command, int ticks) {
+        for (int i = 0; i < ticks; ++i)
+            game::advance_player(player, command, game::kTickSeconds, controller, arena.world,
+                                 game::kMove, traversal);
+    };
+    SECTION("facing away walks normally") {
+        move(command_with(kForward, glm::radians(180.0f)), 20);
+        CHECK(player.position.y == Approx(0.0f).margin(0.02f));
+        CHECK(player.position.z > 1.0f);
+    }
+    SECTION("climb, hold, descend, let go") {
+        move(command_with(kForward), 40);
+        CHECK(player.position.y == Approx(2.0f).margin(0.02f));
+        CHECK_FALSE(player.on_ground);
+        move({}, 12);
+        CHECK(player.position.y == Approx(2.0f).margin(0.02f));
+        move(command_with(static_cast<std::uint8_t>(game::Button::Back)), 20);
+        CHECK(player.position.y == Approx(1.0f).margin(0.02f));
+        move(command_with(kJump), 1);
+        CHECK(player.velocity.z > 0.0f);
+        move({}, 70);
+        CHECK(player.on_ground);
+        CHECK(player.position.z > 0.5f);
+    }
+    SECTION("a blocked landing cannot pull the player through a ceiling") {
+        arena.world.add_static_box({0, 3.9f, -2}, {2, 0.1f, 1.5f});
+        arena.world.add_static_box({0, 5.5f, -2}, {2, 0.1f, 1.5f});
+        move(command_with(kForward), 100);
+        CHECK(player.position.y == Approx(4.0f).margin(0.02f));
+        CHECK(player.position.z == Approx(0.0f).margin(0.02f));
+        CHECK(player.tech.mantle_ticks == 0);
+        CHECK_FALSE(player.on_ground);
+    }
+}
+
+TEST_CASE("both Twinspan ladders mantle onto the upper floor", "[movement][ladder]") {
+    const auto arena = test::load_arena("twinspan.glb");
+    REQUIRE(arena);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, arena->first);
+    const auto& traversal = arena->second.traversal;
+    REQUIRE(traversal.ladders.size() == 2);
+    for (const auto& ladder : traversal.ladders) {
+        CAPTURE(ladder.center.x);
+        game::PlayerState player;
+        player.position = ladder.center + ladder.outward * 1.5f;
+        player.position.y -= ladder.size.y * 0.5f;
+        player.on_ground = true;
+        eng::CharacterController controller{world, player.position};
+        int mantle_ticks = 0;
+        for (std::uint32_t tick = 1; tick <= 110; ++tick) {
+            game::advance_player(player, command_with(kForward), game::kTickSeconds, controller,
+                                 world, game::kMove, traversal, tick);
+            if (player.tech.mantle_ticks > 0)
+                ++mantle_ticks;
+            if (mantle_ticks > 0 && player.on_ground)
+                break;
+        }
+        CHECK(mantle_ticks == game::kMantleTicks - 1);
+        CHECK(player.on_ground);
+        CHECK(player.position.y == Approx(4.2f).margin(0.02f));
+        CHECK(player.position.z < 6.0f);
+        const auto back = command_with(static_cast<std::uint8_t>(game::Button::Back));
+        bool descended = false;
+        for (int tick = 0; tick < 115; ++tick) {
+            game::advance_player(player, back, game::kTickSeconds, controller, world, game::kMove,
+                                 traversal);
+            if (player.velocity.y == -game::kLadderSpeed)
+                descended = true;
+        }
+        CHECK(descended);
+        CHECK(player.position.y == Approx(0.0f).margin(0.02f));
+        CHECK(player.on_ground);
+    }
+}
+
+TEST_CASE("a lift carries a grounded rider up and down and moves ray collision",
+          "[movement][lift]") {
+    TestArena arena;
+    game::Traversal traversal;
+    const game::Lift lift{{0, -0.12f, 0}, {2.4f, 0.24f, 2.4f}, {0, 4.08f, 0}};
+    traversal.lifts.push_back(lift);
+    game::install_lifts(arena.world, traversal);
+    game::PlayerState player;
+    player.position.x = 0.5f;
+    eng::CharacterController controller{arena.world, player.position};
+    for (std::uint32_t tick = 1; tick <= game::kLiftCycleTicks; ++tick) {
+        CAPTURE(tick);
+        game::advance_player(player, {}, game::kTickSeconds, controller, arena.world, game::kMove,
+                             traversal, tick);
+        const float deck = game::lift_position(lift, tick).y + lift.size.y * 0.5f;
+        REQUIRE(player.on_ground);
+        REQUIRE(player.position.y == Approx(deck).margin(0.02f));
+        REQUIRE(player.position.x == Approx(0.5f).margin(0.01f));
+        const auto hit = arena.world.raycast({0, 6, 0}, {0, -1, 0}, 7.0f);
+        REQUIRE(hit);
+        REQUIRE(hit->position.y == Approx(deck).margin(0.001f));
+    }
+    CHECK(arena.world.body_count() == 2);
 }
 
 TEST_CASE("teleporting redirects speed and facing and blocks the return gate for half a second",

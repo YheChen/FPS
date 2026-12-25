@@ -83,6 +83,7 @@
 #include "game/client/minimap_view.h"
 #include "game/client/mode_display.h"
 #include "game/client/moderation_ui.h"
+#include "game/client/moving_scenery.h"
 #include "game/client/net_client.h"
 #include "game/client/objective_models.h"
 #include "game/client/pickup_items.h"
@@ -123,6 +124,7 @@
 #include "game/shared/break_damage.h"
 #include "game/shared/breakables.h"
 #include "game/shared/cosmetics.h"
+#include "game/shared/door_collision.h"
 #include "game/shared/duel.h"
 #include "game/shared/footsteps.h"
 #include "game/shared/grenade.h"
@@ -131,6 +133,7 @@
 #include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
 #include "game/shared/interpolation.h"
+#include "game/shared/lift_motion.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/penetration.h"
@@ -1303,13 +1306,28 @@ int main(int argc, char** argv) {
     // the flash itself.
     std::unordered_map<std::uint8_t, glm::mat4> remote_hand_transforms;
 
+    eng::PhysicsWorld world;
     game::MapMarkers arena_markers;
+    game::DoorCollision doors;
+    game::MovingScenery scenery;
+    bool practice_use = false;
+    std::uint32_t open_doors = 0;
+    std::uint32_t map_tick = 0;
+    const auto sync_scenery = [&](std::uint32_t mask, std::uint32_t tick, bool reset) {
+        open_doors = mask;
+        map_tick = tick;
+        doors.apply(world, mask);
+        game::sync_lifts(world, arena_markers.traversal, tick);
+        if (reset) {
+            scenery.reset();
+            practice_use = false;
+        }
+    };
     game::MinimapView minimap;
     game::BreakState practice_cover;
     bool seen_cover = false;
     game::TraversalEffects traversal_fx;
     glm::mat4 light_view_projection{1.0f};
-    eng::PhysicsWorld world;
     game::Ragdolls ragdolls(world, *character_skeleton);
     glm::vec3 spawn{};
     // Optional because the map can change under it: a CharacterController
@@ -1404,6 +1422,9 @@ int main(int argc, char** argv) {
         remote_animations.clear();
         zombie_figures.clear();
         world = eng::PhysicsWorld{};
+        doors.install(world, arena_markers.traversal.doors);
+        game::install_lifts(world, arena_markers.traversal);
+        sync_scenery(0, 0, true);
         cover.install(world, arena_markers.breakables);
         barriers.install(world, arena_markers);
         barriers.apply(world, 0xffff);  // Disabled outside Zombies, including practice.
@@ -1497,6 +1518,7 @@ int main(int argc, char** argv) {
         seen_cover = false;
         practice_cover = {};
         sync_cover(0, true);
+        sync_scenery(0, 0, true);
         barriers.apply(world, 0xffff);
     };
 
@@ -1723,6 +1745,13 @@ int main(int argc, char** argv) {
     const auto watch = [&](game::Replay recording) {
         if (!game::valid_replay_map(recording.map_path) || !recording.map_path.ends_with(".glb") ||
             (recording.map_path != map_path && !load_arena(recording.map_path)) ||
+            !game::valid_door_mask(recording.open_doors, arena_markers.traversal.doors.size()) ||
+            std::ranges::any_of(recording.events,
+                                [&](const game::ReplayEvent& event) {
+                                    return (event.control == game::ReplayControl::OpenDoor ||
+                                            event.control == game::ReplayControl::CloseDoor) &&
+                                           event.event.peer >= arena_markers.traversal.doors.size();
+                                }) ||
             game::marker_error(arena_markers, recording.mode) ||
             ((recording.mode == game::MatchMode::GunGame || game::party_mode(recording.mode)) &&
              recording.arsenal.size() != game::kMaxWeapons)) {
@@ -1912,6 +1941,12 @@ int main(int argc, char** argv) {
             return 1;
         }
         fly.camera = *preview;
+        if (!game::valid_door_mask(args.preview_doors.value_or(0),
+                                   arena_markers.traversal.doors.size())) {
+            eng::log::error("Door preview refers to a leaf outside this map");
+            return 1;
+        }
+        sync_scenery(args.preview_doors.value_or(0), args.preview_tick.value_or(0), true);
     } else if (args.horde_benchmark) {
         fly.camera = game::horde_camera();
     }
@@ -2287,6 +2322,8 @@ int main(int argc, char** argv) {
             const bool was_connecting = connecting();
             const auto previous_phase = net->match_phase();
             net->advance_effects(static_cast<float>(dt));
+            if (net->server_map() == map_path)
+                net->set_door_count(arena_markers.traversal.doors.size());
             net->poll();
             // A first map download can defer the rest of this frame.
             if (was_connecting && !connecting()) {
@@ -2307,7 +2344,7 @@ int main(int argc, char** argv) {
                 // Drop actions in flight across either timeout boundary.
                 // Fresh full snapshots restore position and the held weapon.
                 if (net->paused() || !prediction->pending().empty())
-                    prediction->reset(player.position);
+                    prediction->reset(player.position, net->infected(), net->server_tick());
                 recent_commands.clear();
                 weapon_history.clear();
                 shot_ledger.clear();
@@ -2490,6 +2527,9 @@ int main(int argc, char** argv) {
                     map_error = map_path + ": " + *issue;
                 }
             }
+            if (!map_error && net->state() == game::NetClient::State::InGame &&
+                !game::valid_door_mask(net->open_doors(), arena_markers.traversal.doors.size()))
+                map_error = "Server sent a door outside the current map.";
             // Made it in: whatever we were waiting out is over.
             if (net->state() == game::NetClient::State::InGame && reconnect.waiting()) {
                 eng::log::info("Reconnected after {} attempt(s)", reconnect.attempts);
@@ -2542,6 +2582,7 @@ int main(int argc, char** argv) {
         // Apply reliable round spawns after a map rebuild and before
         // predicting the first input at the new position.
         if (online) {
+            prediction->track_doors(doors, net->open_doors());
             barriers.apply(world, net->match_mode() == game::MatchMode::Zombies
                                       ? net->economy().opened
                                       : std::uint16_t{0xffff});
@@ -2554,7 +2595,7 @@ int main(int argc, char** argv) {
             for (const auto& respawn : net->take_respawn_events()) {
                 ragdolls.remove(respawn.player);
                 if (respawn.player == net->my_id()) {
-                    prediction->reset(respawn.position, net->infected());
+                    prediction->reset(respawn.position, net->infected(), net->server_tick());
                     player = prediction->state();
                     previous_player = player;
                     // A duel starts looking down the arena at the opponent.
@@ -2577,6 +2618,8 @@ int main(int argc, char** argv) {
             }
             playback->advance(theater, paused ? 0.0 : dt);
             sync_cover(playback->cursor.game().broken(), seeking);
+            sync_scenery(playback->cursor.game().open_doors(),
+                         playback->cursor.game().current_tick(), seeking);
             if (playback->replay.mode == game::MatchMode::Zombies)
                 barriers.apply(world, playback->cursor.game().economy().opened);
         }
@@ -2679,6 +2722,8 @@ int main(int argc, char** argv) {
                     game::set_button(command, game::Button::Grenade,
                                      now >= 1.0 && now < 1.0 + *args.grenade_cook);
                 }
+                if (args.auto_door && command.sequence == 120)
+                    game::set_button(command, game::Button::Use, true);
                 if (args.auto_walk) {
                     game::set_button(command, game::Button::Forward, true);
                 }
@@ -2909,11 +2954,24 @@ int main(int argc, char** argv) {
                 }
 #endif
             }
+            const bool use = game::has_button(command, game::Button::Use);
+            if (use && !practice_use) {
+                if (const auto index = game::usable_door(arena_markers.traversal, world, player,
+                                                         command, movement)) {
+                    const auto bit = std::uint32_t{1} << *index;
+                    if (!(open_doors & bit) ||
+                        !game::blocks_door(arena_markers.traversal.doors[*index], player)) {
+                        open_doors ^= bit;
+                        doors.apply(world, open_doors);
+                    }
+                }
+            }
+            practice_use = use;
             bool target_hit = false;
             const bool was_on_ground = player.on_ground;
             const auto crossing =
                 game::advance_player(player, command, game::kTickSeconds, *controller, world,
-                                     movement, arena_markers.traversal);
+                                     movement, arena_markers.traversal, ++map_tick);
             crossed(crossing, player);
             if (crossing.exit_yaw) {
                 previous_player = player;
@@ -3296,8 +3354,13 @@ int main(int argc, char** argv) {
             // Reconciliation: rewind to the authoritative state and replay
             // unacked inputs.
             if (const auto ack = net->take_self_ack()) {
-                const auto result =
-                    prediction->reconcile(ack->state, ack->last_processed_input, ack->yaw);
+                const auto result = prediction->reconcile(ack->state, ack->last_processed_input,
+                                                          ack->yaw, ack->server_tick);
+                if (args.auto_door) {
+                    eng::log::info("door: tick={} ack={} open={} pred_err={:.4f}m server_z={:.3f}m",
+                                   ack->server_tick, ack->last_processed_input, net->open_doors(),
+                                   result.error_meters, ack->state.position.z);
+                }
                 if (result.exit_yaw)
                     crossed({false, result.exit_yaw}, prediction->state());
                 if (args.auto_fire && arsenal.at(loadout.slot).rocket && player.on_ground &&
@@ -3329,6 +3392,9 @@ int main(int argc, char** argv) {
                 }
             }
             prediction->update_smoothing(static_cast<float>(dt));
+            sync_scenery(net->self_alive() ? prediction->open_doors() : net->open_doors(),
+                         net->self_alive() ? prediction->predicted_tick() : net->server_tick(),
+                         false);
 
             // Remote render time trails the newest snapshot; advance at tick
             // rate and gently slew toward the target to absorb jitter.
@@ -3685,6 +3751,10 @@ int main(int argc, char** argv) {
         }
 
         if (mode != Mode::Editor) {
+            for (const auto& part :
+                 scenery.update(arena_markers.traversal, open_doors, map_tick,
+                                static_cast<float>(dt), mode == Mode::MapPreview))
+                draw_items.push_back({part.model, DrawKind::Cube, -1, part.tint});
             for (const auto& item : cover.opaque(static_cast<float>(dt))) {
                 const auto kind = item.mesh == game::BreakEffects::Mesh::Crate ? DrawKind::Crate
                                   : item.mesh == game::BreakEffects::Mesh::Fragment

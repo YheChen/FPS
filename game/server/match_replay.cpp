@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "engine/core/sha1.h"
+#include "game/shared/lift_motion.h"
 
 namespace game {
 MatchReplay::MatchReplay(const MapGeometry& map, const Replay& replay)
@@ -23,6 +24,9 @@ void MatchReplay::restart() {
     g.replaying_ = true;
     g.replay_first_tick_ = replay_.restarted;
     g.tick_ = replay_.start_tick;
+    sync_lifts(g.world_, g.markers_.traversal, g.tick_);
+    if (valid_door_mask(replay_.open_doors, g.markers_.traversal.doors.size()))
+        g.set_open_doors(replay_.open_doors);
     g.overtime_ = replay_.overtime;
     g.next_spawn_ = replay_.next_spawn;
     g.zombie_start_round_ = replay_.zombie_round;
@@ -68,6 +72,17 @@ void MatchReplay::pump() {
                 g.sync_cover(previous);
         } else if (input.control == ReplayControl::RestoreCover) {
             game_->restore_cover();
+        } else if (input.control == ReplayControl::OpenDoor ||
+                   input.control == ReplayControl::CloseDoor) {
+            // The normal Use command already ran. Record absolute transitions
+            // so applying the post-tick event cannot toggle the door twice.
+            const auto index = input.event.peer;
+            if (index < kMaxDoors && index < game_->markers_.traversal.doors.size()) {
+                const auto bit = std::uint32_t{1} << index;
+                game_->set_open_doors(input.control == ReplayControl::OpenDoor
+                                          ? open_doors() | bit
+                                          : open_doors() & ~bit);
+            }
         } else if (input.control == ReplayControl::Resume) {
             game_->resume_match();
         } else if (input.control != ReplayControl::None) {

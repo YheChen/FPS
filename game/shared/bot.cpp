@@ -623,6 +623,7 @@ InputCommand decide(BotState& state, const BotSenses& senses, const BotConfig& c
         set_button(command, Button::Fire, false);
     }
 
+    follow_moving_route(command, state, senses);
     return command;
 }
 
@@ -677,7 +678,7 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
         route.repath_timer = config.route_repath_seconds;
     };
 
-    if (chase) {
+    if (chase && !route.crossing) {
         // Stacked destinations can have identical X/Z. A storey has at
         // least standing clearance, so an ordinary jump keeps the route.
         const bool stale = route.roaming || route.repath_timer <= 0.0f ||
@@ -686,7 +687,7 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
         if (stale) {
             plan(*chase, /*roaming=*/false);
         }
-    } else if (!route.roaming || done()) {
+    } else if (!route.crossing && (!route.roaming || done())) {
         // Nowhere to be. Somewhere reachable, and a real walk away; a few
         // rolls, and the last one stands if none is far enough -- a small
         // map's longest walk is still a walk.
@@ -708,17 +709,28 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
     // Waypoints reached fall away. Several can go at once: a bot pushed
     // sideways by a fight may find itself past the next two corners.
     route.entering_link = false;
+    float patience = config.route_stuck_seconds;
     while (!done()) {
         const auto& point = route.points[route.next];
-        if (route.next + 1 < route.points.size() &&
-            grid.is_link(point, route.points[route.next + 1])) {
+        const auto* link = route.next + 1 < route.points.size()
+                               ? grid.link_between(point, route.points[route.next + 1])
+                               : nullptr;
+        if (link) {
             // Near the entrance is not through it. A teleport can fire
             // before a tick ever sees the bot inside the waypoint radius.
-            if (glm::distance(position, route.points[route.next + 1]) <=
-                config.route_waypoint_radius) {
+            if (glm::distance(position, link->exit) <= config.route_waypoint_radius &&
+                (link->kind == NavLinkKind::Trigger ||
+                 std::abs(position.y - link->exit.y) < 0.1f)) {
+                route.crossing = false;
+                route.boarding = false;
                 route.next += 2;
                 continue;
             }
+            if (link->kind != NavLinkKind::Trigger &&
+                glm::distance(position, point) <= config.route_waypoint_radius)
+                route.crossing = true;
+            if (route.crossing && link->kind == NavLinkKind::Lift)
+                patience += kLiftCycleTicks * kTickSeconds;
             route.entering_link = true;
             break;
         }
@@ -736,18 +748,92 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
     // outright. A chase replans at once next tick, a roam picks somewhere
     // else, and either beats leaning on the same lip for the rest of the
     // match.
-    if (horizontal_distance(position, route.progress_anchor) >= config.route_stuck_distance) {
+    if (horizontal_distance(position, route.progress_anchor) >= config.route_stuck_distance ||
+        (route.crossing &&
+         std::abs(position.y - route.progress_anchor.y) >= config.route_stuck_distance)) {
         route.progress_anchor = position;
         route.stuck_timer = 0.0f;
     } else {
         route.stuck_timer += dt;
-        if (route.stuck_timer >= config.route_stuck_seconds) {
+        if (route.stuck_timer >= patience) {
             route = BotRoute{};
             route.progress_anchor = position;
             return std::nullopt;
         }
     }
     return route.points[route.next];
+}
+
+void follow_moving_route(InputCommand& command, BotState& state, const BotSenses& senses) {
+    if (!senses.navigation || !senses.has_waypoint || senses.blind_ticks || senses.interact ||
+        senses.purchase != BuyItem::None || has_button(command, Button::Use) ||
+        has_button(command, Button::Grenade) || senses.mark_strike)
+        return;
+
+    const auto& grid = *senses.navigation;
+    const auto tick = grid.lift_tick();
+    auto& route = state.route;
+    const auto& map = grid.traversal();
+    const auto feet = senses.position;
+    // The ordinary combat strafe and random jumps can throw us off an
+    // edge. Keep the held weapon, and align the view with the crossing.
+    const auto face = [&](glm::vec3 target) {
+        command.buttons = 0;
+        command.pitch = state.aim_pitch = 0.0f;
+        command.yaw = state.aim_yaw = yaw_towards(feet, target);
+    };
+    if (!map.doors.empty() && !senses.used_last_tick) {
+        const auto cell = grid.cell_of(senses.waypoint);
+        const auto id = cell ? grid.closed_door(*cell) : 0;
+        if (id != 0) {
+            const auto& door = map.doors[static_cast<std::size_t>(id - 1)];
+            const auto half = 0.5f * door.size;
+            // Aim at the near side of a wide double leaf. The centre can
+            // be beyond reach even when a bot is pressed against the door.
+            const auto eye = feet + glm::vec3{0, senses.eye_height, 0};
+            const auto nearest = glm::clamp(eye, door.center - half, door.center + half);
+            const auto target = glm::mix(nearest, door.center, 0.05f);
+            const auto hit =
+                door_in_reach(map.doors, eye, view_direction(yaw_towards(eye, target), 0));
+            if (hit && *hit == static_cast<std::size_t>(id - 1)) {
+                face(target);
+                set_button(command, Button::Use, true);
+                return;
+            }
+        }
+    }
+    if (!route.crossing || route.next + 1 >= route.points.size())
+        return;
+    const auto* link = grid.link_between(route.points[route.next], route.points[route.next + 1]);
+    if (!link)
+        return;
+    if (link->kind == NavLinkKind::Ladder) {
+        const auto& ladder = map.ladders[link->marker];
+        const auto delta = glm::abs(feet - ladder.center);
+        const bool inside = delta.x <= 0.5f * ladder.size.x && delta.z <= 0.5f * ladder.size.z;
+        face(inside ? feet - ladder.outward : link->entry);
+        set_button(command, Button::Forward, true);
+    } else if (link->kind == NavLinkKind::Lift) {
+        const auto& lift = map.lifts[link->marker];
+        const auto platform = lift_position(lift, tick);
+        const auto half = lift.size * 0.5f;
+        const auto delta = glm::abs(feet - platform);
+        const bool aboard =
+            delta.x <= half.x && delta.z <= half.z && std::abs(feet.y - platform.y - half.y) < 0.1f;
+        if (std::abs(feet.y - link->exit.y) < 0.05f) {
+            face(link->exit);
+            set_button(command, Button::Forward, true);
+            return;
+        }
+        // Only set off if there is time to board before the next trip.
+        // Brake before the centre and coast to a stop while riding.
+        const bool docked = std::abs(platform.y + half.y - link->entry.y) < 0.05f;
+        route.boarding =
+            docked && (route.boarding || lift_position(lift, tick + kLiftBoardTicks) == platform);
+        face(platform);
+        set_button(command, Button::Forward,
+                   (aboard || route.boarding) && horizontal_distance(feet, platform) > 0.45f);
+    }
 }
 
 }  // namespace game

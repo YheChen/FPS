@@ -200,6 +200,9 @@ struct BotSenses {
     // nearest wall.
     bool has_waypoint = false;
     glm::vec3 waypoint{0.0f};
+    // Read-only routing data for this decision, never retained in BotState.
+    const NavGrid* navigation = nullptr;
+    bool used_last_tick = false;
 
     // Exact destination, retained after navigate() exhausts the waypoints.
     // A bot capturing a point must stay there while fighting.
@@ -218,14 +221,16 @@ struct BotSenses {
     bool sliding = false;
 };
 
-// Where a bot is going and how far along it is. Owned by BotState and
-// updated only by navigate(), which is the one place a route is chosen.
+// Only navigate() chooses a route. The command also remembers when a
+// bot has committed to boarding a platform on that route.
 struct BotRoute {
     std::vector<glm::vec3> points;  // from find_path: the goal is the last
     std::size_t next = 0;           // index into points; == size() when done
     glm::vec3 goal{0.0f};
     bool roaming = false;        // a goal of the bot's own choosing, not an enemy
     bool entering_link = false;  // keep steering to the trigger until it fires
+    bool crossing = false;       // do not replan from a lift or halfway up a ladder
+    bool boarding = false;       // keep walking once a safe boarding window was chosen
     float repath_timer = 0.0f;
     // Stuck detection: where the bot last made progress, and for how long it
     // has failed to since.
@@ -292,6 +297,10 @@ std::optional<glm::vec3> navigate(BotState& state, const NavGrid& grid, const gl
                                   float dt, std::uint32_t seed,
                                   std::span<const glm::vec3> teammates = {},
                                   const MoveConfig& movement = kMove);
+
+// Use the same view ray and input buttons as a player to open a door,
+// climb or board a waiting platform. Shared by ordinary and Zombie allies.
+void follow_moving_route(InputCommand& command, BotState& state, const BotSenses& senses);
 
 // Steer along a unit direction in the XZ plane while looking along yaw.
 void press_toward(InputCommand& command, const glm::vec2& direction, float yaw);

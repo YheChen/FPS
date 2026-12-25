@@ -124,6 +124,29 @@ void PhysicsWorld::set_static_box_enabled(StaticBoxId box, bool enabled) {
     impl_->broadphase_dirty = true;
 }
 
+void PhysicsWorld::set_platform(std::size_t slot, glm::vec3 center, glm::vec3 half_extents,
+                                std::uint32_t material) {
+    auto& bodies = impl_->system.GetBodyInterface();
+    auto& platforms = impl_->platforms;
+    const JPH::RVec3 position(to_jolt(center));
+    if (slot < platforms.size()) {
+        if (!platforms[slot].IsInvalid()) {
+            // The simulation carries riders explicitly. Don't integrate
+            // any extra motion from the physics world's render-clock step.
+            bodies.SetPositionAndRotationWhenChanged(
+                platforms[slot], position, JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
+        }
+        return;
+    }
+    ENG_ASSERT(slot == platforms.size(), "platforms must be installed in order");
+    JPH::BodyCreationSettings settings(new JPH::BoxShape(to_jolt(half_extents), 0.0f), position,
+                                       JPH::Quat::sIdentity(), JPH::EMotionType::Kinematic,
+                                       phys_internal::layers::kPlatform);
+    settings.mUserData = material;
+    platforms.push_back(bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate));
+    impl_->broadphase_dirty = true;
+}
+
 void PhysicsWorld::optimize() {
     if (impl_->broadphase_dirty) {
         impl_->system.OptimizeBroadPhase();

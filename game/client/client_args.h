@@ -28,6 +28,9 @@ struct ClientArgs {
                                 // block on swap (macOS throttles occluded windows)
     eng::NetSimConfig net_sim;  // --fake-latency/--fake-jitter/--fake-loss
     // Automated-verification hooks (harmless in normal play):
+    std::optional<std::uint32_t> preview_doors;
+    std::optional<std::uint32_t> preview_tick;
+    bool auto_door = false;
     bool screenshot_phone = false;
     bool screenshot_minimap = false;
     bool minimap_trace = false;

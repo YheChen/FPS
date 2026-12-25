@@ -65,6 +65,7 @@ struct RouteNames {
 
 constexpr RouteNames pad_names{"jumppad_", "", "_target"};
 constexpr RouteNames teleport_names{"teleport_", "_in", "_out"};
+constexpr RouteNames lift_names{"lift_", "", "_top"};
 
 // Remote player poses use signed Q8.8 for both metres and metres/second.
 bool in_pose_range(glm::vec3 value) {
@@ -83,6 +84,59 @@ std::optional<glm::vec3> box_size(const glm::mat4& t) {
         return std::nullopt;
     return size;
 }
+
+struct TraversalBoxes {
+    std::vector<std::optional<Door>> doors;
+    std::vector<std::optional<Ladder>> ladders;
+
+    bool add(const eng::GltfNode& node, std::size_t node_count) {
+        const std::string_view name = node.name;
+        const bool door = name.starts_with("door_");
+        const auto index = index_of(name.substr(door ? 5u : 7u));
+        const auto size = box_size(node.transform);
+        if (!index || *index >= node_count || !size)
+            return false;
+
+        const glm::vec3 center{node.transform[3]};
+        const auto put = [&](auto& slots, auto value) {
+            if (slots.size() <= *index)
+                slots.resize(*index + 1);
+            if (slots[*index])
+                return false;
+            slots[*index] = value;
+            return true;
+        };
+
+        // Both fields are optional. If present, require exactly one typed key.
+        std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(nullptr, yyjson_doc_free);
+        if (!node.extras.empty()) {
+            doc.reset(yyjson_read(node.extras.data(), node.extras.size(), 0));
+            if (yyjson_obj_size(yyjson_doc_get_root(doc.get())) != 1)
+                return false;
+        }
+        if (door) {
+            auto* metal = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "metal");
+            return *index < kMaxDoors && (!doc || yyjson_is_bool(metal)) &&
+                   put(doors, Door{center, *size, yyjson_get_bool(metal)});
+        }
+        Ladder ladder{center, *size};
+        if (doc) {
+            auto* axis = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "outward");
+            if (!yyjson_is_str(axis))
+                return false;
+            const std::string_view facing{yyjson_get_str(axis), yyjson_get_len(axis)};
+            if (facing == "+x")
+                ladder.outward = {1, 0, 0};
+            else if (facing == "-x")
+                ladder.outward = {-1, 0, 0};
+            else if (facing == "-z")
+                ladder.outward = {0, 0, -1};
+            else if (facing != "+z")
+                return false;
+        }
+        return put(ladders, ladder);
+    }
+};
 
 constexpr std::size_t max_barriers = 16;
 constexpr std::size_t max_windows = ZombieEconomy{}.boards.size();
@@ -273,6 +327,16 @@ bool collect_routes(const std::vector<Route>& routes, const RouteNames& names, T
         }
         const glm::vec3 from{start->transform[3]};
         const glm::vec3 to{end->transform[3]};
+        if (names.prefix == lift_names.prefix) {
+            const auto size = box_size(start->transform);
+            if (!size || !start->extras.empty() || !end->extras.empty() || to.x != from.x ||
+                to.z != from.z || to.y <= from.y || !in_pose_range(to + 0.5f * *size)) {
+                error = "invalid lift platform or upper stop: " + end->name;
+                return false;
+            }
+            traversal.lifts.push_back({from, *size, to});
+            continue;
+        }
         if (in_traversal_trigger(to, from, pad)) {
             error = "destination overlaps its trigger: " + end->name;
             return false;
@@ -314,6 +378,8 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     std::vector<std::optional<glm::vec3>> hills;
     std::vector<Route> pads;
     std::vector<Route> teleporters;
+    std::vector<Route> lifts;
+    TraversalBoxes boxes;
     std::array<std::optional<PickupSpawn>, kMaxPickups> pickups{};
     std::size_t pickup_count = 0;
     std::vector<std::optional<Breakable>> pieces;
@@ -324,6 +390,12 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         const bool is_kill_height = name == "kill_height";
         const bool pad = name.starts_with(pad_names.prefix);
         const bool teleport = name.starts_with(teleport_names.prefix);
+        const bool lift = name.starts_with(lift_names.prefix);
+        const bool door = name.starts_with("door_");
+        const bool ladder = name.starts_with("ladder_");
+        // Arena04 has permanent frame meshes named door_north_a, etc.
+        if (door && node.mesh != -1 && !index_of(name.substr(5)))
+            continue;
         const bool piece = breakable_marker(name);
         const bool machine = name == "power" || name == "bench" || name == "beacon" ||
                              name == "exfil" || name.starts_with("perk_") ||
@@ -337,7 +409,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
             !name.starts_with("point_") && !name.starts_with("site_") &&
             !name.starts_with("pickup_") && !name.starts_with("hill_") && !pad && !teleport &&
-            !piece && !is_kill_height && !zombie) {
+            !lift && !door && !ladder && !piece && !is_kill_height && !zombie) {
             continue;
         }
         const glm::vec3 position{node.transform[3]};
@@ -350,6 +422,11 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         if (zombie) {
             if (!(machine ? zombies.machine(markers, node) : zombies.add(node))) {
                 error = "invalid or duplicate Zombies marker: " + node.name;
+                return std::nullopt;
+            }
+        } else if (door || ladder) {
+            if (!boxes.add(node, nodes.size())) {
+                error = "invalid or duplicate traversal box: " + node.name;
                 return std::nullopt;
             }
         } else if (piece) {
@@ -378,8 +455,8 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
             }
             has_kill_height = true;
             markers.objectives.kill_height = position.y;
-        } else if (pad || teleport) {
-            const auto& names = pad ? pad_names : teleport_names;
+        } else if (pad || teleport || lift) {
+            const auto& names = pad ? pad_names : teleport ? teleport_names : lift_names;
             const auto tail = name.substr(names.prefix.size());
             const auto split = tail.find('_');
             const auto index = index_of(tail.substr(0, split));
@@ -391,7 +468,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
                 error = "invalid traversal marker: " + node.name;
                 return std::nullopt;
             }
-            auto& routes = pad ? pads : teleporters;
+            auto& routes = pad ? pads : teleport ? teleporters : lifts;
             if (routes.size() <= *index) {
                 routes.resize(*index + 1);
             }
@@ -479,9 +556,29 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         !collect(zombies.barriers, markers.barriers, "missing barrier_") ||
         !collect(zombies.windows, markers.windows, "missing window_") ||
         !collect(zombies.spawns, markers.zombie_spawns, "missing zombie_spawn_") ||
+        !collect(boxes.doors, markers.traversal.doors, "missing door_") ||
+        !collect(boxes.ladders, markers.traversal.ladders, "missing ladder_") ||
+        !collect_routes(lifts, lift_names, markers.traversal, error) ||
         !collect_routes(pads, pad_names, markers.traversal, error) ||
         !collect_routes(teleporters, teleport_names, markers.traversal, error)) {
         return std::nullopt;
+    }
+    // Measure to the near face of the closed leaf so wide doors cannot
+    // put the Use action inside a site's interaction area.
+    for (std::size_t i = 0; i < markers.traversal.doors.size(); ++i) {
+        const auto& door = markers.traversal.doors[i];
+        const auto half = door.size * 0.5f;
+        for (std::size_t j = 0; j < sites.size(); ++j) {
+            if (!markers.sites_present[j])
+                continue;
+            const auto site = markers.sites[j];
+            if (glm::distance(site, glm::clamp(site, door.center - half, door.center + half)) <
+                4.0f) {
+                error = "door_" + std::to_string(i) + " must be at least 4 m from " +
+                        std::string{sites[j]};
+                return std::nullopt;
+            }
+        }
     }
     for (std::size_t i = 0; i < pickup_count; ++i) {
         if (!pickups[i]) {

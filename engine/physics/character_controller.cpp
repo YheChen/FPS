@@ -17,8 +17,8 @@ namespace eng {
 
 namespace {
 
-// Every controller query sees the whole static tree, including player clips.
-const JPH::SpecifiedBroadPhaseLayerFilter kCharacterLayers{phys_internal::bp_layers::kNonMoving};
+// Every controller query sees map geometry, player clips and moving platforms.
+const JPH::SpecifiedBroadPhaseLayerFilter kCharacterLayers{phys_internal::bp_layers::kMap};
 
 // Capsule centered at half height, so the character's position is its feet.
 JPH::RefConst<JPH::Shape> make_capsule(float height, float radius) {

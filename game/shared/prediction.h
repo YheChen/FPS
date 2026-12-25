@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -21,6 +22,8 @@
 // corrections never snap the camera.
 namespace game {
 
+class DoorCollision;
+
 class Prediction {
 public:
     Prediction(eng::PhysicsWorld& world, const glm::vec3& spawn, const Traversal& traversal = {},
@@ -29,6 +32,12 @@ public:
     const MoveConfig& movement() const { return movement_; }
     const PlayerState& state() const { return state_; }
     const PlayerState& previous_state() const { return previous_state_; }
+    std::uint32_t predicted_tick() const { return predicted_tick_; }
+
+    // The map owns the colliders. A fresh snapshot supplies the starting
+    // mask when unacknowledged Use edges are replayed.
+    void track_doors(DoorCollision& collision, std::uint32_t opened);
+    std::uint32_t open_doors() const { return predicted_doors_; }
 
     // Predict one fixed tick locally and store the command for replay.
     TraversalEvent tick(const InputCommand& command);
@@ -43,8 +52,11 @@ public:
 
     // Rewind every timer and button edge. A correction during a mantle
     // must resume the server's chosen path even if a later input turns away.
+    // Pass the snapshot tick on maps with lifts. The first pending command
+    // will run on the next tick, regardless of its input sequence number.
     ReconcileResult reconcile(const PlayerState& authoritative, std::uint32_t last_processed_seq,
-                              std::optional<float> authoritative_yaw = std::nullopt);
+                              std::optional<float> authoritative_yaw = std::nullopt,
+                              std::optional<std::uint32_t> server_tick = std::nullopt);
     ReconcileResult reconcile(const glm::vec3& position, const glm::vec3& velocity, bool on_ground,
                               std::uint32_t last_processed_seq);
 
@@ -56,18 +68,25 @@ public:
     void update_smoothing(float dt);
 
     // Hard reset (respawn/teleport): clears pending inputs and smoothing.
-    void reset(const glm::vec3& position, bool infected = false);
+    void reset(const glm::vec3& position, bool infected = false, std::uint32_t server_tick = 0);
 
     static constexpr std::size_t kMaxPending = 128;
     static constexpr float kSnapThresholdMeters = 2.0f;
 
 private:
+    void predict_door(const InputCommand& command);
+    DoorCollision* doors_ = nullptr;
+    std::uint32_t confirmed_doors_ = 0;
+    std::uint32_t predicted_doors_ = 0;
+    bool confirmed_use_ = false;
+    bool predicted_use_ = false;
     eng::PhysicsWorld* world_;
     eng::CharacterController controller_;
     Traversal traversal_;
     MoveConfig movement_;
     PlayerState state_{};
     PlayerState previous_state_{};
+    std::uint32_t predicted_tick_ = 0;
     std::deque<InputCommand> pending_;
     glm::vec3 smoothing_offset_{0.0f};
 };

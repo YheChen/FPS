@@ -36,6 +36,7 @@ public:
     std::uint32_t tick() const { return game_->timeline_tick(); }
     std::uint32_t checksum() const { return game_->replay_checksum(); }
     const ServerGame& game() const { return *game_; }
+    std::uint32_t open_doors() const { return game_->open_doors(); }
     void step();
     // Read the loopback broadcasts before the next step.
     std::span<const eng::NetEvent> messages() const { return messages_; }

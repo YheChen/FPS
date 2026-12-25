@@ -11,10 +11,9 @@
 #include "game/shared/traversal.h"
 
 // FPS movement simulation, shared verbatim by client prediction and the
-// authoritative server (ADR 0002/0004). advance_player is a pure function
-// of (state, input, dt) plus collision queries: it writes the controller's
-// position/velocity from `state` before stepping, so it can replay
-// arbitrary historical states (reconciliation).
+// authoritative server (ADR 0002/0004). For reconciliation, advance_player
+// reconstructs both the controller and moving platforms from the requested
+// state and server tick before stepping.
 namespace game {
 
 inline constexpr double kTickRate = 60.0;
@@ -62,6 +61,7 @@ bool has_standing_headroom(const glm::vec3& feet, eng::PhysicsWorld& world,
 // state: its position/velocity/stance are overwritten from `state` first.
 TraversalEvent advance_player(PlayerState& state, const InputCommand& command, float dt,
                               eng::CharacterController& controller, eng::PhysicsWorld& world,
-                              const MoveConfig& config = kMove, const Traversal& traversal = {});
+                              const MoveConfig& config = kMove, const Traversal& traversal = {},
+                              std::uint32_t server_tick = 0);
 
 }  // namespace game

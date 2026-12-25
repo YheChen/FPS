@@ -8,6 +8,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -18,7 +19,10 @@
 #include "engine/physics/physics_world.h"
 #include "game/shared/bot.h"
 #include "game/shared/breakables.h"
+#include "game/shared/door_collision.h"
+#include "game/shared/hitscan.h"
 #include "game/shared/input_command.h"
+#include "game/shared/lift_motion.h"
 #include "game/shared/map_geometry.h"
 #include "game/shared/player_movement.h"
 #include "game/shared/protocol.h"
@@ -293,6 +297,278 @@ TEST_CASE("a pad connects two walking regions only uphill", "[nav][bot][traversa
     CHECK(path[0] == pad.position);
     CHECK(path[1] == pad.target);
     CHECK(game::find_path(grid, goal, from).empty());
+}
+
+TEST_CASE("the view ray picks the closest leaf in reach up to the first wall",
+          "[nav][traversal][moving]") {
+    const std::array<game::Door, 2> doors{{
+        {{0, 1.5f, -1.95f}, {2, 3, 0.1f}},
+        {{0, 1.5f, -1}, {2, 3, 0.1f}},
+    }};
+    const glm::vec3 eye{0, 1.62f, 0};
+    const glm::vec3 ahead{0, 0, -1};
+    CHECK(game::door_in_reach(doors, eye, ahead) == 1);
+    CHECK(game::door_in_reach(doors, eye, ahead, 0.95f) == 1);
+    CHECK_FALSE(game::door_in_reach(doors, eye, ahead, 0.8f));
+    CHECK_FALSE(game::door_in_reach(doors, eye, -ahead));
+    CHECK_FALSE(game::door_in_reach(doors, eye, {1, 0, 0}));
+    CHECK_FALSE(game::door_in_reach(doors, eye - 1.2f * ahead, ahead));
+}
+
+TEST_CASE("a Twinspan bot opens each door once and walks through it",
+          "[nav][bot][traversal][moving][assets]") {
+    const auto arena = test::load_arena("twinspan.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    const auto& map = markers.traversal;
+    REQUIRE(map.doors.size() == 4);
+    auto grid = game::build_nav_grid(meshes);
+    game::add_traversal_links(grid, map);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    game::DoorCollision doors;
+    doors.install(world, map.doors);
+    for (std::size_t i = 0; i < map.doors.size(); ++i) {
+        CAPTURE(i);
+        const auto center = map.doors[i].center;
+        const float approach = center.z > 0 ? 3.0f : -3.0f;
+        const glm::vec3 goal{center.x, 0, center.z - approach};
+        game::PlayerState state;
+        state.position = {center.x, 0.05f, center.z + approach};
+        eng::CharacterController controller{world, state.position};
+        game::BotState bot;
+        game::BotSenses senses;
+        senses.objective = goal;
+        senses.navigation = &grid;
+        grid.set_open_doors(0);
+        doors.apply(world, 0);
+        int presses = 0;
+        for (std::uint32_t tick = 1; tick < 120; ++tick) {
+            senses.position = state.position;
+            senses.on_ground = state.on_ground;
+            const auto next =
+                game::navigate(bot, grid, state.position, goal, {}, game::kTickSeconds, tick);
+            senses.has_waypoint = next.has_value();
+            if (next)
+                senses.waypoint = *next;
+            const auto command = game::decide(bot, senses, {}, game::kTickSeconds, tick);
+            senses.used_last_tick = game::has_button(command, game::Button::Use);
+            if (senses.used_last_tick) {
+                ++presses;
+                const auto aim = game::view_direction(command.yaw, command.pitch);
+                const auto eye = state.position + glm::vec3{0, senses.eye_height, 0};
+                const auto hit = world.raycast(eye, aim, game::kDoorUseRange);
+                REQUIRE(hit);
+                REQUIRE(game::door_in_reach(map.doors, eye, aim, hit->distance) == i);
+                grid.set_open_doors(std::uint32_t{1} << i);
+                doors.apply(world, grid.open_doors());
+                bot.route = {};
+            }
+            game::advance_player(state, command, game::kTickSeconds, controller, world, game::kMove,
+                                 map, tick);
+            if (glm::distance(goal, state.position) < 0.8f)
+                break;
+        }
+        CHECK(presses == 1);
+        CHECK(glm::distance(goal, state.position) < 0.8f);
+    }
+}
+
+TEST_CASE("a closed door costs a detour but never disconnects its lane",
+          "[nav][bot][traversal][moving]") {
+    const glm::vec3 start{-4.75f, 0, 0.25f};
+    const glm::vec3 goal{4.75f, 0, 0.25f};
+    game::Traversal map;
+    map.doors.push_back({{0, 1.5f, 0}, {0.1f, 3, 2}});
+    SECTION("smoothing preserves the cheaper walk around a closed leaf") {
+        auto grid = game::build_nav_grid(floor(6.0f));
+        game::add_traversal_links(grid, map);
+        const auto path = game::find_path(grid, start, goal);
+        REQUIRE(path.size() > 1);
+        for (const auto& point : path)
+            CHECK(grid.closed_door(*grid.cell_of(point)) == 0);
+        grid.set_open_doors(1);
+        const auto direct = game::find_path(grid, start, goal);
+        REQUIRE(direct.size() == 1);
+        CHECK(direct.front() == goal);
+        grid.set_open_doors(0);
+        CHECK(game::find_path(grid, start, goal) == path);
+    }
+    SECTION("the only passage stays usable and receives a single Use edge") {
+        const Meshes lane{box({0, -0.5f, 0}, {12, 1, 2})};
+        auto grid = game::build_nav_grid(lane);
+        game::add_traversal_links(grid, map);
+        const auto path = game::find_path(grid, start, goal);
+        REQUIRE_FALSE(path.empty());
+        CHECK(path.back() == goal);
+
+        game::BotState bot;
+        game::BotSenses senses;
+        senses.navigation = &grid;
+        senses.objective = goal;
+        senses.on_ground = true;
+        const auto step = [&](glm::vec3 feet) {
+            senses.position = feet;
+            const auto point = game::navigate(bot, grid, feet, goal, {}, game::kTickSeconds, 1);
+            REQUIRE(point);
+            senses.has_waypoint = true;
+            senses.waypoint = *point;
+            return game::decide(bot, senses, {}, game::kTickSeconds, 1);
+        };
+        const glm::vec3 near{-1, 0, 0.25f};
+        CHECK_FALSE(game::has_button(step(start), game::Button::Use));
+        const auto press = step(near);
+        CHECK(game::has_button(press, game::Button::Use));
+        CHECK_FALSE(game::has_button(press, game::Button::Forward));
+        CHECK(game::door_in_reach(map.doors, near + glm::vec3{0, senses.eye_height, 0},
+                                  game::view_direction(press.yaw, press.pitch)) == 0);
+        senses.used_last_tick = true;
+        CHECK_FALSE(game::has_button(step(near), game::Button::Use));
+        senses.used_last_tick = false;
+        grid.set_open_doors(1);
+        CHECK_FALSE(game::has_button(step(near), game::Button::Use));
+        senses.interact = true;
+        CHECK(game::has_button(step(near), game::Button::Use));
+    }
+}
+
+TEST_CASE("ladder and lift links preserve a walk past the foot", "[nav][bot][traversal][moving]") {
+    auto meshes = floor(10.0f);
+    meshes.push_back(box({0, 1.5f, -3}, {8, 3, 6}));
+    auto grid = game::build_nav_grid(meshes);
+    const glm::vec3 start{0.25f, 0, 6.25f};
+    const glm::vec3 goal{0.25f, 3, -3.25f};
+    REQUIRE(game::find_path(grid, start, goal).empty());
+    game::Traversal map;
+    SECTION("ladder") {
+        map.ladders.push_back({{0, 1.5f, 0.75f}, {1.5f, 3, 1}});
+    }
+    SECTION("lift") {
+        map.lifts.push_back({{0, -0.1f, 1.5f}, {2.4f, 0.2f, 2.4f}, {0, 2.9f, 1.5f}});
+    }
+    game::add_traversal_links(grid, map);
+    const auto path = game::find_path(grid, start, goal);
+    REQUIRE(path.size() >= 2);
+    const auto* link = grid.link_between(path[0], path[1]);
+    REQUIRE(link);
+    const auto reverse = game::find_path(grid, goal, start);
+    if (map.lifts.empty()) {
+        CHECK(link->kind == game::NavLinkKind::Ladder);
+        CHECK(reverse.empty());
+    } else {
+        CHECK(link->kind == game::NavLinkKind::Lift);
+        REQUIRE(reverse.size() >= 2);
+        CHECK(reverse[0] == link->exit);
+        CHECK(reverse[1] == link->entry);
+    }
+    const glm::vec3 across{3.75f, 0, link->entry.z};
+    const auto walk = game::find_path(grid, {-3.75f, 0, link->entry.z}, across);
+    REQUIRE(walk.size() == 1);
+    CHECK(walk.front() == across);
+}
+
+TEST_CASE("Twinspan routes take the lift at boarding time and the ramp just after",
+          "[nav][bot][traversal][moving][assets]") {
+    const auto arena = test::load_arena("twinspan.glb");
+    REQUIRE(arena);
+    const auto& [meshes, markers] = *arena;
+    auto grid = game::build_nav_grid(meshes);
+    game::add_traversal_links(grid, markers.traversal);
+    std::size_t directions = 0;
+    for (const auto index : grid.walkable_cells()) {
+        const auto* link = grid.link_from(grid.cell_at_index(index));
+        if (!link || link->kind != game::NavLinkKind::Lift)
+            continue;
+        ++directions;
+        const auto offset = link->entry.y < link->exit.y ? 0u : game::kLiftCycleTicks / 2;
+        const auto last = offset + game::kLiftDwellTicks - game::kLiftBoardTicks;
+        grid.set_lift_tick(last);
+        const auto boarding = game::find_path(grid, link->entry, link->exit);
+        REQUIRE(boarding.size() == 2);
+        CHECK(grid.is_link(boarding[0], boarding[1]));
+        grid.set_lift_tick(last + 1);
+        const auto ramp = game::find_path(grid, link->entry, link->exit);
+        REQUIRE_FALSE(ramp.empty());
+        CHECK(ramp.front() != link->entry);
+    }
+    CHECK(directions == 4);
+}
+
+TEST_CASE("a bot climbs or waits for the lift, rides it and walks off",
+          "[nav][bot][traversal][moving]") {
+    auto meshes = floor(10.0f);
+    meshes.push_back(box({0, 1.5f, -3}, {8, 3, 6}));
+    game::Traversal map;
+    glm::vec3 start{0.25f, 0, 6.25f};
+    glm::vec3 goal{0.25f, 3, -3.25f};
+    std::uint32_t begin = 0;
+    bool last_chance = false;
+    SECTION("climb and mantle") {
+        map.ladders.push_back({{0, 1.5f, 0.75f}, {1.5f, 3, 1}});
+    }
+    SECTION("lift up") {
+        map.lifts.push_back({{0, -0.1f, 1.5f}, {2.4f, 0.2f, 2.4f}, {0, 2.9f, 1.5f}});
+        begin = game::kLiftCycleTicks / 2;
+    }
+    SECTION("start on the last safe boarding tick and catch this trip") {
+        map.lifts.push_back({{0, -0.1f, 1.5f}, {2.4f, 0.2f, 2.4f}, {0, 2.9f, 1.5f}});
+        begin = game::kLiftDwellTicks - game::kLiftBoardTicks - 1;
+        last_chance = true;
+    }
+    SECTION("lift down") {
+        map.lifts.push_back({{0, -0.1f, 1.5f}, {2.4f, 0.2f, 2.4f}, {0, 2.9f, 1.5f}});
+        std::swap(start, goal);
+    }
+    auto grid = game::build_nav_grid(meshes);
+    game::add_traversal_links(grid, map);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, meshes);
+    game::install_lifts(world, map);
+    if (last_chance) {
+        const auto path = game::find_path(grid, start, goal);
+        REQUIRE(path.size() >= 2);
+        REQUIRE(grid.is_link(path[0], path[1]));
+        start = path[0];
+    }
+    game::PlayerState state;
+    state.position = start + glm::vec3{0, 0.05f, 0};
+    eng::CharacterController controller{world, state.position};
+    game::BotState bot;
+    game::BotSenses senses;
+    senses.navigation = &grid;
+    senses.objective = goal;
+    bool waited = false;
+    bool rode = false;
+    for (std::uint32_t tick = begin + 1; tick < begin + 2 * game::kLiftCycleTicks; ++tick) {
+        senses.position = state.position;
+        senses.on_ground = state.on_ground;
+        grid.set_lift_tick(tick);
+        const auto point =
+            game::navigate(bot, grid, state.position, goal, {}, game::kTickSeconds, tick);
+        senses.has_waypoint = point.has_value();
+        if (point)
+            senses.waypoint = *point;
+        const auto command = game::decide(bot, senses, {}, game::kTickSeconds, tick);
+        game::advance_player(state, command, game::kTickSeconds, controller, world, game::kMove,
+                             map, tick);
+        if (bot.route.crossing && !game::has_button(command, game::Button::Forward)) {
+            waited |= std::abs(state.position.y - start.y) < 0.1f;
+            rode |= state.position.y > 1 && state.position.y < 2;
+        }
+        if (glm::distance(state.position, goal) < 0.75f) {
+            if (!map.lifts.empty()) {
+                if (last_chance) {
+                    CHECK(tick < game::kLiftCycleTicks / 2 + game::kLiftDwellTicks);
+                } else {
+                    CHECK(waited);
+                }
+                CHECK(rode);
+            }
+            return;
+        }
+    }
+    CAPTURE(state.position.x, state.position.y, state.position.z);
+    FAIL("bot did not reach the other floor");
 }
 
 TEST_CASE("a walk around an unwanted launch stays clear of the pad after smoothing",

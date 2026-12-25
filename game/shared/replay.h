@@ -19,8 +19,8 @@
 
 namespace game {
 
-// Version 16 replays powered traps, the escape surge and each player's landing.
-inline constexpr std::uint16_t kReplayVersion = 17;
+// Version 18 records the initial door mask and each authoritative change.
+inline constexpr std::uint16_t kReplayVersion = 18;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;
@@ -46,7 +46,9 @@ enum class ReplayControl : std::uint8_t {
     PauseB = 5,
     Resume = 6,
     BreakCover = 7,
-    RestoreCover = 8
+    RestoreCover = 8,
+    OpenDoor = 9,  // event.peer is the zero-based door index for both controls.
+    CloseDoor = 10
 };
 
 struct ReplayEvent {
@@ -86,6 +88,7 @@ struct Replay {
     // (0 for none). Both change the horde, so playback must use them.
     std::uint16_t zombie_round = 1;
     std::uint8_t zombie_crowd = 0;
+    std::uint32_t open_doors = 0;  // Door state at start_tick.
 };
 
 bool valid_replay_map(std::string_view path);

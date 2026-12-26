@@ -66,6 +66,7 @@
 #include "game/client/client_args.h"
 #include "game/client/controller_view.h"
 #include "game/client/cosmetic_art.h"
+#include "game/client/damage_cues.h"
 #include "game/client/fly_camera.h"
 #include "game/client/footfall_audio.h"
 #include "game/client/gamepad.h"
@@ -1804,6 +1805,7 @@ int main(int argc, char** argv) {
     game::PingWheel ping_wheel;
     game::PingMarkers ping_markers;
     game::HitFeedback hit_feedback;
+    game::DamageCues damage_cues;
     // Where each player was last hit, so a death can be reported as a headshot.
     std::array<game::HitZone, game::kMaxPlayers> last_damage_zone{};
     std::vector<DamageNumber> damage_numbers;
@@ -1824,6 +1826,8 @@ int main(int argc, char** argv) {
         hit_feedback.confirm(killed                        ? game::HitKind::Kill
                              : zone == game::HitZone::Head ? game::HitKind::Headshot
                                                            : game::HitKind::Body);
+        if (killed && zone == game::HitZone::Head)
+            hit_feedback.headshot();
         if (killed) {
             target.respawn_remaining = kTargetRespawnSeconds;
             ++kills;
@@ -2369,6 +2373,7 @@ int main(int argc, char** argv) {
                 pending_buy = game::BuyItem::None;
                 highlight = {};
                 hit_feedback = {};
+                damage_cues = {};
                 damage_numbers.clear();
                 tracers.clear();
                 decals.clear();
@@ -2586,6 +2591,7 @@ int main(int argc, char** argv) {
             for (const auto& respawn : net->take_respawn_events()) {
                 ragdolls.remove(respawn.player);
                 if (respawn.player == net->my_id()) {
+                    damage_cues = {};
                     prediction->reset(respawn.position, net->infected(), net->server_tick());
                     player = prediction->state();
                     previous_player = player;
@@ -3270,7 +3276,16 @@ int main(int argc, char** argv) {
                     chat_log.pop_front();
                 }
             }
+            damage_cues.advance(static_cast<float>(dt));
             for (const auto& damage : net->take_damage_events()) {
+                if (!observing() && damage.victim == net->my_id() && net->self_alive()) {
+                    const auto from = net->players().find(damage.attacker);
+                    std::optional<glm::vec3> offset;
+                    if (damage.attacker != damage.victim && from != net->players().end() &&
+                        from->second.seen_in_snapshot)
+                        offset = from->second.position - player.position;
+                    damage_cues.hit(offset);
+                }
                 // Remembered so the kill feed can call a killing blow a
                 // headshot: PlayerDied carries who, not where, and the damage
                 // that caused it always arrives first on the same reliable
@@ -3293,6 +3308,9 @@ int main(int argc, char** argv) {
                 ragdolls.died(death.victim);
                 const bool headshot = death.victim < game::kMaxPlayers &&
                                       last_damage_zone[death.victim] == game::HitZone::Head;
+                if (headshot && !observing() && death.killer == net->my_id() &&
+                    death.victim != net->my_id() && death.source == game::KillSource::Weapon)
+                    hit_feedback.headshot();
                 kill_feed.push_back(
                     {death.killer,
                      death.victim,
@@ -4687,6 +4705,7 @@ int main(int argc, char** argv) {
                 weapon_history.clear();
                 shot_ledger.clear();
                 hit_feedback = {};
+                damage_cues = {};
                 viewmodel = {};
                 desired_slot = args.weapon ? arsenal.clamp_slot(*args.weapon) : 0;
                 damage_numbers.clear();
@@ -5008,6 +5027,11 @@ int main(int argc, char** argv) {
         if (!hardcore && !fly_mode && !in_menu && !scores_open && mode != Mode::Replay &&
             (!online || net->self_alive())) {
             const auto size = ImGui::GetIO().DisplaySize;
+            if (online && !observing()) {
+                const glm::vec3 chest =
+                    player.position + glm::vec3{0, game::eye_height_for(player) * 0.6f, 0};
+                game::draw_damage_cues(damage_cues, *net, world, chest, camera.yaw);
+            }
             hit_feedback.draw(*ImGui::GetBackgroundDrawList(), {size.x * 0.5f, size.y * 0.5f});
         }
 

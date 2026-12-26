@@ -6,19 +6,16 @@
 #include <initializer_list>
 #include <optional>
 
+#include "game/client/combat_feedback.h"
+#include "game/client/ui.h"
 #include "game/shared/protocol.h"
 
 namespace game {
 
-// One crosshair, one sound per frame. When several pellets or targets
-// connect together, keep the strongest confirmation (Kill > Headshot > Body).
 class HitFeedback {
 public:
-    void confirm(HitKind kind) {
-        if (!pending_ || kind > *pending_) {
-            pending_ = kind;
-        }
-    }
+    void confirm(HitKind kind) { pulses_.confirm(kind); }
+    void headshot() { pulses_.headshot(); }
 
     struct Cue {
         const char* file;
@@ -26,46 +23,53 @@ public:
     };
 
     std::optional<Cue> update(float dt) {
-        if (!pending_) {
-            remaining_ = std::max(0.0f, remaining_ - dt);
+        const auto kind = pulses_.update(dt);
+        if (!kind)
             return std::nullopt;
-        }
-        kind_ = *pending_;
-        pending_.reset();
-        remaining_ = kind_ == HitKind::Kill ? 0.35f : 0.18f;
-        if (kind_ == HitKind::Kill) {
+        if (*kind == HitKind::Kill)
             return Cue{"kill.wav", 1.0f};
-        }
-        return Cue{"hit.wav", kind_ == HitKind::Headshot ? 1.45f : 1.0f};
+        return Cue{"hit.wav", *kind == HitKind::Headshot ? 1.45f : 1.0f};
     }
 
     void draw(ImDrawList& overlay, ImVec2 center) const {
-        if (remaining_ <= 0.0f) {
+        const float body = pulses_.body();
+        const float head = pulses_.head();
+        const float kill = pulses_.kill();
+        if (std::max({body, head, kill}) <= 0.0f)
             return;
-        }
-        const int alpha = static_cast<int>(255.0f * std::min(1.0f, remaining_ / 0.18f));
-        const bool kill = kind_ == HitKind::Kill;
-        const bool head = kind_ == HitKind::Headshot;
-        const ImU32 color = kill   ? IM_COL32(255, 70, 70, alpha)
-                            : head ? IM_COL32(255, 196, 64, alpha)
-                                   : IM_COL32(255, 255, 255, alpha);
-        const float outer = head || kill ? 15.0f : 12.0f;
-        const float thickness = head || kill ? 3.0f : 2.0f;
-        if (kill) {
-            overlay.AddCircle(center, 10.0f, color, 24, 2.0f);
-        }
-        for (float sx : {-1.0f, 1.0f}) {
-            for (float sy : {-1.0f, 1.0f}) {
-                overlay.AddLine({center.x + sx * 5.0f, center.y + sy * 5.0f},
-                                {center.x + sx * outer, center.y + sy * outer}, color, thickness);
+
+        const float s = ui::scale();
+        const auto at = [&](float x, float y) {
+            return ImVec2{center.x + x * s, center.y + y * s};
+        };
+        // Silhouettes carry the same information without relying on colour.
+        // The inner X, upper chevron and ring can all appear together.
+        if (body > 0) {
+            const int a = static_cast<int>(255 * body);
+            for (float x : {-1.0f, 1.0f}) {
+                for (float y : {-1.0f, 1.0f}) {
+                    const auto from = at(x * 4, y * 4);
+                    const auto to = at(x * 9, y * 9);
+                    overlay.AddLine(from, to, IM_COL32(11, 16, 23, a), 4 * s);
+                    overlay.AddLine(from, to, IM_COL32(255, 255, 255, a), 2 * s);
+                }
             }
+        }
+        if (head > 0) {
+            const int a = static_cast<int>(255 * head);
+            const ImVec2 chevron[]{at(-10, -21), at(0, -28), at(10, -21)};
+            overlay.AddPolyline(chevron, 3, IM_COL32(11, 16, 23, a), 0, 6 * s);
+            overlay.AddPolyline(chevron, 3, IM_COL32(255, 196, 64, a), 0, 3.5f * s);
+        }
+        if (kill > 0) {
+            const int a = static_cast<int>(255 * kill);
+            overlay.AddCircle(center, 16 * s, IM_COL32(11, 16, 23, a), 32, 5 * s);
+            overlay.AddCircle(center, 16 * s, IM_COL32(255, 70, 70, a), 32, 3 * s);
         }
     }
 
 private:
-    std::optional<HitKind> pending_;
-    HitKind kind_ = HitKind::Body;
-    float remaining_ = 0.0f;
+    HitPulses pulses_;
 };
 
 }  // namespace game

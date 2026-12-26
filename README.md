@@ -243,6 +243,9 @@ speaking the same protocol.
 - **Weapon feedback** — learn each gun's recoil pattern, steady it with
   crouch and aim, and shoot through thin cover at reduced damage. The server
   confirms body hits, headshots and kills with distinct markers and sounds.
+  Watch for incoming damage arcs and nearby frag warnings. Low ammo shows
+  the reload binding. After death, see the weapon, damage exchanged with
+  the killer and their health when the exchange ended.
 - **Armor and supplies** — arena01 through arena03 have health kits, armor and ammo
   boxes. Walk over a spinning item to take it. A timer shows when it returns.
   Armor absorbs half of incoming damage and a quarter of headshot damage.
@@ -271,7 +274,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 55.
+  Currently protocol 56.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -565,7 +568,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,372 Catch2 test cases (1,359 with client off) + a shell test suite
+tests/            1,382 Catch2 test cases (1,369 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1167,8 +1170,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,372 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,359, omitting the Opus and desktop transport tests.
+**1,382 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,369, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1283,6 +1286,13 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Damage arcs use only the attacker's last visible position in the current
+snapshot. A ring signals damage with no visible source. The warning for a
+live frag checks team, cover and blast range. Hardcore hides these cues.
+Death recaps count health lost between the two players in their current
+lives, excluding armor absorption, overkill and third parties. The server
+sends the victim a single reading of the killer's HP at death.
 
 The [menu music and six cues](tools/music/) are edited from an original
 instrumental recording. The [seven CC0 lines](tools/kits/kenney-voiceover-fighter/)

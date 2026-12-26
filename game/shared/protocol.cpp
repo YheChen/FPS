@@ -424,6 +424,12 @@ bool valid_player_or_none(std::uint8_t id) {
     return id < kMaxPlayers || id == kNoPlayer;
 }
 
+bool valid_killer(std::uint8_t killer, std::uint8_t source) {
+    return valid_player_or_none(killer) &&
+           source <= static_cast<std::uint8_t>(KillSource::Zombie) &&
+           (source != static_cast<std::uint8_t>(KillSource::Zombie) || killer == kNoPlayer);
+}
+
 bool valid_rocket_velocity(glm::vec3 velocity) {
     // Allow for rounding when recovering a launch velocity from two points.
     return std::abs(glm::length(velocity) - kRocketSpeed) <= 0.01f;
@@ -1508,6 +1514,16 @@ void write(eng::ByteWriter& w, const PlayerDiedMsg& m) {
     w.u8(m.victim);
     w.u8(m.killer);
     w.u8(static_cast<std::uint8_t>(m.source));
+}
+
+void write(eng::ByteWriter& w, const DeathRecapMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::DeathRecap));
+    w.u8(m.killer);
+    w.u8(static_cast<std::uint8_t>(m.source));
+    w.u8(m.weapon);
+    w.f32(m.dealt);
+    w.f32(m.received);
+    w.f32(m.health);
 }
 
 void write(eng::ByteWriter& w, const PlayerRespawnedMsg& m) {
@@ -2613,13 +2629,32 @@ std::optional<PlayerDiedMsg> read_player_died(eng::ByteReader& r) {
     const auto victim = r.u8();
     const auto killer = r.u8();
     const auto source = r.u8();
-    if (!victim || *victim >= kMaxPlayers || !killer || !valid_player_or_none(*killer) || !source ||
-        *source > static_cast<std::uint8_t>(KillSource::Zombie) ||
-        (*source == static_cast<std::uint8_t>(KillSource::Zombie) && *killer != kNoPlayer) ||
-        !r.finished()) {
+    if (!victim || *victim >= kMaxPlayers || !killer || !source ||
+        !valid_killer(*killer, *source) || !r.finished()) {
         return std::nullopt;
     }
     return PlayerDiedMsg{*victim, *killer, static_cast<KillSource>(*source)};
+}
+
+std::optional<DeathRecapMsg> read_death_recap(eng::ByteReader& r) {
+    const auto killer = r.u8();
+    const auto source = r.u8();
+    const auto weapon = r.u8();
+    const auto dealt = r.f32();
+    const auto received = r.f32();
+    const auto health = r.f32();
+    // An infected player at the highest legal health scale has the most HP.
+    constexpr float max_health = kInfectedHealth * 1.5f;
+    if (!killer || !source || !valid_killer(*killer, *source) || !weapon ||
+        *weapon >= kMaxWeapons ||
+        (*source != static_cast<std::uint8_t>(KillSource::Weapon) && *weapon != 0) || !dealt ||
+        *dealt < 0.0f || *dealt > kMaxRecapDamage || !received || *received < 0.0f ||
+        *received > kMaxRecapDamage || !health || *health < 0.0f || *health > max_health ||
+        (*killer == kNoPlayer && (*dealt != 0.0f || *health != 0.0f)) || !r.finished()) {
+        return std::nullopt;
+    }
+    return DeathRecapMsg{*killer, static_cast<KillSource>(*source), *weapon, *dealt, *received,
+                         *health};
 }
 
 std::optional<PlayerRespawnedMsg> read_player_respawned(eng::ByteReader& r) {

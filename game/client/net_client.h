@@ -254,6 +254,9 @@ public:
     // respawn so a later death cannot replay an older one.
     const std::vector<ViewSample>& kill_cam() const { return kill_cam_; }
     std::uint8_t kill_cam_killer() const { return kill_cam_killer_; }
+    // Freeze identity and health on receipt. A slot may change hands before respawn.
+    const std::optional<DeathRecapMsg>& death_recap() const { return death_recap_; }
+    const std::string& recap_name() const { return recap_name_; }
     MatchMode match_mode() const { return match_mode_; }
     const RoundView& round() const { return round_; }
     const SurvivalView& survival() const { return survival_; }
@@ -385,6 +388,7 @@ private:
     void send_library_request(const LibraryRequestMsg& request);
     bool install_map(std::string_view path);
     void handle_message(const std::vector<std::uint8_t>& data);
+    void clear_death_view();
 
     std::unique_ptr<eng::IClientTransport> transport_;
     std::unique_ptr<VoiceChat> voice_ = std::make_unique<VoiceChat>();
@@ -417,6 +421,8 @@ private:
     ModerationState moderation_;
     std::vector<ViewSample> kill_cam_;
     std::uint8_t kill_cam_killer_ = kNoPlayer;
+    std::optional<DeathRecapMsg> death_recap_;
+    std::string recap_name_;
     std::uint32_t last_processed_input_ = 0;
     std::map<std::uint8_t, NetPlayer> players_;
     std::optional<SelfAck> pending_self_ack_;

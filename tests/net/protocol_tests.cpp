@@ -1636,6 +1636,53 @@ TEST_CASE("death events identify valid kill sources", "[protocol][streak]") {
     CHECK_FALSE(decode(encode(invalid), game::MessageType::PlayerDied, game::read_player_died));
 }
 
+TEST_CASE("death recap reports a single frozen exchange to its victim", "[protocol][recap]") {
+    using Source = game::KillSource;
+    constexpr auto type = game::MessageType::DeathRecap;
+    for (const auto event : {
+             game::DeathRecapMsg{3, Source::Weapon, game::kSmgSlot, 42.25f, 100.0f, 57.75f},
+             game::DeathRecapMsg{1, Source::Grenade, 0, 0.0f, 100.0f, 0.0f},
+             game::DeathRecapMsg{4, Source::Rocket, 0, game::kMaxRecapDamage, 200.0f, 225.0f},
+             game::DeathRecapMsg{game::kNoPlayer, Source::Zombie, 0, 0.0f, 38.25f, 0.0f},
+             game::DeathRecapMsg{game::kNoPlayer},
+         }) {
+        const auto packet = encode(event);
+        REQUIRE(packet.size() == 16);
+        const auto receipt = decode(packet, type, game::read_death_recap);
+        REQUIRE(receipt);
+        CHECK(receipt->killer == event.killer);
+        CHECK(receipt->source == event.source);
+        CHECK(receipt->weapon == event.weapon);
+        CHECK(receipt->dealt == event.dealt);
+        CHECK(receipt->received == event.received);
+        CHECK(receipt->health == event.health);
+        check_framing(event, type, game::read_death_recap);
+    }
+}
+
+TEST_CASE("death recap rejects impossible identities, slots, sources and amounts",
+          "[protocol][recap]") {
+    using Source = game::KillSource;
+    const auto rejects = [](const game::DeathRecapMsg& msg) {
+        CHECK_FALSE(decode(encode(msg), game::MessageType::DeathRecap, game::read_death_recap));
+    };
+    rejects({game::kMaxPlayers});
+    rejects({1, static_cast<Source>(6)});
+    rejects({1, Source::Weapon, game::kMaxWeapons});
+    rejects({1, Source::Grenade, game::kSmgSlot});
+    rejects({1, Source::Zombie});
+    rejects({game::kNoPlayer, Source::Zombie, 0, 1.0f});
+    rejects({game::kNoPlayer, Source::Grenade, 0, 0.0f, 0.0f, 1.0f});
+    rejects({1, Source::Weapon, 0, 0.0f, 0.0f, 225.25f});
+    for (const auto bad :
+         {-1.0f, game::kMaxRecapDamage + 1.0f, std::numeric_limits<float>::infinity(),
+          std::numeric_limits<float>::quiet_NaN()}) {
+        rejects({1, Source::Weapon, 0, bad});
+        rejects({1, Source::Weapon, 0, 0.0f, bad});
+        rejects({1, Source::Weapon, 0, 0.0f, 0.0f, bad});
+    }
+}
+
 TEST_CASE("gunfire describes the parts actually used for this shot", "[protocol][attachments]") {
     using Part = game::Attachment;
     constexpr auto type = game::MessageType::FireEvent;

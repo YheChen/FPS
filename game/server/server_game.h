@@ -453,6 +453,10 @@ private:
 
     void fire_hitscan(std::uint8_t shooter_id, const InputCommand& command, bool stab,
                       AimSample& sample, eng::IServerTransport& net);
+    // HP lost by [victim][attacker] during both current lives. The extra
+    // attacker column covers unowned damage, including the horde.
+    std::array<std::array<float, kMaxPlayers + 1>, kMaxPlayers> exchange_{};
+    void clear_exchange(std::uint8_t id);
     void damage_player(std::uint8_t victim_id, std::uint8_t attacker, float amount, HitZone zone,
                        eng::IServerTransport& net, KillSource source = KillSource::Weapon,
                        std::uint8_t weapon = kMaxWeapons);

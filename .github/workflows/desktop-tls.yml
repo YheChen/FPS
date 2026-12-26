@@ -77,6 +77,11 @@ jobs:
           # device so no speaker is required for the decoder path.
           export ALSA_CONFIG_PATH="$directory/alsa.conf"
           echo 'pcm.!default { type null }' > "$ALSA_CONFIG_PATH"
+          # The first pin comes out at one second. Keep it until the fuse
+          # expires and capture the private self-damage recap before respawn.
+          xvfb-run -a ./build/game/fps_client --mode tdm --bots 1 --grenade 4 \
+            --quality off --run-seconds 7 --screenshot-at 5.5 \
+            --screenshot "$directory/recap.png" >"$directory/recap.log" 2>&1
           for mode in ffa tdm ctf domination search gungame killconfirmed hardpoint survival infected oitc duel zombies; do
             bots=3
             if [ "$mode" = duel ]; then bots=1; fi

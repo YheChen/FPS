@@ -271,6 +271,9 @@ public:
     const RoundView& round() const { return round_; }
     const SurvivalView& survival() const { return survival_; }
     const ZombieEconomy& economy() const { return economy_; }
+    std::uint8_t repair_ticks(std::size_t window_index) const {
+        return survival_.repair_window == window_index ? survival_.repair_ticks : 0;
+    }
     const ZombieBossView& zombie_boss() const { return zombie_boss_; }
     const std::vector<AcidView>& acid() const { return acid_; }
     std::uint16_t money() const { return money_; }

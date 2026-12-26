@@ -11,8 +11,10 @@
 #include <string_view>
 
 #include "engine/physics/physics_world.h"
+#include "engine/rendering/camera.h"
 #include "game/client/hud_bindings.h"
 #include "game/client/hud_layout.h"
+#include "game/client/interaction_hud.h"
 #include "game/client/net_client.h"
 #include "game/client/search_hud.h"
 #include "game/client/settings.h"
@@ -83,7 +85,8 @@ inline void draw_zombie_hazards(const NetClient& net, glm::vec3 feet, float yaw,
 inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const Settings& settings,
                               bool touch, bool gamepad, const MapMarkers& map,
                               const eng::PhysicsWorld& world, const PlayerState& player,
-                              glm::vec3 forward, const Loadout& loadout, const Arsenal& arsenal) {
+                              glm::vec3 forward, const Loadout& loadout, const Arsenal& arsenal,
+                              const eng::Camera& camera, bool holding_use, bool moving_for_use) {
     const auto screen = ImGui::GetIO().DisplaySize;
     const auto hud = hud_layout({screen.x, screen.y}, ui::scale(), settings, touch);
     const float s = hud.score_scale;
@@ -161,10 +164,7 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
             bar.box(-174, 52, 348.0f * remaining / total, 3, ui::accent);
     }
 
-    // Use the same feet-to-feet range and slot ordering as the server.
-    // A second ally may be holding Use, so report progress on the casualty.
     const auto me = net.my_id();
-    auto target = kNoPlayer;
     if (!net.self_alive()) {
         if (const auto it = net.players().find(watching); it != net.players().end()) {
             const float y = (screen.y - hud.objectives.y) / s - 59;
@@ -182,25 +182,29 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
                 label(0, 92, 15, 328, ui::white, "You start with the team's lowest point total.");
             return;
         }
-        target = me;
-    } else if (const auto self = net.players().find(me); self != net.players().end()) {
-        for (const auto& [id, ally] : net.players()) {
-            if (id == me || !net.downed(id) || !ally.seen_in_snapshot || !net.same_team(id))
-                continue;
-            if (glm::distance(self->second.position, ally.position) <= kReviveRadius) {
-                target = id;
-                break;
-            }
+        const int seconds = (wave.bleed_ticks[me] + 59) / 60;
+        const auto ticks = wave.revive_ticks[me];
+        bar.box(-174, 58, 348, 47, ui::panel);
+        if (zombies && team == 1) {
+            label(0, 70, 17, 325, ui::accent,
+                  std::format("SELF-REVIVE   {}%", 100 * ticks / kReviveTicks));
+            label(0, 92, 16, 325, ui::white, "ONCE PER SOLO RUN");
+        } else {
+            label(0, 70, 17, 325, ui::danger,
+                  std::format("DOWNED   /   BLEED OUT IN {}s", seconds));
+            label(0, 92, 16, 325, ui::white,
+                  ticks ? std::format("REVIVING   {}%", 100 * ticks / kReviveTicks)
+                        : "WAIT FOR A TEAMMATE");
         }
+        bar.box(-174, 105, 348.0f * ticks / kReviveTicks, 4, ui::accent);
+        return;
     }
-    if (target == kNoPlayer && !zombies)
+    if (me >= kMaxPlayers)
         return;
     const auto key = HudBindings{settings, touch, gamepad}.use();
-    // A nearby casualty has first claim on Use, as on the server.
-    if (target == kNoPlayer) {
-        if (me >= kMaxPlayers || !net.self_alive())
-            return;
-        const auto& economy = net.economy();
+    const auto& economy = net.economy();
+    ZombieTarget item;
+    if (zombies) {
         const auto points = economy.points[me];
         const auto machines = zombies_ui::machine_line(map, economy);
         const auto perks = zombies_ui::perk_line(loadout);
@@ -216,47 +220,32 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
                 label(0, 96, 15, 328, ui::accent, perks);
             }
         }
-        const auto item =
-            zombie_target(map, economy, player.position, forward, eye_height_for(player));
+        item = zombie_target(map, economy, player.position, forward, eye_height_for(player));
         if (!zombie_sight(world, player.position, item))
-            return;
-        const auto prompt =
-            zombies_ui::use_prompt(key, map, item, economy, points, loadout, arsenal,
-                                   net.rules().weapons, gamepad && !touch, number);
-        if (!prompt.text.empty()) {
-            const float y = (screen.y * 0.60f - hud.objectives.y) / s + 13;
-            const float width =
-                std::min(400.0f, 38.0f + ui::measure(19 * s, prompt.text, true).x / s);
-            bar.box(-width * 0.5f, y, width, 36, search_ui::kPanel);
-            bar.box(-width * 0.5f, y, 4, 36, prompt.unavailable ? ui::danger : search_ui::kGold);
-            label(0, y + 18, 19, width - 24, prompt.unavailable ? search_ui::kRed : ui::white,
-                  prompt.text);
-        }
-        return;
+            item = {};
     }
-    const int seconds = (wave.bleed_ticks[target] + 59) / 60;
-    const auto ticks = wave.revive_ticks[target];
-    bar.box(-174, 58, 348, 47, ui::panel);
-    if (zombies && team == 1 && target == me) {
-        label(0, 70, 17, 325, ui::accent,
-              std::format("SELF-REVIVE   {}%", 100 * ticks / kReviveTicks));
-        label(0, 92, 16, 325, ui::white, "ONCE PER SOLO RUN");
-        bar.box(-174, 105, 348.0f * ticks / kReviveTicks, 4, ui::accent);
-        return;
+
+    zombies_ui::Casualties casualties{};
+    for (const auto& [id, ally] : net.players()) {
+        if (id < kMaxPlayers && id != me && net.downed(id) && ally.seen_in_snapshot &&
+            net.same_team(id))
+            casualties[id] = ally.position;
     }
-    label(0, 70, 17, 325, ui::danger,
-          std::format("{}   /   BLEED OUT IN {}s",
-                      target == me ? "DOWNED" : net.players().at(target).name, seconds));
-    const auto hint =
-        target == me
-            ? std::string("WAIT FOR A TEAMMATE")
-            : std::format("HOLD [{}] TO REVIVE   /   STAY STILL FOR {}", key,
-                          zombies && has_zombie_perk(loadout.zombie_perks, ZombiePerk::Relay)
-                              ? "1.5s"
-                              : "3s");
-    label(0, 92, 16, 325, ui::white,
-          ticks ? std::format("REVIVING   {}%", 100 * ticks / kReviveTicks) : hint);
-    bar.box(-174, 105, 348.0f * ticks / kReviveTicks, 4, ui::accent);
+    const auto target =
+        zombies_ui::revive_target(casualties, wave, player.position, moving_for_use, item.kind);
+    if (target != kNoPlayer) {
+        const auto& ally = net.players().at(target);
+        const bool relay = zombies && has_zombie_perk(loadout.zombie_perks, ZombiePerk::Relay);
+        const auto prompt = zombies_ui::revive_prompt(key, ally.name, wave, target, relay,
+                                                      holding_use, moving_for_use);
+        draw_interaction(camera, ally.position + glm::vec3{0, 0.8f, 0}, prompt.text,
+                         prompt.unavailable, prompt.progress);
+    } else if (item.kind != ZombieUse::None) {
+        const auto prompt = zombies_ui::use_prompt(
+            key, map, item, economy, economy.points[me], loadout, arsenal, net.rules().weapons,
+            gamepad && !touch, number, holding_use, net.repair_ticks(item.index));
+        draw_interaction(camera, item.point, prompt.text, prompt.unavailable, prompt.progress);
+    }
 }
 
 }  // namespace game

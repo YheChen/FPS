@@ -3427,8 +3427,14 @@ TEST_CASE("survivors can revive in place and bleed out without a normal respawn"
         game::set_button(help, game::Button::Use, true);
         h.drive(1, help, 90);
         CHECK(latest().survival.revive_ticks[1] >= 88);
+        CHECK(latest().survival.reviving == 1);
+        const auto other = decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(other.empty());
+        CHECK(other.back().survival.revive_ticks[1] >= 88);
+        CHECK(other.back().survival.reviving == game::kNoPlayer);
         h.drive(1, {}, 3);
         CHECK(latest().survival.revive_ticks[1] == 0);
+        CHECK(latest().survival.reviving == game::kNoPlayer);
         h.drive(1, help, 179);
         CHECK(h.net.count(MsgType::PlayerRespawned) == 0);
         h.drive_tick(1, help);
@@ -3752,13 +3758,56 @@ TEST_CASE("an unopened area never sends a zombie, opening its barrier wakes its 
     CHECK(first_zombie(h.game)->window == 1);
 }
 
-TEST_CASE("window damage, repairs and purchases replay from inputs",
-          "[server][zombies][economy][replay]") {
+namespace {
+
+game::MapGeometry repair_room() {
     auto map = zombie_room({{0, 1, 0}});
     map.markers.wallguns = {{{1.8f, 1.5f, 0}, game::kSmgSlot, 300, 75, {-1, 0, 0}}};
     map.markers.windows = {{{0, 0, -2}, {0, 0, 1}, 0}};
     map.markers.zombie_spawns = {{{2, 0, -4}, 0, 0}};
     map.meshes.push_back(test::box({1, 1.5f, -2}, {0.6f, 3, 0.25f}));
+    return map;
+}
+
+}  // namespace
+
+TEST_CASE("window progress is private and restarts after looking away",
+          "[server][zombies][economy]") {
+    Harness h(repair_room());
+    REQUIRE(h.join(1, "repairer") == 0);
+    for (int i = 0; i < 450 && h.game.economy().boards[0] == game::kWindowBoards; ++i)
+        h.drive_tick(1, {});
+    REQUIRE(h.game.economy().boards[0] == game::kWindowBoards - 1);
+    REQUIRE(h.join(2, "watcher") == 1);
+    const auto latest = [&](std::uint32_t peer) {
+        const auto frames = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        return frames.back().survival;
+    };
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    h.drive(1, use, 9);
+    CHECK(latest(1).repair_window == 0);
+    CHECK(latest(1).repair_ticks >= 7);
+    CHECK(latest(2).repair_window == game::kNoRepairWindow);
+    CHECK(latest(2).repair_ticks == 0);
+
+    use.yaw = 1.57f;  // The wall gun replaces the window, still holding Use.
+    h.drive(1, use, game::kSnapshotDivisor);
+    CHECK(latest(1).repair_window == game::kNoRepairWindow);
+    CHECK(latest(1).repair_ticks == 0);
+    CHECK(h.game.economy().points[0] == game::kZombieStartPoints);
+    use.yaw = 0.0f;
+    h.drive(1, use, game::kSnapshotDivisor);
+    CHECK(latest(1).repair_ticks > 0);
+    CHECK(latest(1).repair_ticks <= game::kSnapshotDivisor);
+    h.drive(1, {}, game::kSnapshotDivisor);
+    CHECK(latest(1).repair_ticks == 0);
+}
+
+TEST_CASE("window damage, repairs and purchases replay from inputs",
+          "[server][zombies][economy][replay]") {
+    auto map = repair_room();
     Harness h(map);
     TempDir dir;
     const auto file = dir.file("windows.replay");

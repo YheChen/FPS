@@ -18,6 +18,7 @@
 #include "game/shared/break_damage.h"
 #include "game/shared/duel.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/interaction.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/lift_motion.h"
 #include "game/shared/penetration.h"
@@ -1351,8 +1352,27 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         if (tick_ % 300 == 0)
             eng::log::info("Visibility: player {} sent {} enemies", recipient, enemies);
         snapshot.objectives = objectives_.state;
-        if (coop_mode(mode()))
-            snapshot.survival = survival_view(slot->replicated);
+        if (coop_mode(mode())) {
+            auto& view = snapshot.survival;
+            view = survival_view(slot->replicated);
+            // A watcher borrows a viewpoint, never its owner's Use progress.
+            if (slot->alive && phase_ == MatchPhase::Playing) {
+                for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+                    if (view.revive_ticks[id] && players_[id]->down.reviver == recipient) {
+                        view.reviving = id;
+                        break;
+                    }
+                }
+                // Another player can finish the last board later in this tick.
+                if (mode() == MatchMode::Zombies && view.reviving == kNoPlayer &&
+                    slot->repair_ticks && slot->repairing &&
+                    *slot->repairing < economy_.boards.size() &&
+                    economy_.boards[*slot->repairing] < kWindowBoards) {
+                    view.repair_window = static_cast<std::uint8_t>(*slot->repairing);
+                    view.repair_ticks = slot->repair_ticks;
+                }
+            }
+        }
         if (mode() == MatchMode::Zombies) {
             snapshot.zombies = zombie_views(source);
             snapshot.economy = economy_;
@@ -2627,11 +2647,7 @@ std::array<Interaction, kMaxPlayers> ServerGame::hold_inputs() const {
             continue;
         const auto& p = *players_[id];
         const auto& cmd = p.last_command;
-        const bool moving = !p.state.on_ground ||
-                            glm::length(glm::vec2{p.state.velocity.x, p.state.velocity.z}) > 0.1f ||
-                            has_button(cmd, Button::Forward) || has_button(cmd, Button::Back) ||
-                            has_button(cmd, Button::Left) || has_button(cmd, Button::Right) ||
-                            has_button(cmd, Button::Jump);
+        const bool moving = moving_for_interaction(p.state, cmd);
         inputs[id] = {has_button(cmd, Button::Use), moving, p.damaged};
     }
     return inputs;

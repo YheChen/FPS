@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 57, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 58, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -680,7 +680,7 @@ bit 6, and only Zombies uses bits 8–10.
 | 3 | strikes | u8 count 0–16, then 19 bytes per strike |
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
-| 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 12 + 4·downed B in Survival and Zombies |
+| 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 13 + 4·downed B in Survival, 15 + 4·downed B in Zombies |
 | 9 | Zombies economy | 93 B plus 2 B per modified player and 5 B per active or cooling trap, before hazards |
 | 10 | boss and acid | 1 B plus 6 B for a live boss and 8 B per acid projectile or patch |
 | 8 | zombies | u8 count 0–48, then 7 or 10 bytes per zombie (below), written after every other section |
@@ -870,7 +870,7 @@ even round until a team leads after a complete pair. If a tie lasts through
 round 254 the server reuses round numbers starting at 13. Each team's
 `MatchState` score remains a u16 and keeps counting past seven.
 
-### Survival (M91, protocol 34)
+### Survival (M91 and M144, protocol 58)
 
 Team A's `MatchState` score is the wave reached (0–32000). During play the
 match timer reports seconds left in the break, zero during a wave. Revives
@@ -889,12 +889,18 @@ whenever a field changes, including the recipient's money alone.
 | boss_mask | u16 | zero or one visible team B slot, only on a fifth wave with enemies remaining |
 | bleed_ticks, revive_ticks | two u16 per set down bit, in ascending slot order | 1–900 ticks to bleed out, 0–180 ticks of revive progress |
 | money | u16 | recipient's funds, 0–16000 |
+| reviving | u8 | slot of the casualty this recipient is helping (0–15 with positive revive progress), or 255 |
+
+The revive timers are visible to teammates. Only a living team A recipient
+can have a private Use target. Watchers, including a player following the
+helper, see 255. The automatic solo rescue in Zombies fills the public
+timer without claiming a Use target.
 
 Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
 
-### Zombies (M126–133, protocol 53)
+### Zombies (M126–133 and M144, protocol 58)
 
 Up to eight players join team A. The server maintains the horde in its
 own pool of 64 entities. Team A's `MatchState` score is the round reached
@@ -911,6 +917,14 @@ eight-player total for that round, or 64 if that is larger, since a server
 measuring with `--zombie-crowd` keeps up to 64 up), `break_ticks` is 0–600, `boss_mask` is
 zero, and the down mask may name only team A players. Money keeps its
 Survival limit and stays at zero. Zombies uses a separate points balance.
+
+After `reviving`, Zombies appends `repair_window` and `repair_ticks` (u8
+each). Idle is exactly (255, 0). An active repair names window 0–15 with
+fewer than six boards and 1–44 ticks held by this recipient. A completed
+board at tick 45, a release or a switch to a different action clears the
+hold. A revive and a repair cannot be active together. The receiver checks
+the actor and board count after reconstructing the delta, including when
+the wave or economy was inherited.
 
 Section 9 comes after the wave and before the horde. It contains sixteen
 u32 points totals in player ID order (0–9,999,999), a u16 mask of open

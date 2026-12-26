@@ -241,6 +241,8 @@ speaking the same protocol.
   a grenade during the ten-second freeze. Hold `E` at A or B to plant for
   three seconds or defuse for seven. Stay still and avoid damage. Survive to
   keep gear, or watch a teammate until the next round.
+- **Interaction prompts** — see the active target, your bound control,
+  hold progress and why a purchase or action is unavailable.
 - **Custom HUD** — adjust size and opacity, reposition individual panels
   or choose Minimal. Set team and hitmarker colours independently. Display
   frame rate, ping and estimated snapshot loss.
@@ -284,7 +286,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 57.
+  Currently protocol 58.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -578,7 +580,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,414 Catch2 test cases (1,401 with client off) + a shell test suite
+tests/            1,425 Catch2 test cases (1,412 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1110,6 +1112,10 @@ In **Settings → General**, choose hold or toggle for aim and crouch separately
 Scoped sensitivity applies to 2× and 4× sights. Automatic sprint yields to
 crouch and aim. Auto switch chooses a loaded weapon in hotbar order when
 you fire the last round, falling back to an owned knife.
+Look at a door or a machine to see the **Use** binding. Hold it to
+plant, defuse, revive or repair. Walk over a highlighted supply to collect
+it. Shops show what you equip or refill and how many points you lack.
+
 Open **Settings → HUD** to change scale (75–150%) or opacity (30–100%).
 Position moves vitals, equipment, hotbar, objectives and map within their
 available space. Colours offers four team palettes and independent body,
@@ -1207,8 +1213,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,414 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,401, omitting the Opus and desktop transport tests.
+**1,425 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,412, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1323,6 +1329,10 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Interaction progress comes from the server. Releasing the button clears
+the meter immediately. A closed line of sight hides the supply highlight.
+The door check can only see occupants present in your snapshot.
 
 HUD positions use percentages of the travel available on the current
 screen. The highest requested scale can shrink to keep controls clear.

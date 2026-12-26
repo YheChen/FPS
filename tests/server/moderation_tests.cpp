@@ -208,6 +208,59 @@ TEST_CASE("moderation folds ordinary substitutions and masks only whole words", 
     CHECK_FALSE(game::WordFilter{}.matches("sailor"));
 }
 
+TEST_CASE("display names catch disguised slurs even without the word list", "[moderation]") {
+    test::TempDir dir;
+    const game::WordFilter missing(dir.file("missing.txt"));
+    for (const auto name : {"SAGGIN", "NIGGA", "xN.1g-g4x", "S A G G I N", "xxNiiGGGa", "N!GG3R",
+                            "ReGgIn", "5@99|n", "n!i!g!g!a"}) {
+        CAPTURE(name);
+        CHECK(game::WordFilter{}.blocked_name(name));
+        CHECK(missing.blocked_name(name));
+        CHECK_FALSE(missing.rankable_name(name));
+    }
+    for (const auto name : {"Scunthorpe", "Knight", "Nigeria", "Niger", "Onigami"}) {
+        CAPTURE(name);
+        CHECK_FALSE(missing.blocked_name(name));
+        CHECK(missing.rankable_name(name));
+    }
+}
+
+TEST_CASE("custom words apply to disguised names without changing chat boundaries",
+          "[moderation]") {
+    test::TempDir dir;
+    const auto path = dir.file("words.txt");
+    std::ofstream(path) << "sailor\nbad\n";
+    const game::WordFilter words(path);
+    CHECK(words.blocked_name("xxS.A.I.L.O.Rxx"));
+    CHECK(words.blocked_name("R0L-1@5"));
+    CHECK(words.blocked_name("Bad Wolf"));
+    CHECK(words.blocked_name("b.a.d"));
+    CHECK_FALSE(words.blocked_name("badge"));
+    CHECK_FALSE(words.rankable_name("saiiilor42"));
+    CHECK(words.mask("bad badge sailor sailors") == "*** badge ****** sailors");
+}
+
+TEST_CASE("leaderboards skip guest names and invalid records", "[moderation]") {
+    const game::WordFilter words;
+    CHECK_FALSE(words.blocked_name("player"));
+    for (const auto name :
+         {"", "   ", "a\nb", "12345678901234567", "player", " PLAYER ", "Player 0", "player  7",
+          "player 10", "Player 15", "Spectator", " sPeCtAtOr "}) {
+        CAPTURE(name);
+        CHECK_FALSE(words.rankable_name(name));
+    }
+    CHECK_FALSE(words.rankable_name("pla\xE2\x80\x8Byer"));
+    CHECK_FALSE(words.rankable_name("player\xC2\xA0"));
+    CHECK_FALSE(
+        words.rankable_name("Player\xC2\xA0"
+                            "1"));
+    for (const auto name : {"PlayerOne", "Player 16", "Player 007", "player42", "pl@yer",
+                            "SpectatorX", "1234567890123456", "Caf\xc3\xa9"}) {
+        CAPTURE(name);
+        CHECK(words.rankable_name(name));
+    }
+}
+
 TEST_CASE("the console alone edits admin roles and accepts profile-only bans",
           "[moderation][admin]") {
     using game::AdminAction;

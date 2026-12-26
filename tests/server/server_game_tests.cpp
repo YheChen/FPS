@@ -6602,6 +6602,21 @@ TEST_CASE("Rated play needs four simultaneous humans and penalizes missing finis
         CHECK(store.find_profile(profile)->rating.mean == 1500.0);
         CHECK(store.find_profile(profile)->rating.deviation < 350.0);
     }
+    SECTION("a second disconnect settles the rating under the latest guest label") {
+        REQUIRE(h.join(4, "four") == 3);
+        h.net.queue_disconnect(1);
+        h.pump();
+        REQUIRE(h.join(5, "Player 0", code_a) == 0);
+        h.net.queue_disconnect(5);
+        h.pump();
+        h.tick(45);
+        REQUIRE(store.find_profile(profile));
+        CHECK(store.find_profile(profile)->rating.matches == 1);
+        CHECK(store.find_profile(profile)->name == "Player 0");
+        const auto rows = store.top(10);
+        REQUIRE(rows.size() == 1);
+        CHECK(rows.front().name == "two");
+    }
 }
 
 TEST_CASE("A forfeited seat cannot earn two results after the reservation expires",

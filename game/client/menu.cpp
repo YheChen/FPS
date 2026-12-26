@@ -1378,7 +1378,13 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (body.button(510, "BACK", Icon::Back))
             reset();
     } else if (lobby) {
-        if (wide)
+        // The browser server list occupies the right side of the lobby.
+#if defined(__EMSCRIPTEN__)
+        constexpr bool inline_history = false;
+#else
+        const bool inline_history = wide;
+#endif
+        if (inline_history)
             history(body.at(452, 112), detail_width);
         if (status.message.empty() || status.attempts != 0) {
             if (settings.last_match && body.half_button(636, false, "PLAY AGAIN")) {
@@ -1390,7 +1396,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                     page_ = Page::Bots;
                 }
             }
-            if (!wide && body.half_button(636, true, "RECENT PLAYERS"))
+            if (!inline_history && body.half_button(636, true, "PLAYERS + ROOMS"))
                 page_ = Page::History;
         }
         body.title("LOBBY", 119, 55);

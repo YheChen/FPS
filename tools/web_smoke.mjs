@@ -520,6 +520,10 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
     }
     if (nextMap === 'again') {
         await expect('lobby-restored','lobby');
+        await click(380, 636);
+        await expect('lobby-history', 'history');
+        await escape();
+        await expect('lobby-again', 'lobby');
         await click(181, 636);
         await expect('play-again', 'match');
         return;

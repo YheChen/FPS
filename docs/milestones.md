@@ -4210,13 +4210,39 @@ A fading arc uses a bearing fixed at impact. Hidden or unknown attackers give a 
 - No attacker coordinates in the recap, live HP updates or spectator copies.
 - Warnings describe the current blast area without predicting the next bounce.
 
+## M148 — Public leaderboard names ✅
+
+The server gives players with a default or blocked name a numbered guest
+label. Both lobby tabs explain how to rank. Profiles still earn progress,
+and the next recorded result under an allowed custom name makes that
+profile eligible again.
+
+Filtering only at join left old records visible. The server now checks
+both stats tables before selecting the top ten for kills, ratings, waves,
+rounds and escapes. A returning player's new label also follows their
+rated result if they disconnect again. The first web link failed because
+the filter lived with the dedicated server console. The game now builds
+the filter separately for both targets.
+
+**Measured results.** Seven saved test entries produced the same two eligible
+rows over HTTP and in the game. Four simultaneous guests got distinct labels
+in a local six-bot match. All 1,375 server tests and 1,388 desktop cases
+plus TLS passed. Chrome passed startup, zero-height and UI checks.
+Protocol 56, replay 18 and stats version 9 are unchanged.
+
+**Not done, deliberately**
+
+- No profile deletions, score resets or merging of matching custom names.
+- The filter handles common disguises without trying to identify every
+  Unicode lookalike.
+
 ## M141 — Lobby and matchmaking ✅
 
 Play Again restores a validated local setup. Thirteen generated collision plans let players inspect maps without downloading browser packages. Recent people and rooms are stored locally. Connection progress follows the handshake and start estimates use only the server countdown.
 
 Protocol 56 → 57 adds private party actions and state. Party links opt in with party=1. The router resolves each member by connection, checks host actions and keeps social readiness separate from tournament rules. Private resets reassign slots, so the server refreshes the local peer identity too. The browser restart test now uses Play Again because cycling from the restored map would request a different map.
 
-**Measured results.** Two independent WebSocket clients joined by code, saw both ready and returned to the lobby together. Router tests checked expiry, rematch and opt-outs. The 60-second six-bot run held 60 Hz. 1,377 client-off checks and 1,390 Catch2 cases plus TLS passed. GCC checked 235/297 units. WebAssembly, format and includes passed. Regenerating all 13 plans produced identical bytes.
+**Measured results.** Two independent WebSocket clients joined by code, saw both ready and returned to the lobby together. Router tests checked expiry, rematch and opt-outs. The 60-second six-bot run held 60 Hz. 1,383 client-off checks and 1,396 Catch2 cases plus TLS passed. GCC checked 236/298 units. A browser capture showed the scores panel over recent rooms, so the web lobby opens history separately. WebAssembly, format and includes passed. Regenerating all 13 plans produced identical bytes.
 
 **Not done, deliberately**
 

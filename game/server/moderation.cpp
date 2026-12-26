@@ -129,29 +129,6 @@ std::size_t read_stdin(std::span<char> buffer, bool& closed) {
 #endif
 }
 
-// Byte-for-byte folding keeps every matching span at the same position in
-// the original text. Punctuation, spacing and unlisted words stay intact.
-constexpr std::string_view kWordChars = "abcdefghijklmnopqrstuvwxyz0123456789";
-
-std::string fold(std::string_view text) {
-    std::string result{text};
-    for (auto& c : result) {
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<char>(c - 'A' + 'a');
-        else if (c == '0')
-            c = 'o';
-        else if (c == '1')
-            c = 'i';
-        else if (c == '3')
-            c = 'e';
-        else if (c == '@')
-            c = 'a';
-        else if (c == '$')
-            c = 's';
-    }
-    return result;
-}
-
 }  // namespace
 
 std::optional<AdminCommand> parse_admin(std::string_view line) {
@@ -429,52 +406,6 @@ std::optional<ReportReason> BanStore::ban_reason(std::string_view address, std::
             return ban.reason;
     }
     return std::nullopt;
-}
-
-WordFilter::WordFilter(const std::filesystem::path& path) {
-    std::ifstream file(path);
-    if (!file) {
-        eng::log::warn("Cannot open word list '{}'", path.string());
-        return;
-    }
-    read_words(file, &path);
-}
-
-bool WordFilter::read_words(std::istream& file, const std::filesystem::path* source) {
-    bool valid = file.good();
-    std::string line;
-    while (std::getline(file, line)) {
-        if (line.ends_with('\r'))
-            line.pop_back();
-        const auto word = fold(trim(line));
-        if (word.empty() || word.starts_with('#'))
-            continue;
-        if (word.find_first_not_of(kWordChars) != std::string::npos) {
-            valid = false;
-            if (source)
-                eng::log::warn("Expected a single word per line in '{}'", source->string());
-            continue;
-        }
-        words_.insert(word);
-    }
-    return valid && !file.bad();
-}
-
-bool WordFilter::matches(std::string_view text) const {
-    return mask(text) != text;
-}
-
-std::string WordFilter::mask(std::string_view text) const {
-    std::string result{text};
-    const auto lower = fold(text);
-    auto start = lower.find_first_of(kWordChars);
-    while (start != std::string::npos) {
-        const auto end = std::min(lower.find_first_not_of(kWordChars, start), lower.size());
-        if (words_.contains(lower.substr(start, end - start)))
-            result.replace(start, end - start, end - start, '*');
-        start = lower.find_first_of(kWordChars, end);
-    }
-    return result;
 }
 
 }  // namespace game

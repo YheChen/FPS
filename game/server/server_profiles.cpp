@@ -109,6 +109,10 @@ void ServerGame::restore_player(Player& player, Reservation& entry, std::uint8_t
     // Restore gameplay state only. The connection starts with a fresh input
     // sequence, voice budget, visibility history and prediction baseline.
     const auto& saved = *entry.saved;
+    // A second disconnect can settle the rating from this cached entrant
+    // alone. Use the new connection's moderated name even on a forfeit.
+    if (auto& entrant = entrants_[id]; entrant && entrant->id == id)
+        entrant->name = player.name;
     player.team = saved.team;
     player.stats = saved.stats;
     player.human_streak = saved.human_streak;

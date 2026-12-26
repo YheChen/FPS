@@ -798,6 +798,11 @@ TEST_CASE("the leaderboard is ordered and stable", "[stats]") {
 
 TEST_CASE("HTTP leaderboard uses career order and stops at ten names", "[stats][status]") {
     game::StatsStore stats;
+    // Excluded legacy and profile leaders must not consume any of the ten places.
+    for (int i = 0; i < 15; ++i) {
+        stats.record_kill("SAGGIN");
+        stats.record_kill("player", eng::sha1_hex("guest"));
+    }
     for (int i = 0; i < 12; ++i)
         for (int kill = 0; kill <= i; ++kill)
             stats.record_kill("p" + std::to_string(i));
@@ -806,4 +811,39 @@ TEST_CASE("HTTP leaderboard uses career order and stops at ten names", "[stats][
     CHECK(json.ends_with(R"({"name":"p2","kills":3,"deaths":0,"matches":0}])"));
     CHECK_FALSE(json.contains(R"("p1")"));
     CHECK_FALSE(json.contains(R"("p0")"));
+}
+
+TEST_CASE("saved guest and blocked profiles keep progress off every public board",
+          "[stats][status][moderation]") {
+    game::StatsStore store;
+    for (const auto name : {"NIGGA", "Player 3", "PLAYER"}) {
+        const auto id = eng::sha1_hex(name);
+        store.record_match(name, id, 90, 8, 15, true);
+        store.record_rating(name, id, {1600.0, 110.0, 11});
+        store.record_kill(name, id);
+    }
+    store.record_kill("SAGGIN");
+    store.record_kill("player");
+    const auto bytes = store.serialize();
+    auto loaded = game::StatsStore::deserialize(bytes);
+    REQUIRE(loaded);
+    CHECK(game::leaderboard_json(*loaded) == "[]");
+    CHECK(game::leaderboard_json(*loaded, game::MatchMode::Survival) == "[]");
+    CHECK(game::leaderboard_json(*loaded, game::MatchMode::Zombies) == "[]");
+    CHECK(game::ratings_json(*loaded) == "[]");
+    CHECK(loaded->top_escapes(10).empty());
+    CHECK(loaded->serialize() == bytes);
+
+    // A custom name makes only that profile eligible at its next stat update.
+    loaded->record_kill("PlayerOne", eng::sha1_hex("PLAYER"));
+    const auto rows = loaded->top(10);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().name == "PlayerOne");
+    CHECK(rows.front().kills == 2);
+    CHECK(rows.front().xp == 90);
+    CHECK(loaded->top_waves(10).size() == 1);
+    CHECK(loaded->top_rounds(10).size() == 1);
+    CHECK(loaded->top_escapes(10).size() == 1);
+    CHECK(loaded->top_ratings(10).size() == 1);
+    CHECK(loaded->size() == 5);
 }

@@ -130,6 +130,7 @@ add_library(game_server STATIC
     server/signalling_router.h
     server/stats_store.cpp
     server/stats_store.h
+    server/word_filter.cpp
     server/status.cpp
     server/status.h
 )

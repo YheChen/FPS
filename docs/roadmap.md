@@ -1,4 +1,4 @@
-# Roadmap (M65–M147)
+# Roadmap (M65–M148)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -137,6 +137,7 @@ priority. The earlier engine milestones can proceed independently.
 | [ ] | [M145 — Match results and replay highlights](#m145--match-results-and-replay-highlights) | M | M70, M93, M102, M141 |
 | [ ] | [M146 — Connection reliability and error messages](#m146--connection-reliability-and-error-messages) | M | M81, M118 |
 | [ ] | [M147 — Performance and visual polish](#m147--performance-and-visual-polish) | L | M105, M131 |
+| [x] | [M148 — Public leaderboard names](#m148--public-leaderboard-names) | S | M80, M81 |
 
 ---
 
@@ -4208,3 +4209,14 @@ and run the browser smoke test.
 
 **Split point.** Measure and improve frame times first, then address the
 visual defects found in the comparison.
+
+---
+
+## M148 — Public leaderboard names
+
+Give guests distinct numbered labels in a match. Screen names on join and
+apply the same rules to saved leaderboard records before selecting the top
+ten. Keep each profile's progress and tell players how to appear on the board.
+
+**Verify.** Reload old scores, check both lobby tabs and the in-game boards,
+then earn progress under a custom name on a previously hidden profile.

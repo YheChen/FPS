@@ -852,7 +852,7 @@ void draw_death(ImDrawList* draw, const NetClient& net) {
         };
         column(-117, "DEALT", std::format("{:.0f}", recap->dealt));
         column(0, "RECEIVED", std::format("{:.0f}", recap->received));
-        column(117, "KILLER HP", world || self ? "—" : std::format("{:.0f}", recap->health));
+        column(117, "KILLER HP", world || self ? "-" : std::format("{:.0f}", recap->health));
     } else if (replay) {
         const auto id = net.kill_cam_killer();
         const auto name = net.player_name(id);

@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 56, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 57, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -79,6 +79,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 53 | LibraryPage | S→C | R | on listing | ≤ 726 B | up to four shared maps |
 | 54 | LibraryResult | S→C | R | on action or listing error | 4 or 61 B | action, status and map identifier |
 | 55 | DeathRecap | S→**victim** | R | on death (M140) | 16 B | killer, source, weapon, HP dealt, HP received and killer HP |
+| 56 | PartyAction | C→S | R | on player action | 2 B | join, toggle ready, leave, leave together or play again |
+| 57 | PartyState | S→C | R | on private party changes | 3–83 B | return to lobby, member count and peer readiness |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -435,6 +437,27 @@ on the same connection. Player IDs can change. The tick and input sequence
 numbers continue across the reset.
 If the server declines a creator's request, it sends that player the current
 `RoomInfo` without a reset.
+
+### Private parties (M141, protocol 57, reliable)
+
+**PartyAction** carries one u8. Values are 0 to join, 1 to toggle party
+readiness, 2 to leave the party while staying in the room, 3 to return
+together to the lobby and 4 to play again. The server derives identity
+from the connection. Only the host can request the group actions, and
+party readiness is independent of competition ready-up. The host must
+belong to the party to use either group action. Play Again requires an
+ended match and reuses the current private room settings. Replacing a
+match clears party ready flags while keeping the member list.
+
+**PartyState** starts with two u8 fields, a return-to-lobby flag (0 or 1)
+and a member count (0–16). Each member has a unique nonzero u32 peer ID
+from `PlayerJoined` and a u8 ready flag (0 or 1). Private players receive
+their own `PlayerJoined` too, including after a new welcome. This keeps
+party status tied to the same human when player slots move.
+
+A roster replaces the previous list. A group departure sends the return
+flag with an empty list only to party members. An empty list with the
+flag clear leaves the recipient in the room.
 
 ### CompetitionAction and CompetitionState (M96, protocol 37, reliable)
 

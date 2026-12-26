@@ -1,4 +1,5 @@
 #include "game/client/menu.h"
+#include "game/client/lobby_panel.h"
 #include "game/client/web_maps.h"
 
 #include <imgui.h>
@@ -936,7 +937,7 @@ void logo(const Column& bar, bool compact) {
 
 }  // namespace
 
-Menu::Menu(const std::filesystem::path& assets) {
+Menu::Menu(const std::filesystem::path& assets, const Settings& preferences) {
 #if defined(__EMSCRIPTEN__)
     maps_ = web_map_names();
 #else
@@ -955,6 +956,7 @@ Menu::Menu(const std::filesystem::path& assets) {
         std::erase(maps_, name);
     if (!maps_.empty())
         bots_.map = maps_.front();
+    preferences.restore_match(bots_, maps_);
     int width = 0;
     int height = 0;
     const auto filename = (assets / "ui/lobby.jpg").string();
@@ -1001,6 +1003,10 @@ bool Menu::back() {
         pad_capture_.reset();
         return true;
     }
+    if (page_ == Page::Preview) {
+        page_ = Page::Bots;
+        return true;
+    }
     if (page_ == Page::Classes && classes_.back())
         return true;
     if (page_ == Page::Play) {
@@ -1032,6 +1038,12 @@ const char* Menu::page_name(bool paused) const {
             return "bots";
         case Page::JoinRoom:
             return "join-room";
+        case Page::History:
+            return "history";
+        case Page::Party:
+            return "party";
+        case Page::Preview:
+            return "preview";
         case Page::Recent:
             return "recent";
         case Page::TutorialOffer:
@@ -1199,13 +1211,25 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     if (page_ != Page::Settings)
         profile_ = {};
     ImGui::PushID(static_cast<int>(page_));
+    const float detail_width = std::min(520.0f, (display.x - 2 * margin) / s - 452);
+    const bool wide = detail_width >= 375;
+    const auto history = [&](ImVec2 origin, float width) {
+        const auto code = draw_lobby_history(origin, width, s, settings);
+        if (valid_room_code(code)) {
+            code_.fill(0);
+            std::copy(code.begin(), code.end(), code_.begin());
+            page_ = Page::JoinRoom;
+        }
+    };
     if (joining) {
         body.title("CONNECTING", 304, 70);
         text(draw, body.at(0, 365), 20 * s, muted, status.message, kMiddle);
-        const float t = static_cast<float>(std::fmod(ImGui::GetTime(), 1.5) / 1.5);
-        const float dx = (0.5f - 0.5f * std::cos(t * 6.283185f)) * (kWidth - 82);
-        draw->AddRectFilled(body.at(0, 395), body.at(kWidth, 398), line);
-        draw->AddRectFilled(body.at(dx, 395), body.at(dx + 82, 398), accent);
+        const bool greeting =
+            status.net && status.net->state() == NetClient::State::AwaitingWelcome;
+        text(draw, body.at(0, 244), 17 * s, accent,
+             greeting ? "02   /   JOIN MATCH" : "01   /   OPEN CONNECTION", kMiddle, true);
+        draw->AddRectFilled(body.at(0, 395), body.at(kWidth, 399), line);
+        draw->AddRectFilled(body.at(0, 395), body.at(greeting ? 305.0f : 101.0f, 399), accent);
         if (body.button(467, "CANCEL", Icon::Back)) {
             action = MenuAction::Leave;
         }
@@ -1308,7 +1332,17 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             if (body.half_button(615, true, "REFRESH"))
                 theater.refresh(address.data());
         }
+    } else if (page_ == Page::History && lobby) {
+        history(body.at(0, 95), kWidth);
+        if (body.half_button(630, false, "BACK"))
+            reset();
+    } else if (page_ == Page::Preview && lobby) {
+        draw_map_preview(body.at(0, 95), kWidth, s, bots_.map);
+        if (body.half_button(630, false, "BACK"))
+            page_ = Page::Bots;
     } else if (page_ == Page::Bots && lobby) {
+        if (wide)
+            draw_map_preview(body.at(452, 112), detail_width, s, bots_.map);
         body.title("PLAY VS BOTS", 143, 67);
         body.segments(191, nullptr, bots_tab_, std::array{"MATCH", "HOUSE RULES"});
         if (maps_.empty()) {
@@ -1326,8 +1360,10 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                 action = MenuAction::Bots;
             }
         }
-        if (body.button(589, "BACK", Icon::Back))
+        if (body.half_button(589, false, "BACK"))
             reset();
+        if (!wide && body.half_button(589, true, "PREVIEW MAP"))
+            page_ = Page::Preview;
     } else if (page_ == Page::JoinRoom && lobby) {
         body.title("JOIN WITH CODE", 206, 61);
         body.field(289, "ROOM CODE", "ABCD", Icon::Server, code_,
@@ -1342,6 +1378,21 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (body.button(510, "BACK", Icon::Back))
             reset();
     } else if (lobby) {
+        if (wide)
+            history(body.at(452, 112), detail_width);
+        if (status.message.empty() || status.attempts != 0) {
+            if (settings.last_match && body.half_button(636, false, "PLAY AGAIN")) {
+                RoomSettingsMsg saved;
+                if (settings.restore_match(saved, maps_)) {
+                    bots_ = saved;
+                    action = MenuAction::Bots;
+                } else {
+                    page_ = Page::Bots;
+                }
+            }
+            if (!wide && body.half_button(636, true, "RECENT PLAYERS"))
+                page_ = Page::History;
+        }
         body.title("LOBBY", 119, 55);
         if (body.half_button(119, true, "TUTORIAL")) {
             // A player can also start here while a connection error defers the offer.
@@ -1389,6 +1440,69 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             draw->AddText(ImGui::GetFont(), 17 * s, pos, danger, status.message.data(),
                           status.message.data() + status.message.size(), kWidth * s);
         }
+    } else if (page_ == Page::Party && status.context == MenuContext::Match && status.net) {
+        auto& net = *status.net;
+        body.title("PARTY", 130, 56);
+        if (wide)
+            draw_map_preview(body.at(452, 112), detail_width, s, room_.settings.map);
+        const bool timed = net.has_match_state() && net.match_seconds() &&
+                           ((status.phase == MatchPhase::Warmup && !room_.settings.ready_up &&
+                             !veto_in_progress(net.competition().stage)) ||
+                            (status.phase == MatchPhase::Ended && !room_.settings.best_of));
+        const auto notice = timed ? std::format("ESTIMATED START   /   {}s", net.match_seconds())
+                            : status.phase == MatchPhase::Playing ? "MATCH IN PROGRESS"
+                            : status.phase == MatchPhase::Ended   ? "MATCH COMPLETE"
+                                                                  : "WAITING FOR PLAYERS";
+        text(draw, body.at(0, 177), 17 * s, accent, notice, kMiddle, true);
+        std::size_t index = 0;
+        for (const auto& member : net.party().members) {
+            const auto player =
+                std::find_if(net.players().begin(), net.players().end(),
+                             [&](const auto& item) { return item.second.peer == member.peer; });
+            if (player == net.players().end())
+                continue;
+            const float x = index < 8 ? 0.0f : 206.0f;
+            const float y = 211 + 27 * static_cast<float>(index % 8);
+            ++index;
+            const auto& label = player->second.name;
+            const float width = measure(18 * s, label, true).x;
+            const float font = width > 130 * s ? 18 * s * 130 * s / width : 18 * s;
+            text(draw, body.at(x, y), font, white, label, kMiddle, true);
+            text(draw, body.at(x + 194, y), 15 * s, member.ready ? accent : muted,
+                 member.ready ? "READY" : "WAIT", {1, 0.5f}, true);
+        }
+        if (index == 0)
+            text(draw, body.at(0, 217), 19 * s, muted, "Join the party to share your ready status.",
+                 kMiddle);
+        const bool joined = net.in_party();
+        if (body.half_button(452, false,
+                             !joined             ? "JOIN PARTY"
+                             : net.party_ready() ? "CANCEL READY"
+                                                 : "READY"))
+            net.party_action(joined ? PartyAction::Ready : PartyAction::Join);
+        if (body.half_button(452, true,
+                             ImGui::GetTime() < copied_until_ ? "COPIED" : "COPY PARTY LINK")) {
+            copy_text(invite_ + "&party=1", "Copy this party invitation");
+            copied_until_ = ImGui::GetTime() + 2.0;
+        }
+        if (joined && body.half_button(508, false, "LEAVE PARTY"))
+            net.party_action(PartyAction::Leave);
+        if (joined && room_.owner && status.phase == MatchPhase::Ended && !room_.settings.best_of &&
+            body.half_button(508, true, "PLAY AGAIN"))
+            net.party_action(PartyAction::PlayAgain);
+        if (joined && room_.owner) {
+            if (body.half_button(564, false, party_exit_ ? "CONFIRM EXIT" : "LEAVE TOGETHER")) {
+                if (party_exit_)
+                    net.party_action(PartyAction::LeaveTogether);
+                party_exit_ = !party_exit_;
+            }
+            if (party_exit_ && body.half_button(564, true, "CANCEL"))
+                party_exit_ = false;
+        }
+        if (body.half_button(623, false, "ROOM"))
+            reset();
+        if (body.half_button(623, true, "RESUME"))
+            action = MenuAction::Resume;
     } else if (status.context == MenuContext::Match && !room_.code.empty() && status.net) {
         text(draw, body.at(0, 108), 17 * s, accent,
              room_.owner ? "PRIVATE MATCH   /   HOST" : "PRIVATE MATCH", kMiddle, true);
@@ -1429,6 +1543,9 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         const bool locked = state.stage == SeriesStage::Playing;
         const bool editing =
             room_.owner && status.phase != MatchPhase::Playing && !locked && !maps_.empty();
+        if (wide)
+            draw_map_preview(body.at(452, 112), detail_width, s,
+                             editing ? draft_.map : room_.settings.map);
         if (editing) {
             if (status.phase == MatchPhase::Warmup &&
                 (room_.settings.ready_up || veto_in_progress(state.stage))) {
@@ -1499,8 +1616,12 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             open_library(*status.net);
         if (body.half_button(565, false, resume))
             action = MenuAction::Resume;
-        if (body.button(628, "RETURN TO LOBBY", Icon::Back, false, 44))
+        if (body.half_button(625, false, "RETURN TO LOBBY"))
             page_ = Page::Confirm;
+        if (body.half_button(625, true, "PARTY")) {
+            party_exit_ = false;
+            open_party();
+        }
     } else {
         const bool live = status.context == MenuContext::Match;
         body.title(live                                    ? "MATCH MENU"

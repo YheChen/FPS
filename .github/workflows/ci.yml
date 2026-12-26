@@ -225,6 +225,17 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: lobby-screenshots
+          path: |
+            ${{ runner.temp }}/audio-screen/lobby*.png
+            ${{ runner.temp }}/audio-screen/second-map.png
+            ${{ runner.temp }}/audio-screen/play-again.png
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Check repeatable music edits and the download budget
         run: python3 tools/gen_music.py --check
 

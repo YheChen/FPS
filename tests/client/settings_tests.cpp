@@ -727,4 +727,64 @@ TEST_CASE("voice uses V by default and older bindings expose conflicts", "[setti
     CHECK(game::parse_settings("voice_volume=3").voice_volume == 1.0f);
 }
 
+TEST_CASE("Play Again restores the last installed map and local match after a restart",
+          "[settings][lobby]") {
+    const std::array<std::string, 2> installed{"maps/arena01.glb", "maps/arena03.glb"};
+    auto settings = game::parse_settings("name=Sam\n");
+    game::RoomSettingsMsg next{"maps/arena01.glb", game::MatchMode::Tdm, 5};
+    CHECK_FALSE(settings.restore_match(next, installed));
+    CHECK(next.map == installed.front());
+    CHECK(settings.remember_match({installed.back(), game::MatchMode::Ctf, 9, 3}));
+    auto restored = game::parse_settings(game::serialize_settings(settings));
+    game::reset_preferences(restored, false);
+    CHECK_FALSE(restored.restore_match(next, {}));
+    CHECK(next.map == installed.front());
+    REQUIRE(restored.restore_match(next, installed));
+    CHECK(next.mode == game::MatchMode::Ctf);
+    CHECK(next.map == installed.back());
+    CHECK(next.bots == 9);
+    CHECK(next.skill == 3);
+    CHECK_FALSE(restored.remember_match(next));
+
+    CHECK(restored.remember_match({"maps/depot.glb", game::MatchMode::Zombies, 0, 1}));
+    REQUIRE(restored.restore_match(next, installed));
+    CHECK(next.mode == game::MatchMode::Zombies);
+    CHECK(next.bots == 0);
+}
+
+TEST_CASE("An invalid local match never replaces a valid one", "[settings][lobby]") {
+    const auto old = game::parse_settings("local_match=1,5,1,maps/arena01.glb\n");
+    REQUIRE(old.last_match);
+    for (const auto* invalid :
+         {"1,0,1,maps/arena03.glb", "2,16,2,maps/arena03.glb", "1,2,4,maps/arena03.glb",
+          "250,1,1,maps/arena03.glb", "3,2,maps/arena03.glb", "1,1,1,maps/../bad.glb",
+          "1,2,3,maps/showcase.glb", "1,2,3,maps/depot.glb", "12,4,1,maps/depot.glb",
+          "12,1,1,maps/arena03.glb", "11,2,1,maps/arena03.glb"}) {
+        CAPTURE(invalid);
+        CHECK(game::parse_settings(game::serialize_settings(old) + "local_match=" + invalid) ==
+              old);
+    }
+}
+
+TEST_CASE("Lobby history stays bounded and newest first across saves", "[settings][lobby]") {
+    Settings settings;
+    for (const auto* room : {"AAAA", "BBBB", "CCCC", "DDDD", "EEEE", "CCCC"})
+        CHECK(settings.remember_room(room));
+    CHECK_FALSE(settings.remember_room("CCCC"));
+    CHECK_FALSE(settings.remember_room("ABC1"));
+    CHECK_FALSE(settings.remember_room("ABCD?secret=ignored"));
+    CHECK_FALSE(settings.remember_player("Alice\nname=Bob"));
+    CHECK_FALSE(settings.remember_player("0123456789abcdef0123456789abcdef"));
+    for (const auto* player : {"Ana", "Ben", "Lin", "June", "Al", "Mo", "JJ", "June"})
+        CHECK(settings.remember_player(player));
+    const auto saved = game::parse_settings(game::serialize_settings(settings));
+    CHECK(saved == settings);
+    CHECK(saved.recent_rooms.front() == "CCCC");
+    CHECK(saved.recent_rooms[1] == "EEEE");
+    CHECK(saved.recent_rooms.back() == "BBBB");
+    CHECK(saved.recent_players.front() == "June");
+    CHECK(saved.recent_players[1] == "JJ");
+    CHECK(saved.recent_players.back() == "Ben");
+}
+
 }  // namespace

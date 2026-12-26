@@ -20,6 +20,7 @@ struct ClientArgs {
     std::uint16_t port = 7777;
     std::string name = "player";
     std::optional<std::string> room;
+    bool party = false;
     bool create_private = false;
     std::optional<std::string> watch;
     std::uint32_t watch_room = 0;

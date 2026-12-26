@@ -846,6 +846,63 @@ TEST_CASE("shared SHA-1 produces lowercase digest strings across block boundarie
           "2ab31b2b0c25d5f6cbc9e082f80ab7cd27ec6315");
 }
 
+TEST_CASE("party actions carry an intent and no client-supplied peer", "[protocol][party]") {
+    using Action = game::PartyAction;
+    constexpr auto type = game::MessageType::PartyAction;
+    for (const auto action :
+         {Action::Join, Action::Ready, Action::Leave, Action::LeaveTogether, Action::PlayAgain}) {
+        const game::PartyActionMsg msg{action};
+        const auto packet = encode(msg);
+        CHECK(packet.size() == 2);
+        const auto decoded = decode(packet, type, game::read_party_action);
+        REQUIRE(decoded);
+        CHECK(decoded->action == action);
+        check_framing(msg, type, game::read_party_action);
+    }
+    CHECK_FALSE(decode(encode(game::PartyActionMsg{static_cast<Action>(5)}), type,
+                       game::read_party_action));
+}
+
+TEST_CASE("party rosters preserve peer identity and ready flags", "[protocol][party]") {
+    constexpr auto type = game::MessageType::PartyState;
+    const auto roundtrip = [&](const game::PartyStateMsg& msg) {
+        check_framing(msg, type, game::read_party_state);
+        const auto packet = encode(msg);
+        CHECK(packet.size() == 3 + 5 * msg.members.size());
+        const auto decoded = decode(packet, type, game::read_party_state);
+        REQUIRE(decoded);
+        CHECK(decoded->members == msg.members);
+        CHECK(decoded->return_to_lobby == msg.return_to_lobby);
+    };
+    roundtrip({});
+    roundtrip({{}, true});
+    game::PartyStateMsg full;
+    for (std::uint32_t i = 0; i < game::kMaxPlayers; ++i)
+        full.members.push_back({0x80000001u + i, i % 2 != 0});
+    roundtrip(full);
+}
+
+TEST_CASE("party rosters reject invalid peers, sizes and flag values", "[protocol][party]") {
+    constexpr auto type = game::MessageType::PartyState;
+    const auto rejects = [&](const game::PartyStateMsg& msg) {
+        CHECK_FALSE(decode(encode(msg), type, game::read_party_state));
+    };
+    rejects({{{0, true}}});
+    rejects({{{7, true}, {3, false}, {7, false}}});
+    rejects({{{1, true}}, true});
+    game::PartyStateMsg too_many;
+    for (std::uint32_t i = 0; i <= game::kMaxPlayers; ++i)
+        too_many.members.push_back({i + 1u, false});
+    rejects(too_many);
+
+    auto packet = encode(game::PartyStateMsg{{{3, false}}});
+    packet.back() = 2;
+    CHECK_FALSE(decode(packet, type, game::read_party_state));
+    packet = encode(game::PartyStateMsg{});
+    packet[1] = 2;
+    CHECK_FALSE(decode(packet, type, game::read_party_state));
+}
+
 TEST_CASE("private room settings and per-recipient room info round-trip", "[protocol][rooms]") {
     constexpr auto settings_type = game::MessageType::RoomSettings;
     constexpr auto info_type = game::MessageType::RoomInfo;

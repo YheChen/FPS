@@ -41,6 +41,7 @@ using Type = game::MessageType;
 using Reason = game::RejectReason;
 using Mode = game::MatchMode;
 using Action = game::CompetitionAction;
+using Party = game::PartyAction;
 using Stage = game::SeriesStage;
 using Phase = game::MatchPhase;
 using Remote = game::RemoteAction;
@@ -122,6 +123,12 @@ struct Rooms {
 
     void act(std::uint32_t peer, Action action, std::uint8_t map = 0) {
         send(peer, game::CompetitionActionMsg{action, map});
+    }
+
+    void party(std::uint32_t peer, Party action) { send(peer, game::PartyActionMsg{action}); }
+
+    auto roster(std::uint32_t peer) const {
+        return last(peer, Type::PartyState, game::read_party_state);
     }
 
     auto competition(std::uint32_t peer = 1) const {
@@ -706,6 +713,96 @@ TEST_CASE("An empty room expires after 60 continuous seconds without humans", "[
     CHECK(h.router.first().current_tick() == 7199);
     CHECK(h.router.player_count() == 0);
     h.create_private(4);  // capacity reclaimed
+}
+
+TEST_CASE("Invited peers see ready status, play again together and eventually expire",
+          "[server][rooms][party]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    auto settings = h.last(1, Type::RoomInfo, game::read_room_info).settings;
+    settings.rules.time_limit = 10;
+    settings.map = "maps/second.glb";
+    h.send(1, settings);
+    h.party(1, Party::Join);
+    h.party(1, Party::Ready);
+    h.join(2, "guest", code);
+    CHECK(h.last(2, Type::PlayerJoined, game::read_player_joined).peer == 2);
+    CHECK(h.roster(2).members == std::vector<game::PartyMember>{{1, true}});
+    h.party(2, Party::Join);
+    h.party(2, Party::Ready);
+    h.party(2, Party::Ready);  // Duplicate toggles in one poll are rate limited.
+    for (const auto peer : {1u, 2u})
+        CHECK(h.roster(peer).members == std::vector<game::PartyMember>{{1, true}, {2, true}});
+    h.tick(601);
+    REQUIRE(h.phase() == Phase::Playing);
+    h.net.clear();
+    h.party(1, Party::PlayAgain);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    h.tick(610);
+    REQUIRE(h.phase() == Phase::Ended);
+    h.net.clear();
+    h.party(2, Party::PlayAgain);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    h.party(1, Party::PlayAgain);
+    for (const auto peer : {1u, 2u}) {
+        const auto info = h.last(peer, Type::RoomInfo, game::read_room_info);
+        CHECK(info.code == code);
+        CHECK(info.settings.rules == settings.rules);
+        CHECK(h.last(peer, Type::ServerWelcome, game::read_server_welcome).map == settings.map);
+        CHECK(h.last(peer, Type::PlayerJoined, game::read_player_joined).peer == peer);
+        CHECK(h.phase(peer) == Phase::Warmup);
+        CHECK(h.roster(peer).members == std::vector<game::PartyMember>{{1, false}, {2, false}});
+    }
+    h.party(1, Party::LeaveTogether);
+    CHECK(h.roster(1).return_to_lobby);
+    CHECK(h.roster(2).return_to_lobby);
+    h.leave(1);
+    h.leave(2);
+    h.tick(3600);
+    h.join(3, "returning", code);
+    CHECK(h.last(3, Type::ServerReject, game::read_server_reject).reason == Reason::RoomNotFound);
+    CHECK(h.net.count_to(3, Type::ServerWelcome) == 0);
+}
+
+TEST_CASE("Party exit follows opt-in connections only and stays private",
+          "[server][rooms][party]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    h.join(3, "solo", code);
+    h.watch(4, {"viewer", code});
+    h.join(5, "public");
+    h.create_private(6);
+    h.net.clear();
+    h.party(4, Party::Join);
+    h.party(5, Party::Join);
+    h.party(3, Party::Ready);
+    eng::ByteWriter writer;
+    game::write(writer, game::PartyActionMsg{Party::Join});
+    h.net.queue_message(3, {writer.data().begin(), writer.data().end()},
+                        eng::NetChannel::Sequenced);
+    h.pump();
+    CHECK(h.net.count(Type::PartyState) == 0);
+    h.party(1, Party::Join);
+    h.party(2, Party::Join);
+    h.party(3, Party::Join);
+    h.party(3, Party::Leave);
+    h.party(2, Party::LeaveTogether);
+    REQUIRE_FALSE(h.roster(1).return_to_lobby);
+    REQUIRE(h.roster(1).members.size() == 2);
+    h.leave(2);
+    CHECK(h.roster(1).members == std::vector<game::PartyMember>{{1, false}});
+    h.join(7, "new peer", code);
+    CHECK(h.roster(7).members == std::vector<game::PartyMember>{{1, false}});
+    h.party(1, Party::LeaveTogether);
+    CHECK(h.roster(1).return_to_lobby);
+    for (const auto peer : {3u, 7u}) {
+        CHECK_FALSE(h.roster(peer).return_to_lobby);
+        CHECK(h.roster(peer).members.empty());
+    }
+    for (const auto peer : {4u, 5u, 6u})
+        CHECK(h.net.count_to(peer, Type::PartyState) == 0);
+    CHECK(h.net.disconnected.empty());
 }
 
 TEST_CASE("Only the private owner can close and reopen spectating without resetting live play",

@@ -89,6 +89,11 @@ private:
         CompetitionStateMsg competition;
         bool series_started = false;
         std::map<std::uint32_t, std::uint32_t> last_ready;
+        // Social party state follows connections across map changes. Its
+        // readiness is independent of competitive warmup and map vetoes.
+        std::map<std::uint32_t, bool> party;
+        std::map<std::uint32_t, std::uint64_t> next_party_join;
+        std::map<std::uint32_t, std::uint64_t> next_party_ready;
         std::optional<std::uint32_t> changed_at;
         MapTransfer upload;
         std::uint64_t upload_window = 0;
@@ -104,6 +109,8 @@ private:
 
         void send_map(std::uint32_t peer, eng::IServerTransport& net) const;
         void send_info(std::uint32_t peer, eng::IServerTransport& net) const;
+        void send_party(std::uint32_t peer, eng::IServerTransport& net, bool leave = false) const;
+        void publish_party(eng::IServerTransport& net, bool reset_ready = false);
         void send_competition(std::uint32_t peer, eng::IServerTransport& net) const;
         void publish_competition(eng::IServerTransport& net, bool include_settings = false);
         void drop_competitor(std::uint32_t peer, eng::IServerTransport& net);
@@ -145,7 +152,10 @@ private:
     bool change_map(const AdminCommand& command, eng::IServerTransport& net);
     Room& open_public(const std::optional<std::filesystem::path>& record);
     Room* select_room(const ClientHello& hello, std::uint32_t peer);
-    bool configure(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net);
+    void party_action(Room& room, std::uint32_t peer, PartyAction action,
+                      eng::IServerTransport& net);
+    bool configure(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net,
+                   bool rematch = false);
     bool replace_game(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net,
                       bool continue_series = false);
     CompetitionStateMsg competition_for(const RoomSettingsMsg& settings) const;

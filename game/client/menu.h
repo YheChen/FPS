@@ -69,13 +69,15 @@ struct MenuStatus {
 
 class Menu {
 public:
-    explicit Menu(const std::filesystem::path& assets);
+    Menu(const std::filesystem::path& assets, const Settings& preferences);
+    void open_party() { page_ = Page::Party; }
 
     MenuAction draw(const MenuStatus& status, Settings& settings, std::span<char> name,
                     std::span<char> address, const eng::InputState& input);
     void reset() {
         if (page_ == Page::Recent)
             theater.cancel();
+        party_exit_ = false;
         page_ = Page::Play;
         profile_ = {};
         capture_.reset();
@@ -118,6 +120,9 @@ private:
         Confirm,
         Bots,
         JoinRoom,
+        History,
+        Preview,
+        Party,
         Recent,
         TutorialOffer,
         TutorialComplete
@@ -129,6 +134,7 @@ private:
     // Allow an extra character so pasting an overlong code fails validation.
     std::array<char, kRoomCodeLength + 2> code_{};
     RoomInfoMsg room_;
+    bool party_exit_ = false;
     RoomTab room_tab_ = RoomTab::Setup;
     std::size_t bots_tab_ = 0;
     std::size_t house_tab_ = 0;

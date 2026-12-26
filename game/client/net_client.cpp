@@ -86,7 +86,8 @@ std::string NetClient::rejection_message() const {
         return "Invalid profile code. Restore it under Settings / Profile.";
     if (!hello_.room.empty()) {
         if (reject_reason_ == RejectReason::RoomNotFound)
-            return "Room " + hello_.room + " was not found. Check the code and server.";
+            return "Room " + hello_.room +
+                   " expired or is unavailable. Check the server or request a new invite.";
         if (reject_reason_ == RejectReason::ServerFull)
             return "Room " + hello_.room + " is full.";
     }
@@ -112,6 +113,24 @@ void NetClient::apply_room_settings(const RoomSettingsMsg& settings) {
         return;
     eng::ByteWriter writer;
     write(writer, settings);
+    transport_->send(writer.data(), eng::NetChannel::Reliable, true);
+}
+
+const PartyMember* NetClient::my_party_member() const {
+    const auto self = players_.find(my_id_);
+    if (self == players_.end() || !self->second.peer)
+        return nullptr;
+    for (const auto& member : party_.members)
+        if (member.peer == self->second.peer)
+            return &member;
+    return nullptr;
+}
+
+void NetClient::party_action(PartyAction action) {
+    if (state_ != State::InGame || spectator() || (!hello_.create_private && hello_.room.empty()))
+        return;
+    eng::ByteWriter writer;
+    write(writer, PartyActionMsg{action});
     transport_->send(writer.data(), eng::NetChannel::Reliable, true);
 }
 
@@ -242,8 +261,10 @@ void NetClient::poll() {
                 break;
         }
     }
-    if (state_ != State::InGame)
+    if (state_ != State::InGame) {
         clear_death_view();
+        party_ = {};
+    }
     if (pending_class_ && !fixed_loadout())
         choose_class(*pending_class_);
 }
@@ -304,6 +325,18 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             break;
         }
+        case MessageType::PartyState: {
+            if (state_ == State::InGame && !spectator() &&
+                (hello_.create_private || !hello_.room.empty())) {
+                if (auto update = read_party_state(reader)) {
+                    // A later roster or disconnect in the same poll must not
+                    // swallow a group departure before the menu handles it.
+                    party_return_ = party_return_ || update->return_to_lobby;
+                    party_ = std::move(*update);
+                }
+            }
+            break;
+        }
         case MessageType::CompetitionState: {
             if (auto update = read_competition_state(reader)) {
                 if (paused() != (update->pause_ticks != 0))
@@ -326,6 +359,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                     // slot order, even if two people have the same name.
                     auto next = attach(std::move(transport_), std::move(hello_));
                     next.pending_class_ = pending_class_;
+                    next.party_return_ = party_return_;
                     next.library_ = std::move(library_);
                     next.download_ = std::move(download_);
                     next.moderation_ = std::move(moderation_);
@@ -897,6 +931,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::SprayRequest:
         case MessageType::PingRequest:
         case MessageType::ClassChoice:
+        case MessageType::PartyAction:
         case MessageType::RoomSettings:
         case MessageType::CompetitionAction:
         case MessageType::VoteCast:

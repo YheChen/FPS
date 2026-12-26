@@ -130,7 +130,7 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M138 — Inventory hotbar and weapon switching](#m138--inventory-hotbar-and-weapon-switching) | S | M83, M127 |
 | [x] | [M139 — Classes and attachment previews](#m139--classes-and-attachment-previews) | M | M83, M111 |
 | [x] | [M140 — Damage feedback and death recap](#m140--damage-feedback-and-death-recap) | M | M69, M138 |
-| [ ] | [M141 — Lobby and matchmaking](#m141--lobby-and-matchmaking) | M | M75, M79 |
+| [x] | [M141 — Lobby and matchmaking](#m141--lobby-and-matchmaking) | M | M75, M79 |
 | [ ] | [M142 — Movement and control preferences](#m142--movement-and-control-preferences) | S | M73, M138 |
 | [ ] | [M143 — HUD customization and accessibility](#m143--hud-customization-and-accessibility) | M | M73, M76, M138 |
 | [ ] | [M144 — Interaction and pickup prompts](#m144--interaction-and-pickup-prompts) | S | M127, M133, M142 helps |

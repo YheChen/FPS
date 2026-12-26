@@ -1182,7 +1182,7 @@ int main(int argc, char** argv) {
     game::ui::set_spray_atlas(spray_renderer->atlas_id());
     game::ImpactDecals decals;
     game::ui::configure(*assets_root);
-    game::Menu menu{*assets_root};
+    game::Menu menu{*assets_root, settings};
     eng::AssetCache assets{*assets_root};
     // NOT const: the server can rotate the map out from under us between
     // matches (M51), and everything derived from it below is rebuilt when it
@@ -1667,6 +1667,8 @@ int main(int argc, char** argv) {
     bool chat_focus_pending = false;
 
     game::Reconnect reconnect;
+    bool join_party = args.party || args.create_private;
+    std::array<std::uint32_t, game::kMaxPlayers> recent_peers{};
     reconnect.port = args.port;
     char menu_name[game::kMaxNameLength + 1]{};
     char menu_ip[game::kAddressCapacity]{};
@@ -1688,6 +1690,7 @@ int main(int argc, char** argv) {
         reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
         spectator = {};
         reconnect.hello.player_class = selected_build();
+        recent_peers = {};
         net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
         if (!net) {
             menu_error = "Could not connect. Check the server address or play locally.";
@@ -2318,6 +2321,23 @@ int main(int argc, char** argv) {
             if (net->server_map() == map_path)
                 net->set_door_count(arena_markers.traversal.doors.size());
             net->poll();
+            if (net->take_party_return()) {
+                reconnect.stop_waiting();
+                leave_session();
+                return;
+            }
+            if (!local.active() && !observing() && net->state() == game::NetClient::State::InGame) {
+                bool changed = false;
+                for (const auto& [id, other] : net->players()) {
+                    if (id >= recent_peers.size() || id == net->my_id() || other.bot ||
+                        !other.peer || recent_peers[id] == other.peer || other.name.empty())
+                        continue;
+                    recent_peers[id] = other.peer;
+                    changed |= settings.remember_player(other.name);
+                }
+                if (changed)
+                    game::save_settings(settings);
+            }
             match_audio.observe(*net);
             // A first map download can defer the rest of this frame.
             if (was_connecting && !connecting()) {
@@ -2354,6 +2374,16 @@ int main(int argc, char** argv) {
             if (const auto info = net->take_room_info()) {
                 reconnect.hello.room = info->code;
                 menu.update_room(*info, game::invite_link(info->code, menu_ip));
+                if (settings.remember_room(info->code))
+                    game::save_settings(settings);
+                if (std::exchange(join_party, false) && !observing()) {
+                    net->party_action(game::PartyAction::Join);
+                    if (!info->owner) {
+                        menu.open_party();
+                        session_menu = true;
+                        sync_cursor();
+                    }
+                }
             }
             if (library_intent != game::MenuAction::None &&
                 net->state() == game::NetClient::State::InGame && net->room_owner()) {
@@ -4792,8 +4822,11 @@ int main(int argc, char** argv) {
                 }
 #endif
                 if (start_bots(setup.map, setup.mode, setup.bots,
-                               static_cast<game::BotSkill>(setup.skill), setup.rules))
+                               static_cast<game::BotSkill>(setup.skill), setup.rules)) {
+                    if (settings.remember_match(setup))
+                        game::save_settings(settings);
                     start_session(Mode::Online);
+                }
             } else if (action == MenuAction::Tutorial) {
                 reconnect.stop_waiting();
                 if (map_path == "maps/arena01.glb" || load_arena("maps/arena01.glb")) {
@@ -4854,6 +4887,7 @@ int main(int argc, char** argv) {
                 reconnect.port = args.port;
                 reconnect.host = game::server_host(menu_ip, reconnect.port);
                 const bool library = action == MenuAction::Library || action == MenuAction::Publish;
+                join_party = action == MenuAction::CreateRoom;
                 reconnect.hello = {settings.name,
                                    action == MenuAction::JoinRoom ? menu.room_code() : "",
                                    action == MenuAction::CreateRoom || library};

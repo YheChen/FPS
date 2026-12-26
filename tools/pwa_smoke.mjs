@@ -32,7 +32,13 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
     const until = async (expression, label) => {
         const deadline = Date.now() + timeout;
         while (Date.now() < deadline && !fatal()) {
-            const value = await evaluate(expression);
+            // A just-replaced document can disappear between two polls.
+            // Retry only the read, never the click or navigation.
+            const value = await evaluate(expression).catch(error => {
+                if (/Inspected target navigated or closed|Execution context was destroyed/.test(error.message))
+                    return false;
+                throw error;
+            });
             if (value) return value;
             await sleep(100);
         }
@@ -130,6 +136,8 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
     await network(true);
     await visit('offline after update', startUrl.href);
     assert.equal(await evaluate('window.testRevision'), 3, 'offline launch reverted to an earlier build');
-    await checkUi(true);
+    const saved = await evaluate("localStorage.getItem('fps.settings.v1')");
+    assert.match(saved, /local_match=\d+,\d+,\d+,maps\/arena02\.glb/);
+    await checkUi('again');
     log('Offline relaunch used the updated client and saved arena02');
 }

@@ -221,8 +221,11 @@ from the queue. Neither file is served by the HTTP endpoints.
 The server adds profile hashes to the address entry for each address ban. A
 profile remains blocked if its owner changes networks. The ban file
 also accepts older address-only rows. Back up the stats volume before
-upgrading. After the first save, stats use version 6 and older servers
-cannot load the file. Existing name-only records stay on the leaderboard.
+upgrading. After the first save, stats use version 9 and older servers
+cannot load the file. All public boards filter both profiles and legacy
+rows before choosing the top ten. Restart after editing `assets/moderation.txt`
+to apply the word list to saved names too. The server still excludes default
+names, guest labels and built-in slurs when the file is missing.
 
 Address bans include everyone sharing the same public IP. Check `status`
 before banning, especially with a tunnel or another proxy in front of Caddy.

@@ -4209,3 +4209,29 @@ A fading arc uses a bearing fixed at impact. Hidden or unknown attackers give a 
 
 - No attacker coordinates in the recap, live HP updates or spectator copies.
 - Warnings describe the current blast area without predicting the next bounce.
+
+## M148 — Public leaderboard names ✅
+
+The server gives players with a default or blocked name a numbered guest
+label. Both lobby tabs explain how to rank. Profiles still earn progress,
+and the next recorded result under an allowed custom name makes that
+profile eligible again.
+
+Filtering only at join left old records visible. The server now checks
+both stats tables before selecting the top ten for kills, ratings, waves,
+rounds and escapes. A returning player's new label also follows their
+rated result if they disconnect again. The first web link failed because
+the filter lived with the dedicated server console. The game now builds
+the filter separately for both targets.
+
+**Measured results.** Seven saved test entries produced the same two eligible
+rows over HTTP and in the game. Four simultaneous guests got distinct labels
+in a local six-bot match. All 1,375 server tests and 1,388 desktop cases
+plus TLS passed. Chrome passed startup, zero-height and UI checks.
+Protocol 56, replay 18 and stats version 9 are unchanged.
+
+**Not done, deliberately**
+
+- No profile deletions, score resets or merging of matching custom names.
+- The filter handles common disguises without trying to identify every
+  Unicode lookalike.

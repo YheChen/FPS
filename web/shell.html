@@ -485,10 +485,9 @@
       table.tBodies[0].replaceChildren(rows);
       table.hidden = !table.tBodies[0].rows.length;
       if (!Array.isArray(entries)) note.textContent = 'Scores unavailable';
-      else if (byRating) note.textContent = (table.hidden ? 'No ranked players yet. ' : '') +
-        'Play 10 rated matches to earn a tier.';
-      else if (table.hidden) note.textContent = 'No scores recorded yet';
-      else note.textContent = waves ? 'Best runs · Names may repeat' : 'Profiles and legacy records · Names may repeat';
+      else if (byRating) note.textContent = 'Use a custom name and play 10 rated matches to rank.';
+      else note.textContent = (table.hidden ? 'No scores yet. ' : '') +
+        'Choose a custom name in the lobby to rank.';
     }
 
     // Neither request participates in the game loader. A missing stats

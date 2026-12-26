@@ -1526,6 +1526,43 @@ TEST_CASE("A private room owner can kick a guest without a quorum", "[server][ro
     CHECK_FALSE(h.net.anything_sent_to(3));
 }
 
+TEST_CASE("Default and blocked names get distinct guest labels for the player and their peers",
+          "[server][rooms][moderation]") {
+    test::TempDir dir;
+    Rooms h;
+    std::ofstream(dir.file("words")) << "forbidden\n";
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+    h.join(1, "player", {}, false, kSecret);
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 0");
+    h.join(2, "player", {}, false, kOtherSecret);
+    CHECK(h.last(2, Type::PlayerJoined, game::read_player_joined).name == "Player 1");
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 1");
+    h.join(3, "s.a.g.g.1.n");
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 2");
+    h.join(4, "F0r-bidden");
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 3");
+}
+
+TEST_CASE("Joining a public room only sends eligible saved names on both leaderboards",
+          "[server][rooms][moderation][profile]") {
+    test::TempDir dir;
+    Rooms h;
+    h.stats.record_kill("player");
+    h.stats.record_kill("Player 0");
+    h.stats.record_kill("SAGGIN");
+    h.stats.record_rating("Forbidden", eng::sha1_hex(kSecret), {1600.0, 110.0, 10});
+    h.stats.record_rating("PlayerOne", eng::sha1_hex(kOtherSecret), {1400.0, 110.0, 10});
+    std::ofstream(dir.file("words")) << "forbidden\n";
+    h.router.enable_moderation(dir.file("bans"), dir.file("words"));
+
+    h.join(1, "viewer");
+    const auto board = h.last(1, Type::Leaderboard, game::read_leaderboard);
+    REQUIRE(board.entries.size() == 1);
+    CHECK(board.entries.front().name == "PlayerOne");
+    REQUIRE(board.rated.size() == 1);
+    CHECK(board.rated.front().name == "PlayerOne");
+}
+
 TEST_CASE("Authoritative display names, filtered chat and server mutes reach room peers",
           "[server][rooms]") {
     Rooms h;

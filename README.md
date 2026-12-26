@@ -89,6 +89,7 @@ speaking the same protocol.
 - **Profiles** — take your recovery code to another device, earn XP in
   public matches and unlock name-card colours up to level 50. Rejoin a
   running match within 60 seconds to reclaim your slot, team and equipment.
+  Choose a custom name in the lobby to appear on public leaderboards.
 - **Eight weapons** — draw a semi-automatic pistol, sustain fire with a
   100-round LMG or launch a rocket. Shoot the ground to trade health for
   height. Bots choose by distance and hold rocket fire within 5 m.
@@ -568,7 +569,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,382 Catch2 test cases (1,369 with client off) + a shell test suite
+tests/            1,388 Catch2 test cases (1,375 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -727,6 +728,10 @@ room creator can remove a guest immediately. Both block rejoining for
 ten minutes. Use the [server console](docs/deploy.md#server-console) for
 `status`, `kick`, `ban`, `unban`, `mute`, `say`, `map`, `bots` and `drain`.
 Edit `assets/moderation.txt` and restart to change the filtered words.
+Chat masks whole words. Display names also get checked for common
+substitutions, separators, repeated letters and reversed spellings.
+Players with a filtered name or the default `player` get a numbered
+guest label in the match.
 
 Hold the scoreboard open and press `R`, or open **Esc → Players**.
 Pick another human and a reason, then select **Send Report**. Reports
@@ -1108,10 +1113,10 @@ buttons in **Controls → Gamepad**.
 The status response includes a `rooms` array of public matches and keeps
 the first room's fields at the top level. Private names and codes stay hidden.
 Use `--stats PATH` for persistent career rankings. The leaderboard returns
-an empty array when no stats are recorded. Without a file, public profiles
-last until the server stops. Names are display labels. Old records remain
-on the leaderboard, and a new profile never inherits one. Back up v1–v8
-files before upgrading. The next save writes v9 with ratings, challenge
+an empty array when no names qualify. Without a file, public profiles
+last until the server stops. Profiles with the same name stay separate.
+The same name rules apply to legacy rows, which new profiles cannot inherit.
+Back up v1–v8 files before upgrading. The next save writes v9 with ratings, challenge
 progress, achievement dates, cosmetic unlocks, equipment, the highest
 Zombies round and the earliest escape. The in-game Zombies scoreboard
 shows both rankings.
@@ -1170,8 +1175,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,382 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,369, omitting the Opus and desktop transport tests.
+**1,388 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,375, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1428,6 +1433,9 @@ layout would leave the recording unplayable.
 Survival supports 1–15 allies. A room keeps at least one enemy slot.
 Regroup on small maps if enemies cannot spawn unseen at least 15 m away.
 Local play and private rooms do not update the public leaderboard.
+Public matches still save progress under a guest label. Default, generated
+and blocked names stay off every public board. A profile becomes eligible
+when it next records progress under an allowed custom name.
 
 Zombies seats one team of up to eight players, including up to three bot allies. The horde
 shares 64 slots across six kinds. Ordinary rounds allow 20 zombies at

@@ -515,6 +515,14 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
     if (nextMap === 'restore-class') {
         await click(645, 40);
         await expect('class-restart', 'classes');
+        const profile = await send('Runtime.evaluate', {
+            expression: "localStorage.getItem('fps.settings.v1')", returnByValue: true,
+        });
+        const layout = profile.result.value.split('\n');
+        for (const key of ['hud_scale=1.5', 'hud_performance=1', 'hud_position.0=100,0',
+                           'hud_team_palette=1', 'hud_hit_colour=1']) {
+            if (!layout.includes(key)) throw new Error('Layout did not survive restart: ' + key);
+        }
         await classes('resume');
         return;
     }
@@ -561,6 +569,22 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
         throw new Error('Resetting aim changed the independent crouch setting');
     await click(458, 477);
     await expect('settings-reset-both', 'settings');
+    await click(362, 205);
+    await expect('settings-hud');
+    await click(425, 328);
+    await expect('settings-hud-max', 'settings-hud');
+    await click(388, 502);
+    await expect('settings-hud-performance', 'settings-hud');
+    await click(284, 251);
+    await expect('settings-hud-position', 'settings-hud');
+    await click(425, 394);
+    await expect('settings-hud-vitals', 'settings-hud');
+    await click(416, 251);
+    await expect('settings-hud-colours', 'settings-hud');
+    await click(406, 309);
+    await expect('settings-hud-team', 'settings-hud');
+    await click(406, 404);
+    await expect('settings-hud-hit', 'settings-hud');
     await click(517, 40);
     await expect('controls');
     await click(645, 40);

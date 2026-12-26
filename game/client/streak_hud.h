@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "engine/rendering/camera.h"
+#include "game/client/hud_layout.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/client/settings.h"
@@ -88,11 +89,11 @@ inline glm::vec2 bearing(const eng::Camera& camera, const glm::vec3& position) {
     return {delta.x * c + delta.z * s, delta.z * c - delta.x * s};
 }
 
-inline void rewards(const NetClient& net, ImDrawList* draw, float s, std::string_view key) {
-    const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const float right = display.x - 22 * s;
-    const bool stacked = display.x < kStackSlotsBelow * s;
-    const float top = display.y - (stacked ? kStackedStreakTop : kStreakTop) * s;
+inline void rewards(const NetClient& net, ImDrawList* draw, const HudLayout& hud,
+                    std::string_view key) {
+    const float s = hud.inventory_scale;
+    const float right = hud.streak.right();
+    const float top = hud.streak.y;
     draw->AddRectFilled({right - 216 * s, top}, {right, top + 26 * s}, kPanel);
     ui::text(draw, {right - 181 * s, top + 13 * s}, 16 * s, ui::white,
              std::format("STREAK {}", net.streak()), {0.5f, 0.5f}, true);
@@ -108,9 +109,8 @@ inline void rewards(const NetClient& net, ImDrawList* draw, float s, std::string
         ui::text(draw, {x, top + 13 * s}, 15 * s, ready ? kGold : kGhost,
                  std::format("{} {}", kills, names[i]), {0.5f, 0.5f}, true);
         if (order[i] == next) {
-            const bool beside = key.empty() && !stacked;
-            const float edge = beside ? right - 220 * s : right;
-            const float y = beside ? top : top - kRewardHeight * s;
+            const float edge = hud.reward.right();
+            const float y = hud.reward.y;
             draw->AddRectFilled({edge - 216 * s, y}, {edge, y + 23 * s}, kGold);
             const auto prompt =
                 key.empty() ? std::string(actions[i]) : std::format("[{}]  {}", key, actions[i]);
@@ -201,7 +201,9 @@ inline void draw_streak_hud(const NetClient& net, const eng::Camera& camera,
             : controller
                 ? binding_name(settings.pad_bindings[static_cast<std::size_t>(PadAction::Streak)])
                 : binding_name(settings.bindings[static_cast<std::size_t>(Action::Streak)]);
-        streak_ui::rewards(net, draw, inventory_scale(touch), key);
+        if (!settings.hud.minimal || net.rewards())
+            streak_ui::rewards(
+                net, draw, hud_layout({display.x, display.y}, ui::scale(), settings, touch), key);
     }
     for (const auto& sentry : net.sentries()) {
         const bool friendly = sentry.owner == net.my_id() || net.same_team(sentry.owner);

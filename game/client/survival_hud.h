@@ -12,6 +12,7 @@
 
 #include "engine/physics/physics_world.h"
 #include "game/client/hud_bindings.h"
+#include "game/client/hud_layout.h"
 #include "game/client/net_client.h"
 #include "game/client/search_hud.h"
 #include "game/client/settings.h"
@@ -30,16 +31,19 @@ namespace game {
 
 // Share the boss warning with spectators and bled-out players. Keep it
 // below the space reserved for a revive, even while the target changes.
-inline void draw_zombie_hazards(const NetClient& net, glm::vec3 feet, float yaw) {
+inline void draw_zombie_hazards(const NetClient& net, glm::vec3 feet, float yaw,
+                                const Settings& settings, bool touch) {
     const auto screen = ImGui::GetIO().DisplaySize;
-    const float s = ShopControls::scale(screen.x, screen.y);
+    const auto hud = hud_layout({screen.x, screen.y}, ui::scale(), settings, touch);
+    const float s = hud.score_scale;
     if (s <= 0.0f)
         return;
     auto* draw = ImGui::GetBackgroundDrawList();
     const auto& boss = net.zombie_boss();
     if (boss.serial) {
         const auto info = zombies_ui::boss_bar(boss);
-        const search_ui::Panel bar{draw, {screen.x * 0.5f, 126 * s}, s};
+        const search_ui::Panel bar{
+            draw, {hud.objectives.center(), hud.objectives.bottom() + 4 * s}, s};
         const ImU32 color = info.open ? IM_COL32(65, 250, 221, 255) : IM_COL32(255, 116, 78, 255);
         bar.box(-174, 0, 348, 36, ui::panel);
         ui::text(draw, bar.point(-160, 15), 18 * s, color, "BOSS", {0, 0.5f}, true);
@@ -81,13 +85,14 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
                               const eng::PhysicsWorld& world, const PlayerState& player,
                               glm::vec3 forward, const Loadout& loadout, const Arsenal& arsenal) {
     const auto screen = ImGui::GetIO().DisplaySize;
-    const float s = ShopControls::scale(screen.x, screen.y);
+    const auto hud = hud_layout({screen.x, screen.y}, ui::scale(), settings, touch);
+    const float s = hud.score_scale;
     if (s <= 0 || !coop_mode(net.objectives().mode))
         return;
     const bool zombies = net.objectives().mode == MatchMode::Zombies;
     const auto& wave = net.survival();
     auto* draw = ImGui::GetBackgroundDrawList();
-    const search_ui::Panel bar{draw, {screen.x * 0.5f, 13 * s}, s};
+    const search_ui::Panel bar{draw, {hud.objectives.center(), hud.objectives.y}, s};
     const auto label = [&](float x, float y, float size, float width, ImU32 tint,
                            std::string_view text) {
         const float measured = ui::measure(size * s, text, true).x;
@@ -162,7 +167,7 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
     auto target = kNoPlayer;
     if (!net.self_alive()) {
         if (const auto it = net.players().find(watching); it != net.players().end()) {
-            const float y = screen.y / s - 72;
+            const float y = (screen.y - hud.objectives.y) / s - 59;
             bar.box(-174, y, 348, 32, ui::panel);
             label(0, y + 16, 17, 320, ui::white,
                   std::format("WATCHING   {}   /   {} HP", it->second.name, it->second.health));
@@ -219,7 +224,7 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
             zombies_ui::use_prompt(key, map, item, economy, points, loadout, arsenal,
                                    net.rules().weapons, gamepad && !touch, number);
         if (!prompt.text.empty()) {
-            const float y = screen.y / s * 0.60f;
+            const float y = (screen.y * 0.60f - hud.objectives.y) / s + 13;
             const float width =
                 std::min(400.0f, 38.0f + ui::measure(19 * s, prompt.text, true).x / s);
             bar.box(-width * 0.5f, y, width, 36, search_ui::kPanel);

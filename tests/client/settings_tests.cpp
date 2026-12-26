@@ -426,7 +426,7 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.crosshair_style = game::CrosshairStyle::Circle;
     s.crosshair_colour = game::CrosshairColour::Yellow;
     s.crosshair_size = 2.0f;
-    s.colourblind = true;
+    s.hud.team_palette = 1;
     s.sound_cues = true;
     s.minimap = false;
     s.minimap_rotate = false;
@@ -453,6 +453,46 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.bindings[static_cast<std::size_t>(Action::Fire)] = eng::Key::V;
     s.bindings[static_cast<std::size_t>(Action::Sprint)] = eng::MouseButton::X1;
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+}
+
+TEST_CASE("HUD positions, visibility and independent markers survive a restart",
+          "[settings][hud]") {
+    Settings settings;
+    auto& hud = settings.hud;
+    hud.scale = 1.5f;
+    hud.opacity = 0.4f;
+    hud.minimal = true;
+    hud.performance = true;
+    hud.team_palette = 3;
+    hud.hit_colour = 4;
+    hud.head_colour = 5;
+    hud.kill_colour = 6;
+    for (std::size_t i = 0; i < hud.positions.size(); ++i)
+        hud.positions[i] = {10.5f * static_cast<float>(i), -7.5f * static_cast<float>(i)};
+    auto restored = game::parse_settings(game::serialize_settings(settings));
+    CHECK(restored.hud == hud);
+    CHECK(restored.hud.position(game::HudElement::Map).x == 42.0f);
+    game::reset_preferences(restored, false);
+    CHECK(restored.hud == game::HudSettings{});
+}
+
+TEST_CASE("HUD ignores missing axes, clamps travel and upgrades prior palettes",
+          "[settings][hud]") {
+    CHECK(game::parse_settings("colourblind=1").hud.team_palette == 1);
+    CHECK(game::parse_settings("hud_team_palette=2\ncolourblind=0").hud.team_palette == 2);
+    CHECK(game::parse_settings("colourblind=1\nhud_team_palette=0").hud.team_palette == 0);
+    const auto invalid = game::parse_settings(
+        "hud_scale=inf\nhud_opacity=nan\nhud_minimal=2\nhud_performance=on\n"
+        "hud_team_palette=4\nhud_hit_colour=7\nhud_head_colour=-1\nhud_kill_colour=2x\n"
+        "hud_position.0=25,\nhud_position.1=1,nan\nhud_position.2=1,2,3\n"
+        "hud_position.3=-1\nhud_position.5=32,14\nhud_position.-1=1,2");
+    CHECK(invalid.hud == game::HudSettings{});
+    const auto bounded = game::parse_settings(
+        "hud_scale=17\nhud_opacity=-3\nhud_position.0=-241,169\nhud_position.0=12,nan");
+    CHECK(bounded.hud.scale == 1.5f);
+    CHECK(bounded.hud.opacity == 0.3f);
+    CHECK(bounded.hud.positions[0].x == -100.0f);
+    CHECK(bounded.hud.positions[0].y == 100.0f);
 }
 
 TEST_CASE("older control saves keep their aim behavior and zoom sensitivity",

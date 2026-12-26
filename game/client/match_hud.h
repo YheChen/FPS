@@ -20,15 +20,6 @@ class PingMarkers;
 struct GrenadeHud;
 struct Settings;
 
-// Two 238-unit corner plates, up to eight compact cards and 10-unit gutters.
-// Armour, streaks and chat all leave room for the same extra row.
-inline constexpr float kSlotGutters = 2 * (238.0f + 10.0f);
-inline constexpr float kStackSlotsBelow = kSlotGutters + kMaxWeapons * 62.0f;
-inline constexpr float kStreakTop = 120.0f;
-inline constexpr float kStackedStreakTop = kStreakTop + 34.0f;
-inline constexpr float kRewardHeight = 25.0f;
-float inventory_scale(bool touch);
-
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,
                     const ObjectiveLayout& layout, const HudBindings& hints);
 void draw_nameplates(const NetClient& net, const eng::Camera& camera,

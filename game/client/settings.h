@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "engine/platform/input.h"
+#include "game/client/hud_settings.h"
 #include "game/shared/player_class.h"
 #include "game/shared/protocol.h"
 
@@ -141,7 +142,7 @@ struct Settings {
     CrosshairStyle crosshair_style = CrosshairStyle::Cross;
     CrosshairColour crosshair_colour = CrosshairColour::White;
     float crosshair_size = 1.0f;
-    bool colourblind = false;
+    HudSettings hud{};
     bool sound_cues = false;
     bool minimap = true;
     bool minimap_rotate = true;

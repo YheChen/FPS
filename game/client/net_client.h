@@ -19,6 +19,7 @@
 #include "game/client/library_state.h"
 #include "game/client/moderation_state.h"
 #include "game/client/rocket_view.h"
+#include "game/client/snapshot_loss.h"
 #include "game/client/voice_chat.h"
 #include "game/client/zombie_tracks.h"
 #include "game/shared/cosmetics.h"
@@ -191,6 +192,7 @@ public:
     void set_door_count(std::size_t count) { door_count_ = count; }
     const std::string& server_map() const { return server_map_; }
     std::uint32_t last_processed_input() const { return last_processed_input_; }
+    std::optional<unsigned> snapshot_loss() const { return snapshot_loss_.percent(); }
     std::uint32_t rtt_ms() const { return transport_->rtt_ms(); }
     const eng::NetStats& stats() const { return transport_->stats(); }
     void set_simulation(const eng::NetSimConfig& config) { transport_->set_simulation(config); }
@@ -419,6 +421,7 @@ private:
     RejectReason reject_reason_ = RejectReason::VersionMismatch;
     std::uint8_t my_id_ = 0;
     std::uint32_t latest_server_tick_ = 0;
+    SnapshotLoss snapshot_loss_;
     SnapshotHistory snapshots_;
     std::uint32_t open_doors_ = 0;
     std::optional<std::uint64_t> broken_;

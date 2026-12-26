@@ -385,6 +385,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 upgrades_ = 0;
                 self_slot_ = spawn.slot;
                 snapshots_ = {};
+                snapshot_loss_ = {};
                 latest_server_tick_ = welcome->server_tick;
                 server_map_ = welcome->map;
                 my_team_ = welcome->team;
@@ -452,6 +453,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 has_match_state_ = false;
                 pending_map_change_ = change->map;
                 snapshots_ = {};
+                snapshot_loss_ = {};
                 broken_.reset();
                 open_doors_ = 0;
                 door_count_ = kMaxDoors;  // Validate against new markers once the map loads.
@@ -641,6 +643,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             }
             // Copy the complete reconstructed frame before presentation
             // takes ownership of its lists.
+            snapshot_loss_.observe(snapshot->server_tick);
             snapshots_.remember(*snapshot);
             broken_ = snapshot->broken;
             open_doors_ = snapshot->open_doors;

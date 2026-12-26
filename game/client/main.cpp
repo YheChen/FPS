@@ -77,6 +77,7 @@
 #include "game/client/horde_benchmark.h"
 #include "game/client/hotbar.h"
 #include "game/client/hud_bindings.h"
+#include "game/client/hud_display.h"
 #include "game/client/impact_decals.h"
 #include "game/client/library_ui.h"
 #include "game/client/local_match.h"
@@ -2075,7 +2076,7 @@ int main(int argc, char** argv) {
             menu_error = packages.error();
         }
 #endif
-        game::ui::colourblind = settings.colourblind;
+        game::ui::team_palette = settings.hud.team_palette;
         if (!window->poll(input, &*imgui)) {
             running = false;
         }
@@ -5026,8 +5027,10 @@ int main(int argc, char** argv) {
         const bool hardcore = online && !observing() && net->rules().hardcore;
         const bool scores_open =
             online && (scoreboard_held || net->match_phase() == game::MatchPhase::Ended);
-        if (settings.minimap && !in_menu && !show_debug && !scores_open && !showing_highlight &&
-            !kill_cam_active && !chat_open) {
+        auto& hud_draw = *ImGui::GetBackgroundDrawList();
+        const int hud_first = hud_draw.VtxBuffer.Size;
+        if (!settings.hud.minimal && settings.minimap && !in_menu && !show_debug && !scores_open &&
+            !showing_highlight && !kill_cam_active && !chat_open) {
             if (online && !net->rules().hardcore && !net->paused() && !net->buy_phase()) {
                 minimap.draw(*net, observing() ? spectator.follow() : watching, camera,
                              player.position, movement, remote_render_tick, world, ping_markers,
@@ -5045,8 +5048,9 @@ int main(int argc, char** argv) {
             highlight.draw_card(hints);
         } else if (online && !in_menu) {
             if (!scores_open && net->match_mode() == game::MatchMode::Zombies)
-                game::draw_zombie_hazards(
-                    *net, camera.position - glm::vec3{0, movement.eye_height, 0}, camera.yaw);
+                game::draw_zombie_hazards(*net,
+                                          camera.position - glm::vec3{0, movement.eye_height, 0},
+                                          camera.yaw, settings, touch_enabled);
             if (!scores_open && observing()) {
                 game::draw_spectator_hud(*net, spectator, settings);
                 game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
@@ -5065,7 +5069,8 @@ int main(int argc, char** argv) {
                     game::draw_match_hud(*net, camera, remote_render_tick, arena_markers.objectives,
                                          hints);
                     if (!hardcore)
-                        game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled);
+                        game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled,
+                                              settings);
                 }
                 if (!hardcore && audio && (settings.sound_cues || args.sound_cues) &&
                     !kill_cam_active)
@@ -5089,7 +5094,7 @@ int main(int argc, char** argv) {
                 game::search_ui::draw_shop(*net, settings, shop, touch_enabled,
                                            input.gamepad_connected());
             game::draw_match_chat(*net, chat_log, sim_time, chat_open, chat_focus_pending,
-                                  chat_input, scores_open);
+                                  chat_input, scores_open, hints);
         }
 
         if (!hardcore && !fly_mode && !in_menu && !scores_open && mode != Mode::Replay &&
@@ -5100,7 +5105,14 @@ int main(int argc, char** argv) {
                     player.position + glm::vec3{0, game::eye_height_for(player) * 0.6f, 0};
                 game::draw_damage_cues(damage_cues, *net, world, chest, camera.yaw);
             }
-            hit_feedback.draw(*ImGui::GetBackgroundDrawList(), {size.x * 0.5f, size.y * 0.5f});
+            hit_feedback.draw(hud_draw, {size.x * 0.5f, size.y * 0.5f}, settings);
+        }
+
+        if (!scores_open && !in_menu && !showing_highlight && mode != Mode::Replay && !show_debug &&
+            (!online || (!observing() && net->self_alive() && !net->buy_phase()))) {
+            if (settings.hud.performance)
+                game::draw_performance(settings, touch_enabled, online ? &*net : nullptr);
+            game::fade_hud(hud_draw, hud_first, settings.hud.opacity);
         }
 
         // --- HUD ---------------------------------------------------------
@@ -5168,6 +5180,7 @@ int main(int argc, char** argv) {
                                          12);
             }
 
+            const int inventory_first = overlay->VtxBuffer.Size;
             // Floating damage numbers, projected from world space.
             if (!hardcore) {
                 const glm::mat4 view_proj = camera.view_projection();
@@ -5202,6 +5215,7 @@ int main(int argc, char** argv) {
                 game::draw_player_hud(player, loadout, arsenal, online ? &*net : nullptr, kills,
                                       deaths, tutorial.has_value(), settings, player_hotbar(),
                                       grenades);
+                game::fade_hud(*overlay, inventory_first, settings.hud.opacity);
             }
             if (tutorial)
                 game::draw_tutorial(

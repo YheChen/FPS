@@ -57,8 +57,6 @@ constexpr TouchKit touch_kit(MatchMode mode, Team team, bool shopping) {
 }
 
 TouchLayout touch_layout(glm::vec2 display, TouchKit kit = TouchKit::Standard);
-// Reserve the full square around the map so corners and labels stay clear of controls.
-TouchCircle minimap_layout(glm::vec2 display, float scale, float size, bool touch);
 glm::vec2 touch_stick(glm::vec2 offset, float radius);
 glm::vec2 touch_drag(glm::vec2 delta, float height, float sensitivity);
 

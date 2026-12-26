@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -20,6 +21,7 @@
 #include "game/client/grenade_hud.h"
 #include "game/client/hotbar.h"
 #include "game/client/hud_bindings.h"
+#include "game/client/hud_layout.h"
 #include "game/client/match_panels.h"
 #include "game/client/minimap_contacts.h"
 #include "game/client/mode_display.h"
@@ -104,7 +106,7 @@ NetClient::Scores local_scores(const NetClient& net) {
     return it != net.scores().end() ? it->second : NetClient::Scores{};
 }
 
-void draw_health(const Block& b, const NetClient* net) {
+void draw_health(const Block& b, const NetClient* net, bool minimal) {
     const float health = net ? net->self_health() : 100.0f;
     const float base = net && net->infected() ? static_cast<float>(kInfectedHealth) : 100.0f;
     const float bonus =
@@ -112,14 +114,14 @@ void draw_health(const Block& b, const NetClient* net) {
     const float maximum = net ? base * net->rules().health_scale + bonus : base;
     const bool low = health <= maximum * 0.25f;
     const ImU32 color = low ? ui::danger : ui::accent;
-    const float w = net ? 216.0f : 126.0f;
+    const float w = net && !minimal ? 216.0f : 126.0f;
     b.rect(0, 0, w, 68, ui::panel);
     b.rect(14, 23, 22, 7, color);
     b.rect(21.5f, 15.5f, 7, 22, color);
     b.label(77, 25, 42, low ? color : ui::white, std::format("{:.0f}", std::ceil(health)), 0.5f,
             68);
     b.meter(w, health / maximum, color, static_cast<int>(maximum / 10.0f));
-    if (net) {
+    if (net && !minimal) {
         const auto score = local_scores(*net);
         b.rect(119, 12, 1, 28, ui::line);
         b.label(144, 18, 20, ui::white, std::to_string(score.kills), 0.5f, 38);
@@ -350,9 +352,9 @@ void weapon_icon(const Block& card, std::uint8_t slot, float cx, float cy, float
     }
 }
 
-void draw_slots(const Block& b, const Arsenal& arsenal, const Loadout& loadout, float screen_width,
-                std::string_view movement, const Settings& settings, const Hotbar& hotbar,
-                bool cycling) {
+void draw_slots(const Block& b, const Arsenal& arsenal, const Loadout& loadout, float available,
+                bool stacked, std::string_view movement, const Settings& settings,
+                const Hotbar& hotbar, bool cycling) {
     // Centre the owned cards as a group. A gap in ownership changes the
     // group's width, never the binding printed on a later card.
     std::size_t count = 0;
@@ -362,8 +364,6 @@ void draw_slots(const Block& b, const Arsenal& arsenal, const Loadout& loadout, 
     }
     if (!count)
         return;
-    const bool stacked = screen_width < kStackSlotsBelow;
-    const float available = screen_width - (stacked ? 24.0f : kSlotGutters);
     const float step = std::min(116.0f, available / static_cast<float>(count));
     const float width = step - 4;
     float left = -0.5f * step * static_cast<float>(count);
@@ -375,7 +375,7 @@ void draw_slots(const Block& b, const Arsenal& arsenal, const Loadout& loadout, 
         const bool active = *slot == loadout.slot;
         const ImU32 ink = active ? ui::ink : ui::white;
         const ImU32 fill = active ? ui::accent : ui::panel;
-        const Block card{b.draw, b.at(left + 2, stacked ? -102.0f : -46.0f), b.s};
+        const Block card{b.draw, b.at(left + 2, stacked ? 0.0f : 22.0f), b.s};
         left += step;
         card.rect(0, 0, width, stacked ? 30.0f : 46.0f, fill);
         const float y = stacked ? 15.0f : 14.0f;
@@ -410,7 +410,7 @@ void draw_slots(const Block& b, const Arsenal& arsenal, const Loadout& loadout, 
         }
     }
     if (!movement.empty()) {
-        const float y = stacked ? 11.0f : -58.0f;
+        const float y = stacked ? 40.0f : 10.0f;
         b.rect(-39, y - 10, 78, 20, ui::panel);
         b.label(0, y, 15, ui::accent, movement);
     }
@@ -863,11 +863,12 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
 
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,
                     const ObjectiveLayout& layout, const HudBindings& hints) {
-    const float s = hud_scale();
-    if (s <= 0.0f || ImGui::GetIO().DisplaySize.y <= 0.0f) {
+    const auto display = ImGui::GetIO().DisplaySize;
+    const auto hud = hud_layout({display.x, display.y}, ui::scale(), hints.settings, hints.touch);
+    const float s = hud.score_scale;
+    if (s <= 0.0f)
         return;
-    }
-    const Block b{ImGui::GetBackgroundDrawList(), {ImGui::GetIO().DisplaySize.x / 2, 13 * s}, s};
+    const Block b{ImGui::GetBackgroundDrawList(), {hud.objectives.center(), hud.objectives.y}, s};
     if (net.match_phase() == MatchPhase::Warmup) {
         b.rect(-174, 0, 348, 50, ui::panel);
         b.rect(-174, 0, 4, 50, ui::accent);
@@ -913,41 +914,28 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
         draw_duel_banner(net, s);
 }
 
-float inventory_scale(bool touch) {
-    const auto display = ImGui::GetIO().DisplaySize;
-    if (!touch)
-        return std::min(hud_scale(), display.y / 360.0f);
-
-    // The lowest touch buttons reach 78.3% of screen height. Choose the
-    // larger layout that fits below them. On wide screens the streak action
-    // sits beside the rewards. In portrait it needs its own row above them.
-    const float room = display.y * 0.21f;
-    const float wide = std::min(room / kStreakTop, display.x / (kStackSlotsBelow + 1));
-    const float narrow = room / (kStackedStreakTop + kRewardHeight);
-    return std::min(hud_scale(), std::max(wide, narrow));
-}
-
 void draw_player_hud(const PlayerState& player, const Loadout& loadout, const Arsenal& arsenal,
                      const NetClient* net, int practice_kills, int practice_deaths, bool tutorial,
                      const Settings& settings, const Hotbar& hotbar, const GrenadeHud& grenades) {
     const auto display = ImGui::GetIO().DisplaySize;
-    const float s = inventory_scale(grenades.touch);
-    if (s <= 0.0f || display.y <= 0.0f) {
+    const auto count = static_cast<std::size_t>(std::popcount(loadout.owned));
+    const auto hud =
+        hud_layout({display.x, display.y}, ui::scale(), settings, grenades.touch, count);
+    const float s = hud.inventory_scale;
+    if (s <= 0.0f)
         return;
-    }
     auto* draw = ImGui::GetBackgroundDrawList();
-    const float cx = display.x * 0.5f;
-    const float w = display.x / s;
-    const float bottom = display.y - 22 * s;
-    const float y = bottom - 68 * s;
-    if (!net && !tutorial) {
-        draw_practice({draw, {cx, 13 * s}, s}, practice_kills, practice_deaths);
+    if (!net && !tutorial && !settings.hud.minimal) {
+        draw_practice({draw, {hud.objectives.center(), hud.objectives.y}, hud.score_scale},
+                      practice_kills, practice_deaths);
     }
-    draw_health({draw, {22 * s, y}, s}, net);
-    draw_inventory({draw, {display.x - 238 * s, y}, s},
+    draw_health({draw, {hud.vitals.x, hud.vitals.y}, s}, net, settings.hud.minimal);
+    draw_inventory({draw, {hud.equipment.x, hud.equipment.y}, s},
                    effective_weapon(loadout, arsenal, loadout.slot), loadout, settings, grenades);
-    draw_slots({draw, {cx, bottom}, s}, arsenal, loadout, w, movement_label(player), settings,
-               hotbar, grenades.touch || grenades.controller);
+    if (hud.hotbar.w > 0)
+        draw_slots({draw, {hud.hotbar.center(), hud.hotbar.y}, s}, arsenal, loadout,
+                   hud.hotbar.w / s, hud.stacked, movement_label(player), settings, hotbar,
+                   grenades.touch || grenades.controller);
 }
 
 }  // namespace game

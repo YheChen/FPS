@@ -14,8 +14,10 @@
 #include <string_view>
 
 #include "engine/rendering/camera.h"
+#include "game/client/hud_layout.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
+#include "game/client/ui.h"
 #include "game/shared/health.h"
 #include "game/shared/map_markers.h"
 
@@ -42,25 +44,27 @@ inline Style style(PickupKind kind) {
     return {};
 }
 
-inline void draw_armor(const NetClient& net, bool touch) {
+inline void draw_armor(const NetClient& net, bool touch, const Settings& settings) {
     if (!net.self_alive() || net.self_armor() == 0) {
         return;
     }
     const auto display = ImGui::GetIO().DisplaySize;
-    const float s = inventory_scale(touch);
+    const auto hud = hud_layout({display.x, display.y}, ui::scale(), settings, touch);
+    const float s = hud.inventory_scale;
     if (s <= 0.0f || display.y <= 0.0f) {
         return;
     }
-    // Keep the strip clear of the weapon list on narrow displays.
-    const float y = display.y - (display.x < kStackSlotsBelow * s ? 147.0f : 114.0f) * s;
+    const float x = hud.armor.x;
+    const float y = hud.armor.y;
     auto* draw = ImGui::GetBackgroundDrawList();
     constexpr ImU32 blue = IM_COL32(113, 204, 255, 255);
-    draw->AddRectFilled({22 * s, y}, {238 * s, y + 22 * s}, IM_COL32(11, 16, 23, 225));
+    draw->AddRectFilled({x, y}, {hud.armor.right(), hud.armor.bottom()}, IM_COL32(11, 16, 23, 225));
     const auto label = std::format("ARMOR {}", net.self_armor());
-    draw->AddText(nullptr, 15 * s, {32 * s, y + 3 * s}, blue, label.c_str());
-    draw->AddRectFilled({120 * s, y + 8 * s}, {224 * s, y + 14 * s}, IM_COL32(228, 238, 255, 50));
+    draw->AddText(nullptr, 15 * s, {x + 10 * s, y + 3 * s}, blue, label.c_str());
+    draw->AddRectFilled({x + 98 * s, y + 8 * s}, {x + 202 * s, y + 14 * s},
+                        IM_COL32(228, 238, 255, 50));
     const float fraction = static_cast<float>(net.self_armor()) / kMaxArmor;
-    draw->AddRectFilled({120 * s, y + 8 * s}, {(120 + 104 * fraction) * s, y + 14 * s}, blue);
+    draw->AddRectFilled({x + 98 * s, y + 8 * s}, {x + (98 + 104 * fraction) * s, y + 14 * s}, blue);
 }
 
 }  // namespace pickup_ui
@@ -129,7 +133,8 @@ void submit_pickups(const auto& net, std::span<const PickupSpawn> layout, float 
 }
 
 inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera,
-                            std::span<const PickupSpawn> layout, bool touch) {
+                            std::span<const PickupSpawn> layout, bool touch,
+                            const Settings& settings) {
     if (!net.has_pickup_state(layout.size()) || net.match_phase() != MatchPhase::Playing) {
         return;
     }
@@ -144,7 +149,7 @@ inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera,
                                       : std::format("{}  {}s", style.name, (ticks + 59) / 60);
         draw_world_label(camera, item.position + glm::vec3{0.0f, 1.16f, 0.0f}, label, style.tint);
     }
-    pickup_ui::draw_armor(net, touch);
+    pickup_ui::draw_armor(net, touch, settings);
 }
 
 }  // namespace game

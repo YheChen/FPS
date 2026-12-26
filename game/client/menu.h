@@ -28,7 +28,12 @@ class WeaponPreview;
 struct Arsenal;
 
 enum class MenuContext { Lobby, Connecting, Practice, Match, Replay, Bots, TutorialComplete };
-enum class SettingsTab { General, Display, Graphics, Gamepad, Map, Audio, Profile };
+enum class SettingsTab { General, Display, Graphics, Gamepad, Map, Hud, Audio, Profile };
+
+struct HudEditor {
+    std::size_t page = 0;
+    std::size_t element = 0;
+};
 enum class MenuAction {
     None,
     Join,
@@ -151,6 +156,7 @@ private:
     LibraryScreen library_;
     std::optional<RankTier> last_tier_;  // Lobby display only, forgotten on profile switch.
     SettingsTab preferences_ = SettingsTab::General;
+    HudEditor hud_editor_;
     ClassScreen classes_;
     int controls_ = 0;
     std::optional<Action> capture_;

@@ -12,6 +12,7 @@
 
 #include "engine/rendering/camera.h"
 #include "game/client/hud_bindings.h"
+#include "game/client/hud_layout.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/client/settings.h"
@@ -217,17 +218,19 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
     if (net.objectives().mode != MatchMode::Search || screen.x <= 0 || screen.y <= 0) {
         return;
     }
-    const float s = ShopControls::scale(screen.x, screen.y);
+    const auto hud = hud_layout({screen.x, screen.y}, ui::scale(), hints.settings, hints.touch);
+    const float s = hud.score_scale;
     const float cx = screen.x * 0.5f;
     auto* draw = ImGui::GetBackgroundDrawList();
-    const Panel bar{draw, {cx, 12 * s}, s};
+    const Panel bar{draw, {hud.objectives.center(), hud.objectives.y}, s};
     const auto& round = net.round();
     const int seconds = (round.ticks + 59) / 60;
     bar.box(-184, 0, 368, 67, kPanel);
-    bar.text(-164, 20, 20, ui::colourblind ? IM_COL32(255, 193, 62, 255) : kRed,
-             std::format("A  {}", net.team_score(Team::A)), 0);
-    bar.text(164, 20, 20, ui::colourblind ? IM_COL32(117, 174, 255, 255) : kBlue,
-             std::format("{}  B", net.team_score(Team::B)), 1);
+    const auto team_text = [](Team team) {
+        return ui::hud_tint(glm::mix(ui::team_tint(team), glm::vec3{1.0f}, 0.35f));
+    };
+    bar.text(-164, 20, 20, team_text(Team::A), std::format("A  {}", net.team_score(Team::A)), 0);
+    bar.text(164, 20, 20, team_text(Team::B), std::format("{}  B", net.team_score(Team::B)), 1);
     const auto goal =
         net.rules().score_limit ? net.rules().score_limit : default_score_limit(MatchMode::Search);
     const bool overtime = net.room_settings().overtime && goal > 1;

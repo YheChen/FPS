@@ -183,6 +183,10 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/moving_scenery.h
         client/weapon_controls.h
         client/hud_bindings.h
+        client/hud_layout.h
+        client/hud_settings.h
+        client/hud_colours.h
+        client/snapshot_loss.h
         client/control_preferences.h
         client/announcer.cpp
         client/announcer.h
@@ -289,6 +293,7 @@ add_executable(fps_client
     client/shadow_filter.h
     client/surface_lighting.h
     client/survival_hud.h
+    client/hud_display.h
     client/damage_cues.h
     client/damage_cues.cpp
     client/lobby_panel.cpp

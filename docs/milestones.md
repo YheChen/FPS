@@ -4261,6 +4261,17 @@ Aim and crouch consume the combined control state once per command. Touch previo
 - Scripted captures keep their explicit input commands. Locked weapons stay unavailable.
 - Fixed shortcuts with no remapping option retain their labels.
 
+## M143 — HUD customization and accessibility ✅
+
+Save scale, opacity, five panel offsets, a minimal layout, four team palettes and independent hit colours. Offsets travel within the available safe area and reflow on rotation. The touch layout reserves space for controls. The first pink and teal pair fell below the colour-vision separation threshold, so their brightness now differs more. The optional readout estimates loss from 100 scheduled snapshots. No protocol change.
+
+**Measured results.** 1,401 client-off checks and 1,414 Catch2 cases plus TLS passed. Four layout and minimap tests covered 28,800 assertions. All four team palettes exceeded the simulated colour-vision threshold. GCC checked 241/303 units. Includes, pinned format and WebAssembly passed.
+
+**Not done, deliberately**
+
+- Loss describes missing usable updates, including late or undecodable packets.
+- Scope, flashes, menu text and input targets retain their visibility. Panel travel is bounded to avoid covering controls.
+
 ## M149 — Keep automated checks off leaderboards ✅
 
 The WebSocket health check joins as a guest, but a saved `smoketest`
@@ -4274,8 +4285,8 @@ protocol 57 or stats version 9.
 probe, the only ranked name was Smoke. Reloading saved scores kept
 probe entries off career, rating, wave, round and escape boards. The
 WebSocket and Chrome checks also joined a local six-bot server, and
-the same single result survived restart. All 1,395 server cases and
-1,408 desktop cases plus TLS passed.
+the same single result survived restart. All 1,402 server cases and
+1,415 desktop cases plus TLS passed.
 
 **Not done, deliberately**
 

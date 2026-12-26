@@ -57,57 +57,6 @@ TouchLayout touch_layout(glm::vec2 display, TouchKit kit) {
     return layout;
 }
 
-TouchCircle minimap_layout(glm::vec2 display, float scale, float size, bool touch) {
-    if (display.x <= 0 || display.y <= 0 || scale <= 0 || size <= 0)
-        return {};
-
-    const float gap = 8 * scale;
-    const float preferred = std::min(160 * scale, display.y * (touch ? 0.23f : 0.35f)) * size;
-    float left = 16 * scale;
-    float top = 12 * scale;
-    float right = display.x * 0.45f;
-    float bottom = display.y - 130 * scale;  // Health, ammo and stacked slots.
-    const auto controls = touch_layout(display);
-    const auto& menu = controls.buttons[index(TouchButton::Menu)];
-
-    // draw_feed reserves 398 units plus a 22-unit margin on the right.
-    // In portrait, allow a challenge notice and five rows below the score.
-    const float feed = display.x - 420 * scale - gap;
-    if (feed < left + 80 * scale) {
-        top = (122 + 60 + 5 * 34) * scale + gap;
-        if (touch) {
-            top = std::max(top, menu.center.y + menu.radius + gap);
-            const float stick_top = controls.stick_center.y - controls.stick_radius - gap;
-            if (stick_top >= top + 80 * scale) {
-                bottom = std::min(bottom, stick_top);
-                const auto shop = touch_layout(display, TouchKit::Shop);
-                const auto& access = shop.buttons[index(TouchButton::Menu)];
-                left = access.center.x + access.radius + gap;
-            } else {
-                left = controls.stick_center.x + controls.stick_radius + gap;
-            }
-        }
-    } else {
-        right = std::min(right, feed);
-        if (touch)
-            bottom = std::min(bottom, menu.center.y - menu.radius - gap);
-        // Search has the widest objective strip. On a narrow window use
-        // the space below it when that gives more room for the map.
-        const float strip = display.x * 0.5f - 184 * scale - gap;
-        const float below = 120 * scale + gap;
-        if (strip - left < std::min(preferred, bottom - below))
-            top = below;
-        else
-            right = std::min(right, strip);
-    }
-
-    const float diameter = std::min({preferred, right - left, bottom - top});
-    if (diameter <= 0)
-        return {};
-    const float radius = diameter * 0.5f;
-    return {{left + radius, top + radius}, radius};
-}
-
 glm::vec2 touch_stick(glm::vec2 offset, float radius) {
     // Ignore fingertip jitter without shifting the 90% sprint threshold.
     const float distance = glm::length(offset);

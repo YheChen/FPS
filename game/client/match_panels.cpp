@@ -18,6 +18,7 @@
 #include "game/client/competition_hud.h"
 #include "game/client/cosmetic_art.h"
 #include "game/client/hud_bindings.h"
+#include "game/client/hud_layout.h"
 #include "game/client/match_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
@@ -751,16 +752,21 @@ void draw_scores(ImDrawList* draw, const NetClient& net, bool rated, bool touch_
 }
 
 void draw_feed(ImDrawList* draw, const NetClient& net, const std::deque<KillFeedEntry>& feed,
-               const ChallengeNotice* notice) {
+               const ChallengeNotice* notice, const HudBindings& hints) {
     const auto display = ImGui::GetIO().DisplaySize;
-    const float s = std::min(ui::scale(), display.x / 380);
-    const float right = display.x - 22 * s;
-    const float max_width = std::min(398 * s, display.x - 44 * s);
-    // Leave room for the objective strip at the top centre.
-    float y = (display.x < 1200 * s ? 122 : 20) * s;
+    const auto hud = hud_layout({display.x, display.y}, ui::scale(), hints.settings, hints.touch);
+    const float right = hud.feed.right();
+    const float s = std::min(hud.score_scale, hud.feed.w / 238);
+    if (s <= 0 || hud.feed.h <= 0)
+        return;
+    const float max_width = std::min(398 * s, hud.feed.w);
+    float y = hud.feed.y;
     if (notice)
-        y += draw_challenge_notice(draw, {right, y}, s, *notice);
+        y += draw_challenge_notice(draw, {right, y},
+                                   std::min({s, hud.feed.w / 254, hud.feed.h / 54}), *notice);
     for (const auto& entry : feed) {
+        if (hints.settings.hud.minimal || y + 30 * s > hud.feed.bottom())
+            break;
         const float alpha = std::clamp(entry.ttl, 0.0f, 1.0f);
         const float cy = y + 15 * s;
         const float size = 16 * s;
@@ -916,7 +922,7 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
         draw_scores(draw, net, rating_order, touch_scores);
     } else {
         if (net.spectator() || !net.rules().hardcore)
-            draw_feed(draw, net, feed, notice ? &*notice : nullptr);
+            draw_feed(draw, net, feed, notice ? &*notice : nullptr, hints);
         if (!net.spectator() && !net.self_alive() &&
             (!net.uses_team_camera() || net.death_recap())) {
             draw_death(draw, net);
@@ -929,7 +935,8 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
 }
 
 void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double time, bool& open,
-                     bool& focus_pending, std::span<char> input, bool scores_open) {
+                     bool& focus_pending, std::span<char> input, bool scores_open,
+                     const HudBindings& hints) {
     if (!open && (scores_open || log.empty())) {
         return;
     }
@@ -941,10 +948,10 @@ void draw_match_chat(NetClient& net, const std::deque<ChatEntry>& log, double ti
     if (w < 100 * s) {
         return;
     }
-    float y =
-        display.y -
-        (scores_open || !net.self_alive() ? 20 : (display.x < kStackSlotsBelow * s ? 150 : 116)) *
-            s;
+    const auto hud = hud_layout({display.x, display.y}, s, hints.settings, hints.touch);
+    float y = scores_open || !net.self_alive()
+                  ? display.y - 20 * s
+                  : std::min(hud.armor.y, hud.hotbar.w > 0 ? hud.hotbar.y : display.y) - 4 * s;
     if (open) {
         y -= 72 * s;
         ImGui::SetNextWindowPos({x, y});

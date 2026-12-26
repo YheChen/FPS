@@ -126,6 +126,7 @@ constexpr Slider kSliders[] = {
     {"sensitivity", &Settings::sensitivity, 0.0002f, 0.02f},
     {"touch_sensitivity", &Settings::touch_sensitivity, 0.1f, 3.0f},
     {"ads_multiplier", &Settings::ads_multiplier, 0.1f, 2.0f},
+    {"scoped_multiplier", &Settings::scoped_multiplier, 0.1f, 2.0f},
     {"fov", &Settings::fov_degrees, 50.0f, 120.0f},
     {"volume", &Settings::volume, 0.0f, 1.0f},
     {"voice_volume", &Settings::voice_volume, 0.0f, 1.0f},
@@ -151,6 +152,10 @@ constexpr Toggle kToggles[] = {
     {"touch_configured", &Settings::touch_configured},
     {"tutorial_offered", &Settings::tutorial_offered},
     {"invert_y", &Settings::invert_y},
+    {"toggle_aim", &Settings::toggle_aim},
+    {"toggle_crouch", &Settings::toggle_crouch},
+    {"auto_sprint", &Settings::auto_sprint},
+    {"auto_switch", &Settings::auto_switch},
     {"colourblind", &Settings::colourblind},
     {"sound_cues", &Settings::sound_cues},
     {"minimap", &Settings::minimap},
@@ -268,26 +273,34 @@ bool remember(std::array<std::string, N>& list, std::string_view item) {
     return true;
 }
 
-// Older phone saves have a shadow preference but no AO or fog. Wait for
-// touch_configured before filling in missing values, regardless of line order.
-struct SavedEffects {
+// Apply legacy defaults only once we know the device and aim sensitivity,
+// independently of the order of the fields in the save.
+struct SavedOverrides {
+    bool aim = false;
+    bool scoped = false;
     std::optional<Quality> ao;
     std::optional<Quality> shadows;
     std::optional<Quality> fog;
 };
 
-void read_field(Settings& s, SavedEffects& effects, std::string_view key, std::string_view value) {
+void read_field(Settings& s, SavedOverrides& saved, std::string_view key, std::string_view value) {
     for (const auto& slider : kSliders) {
         if (key == slider.key) {
-            if (const auto n = number<float>(value))
+            if (const auto n = number<float>(value)) {
                 s.*slider.member = std::clamp(*n, slider.lo, slider.hi);
+                if (slider.member == &Settings::scoped_multiplier)
+                    saved.scoped = true;
+            }
             return;
         }
     }
     for (const auto& toggle : kToggles) {
         if (key == toggle.key) {
-            if (value == "0" || value == "1")
+            if (value == "0" || value == "1") {
                 s.*toggle.member = value == "1";
+                if (toggle.member == &Settings::toggle_aim)
+                    saved.aim = true;
+            }
             return;
         }
     }
@@ -317,11 +330,11 @@ void read_field(Settings& s, SavedEffects& effects, std::string_view key, std::s
     else if (key == "crosshair_colour")
         read_choice(s.crosshair_colour, value, CrosshairColour::Red);
     else if (key == "ao")
-        read_choice(effects.ao, value, Quality::High);
+        read_choice(saved.ao, value, Quality::High);
     else if (key == "shadows")
-        read_choice(effects.shadows, value, Quality::High);
+        read_choice(saved.shadows, value, Quality::High);
     else if (key == "fog")
-        read_choice(effects.fog, value, Quality::High);
+        read_choice(saved.fog, value, Quality::High);
     else if (key.starts_with("pad.")) {
         for (std::size_t i = 0; i < kPadActionCount; ++i) {
             if (key.substr(4) != kPadActions[i].key)
@@ -372,6 +385,7 @@ std::optional<Quality> parse_quality(std::string_view name) {
 
 void apply_touch_defaults(Settings& settings) {
     settings.touch_configured = true;
+    settings.toggle_aim = true;
     settings.ao = Quality::Low;
     settings.shadows = Quality::Low;
     settings.fog = Quality::Low;
@@ -534,6 +548,12 @@ std::optional<Action> Settings::conflict(Action action) const {
     return find_conflict(action, bindings);
 }
 
+void Settings::reset_binding(Action action) {
+    const auto index = static_cast<std::size_t>(action);
+    if (index < bindings.size())
+        bindings[index] = kActions[index].initial;
+}
+
 std::array<PadButton, kPadActionCount> Settings::default_pad_bindings() {
     std::array<PadButton, kPadActionCount> result{};
     for (std::size_t i = 0; i < kPadActionCount; ++i)
@@ -572,9 +592,15 @@ std::optional<PadAction> Settings::conflict(PadAction action) const {
     return find_conflict(action, pad_bindings);
 }
 
+void Settings::reset_binding(PadAction action) {
+    const auto index = static_cast<std::size_t>(action);
+    if (index < pad_bindings.size())
+        pad_bindings[index] = kPadActions[index].initial;
+}
+
 Settings parse_settings(std::string_view text) {
     Settings settings;
-    SavedEffects effects;
+    SavedOverrides saved;
     bool legacy = true;
     bool saved_last_weapon = false;
     while (!text.empty()) {
@@ -588,12 +614,16 @@ Settings parse_settings(std::string_view text) {
         if (line.starts_with("bind.last_weapon="))
             saved_last_weapon = true;
         if (const auto eq = line.find('='); eq != std::string_view::npos)
-            read_field(settings, effects, line.substr(0, eq), line.substr(eq + 1));
+            read_field(settings, saved, line.substr(0, eq), line.substr(eq + 1));
     }
     const auto fallback = settings.touch_configured ? Quality::Low : Quality::High;
-    settings.ao = effects.ao.value_or(fallback);
-    settings.shadows = effects.shadows.value_or(fallback);
-    settings.fog = effects.fog.value_or(fallback);
+    settings.ao = saved.ao.value_or(fallback);
+    settings.shadows = saved.shadows.value_or(fallback);
+    settings.fog = saved.fog.value_or(fallback);
+    if (!saved.aim)
+        settings.toggle_aim = settings.touch_configured;
+    if (!saved.scoped)
+        settings.scoped_multiplier = settings.ads_multiplier;
     // Older saves wrote all bindings, including the two tactical defaults
     // now used for the pistol and LMG. Keep any custom tactical bindings.
     if (legacy) {

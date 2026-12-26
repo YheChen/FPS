@@ -120,6 +120,9 @@ public:
     // Clears edges, mouse deltas and finger events. Call once per render
     // frame, before feeding events.
     void begin_frame();
+    void apply_focus(bool focused);
+    bool focused() const { return focused_; }
+    bool lost_focus() const { return lost_focus_; }
 
     // --- fed by the platform layer -----------------------------------
     void apply_key(Key key, bool down);
@@ -167,6 +170,8 @@ private:
     std::array<bool, kButtonCount> button_down_{};
     std::array<bool, kButtonCount> button_pressed_{};
     std::vector<FingerEvent> fingers_;
+    bool focused_ = true;
+    bool lost_focus_ = false;
     bool gamepad_connected_ = false;
     std::array<bool, kPadButtons> pad_down_{};
     std::array<bool, kPadButtons> pad_pressed_{};

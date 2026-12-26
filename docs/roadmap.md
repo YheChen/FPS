@@ -131,7 +131,7 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M139 — Classes and attachment previews](#m139--classes-and-attachment-previews) | M | M83, M111 |
 | [x] | [M140 — Damage feedback and death recap](#m140--damage-feedback-and-death-recap) | M | M69, M138 |
 | [x] | [M141 — Lobby and matchmaking](#m141--lobby-and-matchmaking) | M | M75, M79 |
-| [ ] | [M142 — Movement and control preferences](#m142--movement-and-control-preferences) | S | M73, M138 |
+| [x] | [M142 — Movement and control preferences](#m142--movement-and-control-preferences) | S | M73, M138 |
 | [ ] | [M143 — HUD customization and accessibility](#m143--hud-customization-and-accessibility) | M | M73, M76, M138 |
 | [ ] | [M144 — Interaction and pickup prompts](#m144--interaction-and-pickup-prompts) | S | M127, M133, M142 helps |
 | [ ] | [M145 — Match results and replay highlights](#m145--match-results-and-replay-highlights) | M | M70, M93, M102, M141 |

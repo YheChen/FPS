@@ -195,8 +195,6 @@ void TouchInput::update(const eng::InputState& input, glm::vec2 display, float s
                 stick_origin = point;
             if (slot < kTouchButtonCount)
                 pending_[slot] = true;
-            if (slot == index(TouchButton::Aim) && !knife)
-                aim = !aim;
             if (slot == index(TouchButton::Cycle))
                 cycle = true;
             if (slot == index(TouchButton::Menu))
@@ -241,10 +239,9 @@ void TouchInput::apply(InputCommand& command) {
         aim = false;
         if (!was_knife && !pending_[index(TouchButton::Aim)])
             fingers_[index(TouchButton::Aim)].reset();
-        map_button(TouchButton::Aim, Button::Aim);
-    } else {
-        set_button(touch, Button::Aim, aim);
     }
+    // All input devices feed the same aim latch, once per simulation tick.
+    map_button(TouchButton::Aim, Button::Aim);
     map_button(TouchButton::Fire, Button::Fire);
     map_button(TouchButton::Jump, Button::Jump);
     map_button(TouchButton::Crouch, Button::Crouch);

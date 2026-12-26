@@ -12,6 +12,22 @@ using eng::MouseButton;
 using eng::PadAxis;
 using eng::PadButton;
 
+TEST_CASE("Losing and regaining focus between draws still cancels held mouse and key presses",
+          "[input]") {
+    InputState input;
+    input.apply_key(Key::W, true);
+    input.apply_mouse_button(MouseButton::Left, true);
+    input.apply_focus(false);
+    CHECK_FALSE(input.focused());
+    input.apply_focus(true);
+    CHECK(input.focused());
+    CHECK(input.lost_focus());
+    CHECK_FALSE(input.is_down(Key::W));
+    CHECK_FALSE(input.was_pressed(MouseButton::Left));
+    input.begin_frame();
+    CHECK_FALSE(input.lost_focus());
+}
+
 TEST_CASE("finger events keep ordered taps and simultaneous contacts for one frame", "[input]") {
     InputState input;
     input.begin_frame();

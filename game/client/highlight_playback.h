@@ -15,6 +15,8 @@
 
 namespace game {
 
+struct HudBindings;
+
 class NetClient;
 
 // The server still consumes inputs and sends live snapshots during results.
@@ -38,7 +40,7 @@ public:
     const Actor& actor(std::uint8_t id) const { return actors_[id]; }
     std::span<const HighlightEvent> events() const;
     eng::Camera camera() const;
-    void draw_card() const;
+    void draw_card(const HudBindings& hints) const;
 
 private:
     std::optional<HighlightMsg> clip_;

@@ -64,6 +64,7 @@
 #include "game/client/character_mesh.h"
 #include "game/client/class_ui.h"
 #include "game/client/client_args.h"
+#include "game/client/control_preferences.h"
 #include "game/client/controller_view.h"
 #include "game/client/cosmetic_art.h"
 #include "game/client/damage_cues.h"
@@ -75,6 +76,7 @@
 #include "game/client/hit_feedback.h"
 #include "game/client/horde_benchmark.h"
 #include "game/client/hotbar.h"
+#include "game/client/hud_bindings.h"
 #include "game/client/impact_decals.h"
 #include "game/client/library_ui.h"
 #include "game/client/local_match.h"
@@ -1940,6 +1942,7 @@ int main(int argc, char** argv) {
     };
     eng::InputState input;
     game::WeaponButtons weapon_buttons;
+    game::ControlPreferences controls;
     game::GamepadInput pad;
     game::TouchInput touch;
     bool rating_order = false;
@@ -2154,8 +2157,8 @@ int main(int argc, char** argv) {
             session_menu = true;
             sync_cursor();
         }
-        const bool blocked = mode == Mode::Editor || session_menu || show_debug || connecting() ||
-                             mode == Mode::Menu;
+        const bool blocked = !input.focused() || input.lost_focus() || mode == Mode::Editor ||
+                             session_menu || show_debug || connecting() || mode == Mode::Menu;
         if (observing() || (online && (net->uses_team_camera() || net->paused()))) {
             fly_mode = false;
         } else if (!tutorial && input.was_pressed(eng::Key::F1) && !blocked && !chat_open) {
@@ -2272,7 +2275,8 @@ int main(int argc, char** argv) {
             const float zoom =
                 game::ads_lerp(arsenal.at(loadout.slot).ads_fov_scale, loadout.ads_fraction);
             const float aim_scale =
-                zoom * game::ads_lerp(settings.ads_multiplier, loadout.ads_fraction);
+                zoom * game::ads_lerp(game::aim_multiplier(settings, arsenal.at(loadout.slot)),
+                                      loadout.ads_fraction);
             if (mouse_ready && !ping_wheel.captures_look()) {
                 const float sensitivity = settings.sensitivity * aim_scale;
                 view_yaw += input.mouse_dx() * sensitivity;
@@ -2296,7 +2300,8 @@ int main(int argc, char** argv) {
                 const glm::vec3 eye =
                     player.position + glm::vec3{0, game::eye_height_for(player), 0};
                 const auto delta = game::assist_look(
-                    pad_view, pad.aim && !player.sprinting,
+                    pad_view,
+                    (settings.toggle_aim ? controls.aiming() : pad.aim) && !player.sprinting,
                     {view_yaw + loadout.recoil.yaw, view_pitch + loadout.recoil.pitch},
                     pad.look * zoom, seconds, eye, candidates.view(), world, clouds,
                     online ? net->server_tick() : 0u);
@@ -2443,6 +2448,8 @@ int main(int argc, char** argv) {
                 shot_ledger.clear();
             }
             if (net->take_loadout_reset()) {
+                controls.reset(settings, input);
+                weapon_buttons = {};
                 // Welcome or respawn: a fresh loadout on the server, and the
                 // shots predicted in the previous life answer to nothing.
                 // The input history is NOT cleared: the commands sent since
@@ -2653,11 +2660,27 @@ int main(int argc, char** argv) {
         if (!paused && (!online || !net->paused())) {
             step.advance(dt);
         }
-        weapon_buttons.update(
-            settings, input,
-            mouse_ready && !blocked && !chat_open && !fly_mode && !observing() &&
-                mode != Mode::Replay && !highlight.active() &&
-                (!online || (!net->paused() && !net->combat_frozen() && net->self_alive())));
+        const bool active_inputs =
+            !blocked && !chat_open && !fly_mode && !observing() && mode != Mode::Replay &&
+            !highlight.active() &&
+            (!online || (!net->paused() && !net->combat_frozen() && net->self_alive() &&
+                         net->match_phase() != game::MatchPhase::Ended));
+        if (!active_inputs) {
+            controls.reset(settings, input);
+            touch.aim = false;
+        }
+        weapon_buttons.update(settings, input, mouse_ready && active_inputs);
+        const auto apply_preferences = [&](game::InputCommand& command) {
+            if (active_inputs) {
+                controls.apply(command, settings, arsenal.at(command.weapon_slot));
+                touch.aim = controls.aiming();
+            }
+        };
+        const auto after_shot = [&](const game::WeaponTickResult& result) {
+            if (result.fired && settings.auto_switch && active_inputs && can_switch && !tutorial)
+                desired_slot =
+                    game::next_loaded_weapon(loadout, arsenal, player_hotbar(), desired_slot);
+        };
         while (step.consume_tick()) {
             sim_time += game::kTickSeconds;
             ++client_tick;
@@ -2732,6 +2755,7 @@ int main(int argc, char** argv) {
                 weapon_buttons.apply(command);
                 pad.apply(command);
                 touch.apply(command);
+                apply_preferences(command);
                 if (args.auto_fire) {
                     game::set_button(command, game::Button::Fire, auto_fire_now);
                 }
@@ -2837,6 +2861,7 @@ int main(int argc, char** argv) {
                     game::update_loadout(loadout, arsenal, weapon_input.weapon_slot,
                                          weapon_input.fire, weapon_input.reload, game::kTickSeconds,
                                          weapon_input.aim, weapon_input.crouching);
+                after_shot(shot);
                 // Two sounds online play never had: both come out of the tick
                 // result, which the online client never used to run.
                 if (shot.reload_started) {
@@ -2956,6 +2981,7 @@ int main(int argc, char** argv) {
             game::set_button(command, game::Button::Reload, reload_requested && !reload_consumed);
             pad.apply(command);
             touch.apply(command);
+            apply_preferences(command);
             if (chat_open || blocked) {
                 command.buttons = 0;
             }
@@ -3024,6 +3050,7 @@ int main(int argc, char** argv) {
                 game::wants_secondary(command, arsenal.at(desired_slot), player.sprinting),
                 player.crouching);
             const game::WeaponConfig& weapon_config = arsenal.at(loadout.slot);
+            after_shot(shot);
             reload_consumed = true;
             if (shot.reload_started) {
                 sound("reload.wav");
@@ -3452,10 +3479,16 @@ int main(int argc, char** argv) {
 
         if (online && !paused && !observing()) {
             const bool was_playing = highlight.active();
-            highlight.advance(*net, static_cast<float>(dt),
-                              !blocked && !chat_open &&
-                                  (input.was_pressed(eng::Key::Space) ||
-                                   settings.pressed(input, game::PadAction::Jump)));
+            highlight.advance(
+                *net, static_cast<float>(dt),
+                !blocked && !chat_open &&
+                    (settings.pressed(input, game::Action::Jump) ||
+                     (touch_enabled && std::any_of(input.fingers().begin(), input.fingers().end(),
+                                                   [](const auto& finger) {
+                                                       return finger.phase ==
+                                                              eng::FingerPhase::Down;
+                                                   })) ||
+                     settings.pressed(input, game::PadAction::Jump)));
             if (was_playing != highlight.active()) {
                 viewmodel = {};
                 tracers.clear();
@@ -4710,6 +4743,7 @@ int main(int argc, char** argv) {
 
             const auto start_session = [&](Mode next) {
                 menu_error.clear();
+                controls.reset(settings, input);
                 session_menu = false;
                 tutorial.reset();
                 training_frag = {};
@@ -5006,8 +5040,9 @@ int main(int argc, char** argv) {
                                  touch_enabled);
             }
         }
+        const game::HudBindings hints{settings, touch_enabled, pad_view || pad.active};
         if (showing_highlight && !in_menu) {
-            highlight.draw_card();
+            highlight.draw_card(hints);
         } else if (online && !in_menu) {
             if (!scores_open && net->match_mode() == game::MatchMode::Zombies)
                 game::draw_zombie_hazards(
@@ -5017,18 +5052,18 @@ int main(int argc, char** argv) {
                 game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
             } else if (!scores_open) {
                 if (net->match_phase() == game::MatchPhase::Warmup) {
-                    game::draw_match_hud(*net, camera, remote_render_tick,
-                                         arena_markers.objectives);
+                    game::draw_match_hud(*net, camera, remote_render_tick, arena_markers.objectives,
+                                         hints);
                 } else if (net->match_mode() == game::MatchMode::Search) {
-                    game::draw_search_hud(*net, camera, watching, arena_markers.sites);
+                    game::draw_search_hud(*net, camera, watching, arena_markers.sites, hints);
                 } else if (game::coop_mode(net->match_mode())) {
                     game::draw_survival_hud(*net, watching, settings, touch_enabled,
-                                            input.gamepad_connected(), arena_markers, world, player,
+                                            hints.controller, arena_markers, world, player,
                                             game::view_direction(view_yaw, view_pitch), loadout,
                                             arsenal);
                 } else {
-                    game::draw_match_hud(*net, camera, remote_render_tick,
-                                         arena_markers.objectives);
+                    game::draw_match_hud(*net, camera, remote_render_tick, arena_markers.objectives,
+                                         hints);
                     if (!hardcore)
                         game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled);
                 }
@@ -5040,8 +5075,7 @@ int main(int argc, char** argv) {
                     game::draw_streak_hud(*net, camera, settings, touch_enabled,
                                           pad_view || pad.active);
                 if (!chat_open && !show_debug)
-                    game::draw_class_picker(*net, settings, touch_enabled,
-                                            input.gamepad_connected());
+                    game::draw_class_picker(*net, settings, touch_enabled, hints.controller);
                 if (!hardcore && !kill_cam_active) {
                     game::draw_nameplates(*net, camera, world, remote_render_tick, watching);
                     game::draw_ping_markers(camera, ping_markers);
@@ -5050,7 +5084,7 @@ int main(int argc, char** argv) {
             }
             game::draw_match_panels(*net, kill_feed, scores_open,
                                     touch.scoreboard ? touch.ranking_drag() : rating_order,
-                                    touch.scoreboard);
+                                    touch.scoreboard, hints);
             if (!scores_open && net->buy_phase() && net->self_alive())
                 game::search_ui::draw_shop(*net, settings, shop, touch_enabled,
                                            input.gamepad_connected());

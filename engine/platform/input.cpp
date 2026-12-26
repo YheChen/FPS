@@ -15,7 +15,21 @@ std::size_t index_of(E value) {
 
 }  // namespace
 
+void InputState::apply_focus(bool focused) {
+    focused_ = focused;
+    if (!focused) {
+        // A key released outside the window may never deliver an up edge.
+        lost_focus_ = true;
+        down_.fill(false);
+        button_down_.fill(false);
+        pressed_.fill(false);
+        button_pressed_.fill(false);
+        pad_pressed_.fill(false);
+    }
+}
+
 void InputState::begin_frame() {
+    lost_focus_ = false;
     pressed_.fill(false);
     released_.fill(false);
     button_pressed_.fill(false);

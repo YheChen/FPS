@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "engine/core/log.h"
+#include "game/client/hud_bindings.h"
 #include "game/client/net_client.h"
 #include "game/client/ui.h"
 #include "game/shared/player_color.h"
@@ -107,7 +108,7 @@ eng::Camera HighlightPlayback::camera() const {
     return view;
 }
 
-void HighlightPlayback::draw_card() const {
+void HighlightPlayback::draw_card(const HudBindings& hints) const {
     auto* draw = ImGui::GetBackgroundDrawList();
     const auto size = ImGui::GetIO().DisplaySize;
     if (size.x <= 0 || size.y <= 0)
@@ -124,8 +125,8 @@ void HighlightPlayback::draw_card() const {
     const float text_width = std::max(1.0f, ui::measure(font, name_, true).x);
     ui::text(draw, {x + 18 * s, y + 55 * s}, font * std::min(1.0f, (width - 220 * s) / text_width),
              ui::white, name_, {0, 0.5f}, true);
-    ui::text(draw, {x + width - 18 * s, y + 16 * s}, 16 * s, ui::muted, "SPACE TO SKIP", {1, 0},
-             true);
+    ui::text(draw, {x + width - 18 * s, y + 16 * s}, 16 * s, ui::muted,
+             std::format("{} TO SKIP", hints.skip()), {1, 0}, true);
     ui::text(draw, {x + width - 18 * s, y + 55 * s}, 21 * s, ui::white,
              std::format("{} PTS", clip_->score), {1, 0.5f}, true);
     const ImVec2 center{size.x * 0.5f, size.y * 0.5f};

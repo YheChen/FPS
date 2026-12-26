@@ -547,6 +547,20 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
     await expect('settings-audio');
     await click(109, 205);
     await expect('settings-general', 'settings');
+    await click(373, 437);
+    await expect('settings-aim', 'settings');
+    await click(373, 477);
+    await expect('settings-both', 'settings');
+    await click(458, 437);
+    await expect('settings-reset-aim', 'settings');
+    const savedControls = await send('Runtime.evaluate', {
+        expression: "localStorage.getItem('fps.settings.v1')", returnByValue: true,
+    });
+    const options = savedControls.result.value.split('\n');
+    if (!options.includes('toggle_aim=0') || !options.includes('toggle_crouch=1'))
+        throw new Error('Resetting aim changed the independent crouch setting');
+    await click(458, 477);
+    await expect('settings-reset-both', 'settings');
     await click(517, 40);
     await expect('controls');
     await click(645, 40);

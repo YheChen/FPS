@@ -38,6 +38,7 @@ public:
         };
         sample(Action::Fire, Button::Fire);
         sample(Action::Aim, Button::Aim);
+        sample(Action::Crouch, Button::Crouch);
         sample(Action::Use, Button::Use);  // A wall purchase can be a single tap.
     }
 

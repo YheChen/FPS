@@ -9,6 +9,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "game/client/control_preferences.h"
+#include "game/client/hud_layout.h"
+#include "game/client/settings.h"
 #include "game/shared/weapon.h"
 
 namespace {
@@ -83,16 +85,18 @@ TEST_CASE("the minimap clears touch targets, objective strips and a full kill fe
         for (const bool touch : {false, true}) {
             for (const float size : {0.75f, 1.0f, 1.5f}) {
                 CAPTURE(display.x, display.y, touch, size);
-                const auto map = game::minimap_layout(display, scale, size, touch);
-                REQUIRE(map.radius > 0.0f);
-                const auto lo = map.center - map.radius;
-                const auto hi = map.center + map.radius;
+                game::Settings settings;
+                settings.minimap_size = size;
+                const auto hud = game::hud_layout(display, scale, settings, touch);
+                REQUIRE(hud.map.w > 0.0f);
+                const glm::vec2 lo{hud.map.x, hud.map.y};
+                const glm::vec2 hi{hud.map.right(), hud.map.bottom()};
                 CHECK(lo.x >= 0.0f);
                 CHECK(lo.y >= 0.0f);
                 CHECK(hi.x < display.x * 0.5f);
-                CHECK(hi.y < display.y - 124 * scale);
-                CHECK((hi.x < display.x * 0.5f - 184 * scale || lo.y > 120 * scale));
-                CHECK((hi.x < display.x - 420 * scale || lo.y > 352 * scale));
+                CHECK(hi.y < hud.armor.y);
+                CHECK((hi.x < hud.objectives.x || lo.y > hud.objectives.bottom()));
+                CHECK(hi.x < hud.feed.x);
                 if (!touch)
                     continue;
                 const auto separate = [&](glm::vec2 center, float radius) {
@@ -117,14 +121,18 @@ TEST_CASE("map size scales independently of the touch layout and skips empty win
           "[touch][minimap]") {
     const glm::vec2 screen{1280.0f, 720.0f};
     for (const bool touch : {false, true}) {
-        const auto small = game::minimap_layout(screen, 1.0f, 0.75f, touch);
-        const auto normal = game::minimap_layout(screen, 1.0f, 1.0f, touch);
-        const auto large = game::minimap_layout(screen, 1.0f, 1.5f, touch);
-        CHECK(small.radius < normal.radius);
-        CHECK(normal.radius < large.radius);
-        CHECK(game::minimap_layout({0, 720}, 1.0f, 1.0f, touch).radius == 0.0f);
-        CHECK(game::minimap_layout({1280, 0}, 1.0f, 1.0f, touch).radius == 0.0f);
-        CHECK(game::minimap_layout({320, 240}, 0.75f, 1.0f, touch).radius == 0.0f);
+        game::Settings settings;
+        const auto diameter = [&](float size) {
+            settings.minimap_size = size;
+            return game::hud_layout(screen, 1.0f, settings, touch).map.w;
+        };
+        const float normal = diameter(1.0f);
+        CHECK(diameter(0.75f) < normal);
+        CHECK(normal < diameter(1.5f));
+        CHECK(game::hud_layout({0, 720}, 1.0f, settings, touch).map.w == 0.0f);
+        CHECK(game::hud_layout({1280, 0}, 1.0f, settings, touch).map.w == 0.0f);
+        // On tiny displays the compact score leaves a corner for the map.
+        CHECK(game::hud_layout({320, 240}, 0.75f, settings, touch).map.w > 0.0f);
     }
 }
 

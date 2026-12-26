@@ -11,6 +11,7 @@
 #include "engine/assets/asset_cache.h"
 #include "engine/assets/paths.h"
 #include "engine/rendering/postfx_math.h"
+#include "game/client/hud_colours.h"
 
 // Check the HUD chips and the rendered figures separately. The same albedos
 // appear directly on the scoreboard and through the tone curve in the arena.
@@ -151,11 +152,12 @@ TEST_CASE("the player kit separates team cloth from the textured face and hands"
                 CHECK(
                     model->images.at(static_cast<std::size_t>(material.base_color_image)).valid());
             }
-            for (bool alternative : {false, true}) {
+            for (std::uint8_t i = 0; i < game::kTeamPalettes.size(); ++i) {
+                CAPTURE(i);
                 const auto a =
-                    game::player_albedo(base, tint, game::team_color(game::Team::A, alternative));
+                    game::player_albedo(base, tint, game::palette_tint(game::Team::A, i));
                 const auto b =
-                    game::player_albedo(base, tint, game::team_color(game::Team::B, alternative));
+                    game::player_albedo(base, tint, game::palette_tint(game::Team::B, i));
                 if (tint)
                     CHECK(delta_e(simulate_deuteranopia(a), simulate_deuteranopia(b)) > 30.0f);
                 else

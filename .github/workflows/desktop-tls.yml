@@ -304,6 +304,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Inspect maximum HUD scale across phone rotation and ultrawide
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a -s "-screen 0 2560x1440x24" python3 tests/client/hud_smoke.py "$RUNNER_TEMP/hud"
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: hud-screenshots
+          path: ${{ runner.temp }}/hud/*.png
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Verify the kit players and weapon sights on a virtual display
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

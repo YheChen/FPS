@@ -47,6 +47,9 @@ add_executable(engine_tests
     client/server_address_tests.cpp
     client/touch_tests.cpp
     client/hud_bindings_tests.cpp
+    client/hud_layout_tests.cpp
+    client/hud_colours_tests.cpp
+    client/snapshot_loss_tests.cpp
     client/control_preferences_tests.cpp
     client/voice_jitter_tests.cpp
     core/input_tests.cpp

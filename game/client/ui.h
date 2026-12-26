@@ -6,15 +6,21 @@
 #include <filesystem>
 #include <string_view>
 
+#include "game/client/hud_colours.h"
 #include "game/client/settings.h"
 #include "game/shared/player_color.h"
 
 namespace game::ui {
 
 // The model and all of its HUD labels use the same render-only palette.
-inline bool colourblind = false;
+inline std::uint8_t team_palette = 0;
 inline glm::vec3 team_tint(Team team) {
-    return team_color(team, colourblind);
+    return palette_tint(team, team_palette);
+}
+
+inline ImU32 hud_tint(glm::vec3 colour, int alpha = 255) {
+    return ImGui::ColorConvertFloat4ToU32(
+        {colour.r, colour.g, colour.b, static_cast<float>(alpha) / 255.0f});
 }
 
 void draw_reticle(ImDrawList& draw, ImVec2 center, float gap, float opacity,

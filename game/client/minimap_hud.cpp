@@ -1,4 +1,5 @@
 #include "game/client/minimap_hud.h"
+#include "game/client/hud_layout.h"
 
 #include <imgui.h>
 
@@ -210,14 +211,13 @@ void MinimapHud::draw(const MinimapFrame& frame, const Settings& settings, const
     if (!settings.minimap || textures_.empty())
         return;
     const auto display = ImGui::GetIO().DisplaySize;
-    const auto area =
-        minimap_layout({display.x, display.y}, ui::scale(), settings.minimap_size, touch);
-    if (area.radius <= 0)
+    const auto area = hud_layout({display.x, display.y}, ui::scale(), settings, touch).map;
+    if (area.w <= 0)
         return;
     auto* draw = ImGui::GetBackgroundDrawList();
-    const auto center = area.center;
-    const auto r = area.radius;
-    const float s = std::min(ui::scale(), r / 65.0f);
+    const glm::vec2 center{area.center(), area.y + area.h / 2};
+    const float r = area.w / 2;
+    const float s = std::min(ui::scale() * settings.hud.scale, r / 65.0f);
     const Panel panel{draw, frame, settings, center, r, s};
     const auto lo = point(center - r);
     const auto hi = point(center + r);

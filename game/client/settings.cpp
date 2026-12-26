@@ -15,6 +15,7 @@
 #include <utility>
 #include <variant>
 
+#include "game/client/hud_colours.h"
 #include "game/shared/attachments.h"
 #include "game/shared/bot.h"
 #include "game/shared/house_presets.h"
@@ -156,7 +157,6 @@ constexpr Toggle kToggles[] = {
     {"toggle_crouch", &Settings::toggle_crouch},
     {"auto_sprint", &Settings::auto_sprint},
     {"auto_switch", &Settings::auto_switch},
-    {"colourblind", &Settings::colourblind},
     {"sound_cues", &Settings::sound_cues},
     {"minimap", &Settings::minimap},
     {"minimap_rotate", &Settings::minimap_rotate},
@@ -278,10 +278,49 @@ bool remember(std::array<std::string, N>& list, std::string_view item) {
 struct SavedOverrides {
     bool aim = false;
     bool scoped = false;
+    bool colourblind = false;
+    std::optional<std::uint8_t> palette;
     std::optional<Quality> ao;
     std::optional<Quality> shadows;
     std::optional<Quality> fog;
 };
+
+void read_hud(HudSettings& hud, SavedOverrides& saved, std::string_view key,
+              std::string_view value) {
+    if (key == "hud_scale") {
+        if (const auto n = number<float>(value))
+            hud.scale = std::clamp(*n, 0.75f, 1.5f);
+    } else if (key == "hud_opacity") {
+        if (const auto n = number<float>(value))
+            hud.opacity = std::clamp(*n, 0.3f, 1.0f);
+    } else if (key == "hud_minimal" && (value == "0" || value == "1")) {
+        hud.minimal = value == "1";
+    } else if (key == "hud_performance" && (value == "0" || value == "1")) {
+        hud.performance = value == "1";
+    } else if (key.starts_with("hud_position.")) {
+        // An incomplete pair must not move either axis.
+        const auto index =
+            number<std::size_t>(key.substr(std::string_view{"hud_position."}.size()));
+        const auto comma = value.find(',');
+        if (!index || *index >= hud.positions.size() || comma == std::string_view::npos)
+            return;
+        const auto x = number<float>(value.substr(0, comma));
+        const auto y = number<float>(value.substr(comma + 1));
+        if (x && y)
+            hud.positions[*index] = {std::clamp(*x, -100.0f, 100.0f),
+                                     std::clamp(*y, -100.0f, 100.0f)};
+    } else if (key == "hud_team_palette") {
+        read_choice(saved.palette, value, static_cast<std::uint8_t>(kTeamPalettes.size() - 1));
+    } else {
+        constexpr auto last = static_cast<std::uint8_t>(kHitColours.size() - 1);
+        if (key == "hud_hit_colour")
+            read_choice(hud.hit_colour, value, last);
+        else if (key == "hud_head_colour")
+            read_choice(hud.head_colour, value, last);
+        else if (key == "hud_kill_colour")
+            read_choice(hud.kill_colour, value, last);
+    }
+}
 
 void read_field(Settings& s, SavedOverrides& saved, std::string_view key, std::string_view value) {
     for (const auto& slider : kSliders) {
@@ -304,7 +343,11 @@ void read_field(Settings& s, SavedOverrides& saved, std::string_view key, std::s
             return;
         }
     }
-    if (key == "name" && valid_text(value, kMaxNameLength))
+    if (key.starts_with("hud_"))
+        read_hud(s.hud, saved, key, value);
+    else if (key == "colourblind" && (value == "0" || value == "1"))
+        saved.colourblind = value == "1";
+    else if (key == "name" && valid_text(value, kMaxNameLength))
         s.name = value;
     else if (key == "last_ip" && valid_text(value, kAddressCapacity - 1))
         s.last_ip = value;
@@ -620,6 +663,8 @@ Settings parse_settings(std::string_view text) {
     settings.ao = saved.ao.value_or(fallback);
     settings.shadows = saved.shadows.value_or(fallback);
     settings.fog = saved.fog.value_or(fallback);
+    settings.hud.team_palette =
+        saved.palette.value_or(static_cast<std::uint8_t>(saved.colourblind));
     if (!saved.aim)
         settings.toggle_aim = settings.touch_configured;
     if (!saved.scoped)
@@ -653,6 +698,15 @@ std::string serialize_settings(const Settings& settings) {
         text += std::format("{}={}\n", slider.key, settings.*slider.member);
     for (const auto& toggle : kToggles)
         text += std::format("{}={}\n", toggle.key, static_cast<int>(settings.*toggle.member));
+    const auto& hud = settings.hud;
+    text +=
+        std::format("hud_scale={}\nhud_opacity={}\nhud_minimal={}\nhud_performance={}\n", hud.scale,
+                    hud.opacity, static_cast<int>(hud.minimal), static_cast<int>(hud.performance));
+    text += std::format(
+        "hud_team_palette={}\nhud_hit_colour={}\nhud_head_colour={}\nhud_kill_colour={}\n",
+        hud.team_palette, hud.hit_colour, hud.head_colour, hud.kill_colour);
+    for (std::size_t i = 0; i < hud.positions.size(); ++i)
+        text += std::format("hud_position.{}={},{}\n", i, hud.positions[i].x, hud.positions[i].y);
     text += std::format("crosshair_style={}\ncrosshair_colour={}\n",
                         static_cast<int>(settings.crosshair_style),
                         static_cast<int>(settings.crosshair_colour));

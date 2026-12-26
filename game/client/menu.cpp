@@ -23,6 +23,7 @@
 #include "engine/core/log.h"
 #include "engine/core/version.h"
 #include "game/client/competition_hud.h"
+#include "game/client/hud_colours.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/server_address.h"
@@ -302,15 +303,15 @@ struct Column {
 
     // Give each arrow a separate navigation target, including on a controller.
     std::size_t choice(float dy, const char* label, std::string_view display, std::size_t index,
-                       std::size_t count) const {
+                       std::size_t count, float width = kWidth) const {
         text(draw, at(0, dy), 21 * s, white, label, kMiddle);
-        draw->AddRectFilled(at(104, dy - 22), at(kWidth, dy + 22), kField, 2 * s);
-        draw->PushClipRect(at(150, dy - 22), at(kWidth - 46, dy + 22), true);
-        text(draw, at(254, dy), 21 * s, white, display, kCenter, true);
+        draw->AddRectFilled(at(104, dy - 22), at(width, dy + 22), kField, 2 * s);
+        draw->PushClipRect(at(150, dy - 22), at(width - 46, dy + 22), true);
+        text(draw, at((104 + width) * 0.5f, dy), 21 * s, white, display, kCenter, true);
         draw->PopClipRect();
         ImGui::PushID(label);
         for (const float sign : {-1.0f, 1.0f}) {
-            const float dx = 254 + 128 * sign;
+            const float dx = sign < 0 ? 126.0f : width - 22;
             const auto pos = at(dx - 22, dy - 22);
             ImGui::SetCursorScreenPos(pos);
             if (ImGui::InvisibleButton(sign < 0 ? "prev" : "next", {44 * s, 44 * s},
@@ -699,12 +700,66 @@ struct Column {
         return MenuAction::None;
     }
 
-    void settings(Settings& prefs, SettingsTab& section, bool touch, ProfileEditor& profile,
-                  bool lobby, std::optional<RankTier> tier) const {
+    void hud_options(HudSettings& hud, HudEditor& editor) const {
+        segments(251, nullptr, editor.page, std::array{"SIZE", "POSITION", "COLOURS"});
+        const HudSettings defaults;
+        if (editor.page == 0) {
+            slider(302, "HUD scale", hud.scale, 0.75f, 1.5f,
+                   std::format("{:.0f}%", hud.scale * 100), defaults.scale);
+            slider(365, "Opacity", hud.opacity, 0.3f, 1.0f,
+                   std::format("{:.0f}%", hud.opacity * 100), defaults.opacity);
+            toggle(448, "Minimal HUD", hud.minimal, &defaults.minimal);
+            toggle(502, "FPS, ping and loss", hud.performance, &defaults.performance);
+            text(draw, at(0, 552), 17 * s, muted, "Small screens limit the largest panels.",
+                 kMiddle);
+        } else if (editor.page == 1) {
+            constexpr std::array elements{"VITALS", "EQUIPMENT", "HOTBAR", "OBJECTIVES", "MINIMAP"};
+            static_assert(elements.size() == kHudElementCount);
+            editor.element =
+                choice(309, "Move", elements[editor.element], editor.element, elements.size());
+            auto& offset = hud.positions[editor.element];
+            ImGui::PushID(static_cast<int>(editor.element));
+            slider(368, "Horizontal", offset.x, -100.0f, 100.0f, std::format("{:+.0f}%", offset.x),
+                   0.0f);
+            slider(437, "Vertical", offset.y, -100.0f, 100.0f, std::format("{:+.0f}%", offset.y),
+                   0.0f);
+            ImGui::PopID();
+            text(draw, at(0, 512), 17 * s, muted, "Slide right to move right or down.", kMiddle);
+            text(draw, at(0, 541), 17 * s, muted, "Movement stops at the safe area for each panel.",
+                 kMiddle);
+        } else {
+            const auto pick = [&](float dy, const char* label, std::uint8_t& value,
+                                  std::uint8_t initial, const auto& labels) {
+                value = static_cast<std::uint8_t>(
+                    choice(dy, label, labels[value], value, labels.size(), kSettingWidth));
+                ImGui::PushID(label);
+                if (reset_button(dy, 42, value != initial))
+                    value = initial;
+                ImGui::PopID();
+            };
+            pick(309, "Teams", hud.team_palette, defaults.team_palette, kTeamPalettes);
+            draw->AddCircleFilled(at(72, 309), 7 * s,
+                                  hud_tint(palette_tint(Team::A, hud.team_palette)));
+            draw->AddCircleFilled(at(90, 309), 7 * s,
+                                  hud_tint(palette_tint(Team::B, hud.team_palette)));
+            text(draw, at(0, 361), 17 * s, muted, "HIT MARKERS", kMiddle, true);
+            const auto marker = [&](float dy, const char* label, std::uint8_t& value,
+                                    std::uint8_t initial) {
+                pick(dy, label, value, initial, kHitColours);
+                draw->AddCircleFilled(at(89, dy), 8 * s, hud_tint(hitmarker_colour(value)));
+            };
+            marker(404, "Hit", hud.hit_colour, defaults.hit_colour);
+            marker(468, "Head", hud.head_colour, defaults.head_colour);
+            marker(532, "Kill", hud.kill_colour, defaults.kill_colour);
+        }
+    }
+
+    void settings(Settings& prefs, SettingsTab& section, HudEditor& editor, bool touch,
+                  ProfileEditor& profile, bool lobby, std::optional<RankTier> tier) const {
         title("SETTINGS", 143, 67);
-        segments(
-            205, nullptr, section,
-            std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "MAP", "AUDIO", "PROFILE"});
+        segments(205, nullptr, section,
+                 std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "MAP", "HUD", "AUDIO",
+                            "PROFILE"});
         if (section != SettingsTab::Profile)
             profile = {};
         Settings defaults;
@@ -752,7 +807,8 @@ struct Column {
                     preview.crosshair_size *= s;
                     draw_reticle(*draw, center, 7 * s, 1.0f, preview);
                 }
-                toggle(505, "Colourblind team colours", prefs.colourblind, &defaults.colourblind);
+                text(draw, at(0, 505), 17 * s, muted,
+                     "Change teams and hit markers in HUD / Colours.", kMiddle);
                 toggle(551, "Visual sound cues", prefs.sound_cues, &defaults.sound_cues);
                 break;
             case SettingsTab::Graphics: {
@@ -796,6 +852,9 @@ struct Column {
                      kMiddle);
                 text(draw, at(0, 559), 17 * s, muted, "Zoom out to see more of the arena.",
                      kMiddle);
+                break;
+            case SettingsTab::Hud:
+                hud_options(prefs.hud, editor);
                 break;
             case SettingsTab::Audio: {
                 const auto volume = [&](float dy, const char* label, float Settings::* member) {
@@ -1080,6 +1139,8 @@ const char* Menu::page_name(bool paused) const {
         case Page::Challenges:
             return challenges_.achievements ? "achievements" : "challenges";
         case Page::Settings:
+            if (preferences_ == SettingsTab::Hud)
+                return "settings-hud";
             return preferences_ == SettingsTab::Audio ? "settings-audio" : "settings";
         case Page::Controls:
             return "controls";
@@ -1349,7 +1410,8 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     } else if (page_ == Page::Controls) {
         body.controls(settings, controls_, capture_, pad_capture_, input.gamepad_connected());
     } else if (page_ == Page::Settings) {
-        body.settings(settings, preferences_, status.touch, profile_, lobby, profile_tier);
+        body.settings(settings, preferences_, hud_editor_, status.touch, profile_, lobby,
+                      profile_tier);
         if (profile_.restored)
             last_tier_.reset();
     } else if (page_ == Page::Classes) {

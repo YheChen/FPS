@@ -241,6 +241,9 @@ speaking the same protocol.
   a grenade during the ten-second freeze. Hold `E` at A or B to plant for
   three seconds or defuse for seven. Stay still and avoid damage. Survive to
   keep gear, or watch a teammate until the next round.
+- **Custom HUD** — adjust size and opacity, reposition individual panels
+  or choose Minimal. Set team and hitmarker colours independently. Display
+  frame rate, ping and estimated snapshot loss.
 - **Control preferences** — choose hold or toggle for aim and crouch,
   adjust scope sensitivity and turn on automatic sprint or weapon switching.
   HUD prompts follow your bindings.
@@ -575,7 +578,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,407 Catch2 test cases (1,394 with client off) + a shell test suite
+tests/            1,414 Catch2 test cases (1,401 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1107,6 +1110,12 @@ In **Settings → General**, choose hold or toggle for aim and crouch separately
 Scoped sensitivity applies to 2× and 4× sights. Automatic sprint yields to
 crouch and aim. Auto switch chooses a loaded weapon in hotbar order when
 you fire the last round, falling back to an owned knife.
+Open **Settings → HUD** to change scale (75–150%) or opacity (30–100%).
+Position moves vitals, equipment, hotbar, objectives and map within their
+available space. Colours offers four team palettes and independent body,
+headshot and elimination colours. Turn on performance to see FPS, round-trip
+time and estimated loss. Offline practice shows only FPS.
+
 Open **Settings → Map** to hide the minimap, change its size (75–150%),
 zoom (0.5–2×) or switch between a rotating and north-up view. The gold
 arrow shows your heading and the N marker points north. A UAV adds a
@@ -1198,8 +1207,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,407 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,394, omitting the Opus and desktop transport tests.
+**1,414 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,401, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1314,6 +1323,12 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+HUD positions use percentages of the travel available on the current
+screen. The highest requested scale can shrink to keep controls clear.
+Opacity leaves the scope, flash, touch controls and menus intact. Loss
+estimates the missing updates in the last 100 scheduled snapshots. Late
+or undecodable snapshots can also contribute to the estimate.
 
 Control preferences produce ordinary movement and weapon commands. Aim
 and crouch reset on death, focus loss and menu entry. Switching to the

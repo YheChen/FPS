@@ -243,6 +243,11 @@ TEST_CASE("custom words apply to disguised names without changing chat boundarie
 TEST_CASE("leaderboards skip guest names and invalid records", "[moderation]") {
     const game::WordFilter words;
     CHECK_FALSE(words.blocked_name("player"));
+    CHECK_FALSE(words.blocked_name("smoketest"));
+    CHECK_FALSE(words.rankable_name(" SmokeTest "));
+    CHECK(words.rankable_name("Smoke"));
+    CHECK(words.rankable_name("SmokeTester"));
+    CHECK(words.rankable_name("Contest"));
     for (const auto name :
          {"", "   ", "a\nb", "12345678901234567", "player", " PLAYER ", "Player 0", "player  7",
           "player 10", "Player 15", "Spectator", " sPeCtAtOr "}) {

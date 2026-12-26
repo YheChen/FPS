@@ -1640,6 +1640,30 @@ TEST_CASE("Default and blocked names get distinct guest labels for the player an
     CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 3");
 }
 
+TEST_CASE("Health checks and browser smoke runs stay off public boards after a match",
+          "[server][rooms][moderation][profile]") {
+    Rooms h;
+    h.stats.record_match("smoketest");  // Legacy name-only entry.
+    h.stats.record_kill("Smoke");
+    h.join(1, "smoketest");                      // Health check, no profile.
+    h.join(2, "smoketest", {}, false, kSecret);  // Browser with a fresh profile.
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 1");
+    h.tick(600);  // Public warmup.
+    REQUIRE(h.phase() == Phase::Playing);
+    h.net.clear();
+    h.tick(18100);
+    REQUIRE(h.phase() == Phase::Ended);
+    const auto* profile = h.stats.find_profile(eng::sha1_hex(kSecret));
+    REQUIRE(profile);
+    CHECK(profile->matches == 1);
+    CHECK(profile->name == "Player 1");
+    CHECK(h.stats.size() == 3);
+    const auto board = h.last(1, Type::Leaderboard, game::read_leaderboard);
+    REQUIRE(board.entries.size() == 1);
+    CHECK(board.entries.front().name == "Smoke");
+    CHECK(h.stats.top(10).size() == 1);
+}
+
 TEST_CASE("Joining a public room only sends eligible saved names on both leaderboards",
           "[server][rooms][moderation][profile]") {
     test::TempDir dir;

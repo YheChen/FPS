@@ -725,7 +725,8 @@ async function main() {
         if (MAP || HORDE) page.searchParams.set('benchmark', '1');
         if (CONNECT) {
             page.searchParams.set('connect', CONNECT);
-            page.searchParams.set('name', 'smoke');
+            // A real browser creates a profile. Use the same unranked name as ws_smoke.py.
+            page.searchParams.set('name', 'smoketest');
         }
         const url = page.href;
         if (MAP || HORDE || CONNECT) {

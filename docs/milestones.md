@@ -4271,3 +4271,29 @@ Save scale, opacity, five panel offsets, a minimal layout, four team palettes an
 
 - Loss describes missing usable updates, including late or undecodable packets.
 - Scope, flashes, menu text and input targets retain their visibility. Panel travel is bounded to avoid covering controls.
+
+## M144 — Interaction and pickup prompts ✅
+
+A single prompt highlights the chosen door, pickup, machine, bomb or teammate.
+It follows the player's bindings and displays cost, power and inventory
+restrictions. The server's hold and purchase rules exposed two traps. Search
+stows the equipped gun on purchase, and an ally's revive timer may belong to
+a different helper. The shop now names the stowed weapon. The server sends
+the recipient's revive target and repair progress. Releasing Use clears the
+meter straight away. Zombies distinguishes new guns from refills. Walking
+over supplies still collects them automatically.
+
+Protocol 57 → 58 adds one byte to a Survival wave section and three to a
+Zombies section. Replay inputs remain unchanged.
+
+**Measured results.** 1,412 tests passed with the client off, 1,425 Catch2 cases
+plus TLS with it on. New tests cover overlapping sites and supplies, moving
+during a hold, helper changes, repairs, malformed deltas and shop shortfalls.
+Both GCC passes, pinned formatting, includes and WebAssembly build passed.
+A six-bot CTF server held 60 Hz for a minute and shut down cleanly.
+
+**Not done, deliberately**
+
+- Keep the server in charge of which action succeeds. A hidden occupant
+  may still prevent a door from closing.
+- Keep automatic pickup and existing inventory rules.

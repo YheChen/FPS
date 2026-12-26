@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -14,6 +15,7 @@
 
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
+#include "game/shared/survival.h"
 #include "game/shared/weapon.h"
 #include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
@@ -154,7 +156,34 @@ inline std::string perk_line(const Loadout& loadout) {
 struct Prompt {
     std::string text;
     bool unavailable = false;
+    float progress = -1.0f;
 };
+
+using Casualties = std::array<std::optional<glm::vec3>, kMaxPlayers>;
+
+// Revives take Use in casualty slot order, even if a machine is nearer.
+// Moving prevents a revive but does not prevent shopping or repairing.
+inline std::uint8_t revive_target(const Casualties& casualties, const SurvivalView& wave,
+                                  glm::vec3 feet, bool moving, ZombieUse item) {
+    if (moving && item != ZombieUse::None)
+        return kNoPlayer;
+    for (std::uint8_t id = 0; id < kMaxPlayers; ++id)
+        if (casualties[id] && (!wave.revive_ticks[id] || wave.reviving == id) &&
+            glm::distance(feet, *casualties[id]) <= kReviveRadius)
+            return id;
+    return kNoPlayer;
+}
+
+inline Prompt revive_prompt(std::string_view key, std::string_view name, const SurvivalView& wave,
+                            std::uint8_t target, bool relay, bool held, bool moving) {
+    const auto seconds = (wave.bleed_ticks[target] + 59) / 60;
+    const auto progress = held && !moving && wave.reviving == target
+                              ? static_cast<float>(wave.revive_ticks[target]) / kReviveTicks
+                              : 0.0f;
+    return {std::format("Hold [{}]  Revive {} / Stay still for {}  ({}s left)", key, name,
+                        relay ? "1.5s" : "3s", seconds),
+            moving, progress};
+}
 
 // The server chooses a target again when it consumes the Use command.
 // Describe the last confirmed wallet and the predicted magazine, even when
@@ -162,23 +191,34 @@ struct Prompt {
 inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const ZombieTarget& target,
                          const ZombieEconomy& economy, std::uint32_t points, const Loadout& loadout,
                          const Arsenal& arsenal, std::uint8_t allowed, bool gamepad = false,
-                         std::uint16_t round = 0) {
+                         std::uint16_t round = 0, bool held = false,
+                         std::uint8_t repair_ticks = 0) {
     if (target.kind == ZombieUse::Window && target.index < economy.boards.size()) {
         const auto count = economy.boards[target.index];
         if (count < kWindowBoards)
-            return {std::format("Hold {} to repair window   /   {} of {} boards", key, count,
-                                kWindowBoards)};
+            return {std::format("Hold [{}]  Repair window / {} of {} boards", key, count,
+                                kWindowBoards),
+                    false, held ? static_cast<float>(repair_ticks) / kRepairTicks : 0.0f};
     }
     // The controller shares a button with reload, so a purchase starts at
     // the hold threshold. Keyboard and touch Use can be a single tap.
-    const auto action = [&] {
-        return gamepad ? std::format("Hold {} to", key) : std::format("{}:", key);
+    const auto action = [&](std::string_view verb) {
+        return std::format("{}[{}]  {}", gamepad ? "Hold " : "", key, verb);
+    };
+    const auto priced = [&](std::string_view verb, std::uint32_t price,
+                            std::string_view detail = {}) {
+        if (points < price)
+            return Prompt{
+                std::format("{} for {} / Need {} more", action(verb), price, price - points), true};
+        if (detail.empty())
+            return Prompt{std::format("{} for {}", action(verb), price)};
+        return Prompt{std::format("{} for {} / {}", action(verb), price, detail)};
     };
     if (target.kind == ZombieUse::Trap && target.index < map.traps.size() &&
         target.index < economy.traps.size()) {
         const auto& trap = economy.traps[target.index];
         if (!economy.power)
-            return {"Arc trap   /   Power required", true};
+            return {std::format("Arc trap for {} / Power required", kZombieTrapPrice), true};
         if (trap.active_ticks)
             return {
                 std::format("Live trap   /   Stay clear for {}s", (trap.active_ticks + 59) / 60),
@@ -186,9 +226,7 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
         if (trap.cooldown_ticks)
             return {std::format("Cooling   /   Ready in {}s", (trap.cooldown_ticks + 59) / 60),
                     true};
-        return {
-            std::format("{} fire arc trap for {}   /   Hurts everyone", action(), kZombieTrapPrice),
-            points < kZombieTrapPrice};
+        return priced("Fire arc trap", kZombieTrapPrice, "Hurts everyone");
     }
     if (target.kind == ZombieUse::Beacon && map.beacon && map.exfil) {
         if (economy.exfil_ticks || economy.exfil_complete)
@@ -196,12 +234,11 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
         if (round < kZombieExfilRound)
             return {std::format("Escape beacon   /   Unlocks at round {}", kZombieExfilRound),
                     true};
-        return {std::format("{} call escape for {}   /   Arrives in {}s", action(),
-                            kZombieBeaconPrice, kZombieExfilTicks / 60),
-                points < kZombieBeaconPrice};
+        return priced("Call escape", kZombieBeaconPrice,
+                      std::format("Arrives in {}s", kZombieExfilTicks / 60));
     }
     if (target.kind == ZombieUse::Power && map.power && !economy.power)
-        return {std::format("{} turn on power for the team", action())};
+        return {action("Turn on power for the team")};
     if (target.kind == ZombieUse::Perk && target.index < map.perk_machines.size()) {
         constexpr std::array<std::string_view, 5> effects{
             "+50 health", "Faster reload", "Faster revive", "Faster fire", "Delay attacks"};
@@ -214,9 +251,8 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
             return {std::format("{}   /   Already owned", name), true};
         if (std::popcount(loadout.zombie_perks) >= 4)
             return {std::format("{}   /   Four perks equipped", name), true};
-        return {std::format("{} buy {} for {}   /   {}", action(), name, price,
-                            effects.at(static_cast<std::size_t>(perk))),
-                points < price};
+        return priced(std::format("Buy {}", name), price,
+                      effects.at(static_cast<std::size_t>(perk)));
     }
     const auto available = [&](std::uint8_t slot) {
         return owns_weapon(allowed, slot) && slot < arsenal.size() && !arsenal.at(slot).melee;
@@ -229,36 +265,40 @@ inline Prompt use_prompt(std::string_view key, const MapMarkers& map, const Zomb
             return {"Equip a gun to upgrade it", true};
         if (owns_weapon(loadout.upgrades, slot))
             return {std::format("{}   /   Already upgraded", kWeaponNames[slot]), true};
-        return {
-            std::format("{} upgrade {} for {}", action(), kWeaponNames[slot], kZombieBenchPrice),
-            points < kZombieBenchPrice};
+        return priced(std::format("Upgrade {}", kWeaponNames[slot]), kZombieBenchPrice,
+                      "Includes refill");
     }
     if (target.kind == ZombieUse::Crate && target.index == economy.crate &&
         target.index < map.random_crates.size()) {
+        bool any = false;
         for (std::uint8_t slot = 0; slot < kMaxWeapons; ++slot) {
-            if (available(slot))
-                return {std::format("{} draw a random gun for {}", action(), kZombieCratePrice),
-                        points < kZombieCratePrice};
+            if (!available(slot))
+                continue;
+            if (!owns_weapon(loadout.owned, slot))
+                return priced("Draw a new gun", kZombieCratePrice);
+            any = true;
         }
-        return {"Guns disabled by house rules", true};
+        if (!any)
+            return {"Guns disabled by house rules", true};
+        return priced("Refill a random gun", kZombieCratePrice);
     }
     if (target.kind == ZombieUse::Barrier && target.index < map.barriers.size()) {
         const auto price = map.barriers[target.index].price;
-        return {std::format("{} open barrier for {}", action(), price), points < price};
+        return priced("Open barrier", price);
     }
     if (target.kind == ZombieUse::WallGun && target.index < map.wallguns.size()) {
         const auto& gun = map.wallguns[target.index];
-        if (!owns_weapon(allowed, gun.weapon) || gun.weapon >= arsenal.size())
+        if (!available(gun.weapon))
             return {"Weapon disabled by house rules", true};
         const auto name = kWeaponNames[gun.weapon];
         const bool ammo = owns_weapon(loadout.owned, gun.weapon);
         if (ammo &&
             loadout.weapons[gun.weapon].ammo >=
                 weapon_capacity(arsenal.at(gun.weapon), owns_weapon(loadout.upgrades, gun.weapon)))
-            return {std::format("{}   /   Magazine full", name)};
-        const auto price = ammo ? gun.ammo_price : gun.price;
-        return {std::format("{} buy {}{} for {}", action(), name, ammo ? " ammo" : "", price),
-                points < price};
+            return {std::format("{} / Magazine full", name), true};
+        if (ammo)
+            return priced(std::format("Refill {} ammo", name), gun.ammo_price);
+        return priced(std::format("Add {}", name), gun.price);
     }
     return {};
 }

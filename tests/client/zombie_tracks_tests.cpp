@@ -24,6 +24,7 @@
 #include "game/client/zombies_hud.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
+#include "game/shared/survival.h"
 #include "game/shared/weapon.h"
 #include "game/shared/zombie_economy.h"
 #include "game/shared/zombies.h"
@@ -201,26 +202,82 @@ TEST_CASE("the Use prompt prices guns, holstered magazines, barriers and boards"
         return zombies_ui::use_prompt("F", map, {kind, 0}, economy, 500, loadout, arsenal, allowed);
     };
     CHECK(prompt(ZombieUse::None).text.empty());
-    CHECK(prompt(ZombieUse::WallGun).text == "F: buy smg for 500");
+    CHECK(prompt(ZombieUse::WallGun).text == "[F]  Add smg for 500");
     CHECK(zombies_ui::use_prompt("X", map, {ZombieUse::WallGun, 0}, economy, 500, loadout, arsenal,
                                  0xff, true)
-              .text == "Hold X to buy smg for 500");
+              .text == "Hold [X]  Add smg for 500");
     CHECK_FALSE(prompt(ZombieUse::WallGun).unavailable);
     CHECK(prompt(ZombieUse::WallGun, 1).unavailable);
     loadout.owned = 3;
-    CHECK(prompt(ZombieUse::WallGun).text == "F: buy smg ammo for 90");
+    CHECK(prompt(ZombieUse::WallGun).text == "[F]  Refill smg ammo for 90");
     loadout.weapons[kSmgSlot].ammo = arsenal.at(kSmgSlot).magazine_size;
     CHECK(prompt(ZombieUse::WallGun).text.contains("full"));
+    CHECK(prompt(ZombieUse::WallGun).unavailable);
     loadout.upgrades = 1u << kSmgSlot;
     CHECK(prompt(ZombieUse::WallGun).text.contains("ammo"));
     loadout.weapons[kSmgSlot].ammo = weapon_capacity(arsenal.at(kSmgSlot), true);
     CHECK(prompt(ZombieUse::WallGun).text.contains("full"));
-    CHECK(prompt(ZombieUse::Barrier).text == "F: open barrier for 1000");
+    CHECK(prompt(ZombieUse::Barrier).text == "[F]  Open barrier for 1000 / Need 500 more");
     CHECK(prompt(ZombieUse::Barrier).unavailable);
     economy.boards[0] = 4;
-    CHECK(prompt(ZombieUse::Window).text == "Hold F to repair window   /   4 of 6 boards");
+    CHECK(prompt(ZombieUse::Window).text == "Hold [F]  Repair window / 4 of 6 boards");
     economy.boards[0] = kWindowBoards;
     CHECK(prompt(ZombieUse::Window).text.empty());
+}
+
+TEST_CASE("Revive prompts take priority over nearby purchases only for a free helper",
+          "[client][zombies][survival][interaction]") {
+    using namespace game;
+    SurvivalView wave;
+    zombies_ui::Casualties down{};
+    down[1] = glm::vec3{kReviveRadius, 0, 0};
+    down[2] = glm::vec3{1, 0, 0};
+    const auto target = [&](bool moving = false) {
+        return zombies_ui::revive_target(down, wave, {}, moving, ZombieUse::WallGun);
+    };
+    CHECK(target() == 1);
+    CHECK(target(true) == kNoPlayer);
+    CHECK(zombies_ui::revive_target(down, wave, {}, true, ZombieUse::None) == 1);
+    wave.revive_ticks[1] = kReviveTicks / 2;
+    CHECK(target() == 2);  // Someone else is reviving the first casualty.
+    down[2] = glm::vec3{0, kReviveRadius + 0.1f, 0};
+    CHECK(target() == kNoPlayer);
+    wave.reviving = 1;
+    wave.bleed_ticks[1] = 241;
+    CHECK(target() == 1);
+    const auto prompt = [&](bool held, bool moving = false) {
+        return zombies_ui::revive_prompt("E", "Ali", wave, 1, true, held, moving);
+    };
+    CHECK(prompt(true).text.contains("Hold [E]  Revive Ali"));
+    CHECK(prompt(true).text.contains("1.5s"));
+    CHECK(prompt(true).text.contains("5s left"));
+    CHECK(prompt(true).progress == 0.5f);
+    CHECK(prompt(false).progress == 0.0f);
+    CHECK(prompt(true, true).unavailable);
+    CHECK(prompt(true, true).progress == 0.0f);
+    wave.reviving = kNoPlayer;
+    CHECK(prompt(true).progress == 0.0f);
+}
+
+TEST_CASE("Repair progress clears on release and on an overlapping purchase",
+          "[client][zombies][interaction]") {
+    using namespace game;
+    MapMarkers map;
+    map.windows.push_back({{0, 0, -1}, {0, 0, 1}, 0});
+    map.power = glm::vec3{0, 1.3f, -2};
+    ZombieEconomy economy;
+    economy.boards[0] = 4;
+    const auto prompt = [&](bool held) {
+        const auto item = zombie_target(map, economy, {}, {0, 0, -1}, 1.3f);
+        return zombies_ui::use_prompt("USE", map, item, economy, 0, {}, {}, 0xff, false, 1, held,
+                                      15);
+    };
+    CHECK(prompt(true).text.contains("Hold [USE]"));
+    CHECK(prompt(true).progress == 15.0f / kRepairTicks);
+    CHECK(prompt(false).progress == 0.0f);
+    economy.boards[0] = kWindowBoards;
+    CHECK(prompt(true).text.contains("Turn on power"));
+    CHECK(prompt(true).progress < 0.0f);
 }
 
 TEST_CASE("Machine prompts respect the team switch, individual limits and the active crate",
@@ -242,10 +299,14 @@ TEST_CASE("Machine prompts respect the team switch, individual limits and the ac
         return zombies_ui::use_prompt("F", map, {kind, 0}, economy, points, loadout, arsenal,
                                       allowed);
     };
-    CHECK(prompt(ZombieUse::Power).text.contains("turn on power"));
+    CHECK(prompt(ZombieUse::Power).text.contains("Turn on power"));
     CHECK(prompt(ZombieUse::Perk).unavailable);
     CHECK(prompt(ZombieUse::Bench).unavailable);
-    CHECK(prompt(ZombieUse::Crate).text.contains("650"));
+    CHECK(prompt(ZombieUse::Crate).text.contains("Refill a random gun for 650"));
+    loadout.owned = 1;
+    CHECK(prompt(ZombieUse::Crate).text.contains("Draw a new gun for 650"));
+    CHECK(prompt(ZombieUse::Crate, 650, 1).text.contains("Refill"));
+    CHECK(prompt(ZombieUse::Crate, 649).text.contains("Need 1 more"));
     CHECK_FALSE(prompt(ZombieUse::Crate).unavailable);
     CHECK(prompt(ZombieUse::Crate, 649).unavailable);
     CHECK(prompt(ZombieUse::Crate, 650, 1u << kKnifeSlot).unavailable);
@@ -512,7 +573,7 @@ TEST_CASE("Arc handles price the risk and the beacon unlocks even with no power"
     CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice, 14).unavailable);
     CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice - 1).unavailable);
     CHECK_FALSE(prompt(ZombieUse::Beacon, kZombieBeaconPrice).unavailable);
-    CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice).text.contains("Hold X"));
+    CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice).text.contains("Hold [X]"));
     economy.exfil_ticks = 1;
     CHECK(prompt(ZombieUse::Beacon, kZombieBeaconPrice).text.empty());
     economy.power = true;

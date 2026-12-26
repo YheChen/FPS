@@ -7,19 +7,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "engine/rendering/camera.h"
 #include "game/client/hud_bindings.h"
 #include "game/client/hud_layout.h"
+#include "game/client/interaction_hud.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
+#include "game/client/search_prompts.h"
 #include "game/client/settings.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
-#include "game/shared/health.h"
-#include "game/shared/input_command.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/player_movement.h"
@@ -71,23 +72,17 @@ struct Panel {
     void box(float x, float y, float width, float height, ImU32 color) const {
         draw->AddRectFilled(point(x, y), point(x + width, y + height), color);
     }
-    void text(float x, float y, float size, ImU32 color, std::string_view label,
-              float align = 0.5f) const {
-        const float width = ImGui::CalcTextSize(label.data(), label.data() + label.size()).x *
-                            size / ImGui::GetFontSize();
+    void text(float x, float y, float size, ImU32 color, std::string_view label, float align = 0.5f,
+              float max_width = 0) const {
+        const float units =
+            ImGui::CalcTextSize(label.data(), label.data() + label.size()).x / ImGui::GetFontSize();
+        if (max_width > 0 && units * size > max_width)
+            size = max_width / units;
+        const float width = units * size;
         draw->AddText(nullptr, size * scale, point(x - width * align, y - size * 0.5f), color,
                       label.data(), label.data() + label.size());
     }
 };
-
-inline bool owns_item(const NetClient& net, BuyItem item) {
-    if (const auto slot = purchase_slot(item))
-        return net.owns_slot(*slot);
-    return (item == BuyItem::Armor && net.self_armor() >= kMaxArmor) ||
-           (item == BuyItem::Grenade && net.self_grenades() > 0) ||
-           (item == BuyItem::Smoke && net.self_tactical() == GrenadeKind::Smoke) ||
-           (item == BuyItem::Flash && net.self_tactical() == GrenadeKind::Flash);
-}
 
 inline void draw_shop(const NetClient& net, const Settings& settings, const ShopControls& controls,
                       bool touch, bool gamepad) {
@@ -102,15 +97,12 @@ inline void draw_shop(const NetClient& net, const Settings& settings, const Shop
     p.box(-182, 0, 364, 3, kGold);
     p.text(-160, 27, 21, IM_COL32_WHITE, "BUY PHASE", 0);
     p.text(160, 27, 21, kGold, std::format("${}", net.money()), 1);
+    const Wallet wallet{net.money(), 0, net.owned(), net.self_tactical()};
     float y = ShopControls::kFirstRow;
     for (const auto& option : kShopOptions) {
-        const int cost = price(option.item);
-        const bool owned = owns_item(net, option.item);
-        const bool full = (option.item == BuyItem::Smoke || option.item == BuyItem::Flash) &&
-                          net.self_tactical() != GrenadeKind::Frag;
-        const bool allowed = allowed_purchase(option.item, net.rules());
-        const bool available = allowed && !owned && !full && net.money() >= cost;
-        const auto tint = available ? kGold : kDim;
+        const auto offer = shop_offer(option, net.rules(), wallet, net.self_armor(),
+                                      net.self_grenades(), net.self_weapon_slot());
+        const auto tint = offer.available ? kGold : kDim;
         const bool focused = gamepad && option.item == kShopOptions[controls.selected].item;
         if (focused)
             p.box(-169, y - 13, 338, 26, ui::line);
@@ -119,14 +111,11 @@ inline void draw_shop(const NetClient& net, const Settings& settings, const Shop
             : touch ? "TAP"
                     : binding_name(settings.bindings[static_cast<std::size_t>(option.action)]);
         p.box(-163, y - 11, 84, 22, tint);
-        p.text(-121, y, 15, kPanel, key);
-        p.text(-64, y, 17, available ? IM_COL32_WHITE : kDim, option.label, 0);
-        p.text(160, y, 17, owned ? kBlue : tint,
-               !allowed ? "DISABLED"
-               : owned  ? "OWNED"
-               : full   ? "SLOT FULL"
-                        : std::format("${}", cost),
-               1);
+        p.text(-121, y, 15, kPanel, key, 0.5f, 80);
+        const float status_width = offer.available ? 52.0f : 112.0f;
+        p.text(-71, y, 16, offer.available ? IM_COL32_WHITE : kDim, offer.label, 0,
+               225 - status_width);
+        p.text(160, y, 16, tint, offer.status, 1, status_width);
         y += ShopControls::kRowHeight;
     }
     const bool ready =
@@ -161,7 +150,7 @@ inline std::string_view reason(RoundReason why) {
 }
 
 inline void draw_objective(const Panel& p, const NetClient& net, const eng::Camera& camera,
-                           const Sites& sites, const HudBindings& hints) {
+                           const Sites& sites, const HudBindings& hints, bool prompting) {
     const auto& round = net.round();
     const bool attacking = round.attackers == net.my_team();
     const bool planted = round.phase == RoundPhase::Planted;
@@ -171,9 +160,13 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
     std::string message;
     if (planted) {
         const char site = round.site < 2 ? "AB"[round.site] : '?';
-        message = attacking
-                      ? std::format("Bomb at {}   Protect it", site)
-                      : std::format("Bomb at {}   Hold [{}] to defuse (7s)", site, hints.use());
+        if (attacking)
+            message = std::format("Bomb at {}   Protect it", site);
+        else if (prompting)
+            message = std::format("Bomb planted at {}", site);
+        else
+            message = std::format("Bomb at {}   Hold [{}] to defuse ({}s)", site, hints.use(),
+                                  kDefuseTicks / 60);
         draw_world_label(
             camera, round.bomb + lift,
             std::format("BOMB {}   {:.0f}m", site, glm::distance(camera.position, round.bomb)),
@@ -187,32 +180,43 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
         }
         message = "Defend A and B";
         if (carrying) {
-            message = std::format("Hold [{}] at A or B to plant (3s)", hints.use());
+            message = prompting ? "Carrying the bomb"
+                                : std::format("Hold [{}] at A or B to plant ({}s)", hints.use(),
+                                              kPlantTicks / 60);
         } else if (attacking) {
             const bool dropped = round.carrier == kNoPlayer;
             message = dropped ? "Recover the bomb" : "Escort the carrier";
             draw_world_label(camera, round.bomb + lift, dropped ? "BOMB" : "CARRIER", gold);
         }
     }
-    const bool using_bomb = round.actor != kNoPlayer && round.progress > 0;
-    if (using_bomb) {
-        const auto duration = planted ? 420 : 180;
+    // Only remote holds belong in the objective bar. The local prompt
+    // clears immediately on release or movement, ahead of the next snapshot.
+    if (round.actor != kNoPlayer && round.actor != net.my_id() && round.progress > 0) {
+        const auto duration = planted ? kDefuseTicks : kPlantTicks;
         const auto progress =
             std::min(1.0f, static_cast<float>(round.progress) / static_cast<float>(duration));
-        message = std::format("{}  {}%   {}", planted ? "Defusing" : "Planting",
-                              round.progress * 100 / duration,
-                              round.actor == net.my_id() ? "Stay still" : "");
+        message = std::format("{}  {}%", planted ? "Defusing" : "Planting",
+                              round.progress * 100 / duration);
         p.box(-184, 98, 368, 5, kPanel);
         p.box(-184, 98, 368 * progress, 5, kGold);
     }
     p.box(-184, 69, 368, 27, kPanel);
-    p.text(0, 82, 16, planted ? kRed : kGold, message);
+    p.text(0, 82, 16, planted ? kRed : kGold, message, 0.5f, 356);
+}
+
+inline void draw_bomb_pickup(const eng::Camera& camera, const NetClient& net,
+                             const PlayerState& player) {
+    if (!net.self_alive() || net.paused() || net.match_phase() != MatchPhase::Playing)
+        return;
+    if (const auto pickup = bomb_pickup(net.round(), net.my_team(), player.position))
+        draw_interaction(camera, pickup->point, pickup->message);
 }
 
 }  // namespace search_ui
 
 inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std::uint8_t watching,
-                            const Sites& sites, const HudBindings& hints) {
+                            const Sites& sites, const HudBindings& hints, const PlayerState& player,
+                            bool holding_use, bool moving_for_use) {
     using namespace search_ui;
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     if (net.objectives().mode != MatchMode::Search || screen.x <= 0 || screen.y <= 0) {
@@ -254,7 +258,14 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
                     std::format("TEAM {} WINS", team_name(round.winner)));
         result.text(0, 58, 17, IM_COL32_WHITE, reason(round.reason));
     } else if (round.phase != RoundPhase::Buy) {
-        draw_objective(bar, net, camera, sites, hints);
+        std::optional<BombPrompt> prompt;
+        if (net.self_alive() && !net.paused() && net.match_phase() == MatchPhase::Playing)
+            prompt = bomb_hold(round, sites, net.my_team(), net.my_id(), player.position,
+                               hints.use(), holding_use, moving_for_use);
+        draw_objective(bar, net, camera, sites, hints, prompt.has_value());
+        if (prompt)
+            draw_interaction(camera, prompt->point, prompt->message, prompt->unavailable,
+                             prompt->progress);
     }
     if (!net.self_alive()) {
         const auto it = net.players().find(watching);

@@ -38,6 +38,7 @@ add_library(game_shared STATIC
     shared/grenade.cpp
     shared/grenade.h
     shared/input_command.h
+    shared/interaction.h
     shared/interpolation.cpp
     shared/interpolation.h
     shared/map_chunks.cpp
@@ -296,6 +297,10 @@ add_executable(fps_client
     client/hud_display.h
     client/damage_cues.h
     client/damage_cues.cpp
+    client/interaction_hud.cpp
+    client/interaction_hud.h
+    client/pickup_prompt.h
+    client/search_prompts.h
     client/lobby_panel.cpp
     client/lobby_panel.h
     client/lobby_plans.h

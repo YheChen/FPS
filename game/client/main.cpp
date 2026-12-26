@@ -79,6 +79,7 @@
 #include "game/client/hud_bindings.h"
 #include "game/client/hud_display.h"
 #include "game/client/impact_decals.h"
+#include "game/client/interaction_hud.h"
 #include "game/client/library_ui.h"
 #include "game/client/local_match.h"
 #include "game/client/map_editor.h"
@@ -141,6 +142,7 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
+#include "game/shared/interaction.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/lift_motion.h"
 #include "game/shared/map_chunks.h"
@@ -5043,7 +5045,17 @@ int main(int argc, char** argv) {
                                  touch_enabled);
             }
         }
+        const auto use_command =
+            recent_commands.empty() ? game::InputCommand{} : recent_commands.front();
+        const bool holding_use =
+            active_inputs && game::has_button(use_command, game::Button::Use) &&
+            (settings.held(input, game::Action::Use) ||
+             settings.held(input, game::PadAction::Interact) || touch.held(game::TouchButton::Use));
+        const bool moving_for_use = game::moving_for_interaction(player, use_command);
         const game::HudBindings hints{settings, touch_enabled, pad_view || pad.active};
+        if (mode == Mode::Offline && active_inputs && !tutorial)
+            game::draw_door_prompt(camera, hints, nullptr, arena_markers.traversal, world, player,
+                                   movement, open_doors, view_yaw, view_pitch);
         if (showing_highlight && !in_menu) {
             highlight.draw_card(hints);
         } else if (online && !in_menu) {
@@ -5059,19 +5071,29 @@ int main(int argc, char** argv) {
                     game::draw_match_hud(*net, camera, remote_render_tick, arena_markers.objectives,
                                          hints);
                 } else if (net->match_mode() == game::MatchMode::Search) {
-                    game::draw_search_hud(*net, camera, watching, arena_markers.sites, hints);
+                    game::draw_search_hud(*net, camera, watching, arena_markers.sites, hints,
+                                          player, holding_use, moving_for_use);
                 } else if (game::coop_mode(net->match_mode())) {
                     game::draw_survival_hud(*net, watching, settings, touch_enabled,
                                             hints.controller, arena_markers, world, player,
                                             game::view_direction(view_yaw, view_pitch), loadout,
-                                            arsenal);
+                                            arsenal, camera, holding_use, moving_for_use);
                 } else {
                     game::draw_match_hud(*net, camera, remote_render_tick, arena_markers.objectives,
                                          hints);
-                    if (!hardcore)
-                        game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled,
-                                              settings);
                 }
+                if (active_inputs && net->self_alive() && !net->combat_frozen()) {
+                    game::draw_door_prompt(camera, hints, &*net, arena_markers.traversal, world,
+                                           player, movement, open_doors, view_yaw, view_pitch);
+                    if (net->match_mode() == game::MatchMode::Search &&
+                        net->match_phase() == game::MatchPhase::Playing)
+                        game::search_ui::draw_bomb_pickup(camera, *net, player);
+                }
+                if (!hardcore && !game::coop_mode(net->match_mode()) &&
+                    !game::round_mode(net->match_mode()) && !game::party_mode(net->match_mode()))
+                    game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled,
+                                          settings, world, loadout, arsenal,
+                                          active_inputs && net->self_alive());
                 if (!hardcore && audio && (settings.sound_cues || args.sound_cues) &&
                     !kill_cam_active)
                     game::draw_sound_cues(

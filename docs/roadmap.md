@@ -1,4 +1,4 @@
-# Roadmap (M65–M148)
+# Roadmap (M65–M149)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -138,6 +138,7 @@ priority. The earlier engine milestones can proceed independently.
 | [ ] | [M146 — Connection reliability and error messages](#m146--connection-reliability-and-error-messages) | M | M81, M118 |
 | [ ] | [M147 — Performance and visual polish](#m147--performance-and-visual-polish) | L | M105, M131 |
 | [x] | [M148 — Public leaderboard names](#m148--public-leaderboard-names) | S | M80, M81 |
+| [x] | [M149 — Keep automated checks off leaderboards](#m149--keep-automated-checks-off-leaderboards) | S | M148 |
 
 ---
 
@@ -4220,3 +4221,13 @@ ten. Keep each profile's progress and tell players how to appear on the board.
 
 **Verify.** Reload old scores, check both lobby tabs and the in-game boards,
 then earn progress under a custom name on a previously hidden profile.
+
+---
+
+## M149 — Keep automated checks off leaderboards
+
+Reserve one name for automated player connections. Apply the rule to
+existing scores as well as future health checks and browser matches.
+
+**Verify.** Load a saved probe score, join with and without a profile,
+finish a match and check that a player named Smoke still ranks.

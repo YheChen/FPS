@@ -816,7 +816,7 @@ TEST_CASE("HTTP leaderboard uses career order and stops at ten names", "[stats][
 TEST_CASE("saved guest and blocked profiles keep progress off every public board",
           "[stats][status][moderation]") {
     game::StatsStore store;
-    for (const auto name : {"NIGGA", "Player 3", "PLAYER"}) {
+    for (const auto name : {"NIGGA", "Player 3", "PLAYER", "SmokeTest"}) {
         const auto id = eng::sha1_hex(name);
         store.record_match(name, id, 90, 8, 15, true);
         store.record_rating(name, id, {1600.0, 110.0, 11});
@@ -824,6 +824,7 @@ TEST_CASE("saved guest and blocked profiles keep progress off every public board
     }
     store.record_kill("SAGGIN");
     store.record_kill("player");
+    store.record_match("smoketest");
     const auto bytes = store.serialize();
     auto loaded = game::StatsStore::deserialize(bytes);
     REQUIRE(loaded);
@@ -845,5 +846,5 @@ TEST_CASE("saved guest and blocked profiles keep progress off every public board
     CHECK(loaded->top_rounds(10).size() == 1);
     CHECK(loaded->top_escapes(10).size() == 1);
     CHECK(loaded->top_ratings(10).size() == 1);
-    CHECK(loaded->size() == 5);
+    CHECK(loaded->size() == 7);
 }

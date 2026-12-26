@@ -225,6 +225,7 @@ def main():
         handshake(sock, host, port)
         print(f"handshake ok -> {scheme}://{host}:{port}")
 
+        # Reserved by WordFilter::rankable_name, also used by web_smoke.mjs.
         send_binary(sock, build_client_hello("smoketest", version))
         print(f"sent ClientHello (protocol v{version})")
 

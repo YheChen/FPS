@@ -429,6 +429,11 @@ identifies it. Allow extra time on slower machines for PNG encoding.
 
 ## The browser smoke test
 
+For a live match, `node tools/web_smoke.mjs --connect 127.0.0.1:7778`
+uses the same reserved name as `tools/ws_smoke.py`. Use `smoketest` for
+automated clients that join as players. The server keeps this name off
+all public rankings, including when a test creates a temporary profile.
+
 Use `--map maps/NAME.glb` for a repeatable practice view. The smoke server
 passes the map and yaw to the local copy of the page and instruments WebGL 2
 draw calls before the application starts. The reported averages include

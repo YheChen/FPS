@@ -90,6 +90,7 @@ speaking the same protocol.
   public matches and unlock name-card colours up to level 50. Rejoin a
   running match within 60 seconds to reclaim your slot, team and equipment.
   Choose a custom name in the lobby to appear on public leaderboards.
+  Server health checks and browser tests stay off the boards.
 - **Eight weapons** — draw a semi-automatic pistol, sustain fire with a
   100-round LMG or launch a rocket. Shoot the ground to trade health for
   height. Bots choose by distance and hold rocket fire within 5 m.
@@ -578,7 +579,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,414 Catch2 test cases (1,401 with client off) + a shell test suite
+tests/            1,415 Catch2 test cases (1,402 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1207,8 +1208,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,414 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,401, omitting the Opus and desktop transport tests.
+**1,415 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,402, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1481,8 +1482,9 @@ Survival supports 1–15 allies. A room keeps at least one enemy slot.
 Regroup on small maps if enemies cannot spawn unseen at least 15 m away.
 Local play and private rooms do not update the public leaderboard.
 Public matches still save progress under a guest label. Default, generated
-and blocked names stay off every public board. A profile becomes eligible
-when it next records progress under an allowed custom name.
+and blocked names stay off every public board. The server reserves
+`smoketest` for automated checks, including older saved entries. A profile
+becomes eligible when it next records progress under an allowed custom name.
 
 Zombies seats one team of up to eight players, including up to three bot allies. The horde
 shares 64 slots across six kinds. Ordinary rounds allow 20 zombies at

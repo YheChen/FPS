@@ -4271,3 +4271,24 @@ Save scale, opacity, five panel offsets, a minimal layout, four team palettes an
 
 - Loss describes missing usable updates, including late or undecodable packets.
 - Scope, flashes, menu text and input targets retain their visibility. Panel travel is bounded to avoid covering controls.
+
+## M149 — Keep automated checks off leaderboards ✅
+
+The WebSocket health check joins as a guest, but a saved `smoketest`
+entry still appeared beside players. The browser check also used a
+different name and could earn progress on a temporary profile. Both
+now use `smoketest`. The server reserves that name on join and when
+ranking saved scores. This covers all five boards without changing
+protocol 57 or stats version 9.
+
+**Measured results.** After a full simulated match with both kinds of
+probe, the only ranked name was Smoke. Reloading saved scores kept
+probe entries off career, rating, wave, round and escape boards. The
+WebSocket and Chrome checks also joined a local six-bot server, and
+the same single result survived restart. All 1,402 server cases and
+1,415 desktop cases plus TLS passed.
+
+**Not done, deliberately**
+
+- No deletion of stored progress or restrictions on names like Smoke or
+  SmokeTester. The reserved name gives a client no special privileges.

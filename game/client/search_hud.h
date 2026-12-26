@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "engine/rendering/camera.h"
+#include "game/client/hud_bindings.h"
 #include "game/client/match_hud.h"
 #include "game/client/net_client.h"
 #include "game/client/settings.h"
@@ -159,7 +160,7 @@ inline std::string_view reason(RoundReason why) {
 }
 
 inline void draw_objective(const Panel& p, const NetClient& net, const eng::Camera& camera,
-                           const Sites& sites) {
+                           const Sites& sites, const HudBindings& hints) {
     const auto& round = net.round();
     const bool attacking = round.attackers == net.my_team();
     const bool planted = round.phase == RoundPhase::Planted;
@@ -169,8 +170,9 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
     std::string message;
     if (planted) {
         const char site = round.site < 2 ? "AB"[round.site] : '?';
-        message = std::format("Bomb at {}   {}", site,
-                              attacking ? "Protect it" : "Hold E to defuse (7s)");
+        message = attacking
+                      ? std::format("Bomb at {}   Protect it", site)
+                      : std::format("Bomb at {}   Hold [{}] to defuse (7s)", site, hints.use());
         draw_world_label(
             camera, round.bomb + lift,
             std::format("BOMB {}   {:.0f}m", site, glm::distance(camera.position, round.bomb)),
@@ -184,7 +186,7 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
         }
         message = "Defend A and B";
         if (carrying) {
-            message = "Carrying bomb   Hold E at A or B (3s)";
+            message = std::format("Hold [{}] at A or B to plant (3s)", hints.use());
         } else if (attacking) {
             const bool dropped = round.carrier == kNoPlayer;
             message = dropped ? "Recover the bomb" : "Escort the carrier";
@@ -209,7 +211,7 @@ inline void draw_objective(const Panel& p, const NetClient& net, const eng::Came
 }  // namespace search_ui
 
 inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std::uint8_t watching,
-                            const Sites& sites) {
+                            const Sites& sites, const HudBindings& hints) {
     using namespace search_ui;
     const ImVec2 screen = ImGui::GetIO().DisplaySize;
     if (net.objectives().mode != MatchMode::Search || screen.x <= 0 || screen.y <= 0) {
@@ -249,7 +251,7 @@ inline void draw_search_hud(const NetClient& net, const eng::Camera& camera, std
                     std::format("TEAM {} WINS", team_name(round.winner)));
         result.text(0, 58, 17, IM_COL32_WHITE, reason(round.reason));
     } else if (round.phase != RoundPhase::Buy) {
-        draw_objective(bar, net, camera, sites);
+        draw_objective(bar, net, camera, sites, hints);
     }
     if (!net.self_alive()) {
         const auto it = net.players().find(watching);

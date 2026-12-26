@@ -13,6 +13,8 @@
 
 namespace game {
 
+struct HudBindings;
+
 class Hotbar;
 class PingMarkers;
 struct GrenadeHud;
@@ -28,7 +30,7 @@ inline constexpr float kRewardHeight = 25.0f;
 float inventory_scale(bool touch);
 
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,
-                    const ObjectiveLayout& layout);
+                    const ObjectiveLayout& layout, const HudBindings& hints);
 void draw_nameplates(const NetClient& net, const eng::Camera& camera,
                      const eng::PhysicsWorld& world, double render_tick, std::uint8_t watching);
 void draw_ping_markers(const eng::Camera& camera, const PingMarkers& pings);

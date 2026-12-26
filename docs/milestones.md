@@ -4249,3 +4249,14 @@ Protocol 56 → 57 adds private party actions and state. Party links opt in with
 - No guessed queue times. The server does not forecast when enough people will arrive.
 - Party status ends at disconnect. Recent room entries fill the code only.
 - Plans show a ground-level overview and may omit upper routes.
+
+## M142 — Movement and control preferences ✅
+
+Aim and crouch consume the combined control state once per command. Touch previously had a second aim latch, so mobile profiles now select toggle by default and feed the same logic as mouse and pad. Menu, focus and respawn resets require release. The knife keeps its held stab. Automatic sprint yields to aim or crouch and the optional last-round switch checks ownership in hotbar order. Legacy scoped sensitivity inherits the old aim value. Settings and bindings reset individually, and HUD prompts use the active device. No protocol change.
+
+**Measured results.** 1,394 server-only tests and 1,407 Catch2 cases plus TLS passed. Controls and touch covered 2,796 assertions, including 128 ownership masks. GCC checked 238 and 300 units, WebAssembly linked, and the 60-second CTF session held 60 Hz with six bots. Formatting and headers passed.
+
+**Not done, deliberately**
+
+- Scripted captures keep their explicit input commands. Locked weapons stay unavailable.
+- Fixed shortcuts with no remapping option retain their labels.

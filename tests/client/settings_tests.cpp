@@ -408,6 +408,10 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.sensitivity = 0.00346f;
     s.touch_sensitivity = 1.47f;
     s.ads_multiplier = 0.81f;
+    s.scoped_multiplier = 0.63f;
+    s.toggle_crouch = true;
+    s.auto_sprint = true;
+    s.auto_switch = true;
     s.invert_y = true;
     s.fov_degrees = 83.0f;
     s.volume = 0.27f;
@@ -430,6 +434,7 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.minimap_zoom = 0.65f;
     game::apply_touch_defaults(s);
     CHECK(s.touch_configured);
+    CHECK(s.toggle_aim);
     CHECK(s.ao == Quality::Low);
     CHECK(s.shadows == Quality::Low);
     CHECK(s.fog == Quality::Low);
@@ -448,6 +453,67 @@ TEST_CASE("settings preserve every preference and binding across a save", "[sett
     s.bindings[static_cast<std::size_t>(Action::Fire)] = eng::Key::V;
     s.bindings[static_cast<std::size_t>(Action::Sprint)] = eng::MouseButton::X1;
     CHECK(game::parse_settings(game::serialize_settings(s)) == s);
+}
+
+TEST_CASE("older control saves keep their aim behavior and zoom sensitivity",
+          "[settings][controls]") {
+    const auto desktop = game::parse_settings("ads_multiplier=0.6\nbind.aim=H\nbind.crouch=Z");
+    CHECK_FALSE(desktop.toggle_aim);
+    CHECK_FALSE(desktop.toggle_crouch);
+    CHECK_FALSE(desktop.auto_sprint);
+    CHECK_FALSE(desktop.auto_switch);
+    CHECK(desktop.scoped_multiplier == 0.6f);
+    CHECK(desktop.bindings[static_cast<std::size_t>(Action::Aim)] == game::Binding{eng::Key::H});
+    CHECK(desktop.bindings[static_cast<std::size_t>(Action::Crouch)] == game::Binding{eng::Key::Z});
+    const auto legacy = game::parse_settings("ads_multiplier=0.85\ntouch_configured=1");
+    CHECK(legacy.toggle_aim);
+    CHECK_FALSE(legacy.toggle_crouch);
+    CHECK(legacy.scoped_multiplier == legacy.ads_multiplier);
+    auto custom = game::parse_settings(
+        "scoped_multiplier=0.4\ntoggle_aim=0\ntoggle_crouch=1\ntouch_configured=1\nads_multiplier="
+        "1.3");
+    CHECK_FALSE(custom.toggle_aim);
+    CHECK(custom.toggle_crouch);
+    CHECK(custom.scoped_multiplier == 0.4f);
+    CHECK(custom.ads_multiplier == 1.3f);
+    CHECK(game::parse_settings(game::serialize_settings(custom)) == custom);
+    game::reset_preferences(custom, true);
+    CHECK(custom.toggle_aim);
+    CHECK_FALSE(custom.toggle_crouch);
+    CHECK(custom.scoped_multiplier == 1.0f);
+    game::reset_preferences(custom, false);
+    CHECK_FALSE(custom.toggle_aim);
+}
+
+TEST_CASE("control preferences ignore invalid fields and bound scope speed",
+          "[settings][controls]") {
+    auto prefs = game::parse_settings(
+        "auto_sprint=1\nauto_sprint=2\ntoggle_crouch=-1\n"
+        "auto_switch=on\nscoped_multiplier=nan\nads_multiplier=1.25\ntouch_configured=1\ntoggle_"
+        "aim=9");
+    CHECK(prefs.auto_sprint);
+    CHECK_FALSE(prefs.auto_switch);
+    CHECK_FALSE(prefs.toggle_crouch);
+    CHECK(prefs.toggle_aim);
+    CHECK(prefs.scoped_multiplier == 1.25f);
+    CHECK(game::parse_settings("scoped_multiplier=9").scoped_multiplier == 2.0f);
+    CHECK(game::parse_settings("scoped_multiplier=-2").scoped_multiplier == 0.1f);
+}
+
+TEST_CASE("restoring one binding preserves remaps and the other device", "[settings][controls]") {
+    auto prefs =
+        game::parse_settings("bind.aim=P\nbind.crouch=Z\npad.aim=A\npad.crouch=X\nauto_sprint=1");
+    auto expected = game::parse_settings("bind.crouch=Z\npad.aim=A\npad.crouch=X\nauto_sprint=1");
+    REQUIRE(prefs != expected);
+    prefs.reset_binding(Action::Aim);
+    CHECK(prefs == expected);
+    expected = game::parse_settings("bind.crouch=Z\npad.aim=A\nauto_sprint=1");
+    REQUIRE(prefs != expected);
+    prefs.reset_binding(PadAction::Crouch);
+    CHECK(prefs == expected);
+    prefs.reset_binding(Action::Count);
+    prefs.reset_binding(PadAction::Count);
+    CHECK(game::parse_settings(game::serialize_settings(prefs)) == expected);
 }
 
 TEST_CASE("older audio preferences keep their levels when Music and Announcer are added",

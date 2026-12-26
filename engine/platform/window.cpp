@@ -320,8 +320,12 @@ bool Window::poll(InputState& input, ImGuiLayer* imgui) {
                         {finger.fingerID, finger_phase(event.type), finger.x, finger.y});
                 }
                 break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                input.apply_focus(true);
+                break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
             case SDL_EVENT_WINDOW_HIDDEN:
+                input.apply_focus(false);
                 if (touch_controls_)
                     input.apply_finger({0, FingerPhase::CancelAll, 0.0f, 0.0f});
                 break;

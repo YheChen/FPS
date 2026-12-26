@@ -11,6 +11,7 @@
 #include <string_view>
 
 #include "engine/physics/physics_world.h"
+#include "game/client/hud_bindings.h"
 #include "game/client/net_client.h"
 #include "game/client/search_hud.h"
 #include "game/client/settings.h"
@@ -189,11 +190,7 @@ inline void draw_survival_hud(const NetClient& net, std::uint8_t watching, const
     }
     if (target == kNoPlayer && !zombies)
         return;
-    const auto key =
-        touch ? "USE"
-        : gamepad
-            ? binding_name(settings.pad_bindings[static_cast<std::size_t>(PadAction::Interact)])
-            : binding_name(settings.bindings[static_cast<std::size_t>(Action::Use)]);
+    const auto key = HudBindings{settings, touch, gamepad}.use();
     // A nearby casualty has first claim on Use, as on the server.
     if (target == kNoPlayer) {
         if (me >= kMaxPlayers || !net.self_alive())

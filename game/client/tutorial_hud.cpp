@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "game/client/hotbar.h"
+#include "game/client/hud_bindings.h"
 #include "game/client/match_hud.h"
 #include "game/client/ping.h"
 #include "game/client/touch.h"
@@ -26,16 +27,11 @@ struct Prompt {
 
 Prompt instruction(Lesson lesson, const Settings& settings, const PlayerState& player,
                    const Loadout& loadout, const Arsenal& arsenal, bool touch, bool controller) {
-    const auto key = [&](Action action) {
-        return binding_name(settings.bindings[static_cast<std::size_t>(action)]);
-    };
+    const HudBindings hints{settings, touch, controller};
     const auto button = [&](Action action, PadAction pad, std::string_view name) {
         if (touch)
             return std::string(name);
-        const auto binding =
-            controller ? binding_name(settings.pad_bindings[static_cast<std::size_t>(pad)])
-                       : key(action);
-        return std::format("[{}]", binding);
+        return std::format("[{}]", hints.control(action, pad, name));
     };
     const auto& weapon = loadout.weapons[loadout.slot];
     switch (lesson) {
@@ -52,36 +48,50 @@ Prompt instruction(Lesson lesson, const Settings& settings, const PlayerState& p
             if (controller)
                 return {settings.pad_swap_sticks ? "Tilt the right stick to move"
                                                  : "Tilt the left stick to move"};
-            return {std::format("Use [{}] [{}] [{}] [{}] to move", key(Action::Forward),
-                                key(Action::Left), key(Action::Back), key(Action::Right))};
+            return {std::format("Use [{}] [{}] [{}] [{}] to move", hints.key(Action::Forward),
+                                hints.key(Action::Left), hints.key(Action::Back),
+                                hints.key(Action::Right))};
         case Lesson::Sprint: {
             if (touch)
                 return {"Push the left stick all the way up to sprint"};
+            if (settings.auto_sprint) {
+                if (controller)
+                    return {"Push the movement stick forward to auto sprint"};
+                return {
+                    std::format("Hold [{}] to sprint automatically", hints.key(Action::Forward))};
+            }
             const auto sprint = button(Action::Sprint, PadAction::Sprint, "");
             if (controller)
                 return {std::format("Move forward and hold {} to sprint", sprint)};
-            return {std::format("Hold [{}] + {} to sprint forward", key(Action::Forward), sprint)};
+            return {std::format("Hold [{}] + {} to sprint forward", hints.key(Action::Forward),
+                                sprint)};
         }
         case Lesson::Jump:
             return {std::format("Tap {} to jump",
                                 button(Action::Jump, PadAction::Jump, "the up arrow")),
                     TouchButton::Jump};
         case Lesson::Crouch:
-            return {std::format("Hold {} to crouch",
+            return {std::format("{} {} to crouch", settings.toggle_crouch ? "Tap" : "Hold",
                                 button(Action::Crouch, PadAction::Crouch, "the down arrow")),
                     TouchButton::Crouch};
         case Lesson::Slide:
+            if (settings.toggle_crouch && player.crouching)
+                return {std::format("Tap {} again to stand before sprinting",
+                                    button(Action::Crouch, PadAction::Crouch, "Crouch")),
+                        TouchButton::Crouch};
             // New players often reach the wall before they try this. A slide needs
             // a run-up even with the sprint button already held.
             if ((player.sprinting || glm::distance(player.position, kTutorialLedge) < 3.0f) &&
                 std::hypot(player.velocity.x, player.velocity.z) < 0.5f)
                 return {"Back up to make room for a running slide"};
-            return {std::format("Sprint forward, then hold {} to slide",
+            return {std::format("Sprint forward, then {} {} to slide",
+                                settings.toggle_crouch ? "tap" : "hold",
                                 button(Action::Crouch, PadAction::Crouch, "Crouch")),
                     TouchButton::Crouch};
         case Lesson::Mantle:
             if (player.crouching)
-                return {std::format("Release {} to stand before climbing",
+                return {std::format("{} {} to stand before climbing",
+                                    settings.toggle_crouch ? "Tap" : "Release",
                                     button(Action::Crouch, PadAction::Crouch, "Crouch")),
                         TouchButton::Crouch};
             return {std::format("Walk to the blue ledge and tap {} to mantle",
@@ -104,7 +114,7 @@ Prompt instruction(Lesson lesson, const Settings& settings, const PlayerState& p
         case Lesson::Aim:
             if (player.sprinting)
                 return {"Stop sprinting to aim down sights"};
-            return {std::format("{} {} to aim down sights", touch ? "Tap" : "Hold",
+            return {std::format("{} {} to aim down sights", settings.toggle_aim ? "Tap" : "Hold",
                                 button(Action::Aim, PadAction::Aim, "the crosshair")),
                     TouchButton::Aim};
         case Lesson::Switch: {
@@ -188,13 +198,10 @@ void draw_tutorial(const Tutorial& tutorial, const eng::Camera& camera, const Se
                             : i == step ? ui::white
                                         : ui::line);
     }
-    const auto skip =
-        touch ? "Menu"
-        : controller
-            ? binding_name(settings.pad_bindings[static_cast<std::size_t>(PadAction::Menu)])
-            : "Esc";
-    ui::text(draw, at(202, 17), 16 * s, ui::muted, std::format("[{}]   SKIP", skip), {1, 0.5f},
-             true);
+    const auto skip = std::format("[{}]   SKIP", HudBindings{settings, touch, controller}.menu());
+    const float skip_size =
+        16 * s * std::min(1.0f, 100 * s / std::max(1.0f, ui::measure(16 * s, skip, true).x));
+    ui::text(draw, at(202, 17), skip_size, ui::muted, skip, {1, 0.5f}, true);
 
     // A remap can replace a one-letter key with a name like "Caps Lock".
     const float width = ui::measure(25 * s, prompt.text, true).x;

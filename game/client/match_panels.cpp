@@ -17,6 +17,7 @@
 #include "game/client/challenge_ui.h"
 #include "game/client/competition_hud.h"
 #include "game/client/cosmetic_art.h"
+#include "game/client/hud_bindings.h"
 #include "game/client/match_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
@@ -406,7 +407,8 @@ void draw_careers(ImDrawList* draw, ImVec2 origin, float width, float s, const N
 
 // The rows and awards belong to the finished match. A player may have
 // disconnected or a different player may already be using the same slot.
-void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg& summary) {
+void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg& summary,
+                  const HudBindings& hints) {
     const auto display = ImGui::GetIO().DisplaySize;
     const auto& state = net.competition();
     const bool finished = state.stage == SeriesStage::Finished;
@@ -571,7 +573,8 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         label(22, vote, 515, 22, ui::accent,
               std::format("BEST OF {}   /   {}", state.picks.size(), competition_ui::score(state)));
         label(938, vote, 380, 17, ui::muted,
-              finished ? (net.room_owner() ? "ESC / SESSION FOR A NEW SERIES" : "SERIES COMPLETE")
+              finished ? (net.room_owner() ? std::format("[{}] FOR A NEW SERIES", hints.menu())
+                                           : "SERIES COMPLETE")
               : summary.winner == kNoPlayer ? "DRAW   /   REPLAY THIS MAP"
                                             : "SERIES CONTINUES",
               true);
@@ -600,20 +603,29 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         label(938, vote, 490, 16, ui::accent,
               "U to upvote this map if published   /   Menu > Map Library", true);
     else
-        label(938, vote, 490, 16, ui::muted, "Press a number to vote or change your pick", true);
+        label(938, vote, 490, 16, ui::muted, "Use the keys shown to vote or change your pick",
+              true);
     for (std::size_t i = 0; i < choices.size(); ++i) {
         const auto& choice = choices[i];
         const float u = 22 + static_cast<float>(i) * 308;
         rect(u, vote + 20, 300, 70, fade(ui::white, 0.09f));
-        rect(u + 12, vote + 38, 34, 34, ui::accent);
-        ui::text(draw, at(u + 29, vote + 55), 24 * s, ui::ink, std::to_string(i + 1), {0.5f, 0.5f},
-                 true);
+        const auto key = hints.vote(i);
+        const float key_size = key.size() == 1 ? 24.0f : 16.0f;
+        const float key_width =
+            std::clamp(ui::measure(key_size * s, key, true).x / s + 12, 34.0f, 80.0f);
+        rect(u + 12, vote + 38, key_width, 34, ui::accent);
+        const float fit = std::min(
+            1.0f, (key_width - 6) * s / std::max(1.0f, ui::measure(key_size * s, key, true).x));
+        ui::text(draw, at(u + 12 + key_width * 0.5f, vote + 55), key_size * fit * s, ui::ink, key,
+                 {0.5f, 0.5f}, true);
+        const float start = 26 + key_width;
         if (choice.map.starts_with(kCustomMapPrefix))
-            label(u + 60, vote + 43, 165, 23, ui::accent,
+            label(u + start, vote + 43, 225 - start, 23, ui::accent,
                   "FEATURED " + choice.map.substr(kCustomMapPrefix.size(), 6));
         else
-            label(u + 60, vote + 43, 165, 23, ui::white, competition_ui::arena(choice.map));
-        label(u + 60, vote + 68, 165, 16, ui::muted, mode_display(choice.mode).heading);
+            label(u + start, vote + 43, 225 - start, 23, ui::white,
+                  competition_ui::arena(choice.map));
+        label(u + start, vote + 68, 225 - start, 16, ui::muted, mode_display(choice.mode).heading);
         label(u + 286, vote + 43, 52, 24, ui::accent, std::to_string(choice.votes), true);
         label(u + 286, vote + 68, 52, 15, ui::muted, choice.votes == 1 ? "VOTE" : "VOTES", true);
     }
@@ -865,7 +877,7 @@ void draw_death(ImDrawList* draw, const NetClient& net) {
     }
 }
 
-void draw_pause(ImDrawList* draw, const NetClient& net) {
+void draw_pause(ImDrawList* draw, const NetClient& net, const HudBindings& hints) {
     const auto display = ImGui::GetIO().DisplaySize;
     const float s = std::min({ui::scale(), display.x / 430, display.y / 720});
     const bool active = net.paused();
@@ -879,7 +891,8 @@ void draw_pause(ImDrawList* draw, const NetClient& net) {
              competition_ui::pause_status(net.competition()), {0.5f, 0.5f}, true);
     if (active) {
         ui::text(draw, {x, y + 50 * s}, 17 * s, ui::white,
-                 net.room_owner() ? "ESC / SESSION TO RESUME EARLY" : "Waiting for play to resume",
+                 net.room_owner() ? std::format("[{}] TO RESUME EARLY", hints.menu())
+                                  : "Waiting for play to resume",
                  {0.5f, 0.5f}, true);
         const float fraction = static_cast<float>(net.competition().pause_ticks) / kPauseTicks;
         draw->AddRectFilled({x - 184 * s, y + (h - 3) * s},
@@ -890,7 +903,7 @@ void draw_pause(ImDrawList* draw, const NetClient& net) {
 }  // namespace
 
 void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bool scores_open,
-                       bool rating_order, bool touch_scores) {
+                       bool rating_order, bool touch_scores, const HudBindings& hints) {
     const auto display = ImGui::GetIO().DisplaySize;
     if (display.x <= 0 || display.y <= 0) {
         return;
@@ -898,7 +911,7 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
     auto* draw = ImGui::GetBackgroundDrawList();
     const auto notice = net.challenges().show(ImGui::GetIO().DeltaTime);
     if (scores_open && net.match_phase() == MatchPhase::Ended && net.summary()) {
-        draw_summary(draw, net, *net.summary());
+        draw_summary(draw, net, *net.summary(), hints);
     } else if (scores_open) {
         draw_scores(draw, net, rating_order, touch_scores);
     } else {
@@ -909,7 +922,7 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
             draw_death(draw, net);
         }
         if (net.competition().pause_team != kNoPlayer)
-            draw_pause(draw, net);
+            draw_pause(draw, net, hints);
     }
     if (scores_open && notice)
         draw_challenge_banner(draw, *notice);

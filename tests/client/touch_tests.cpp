@@ -8,6 +8,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "game/client/control_preferences.h"
 #include "game/shared/weapon.h"
 
 namespace {
@@ -23,7 +24,12 @@ struct Screen {
     eng::InputState input;
     game::TouchInput touch;
 
-    Screen() { frame(); }
+    game::ControlPreferences controls;
+    game::Settings settings;
+    Screen() {
+        settings.toggle_aim = true;
+        frame();
+    }
 
     void finger(std::uint64_t id, FingerPhase phase, glm::vec2 pixels) {
         input.apply_finger({id, phase, pixels.x / display.x, pixels.y / display.y});
@@ -39,6 +45,11 @@ struct Screen {
         game::InputCommand command;
         command.weapon_slot = slot;
         touch.apply(command);
+        game::WeaponConfig gun;
+        gun.melee = slot == game::kKnifeSlot;
+        gun.ads_fov_scale = 0.75f;
+        controls.apply(command, settings, gun);
+        touch.aim = controls.aiming();
         return command;
     }
 };
@@ -245,8 +256,8 @@ TEST_CASE("touch aim toggles, menu and cycle pulse, scores and use stay held", "
     CHECK(screen.touch.cycle);
     CHECK(screen.touch.menu);
     CHECK(screen.touch.scoreboard);
-    CHECK(screen.touch.aim);
     CHECK(has_button(screen.tick(), Button::Aim));
+    CHECK(screen.touch.aim);
     screen.frame();
     CHECK_FALSE(screen.touch.cycle);
     CHECK_FALSE(screen.touch.menu);
@@ -261,8 +272,28 @@ TEST_CASE("touch aim toggles, menu and cycle pulse, scores and use stay held", "
     screen.finger(6, FingerPhase::Up, screen.center(TouchButton::Grenade));
     screen.frame();
     CHECK_FALSE(screen.touch.scoreboard);
-    CHECK_FALSE(screen.touch.aim);
     CHECK(screen.tick().buttons == 0);
+    CHECK_FALSE(screen.touch.aim);
+}
+
+TEST_CASE("touch can hold aim and latch crouch independently", "[touch][controls]") {
+    Screen screen;
+    screen.settings.toggle_aim = false;
+    screen.settings.toggle_crouch = true;
+    const auto aim = screen.center(TouchButton::Aim);
+    const auto crouch = screen.center(TouchButton::Crouch);
+    screen.finger(1, FingerPhase::Down, aim);
+    screen.finger(2, FingerPhase::Down, crouch);
+    screen.frame();
+    const auto both = screen.tick();
+    CHECK(has_button(both, Button::Aim));
+    CHECK(has_button(both, Button::Crouch));
+    screen.finger(1, FingerPhase::Up, aim);
+    screen.finger(2, FingerPhase::Up, crouch);
+    screen.frame();
+    const auto released = screen.tick();
+    CHECK_FALSE(has_button(released, Button::Aim));
+    CHECK(has_button(released, Button::Crouch));
 }
 
 TEST_CASE("a knife replaces touch aim with a tap or hold to stab", "[touch]") {

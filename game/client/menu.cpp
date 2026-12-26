@@ -45,6 +45,7 @@ namespace {
 using namespace ui;
 
 constexpr float kWidth = 404;
+constexpr float kSettingWidth = kWidth - 58;
 constexpr ImU32 kField = IM_COL32(36, 47, 60, 218);
 constexpr ImU32 kHover = IM_COL32(53, 67, 82, 245);
 constexpr ImVec2 kMiddle{0, 0.5f};
@@ -192,12 +193,31 @@ struct Column {
         }
     }
 
+    // Only modified settings get a reset target. Reserve the space even
+    // on unchanged rows so the thumb and cursor never shift mid-drag.
+    bool reset_button(float dy, float height, bool changed) const {
+        if (!changed)
+            return false;
+        constexpr float left = kSettingWidth + 6;
+        const auto pos = at(left, dy - height / 2);
+        ImGui::SetCursorScreenPos(pos);
+        const bool reset = ImGui::InvisibleButton("reset", {(kWidth - left) * s, height * s},
+                                                  ImGuiButtonFlags_EnableNav);
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        if (ImGui::IsItemHovered())
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        draw->AddRectFilled(pos, at(kWidth, dy + height / 2), hot ? kHover : kField, 2 * s);
+        text(draw, at((left + kWidth) / 2, dy), 15 * s, hot ? accent : muted, "RESET", kCenter,
+             true);
+        return reset;
+    }
+
     void slider(float dy, const char* label, float& value, float lo, float hi,
-                std::string_view display) const {
+                std::string_view display, float initial) const {
         text(draw, at(0, dy), 21 * s, white, label, kMiddle);
-        text(draw, at(kWidth, dy), 22 * s, accent, display, {1, 0.5f}, true);
+        text(draw, at(kSettingWidth, dy), 22 * s, accent, display, {1, 0.5f}, true);
         ImGui::SetCursorScreenPos(at(0, dy + 15));
-        ImGui::SetNextItemWidth(kWidth * s);
+        ImGui::SetNextItemWidth(kSettingWidth * s);
         ImGui::PushID(label);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {0, 2 * s});
         ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, 9 * s);
@@ -205,22 +225,25 @@ struct Column {
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(255, 255, 255, 8));
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(255, 255, 255, 15));
         const float t = std::clamp((value - lo) / (hi - lo), 0.0f, 1.0f);
-        draw->AddRectFilled(at(0, dy + 24), at(kWidth, dy + 28), line);
-        draw->AddRectFilled(at(0, dy + 24), at(kWidth * t, dy + 28), accent);
+        draw->AddRectFilled(at(0, dy + 24), at(kSettingWidth, dy + 28), line);
+        draw->AddRectFilled(at(0, dy + 24), at(kSettingWidth * t, dy + 28), accent);
         ImGui::SliderFloat("##value", &value, lo, hi, "",
                            ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput |
                                ImGuiSliderFlags_NoRoundToFormat);
         ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(2);
+        if (reset_button(dy + 10, 36, value != initial))
+            value = initial;
         ImGui::PopID();
     }
 
     // Segments serve both as the category strip and short lists of choices.
     template <class Selection, std::size_t N>
     void segments(float dy, const char* label, Selection& value,
-                  const std::array<const char*, N>& options) const {
+                  const std::array<const char*, N>& options,
+                  const Selection* initial = nullptr) const {
         const float left = label ? (N > 3 ? 96.0f : 162.0f) : 0.0f;
-        const float width = (kWidth - left + 4) / static_cast<float>(N);
+        const float width = ((initial ? kSettingWidth : kWidth) - left + 4) / static_cast<float>(N);
         if (label)
             text(draw, at(0, dy), 21 * s, white, label, kMiddle);
         ImGui::PushID(label ? label : "section");
@@ -247,25 +270,34 @@ struct Column {
                  measured > available ? pixels * available / measured : pixels,
                  chosen ? ink : white, options[i], kCenter, true);
         }
+        if (initial && reset_button(dy, 36, value != *initial))
+            value = *initial;
         ImGui::PopID();
     }
 
-    void toggle(float dy, const char* label, bool& value) const {
+    void toggle(float dy, const char* label, bool& value, const bool* initial = nullptr) const {
+        const float width = initial ? kSettingWidth : kWidth;
         ImGui::SetCursorScreenPos(at(0, dy - 20));
-        if (ImGui::InvisibleButton(label, {kWidth * s, 40 * s}, ImGuiButtonFlags_EnableNav))
+        if (ImGui::InvisibleButton(label, {width * s, 40 * s}, ImGuiButtonFlags_EnableNav))
             value = !value;
         const bool hot = ImGui::IsItemHovered();
         if (hot)
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         text(draw, at(0, dy), 21 * s, white, label, kMiddle);
-        text(draw, at(kWidth - 66, dy), 17 * s, value ? accent : muted, value ? "ON" : "OFF",
+        text(draw, at(width - 66, dy), 17 * s, value ? accent : muted, value ? "ON" : "OFF",
              {1, 0.5f}, true);
-        draw->AddRectFilled(at(kWidth - 54, dy - 13), at(kWidth, dy + 13),
+        draw->AddRectFilled(at(width - 54, dy - 13), at(width, dy + 13),
                             value ? accent
                             : hot ? kHover
                                   : kField,
                             15 * s);
-        draw->AddCircleFilled(at(kWidth - (value ? 13.0f : 41.0f), dy), 9 * s, value ? ink : white);
+        draw->AddCircleFilled(at(width - (value ? 13.0f : 41.0f), dy), 9 * s, value ? ink : white);
+        if (initial) {
+            ImGui::PushID(label);
+            if (reset_button(dy, 36, value != *initial))
+                value = *initial;
+            ImGui::PopID();
+        }
     }
 
     // Give each arrow a separate navigation target, including on a controller.
@@ -675,29 +707,42 @@ struct Column {
             std::array{"GENERAL", "DISPLAY", "GRAPHICS", "GAMEPAD", "MAP", "AUDIO", "PROFILE"});
         if (section != SettingsTab::Profile)
             profile = {};
+        Settings defaults;
+        if (touch)
+            apply_touch_defaults(defaults);
         ImGui::PushID(static_cast<int>(section));
         switch (section) {
             case SettingsTab::General:
                 if (touch) {
-                    slider(259, "Touch sensitivity", prefs.touch_sensitivity, 0.1f, 3.0f,
-                           std::format("{:.2f}x", prefs.touch_sensitivity));
+                    slider(247, "Touch sensitivity", prefs.touch_sensitivity, 0.1f, 3.0f,
+                           std::format("{:.2f}x", prefs.touch_sensitivity),
+                           defaults.touch_sensitivity);
                 } else {
-                    slider(259, "Mouse sensitivity", prefs.sensitivity, 0.0002f, 0.02f,
-                           std::format("{:.4f}", prefs.sensitivity));
+                    slider(247, "Mouse sensitivity", prefs.sensitivity, 0.0002f, 0.02f,
+                           std::format("{:.4f}", prefs.sensitivity), defaults.sensitivity);
                 }
-                slider(315, "Aim sensitivity", prefs.ads_multiplier, 0.1f, 2.0f,
-                       std::format("{:.2f}x", prefs.ads_multiplier));
-                toggle(372, "Invert Y axis", prefs.invert_y);
+                slider(297, "Aim sensitivity", prefs.ads_multiplier, 0.1f, 2.0f,
+                       std::format("{:.2f}x", prefs.ads_multiplier), defaults.ads_multiplier);
+                slider(347, "Scoped sensitivity", prefs.scoped_multiplier, 0.1f, 2.0f,
+                       std::format("{:.2f}x", prefs.scoped_multiplier), defaults.scoped_multiplier);
+                toggle(397, "Invert Y axis", prefs.invert_y, &defaults.invert_y);
+                segments(437, "Aim down sights", prefs.toggle_aim, std::array{"HOLD", "TOGGLE"},
+                         &defaults.toggle_aim);
+                segments(477, "Crouch", prefs.toggle_crouch, std::array{"HOLD", "TOGGLE"},
+                         &defaults.toggle_crouch);
+                toggle(517, "Auto sprint", prefs.auto_sprint, &defaults.auto_sprint);
+                toggle(557, "Auto switch on empty", prefs.auto_switch, &defaults.auto_switch);
                 break;
             case SettingsTab::Display:
                 slider(259, "Field of view", prefs.fov_degrees, 50.0f, 120.0f,
-                       std::format("{:.0f}°", prefs.fov_degrees));
+                       std::format("{:.0f}°", prefs.fov_degrees), defaults.fov_degrees);
                 segments(335, "Crosshair", prefs.crosshair_style,
-                         std::array{"CROSS", "DOT", "CIRCLE"});
+                         std::array{"CROSS", "DOT", "CIRCLE"}, &defaults.crosshair_style);
                 segments(390, "Colour", prefs.crosshair_colour,
-                         std::array{"WHITE", "GREEN", "CYAN", "YELLOW", "RED"});
+                         std::array{"WHITE", "GREEN", "CYAN", "YELLOW", "RED"},
+                         &defaults.crosshair_colour);
                 slider(441, "Crosshair size", prefs.crosshair_size, 0.5f, 3.0f,
-                       std::format("{:.2f}x", prefs.crosshair_size));
+                       std::format("{:.2f}x", prefs.crosshair_size), defaults.crosshair_size);
                 // Preview the actual HUD shape, including its outline against dark scenery.
                 {
                     const auto center = at(kWidth - 37, 137);
@@ -707,42 +752,43 @@ struct Column {
                     preview.crosshair_size *= s;
                     draw_reticle(*draw, center, 7 * s, 1.0f, preview);
                 }
-                toggle(505, "Colourblind team colours", prefs.colourblind);
-                toggle(551, "Visual sound cues", prefs.sound_cues);
+                toggle(505, "Colourblind team colours", prefs.colourblind, &defaults.colourblind);
+                toggle(551, "Visual sound cues", prefs.sound_cues, &defaults.sound_cues);
                 break;
             case SettingsTab::Graphics: {
                 constexpr std::array quality{"OFF", "LOW", "HIGH"};
-                segments(256, "Ambient occlusion", prefs.ao, quality);
-                segments(302, "Shadows", prefs.shadows, quality);
-                segments(348, "Fog", prefs.fog, quality);
-                toggle(394, "Bloom", prefs.bloom);
-                toggle(438, "Anti-aliasing (FXAA)", prefs.fxaa);
+                segments(256, "Ambient occlusion", prefs.ao, quality, &defaults.ao);
+                segments(302, "Shadows", prefs.shadows, quality, &defaults.shadows);
+                segments(348, "Fog", prefs.fog, quality, &defaults.fog);
+                toggle(394, "Bloom", prefs.bloom, &defaults.bloom);
+                toggle(438, "Anti-aliasing (FXAA)", prefs.fxaa, &defaults.fxaa);
                 draw->AddLine(at(0, 466), at(kWidth, 466), line);
                 slider(490, "Render scale", prefs.render_scale, 0.5f, 1.0f,
-                       std::format("{:.0f}%", prefs.render_scale * 100));
+                       std::format("{:.0f}%", prefs.render_scale * 100), defaults.render_scale);
                 text(draw, at(0, 552), 17 * s, muted,
                      "Lower the render scale for a higher frame rate.", kMiddle);
                 break;
             }
             case SettingsTab::Gamepad:
                 slider(259, "Look speed", prefs.pad_sensitivity, 45.0f, 540.0f,
-                       std::format("{:.0f}°/s", prefs.pad_sensitivity));
+                       std::format("{:.0f}°/s", prefs.pad_sensitivity), defaults.pad_sensitivity);
                 slider(326, "Response curve", prefs.pad_curve, 1.0f, 3.0f,
-                       std::format("{:.2f}", prefs.pad_curve));
+                       std::format("{:.2f}", prefs.pad_curve), defaults.pad_curve);
                 slider(393, "Inner deadzone", prefs.pad_inner, 0.0f, 0.4f,
-                       std::format("{:.0f}%", prefs.pad_inner * 100));
+                       std::format("{:.0f}%", prefs.pad_inner * 100), defaults.pad_inner);
                 slider(460, "Outer deadzone", prefs.pad_outer, 0.0f, 0.3f,
-                       std::format("{:.0f}%", prefs.pad_outer * 100));
-                toggle(535, "Swap move and look sticks", prefs.pad_swap_sticks);
+                       std::format("{:.0f}%", prefs.pad_outer * 100), defaults.pad_outer);
+                toggle(535, "Swap move and look sticks", prefs.pad_swap_sticks,
+                       &defaults.pad_swap_sticks);
                 break;
             case SettingsTab::Map:
-                toggle(263, "Show minimap", prefs.minimap);
-                segments(320, "Orientation", prefs.minimap_rotate,
-                         std::array{"NORTH UP", "ROTATE"});
+                toggle(263, "Show minimap", prefs.minimap, &defaults.minimap);
+                segments(320, "Orientation", prefs.minimap_rotate, std::array{"NORTH UP", "ROTATE"},
+                         &defaults.minimap_rotate);
                 slider(372, "Map size", prefs.minimap_size, 0.75f, 1.5f,
-                       std::format("{:.0f}%", prefs.minimap_size * 100));
+                       std::format("{:.0f}%", prefs.minimap_size * 100), defaults.minimap_size);
                 slider(442, "Zoom", prefs.minimap_zoom, 0.5f, 2.0f,
-                       std::format("{:.2f}x", prefs.minimap_zoom));
+                       std::format("{:.2f}x", prefs.minimap_zoom), defaults.minimap_zoom);
                 draw->AddLine(at(0, 500), at(kWidth, 500), line);
                 text(draw, at(0, 531), 17 * s, muted,
                      prefs.minimap_rotate ? "Your view always points up on the map."
@@ -752,15 +798,16 @@ struct Column {
                      kMiddle);
                 break;
             case SettingsTab::Audio: {
-                const auto volume = [&](float dy, const char* label, float& gain) {
-                    slider(dy, label, gain, 0.0f, 1.0f, std::format("{:.0f}%", gain * 100));
+                const auto volume = [&](float dy, const char* label, float Settings::* member) {
+                    slider(dy, label, prefs.*member, 0.0f, 1.0f,
+                           std::format("{:.0f}%", prefs.*member * 100), defaults.*member);
                 };
-                volume(259, "Master volume", prefs.volume);
+                volume(259, "Master volume", &Settings::volume);
                 draw->AddLine(at(0, 310), at(kWidth, 310), line);
-                volume(334, "Effects volume", prefs.effects_volume);
-                volume(392, "Voice chat volume", prefs.voice_volume);
-                volume(450, "Music volume", prefs.music_volume);
-                volume(508, "Announcer volume", prefs.announcer_volume);
+                volume(334, "Effects volume", &Settings::effects_volume);
+                volume(392, "Voice chat volume", &Settings::voice_volume);
+                volume(450, "Music volume", &Settings::music_volume);
+                volume(508, "Announcer volume", &Settings::announcer_volume);
                 text(draw, at(0, 566), 17 * s, muted,
                      "Music gets quieter during voice chat and announcements.", kMiddle);
                 break;
@@ -775,12 +822,16 @@ struct Column {
     }
 
     template <typename T>
-    void binding_row(float dy, float height, T action, std::optional<T>& capture,
-                     std::optional<T> conflict, std::string_view label, const char* prompt) const {
+    void binding_row(float dy, float height, T action, std::optional<T>& capture, Settings& prefs,
+                     std::string_view label, const char* prompt, bool changed,
+                     bool connected = true) const {
         const float half = height * 0.5f;
+        const auto conflict = prefs.conflict(action);
         ImGui::PushID(static_cast<int>(action));
+        ImGui::BeginDisabled(!connected);
         ImGui::SetCursorScreenPos(at(0, dy - half));
-        if (ImGui::InvisibleButton("bind", {kWidth * s, height * s}, ImGuiButtonFlags_EnableNav))
+        if (ImGui::InvisibleButton("bind", {kSettingWidth * s, height * s},
+                                   ImGuiButtonFlags_EnableNav))
             capture = action;
         const bool hot = ImGui::IsItemHovered();
         if (hot)
@@ -788,18 +839,26 @@ struct Column {
         const bool waiting = capture == action;
         draw->AddLine(at(0, dy - half), at(kWidth, dy - half), line);
         if (hot || waiting)
-            draw->AddRectFilled(at(0, dy - half), at(kWidth, dy + half), kHover);
+            draw->AddRectFilled(at(0, dy - half), at(kSettingWidth, dy + half), kHover);
         text(draw, at(0, dy), 19 * s, white, action_name(action), kMiddle);
-        if (conflict && !waiting)
-            text(draw, at(kWidth - 113, dy), 15 * s, danger,
-                 std::format("Also {}", action_name(*conflict)), {1, 0.5f});
-        draw->AddRectFilled(at(kWidth - 100, dy - 12), at(kWidth, dy + 12),
+        if (conflict && !waiting) {
+            const auto other = std::format("Also {}", action_name(*conflict));
+            const float width = measure(15 * s, other).x;
+            const float available =
+                std::max(0.0f, (kSettingWidth - 122) * s - measure(19 * s, action_name(action)).x);
+            text(draw, at(kSettingWidth - 112, dy),
+                 width > available ? 15 * s * available / width : 15 * s, danger, other, {1, 0.5f});
+        }
+        draw->AddRectFilled(at(kSettingWidth - 100, dy - 12), at(kSettingWidth, dy + 12),
                             waiting ? accent : kField, 2 * s);
-        text(draw, at(kWidth - 50, dy), 17 * s,
+        text(draw, at(kSettingWidth - 50, dy), 17 * s,
              waiting    ? ink
              : conflict ? danger
                         : accent,
              waiting ? prompt : label, kCenter, true);
+        ImGui::EndDisabled();
+        if (reset_button(dy, height - 2, changed))
+            prefs.reset_binding(action);
         ImGui::PopID();
     }
 
@@ -835,15 +894,14 @@ struct Column {
                                            : "Connect a gamepad to change bindings.";
             text(draw, at(0, 245), 17 * s, pad_capture ? accent : muted, hint, kMiddle);
             ImGui::PushID("gamepad");
-            ImGui::BeginDisabled(!connected);
+            const auto initial = Settings::default_pad_bindings();
             float dy = 272;
             for (std::size_t i = 0; i < kPadActionCount; ++i) {
                 const auto action = static_cast<PadAction>(i);
-                binding_row(dy, 25, action, pad_capture, prefs.conflict(action),
-                            binding_name(prefs.pad_bindings[i]), "PRESS BUTTON");
+                binding_row(dy, 25, action, pad_capture, prefs, binding_name(prefs.pad_bindings[i]),
+                            "PRESS BUTTON", prefs.pad_bindings[i] != initial[i], connected);
                 dy += 26;
             }
-            ImGui::EndDisabled();
             if (button(608, "RESET GAMEPAD BINDINGS", Icon::Back))
                 prefs.pad_bindings = Settings::default_pad_bindings();
             ImGui::PopID();
@@ -868,11 +926,12 @@ struct Column {
                      : "Select an action to change its binding.",
              kMiddle);
         const float step = rows.size() > 10 ? 28.0f : 31.0f;
+        const auto initial = Settings::default_bindings();
         float dy = 276;
         for (const Action action : rows) {
             const auto index = static_cast<std::size_t>(action);
-            binding_row(dy, step - 1, action, capture, prefs.conflict(action),
-                        binding_name(prefs.bindings[index]), "PRESS KEY");
+            binding_row(dy, step - 1, action, capture, prefs, binding_name(prefs.bindings[index]),
+                        "PRESS KEY", prefs.bindings[index] != initial[index]);
             dy += step;
         }
         if (button(608, "RESET BINDINGS", Icon::Back))

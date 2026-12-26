@@ -19,6 +19,7 @@
 #include "game/client/duel_hud.h"
 #include "game/client/grenade_hud.h"
 #include "game/client/hotbar.h"
+#include "game/client/hud_bindings.h"
 #include "game/client/match_panels.h"
 #include "game/client/minimap_contacts.h"
 #include "game/client/mode_display.h"
@@ -861,7 +862,7 @@ void draw_nameplates(const NetClient& net, const eng::Camera& camera,
 }
 
 void draw_match_hud(const NetClient& net, const eng::Camera& camera, double render_tick,
-                    const ObjectiveLayout& layout) {
+                    const ObjectiveLayout& layout, const HudBindings& hints) {
     const float s = hud_scale();
     if (s <= 0.0f || ImGui::GetIO().DisplaySize.y <= 0.0f) {
         return;
@@ -874,16 +875,17 @@ void draw_match_hud(const NetClient& net, const eng::Camera& camera, double rend
         const auto& state = net.competition();
         if (veto_in_progress(state.stage)) {
             b.label(45, 16, 21, ui::white, competition_ui::turn(state));
-            b.label(
-                45, 37, 14, ui::muted,
-                state.turn == net.my_team() ? "ESC / SESSION TO CHOOSE" : "OTHER TEAM CHOOSING");
+            b.label(45, 37, 14, ui::muted,
+                    state.turn == net.my_team() ? std::format("[{}] TO CHOOSE", hints.menu())
+                                                : "OTHER TEAM CHOOSING");
             return;
         }
         if (net.room_settings().ready_up) {
             b.label(45, 16, 21, ui::white, competition_ui::ready_count(net));
             b.label(45, 37, 14, ui::muted,
-                    competition_ui::ready(net, net.my_id()) ? "YOU ARE READY"
-                                                            : "ESC / SESSION TO READY UP");
+                    competition_ui::ready(net, net.my_id())
+                        ? "YOU ARE READY"
+                        : std::format("[{}] TO READY UP", hints.menu()));
             return;
         }
         b.label(45, 16, 21, ui::white,

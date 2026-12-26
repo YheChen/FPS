@@ -104,6 +104,11 @@ struct Settings {
     bool touch_configured = false;
     bool tutorial_offered = false;
     float ads_multiplier = 1.0f;
+    float scoped_multiplier = 1.0f;
+    bool toggle_aim = false;
+    bool toggle_crouch = false;
+    bool auto_sprint = false;
+    bool auto_switch = false;
     bool invert_y = false;
     float fov_degrees = 70.0f;
     float volume = 1.0f;
@@ -157,10 +162,12 @@ struct Settings {
     std::array<eng::PadButton, kPadActionCount> pad_bindings = default_pad_bindings();
 
     static std::array<Binding, kActionCount> default_bindings();
+    void reset_binding(Action action);
     bool held(const eng::InputState& input, Action action) const;
     bool pressed(const eng::InputState& input, Action action) const;
     std::optional<Action> conflict(Action action) const;
     static std::array<eng::PadButton, kPadActionCount> default_pad_bindings();
+    void reset_binding(PadAction action);
     bool held(const eng::InputState& input, PadAction action) const;
     bool pressed(const eng::InputState& input, PadAction action) const;
     std::optional<PadAction> conflict(PadAction action) const;

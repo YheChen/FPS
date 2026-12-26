@@ -241,6 +241,9 @@ speaking the same protocol.
   a grenade during the ten-second freeze. Hold `E` at A or B to plant for
   three seconds or defuse for seven. Stay still and avoid damage. Survive to
   keep gear, or watch a teammate until the next round.
+- **Control preferences** — choose hold or toggle for aim and crouch,
+  adjust scope sensitivity and turn on automatic sprint or weapon switching.
+  HUD prompts follow your bindings.
 - **Movement** — press crouch during a sprint to slide, or jump facing a
   ledge up to 1.3 m high to mantle. Strafe in the air to gain speed up to
   12 m/s. Reconciliation and replay share the same collision queries.
@@ -572,7 +575,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,396 Catch2 test cases (1,383 with client off) + a shell test suite
+tests/            1,407 Catch2 test cases (1,394 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1099,6 +1102,11 @@ Press `Space` during Play of the Game to go straight to the summary.
 Use **Settings** for aim, display, audio and graphics. In **Controls**, pick
 an action and press a key or mouse button. `Esc` cancels and duplicate
 bindings show the other action. The controls listed here are defaults.
+Use the reset control beside a changed setting or binding to restore it alone.
+In **Settings → General**, choose hold or toggle for aim and crouch separately.
+Scoped sensitivity applies to 2× and 4× sights. Automatic sprint yields to
+crouch and aim. Auto switch chooses a loaded weapon in hotbar order when
+you fire the last round, falling back to an owned knife.
 Open **Settings → Map** to hide the minimap, change its size (75–150%),
 zoom (0.5–2×) or switch between a rotating and north-up view. The gold
 arrow shows your heading and the N marker points north. A UAV adds a
@@ -1140,7 +1148,7 @@ The browser polls every ten seconds while the lobby is visible.
 **Touch** turns on automatically with a coarse primary pointer. Append
 `?touch=1` to force it. Rotate to landscape, then drag anywhere on the left
 to move. Push beyond 90% to sprint and press crouch to slide. Drag on the
-right or from the fire button to turn. Tap the sight to toggle aim. With
+right or from the fire button to turn. Tap the sight to toggle aim by default. With
 the knife it becomes **STAB**. Tap it once or hold to repeat. Hold
 **USE** to plant or defuse and hold the chart to see scores. The Controls
 page explains the icons. Adjust touch sensitivity under Settings. The first
@@ -1190,8 +1198,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,396 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,383, omitting the Opus and desktop transport tests.
+**1,407 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,394, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1306,6 +1314,10 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Control preferences produce ordinary movement and weapon commands. Aim
+and crouch reset on death, focus loss and menu entry. Switching to the
+knife clears a latched sight. Heavy stabs still use the secondary control.
 
 The device keeps the last six human names and four room codes. Party
 membership lasts for the connection. Only a server countdown provides an

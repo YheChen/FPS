@@ -182,6 +182,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/moving_scenery.cpp
         client/moving_scenery.h
         client/weapon_controls.h
+        client/hud_bindings.h
+        client/control_preferences.h
         client/announcer.cpp
         client/announcer.h
         client/settings.cpp

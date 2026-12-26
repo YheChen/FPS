@@ -49,7 +49,9 @@ inline void draw_spectator_hud(const NetClient& net, const SpectatorView& view,
     } else {
         label(135, 54, 218, 16, ui::white, "V  View      F  Fly      Q / E  Cycle");
         label(135, 74, 218, 16, ui::white, "1-8 or Shift+1-8  Follow player");
-        label(135, 94, 218, 16, ui::muted, std::format("{}  Scores      Enter  Chat", scores));
+        label(135, 94, 218, 16, ui::muted,
+              std::format("{}  Scores      {}  Chat", scores,
+                          binding_name(settings.bindings[static_cast<std::size_t>(Action::Chat)])));
     }
     draw->AddRectFilled(point(cx - 174, 14), point(cx + 174, 68), ui::panel, 2 * s);
     if (!net.has_snapshot()) {

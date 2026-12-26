@@ -260,6 +260,76 @@ void RoomRouter::Room::send_info(std::uint32_t peer, eng::IServerTransport& net)
     net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
 }
 
+void RoomRouter::Room::send_party(std::uint32_t peer, eng::IServerTransport& net,
+                                  bool leave) const {
+    PartyStateMsg state;
+    state.return_to_lobby = leave;
+    if (!leave) {
+        for (const auto& [id, ready] : party)
+            state.members.push_back({id, ready});
+    }
+    eng::ByteWriter writer;
+    write(writer, state);
+    net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
+}
+
+void RoomRouter::Room::publish_party(eng::IServerTransport& net, bool reset_ready) {
+    if (reset_ready) {
+        if (party.empty())
+            return;
+        for (auto& entry : party)
+            entry.second = false;
+        next_party_ready.clear();
+    }
+    for (const auto member : peers)
+        send_party(member, net);
+}
+
+void RoomRouter::party_action(Room& room, std::uint32_t peer, PartyAction action,
+                              eng::IServerTransport& net) {
+    // An actor is the admitted connection, never a player slot supplied by
+    // a client. Rate-limit roster broadcasts, but always allow opting out.
+    constexpr std::uint64_t cooldown = 15;
+    if (!room.game->human_slot(peer) || peer == 0)
+        return;
+    switch (action) {
+        case PartyAction::Join:
+            if (moderation_tick_ < room.next_party_join[peer] ||
+                !room.party.emplace(peer, false).second)
+                return;
+            room.next_party_join[peer] = moderation_tick_ + cooldown;
+            break;
+        case PartyAction::Ready:
+            if (!room.party.contains(peer) || moderation_tick_ < room.next_party_ready[peer])
+                return;
+            room.next_party_ready[peer] = moderation_tick_ + cooldown;
+            room.party[peer] = !room.party[peer];
+            break;
+        case PartyAction::Leave:
+            if (!room.party.erase(peer))
+                return;
+            break;
+        case PartyAction::LeaveTogether: {
+            if (room.owner != peer || !room.party.contains(peer))
+                return;
+            // This is a lobby request, not a kick. Ordinary code joins
+            // and players who opted out can finish their match in place.
+            const auto leaving = std::exchange(room.party, {});
+            for (const auto member : room.peers)
+                room.send_party(member, net, leaving.contains(member));
+            return;
+        }
+        case PartyAction::PlayAgain:
+            if (room.owner != peer || !room.party.contains(peer) || draining() || room.retired ||
+                room.game->phase() != MatchPhase::Ended)
+                return;
+            if (configure(room, room.settings, net, true))
+                room.publish_competition(net, true);
+            return;
+    }
+    room.publish_party(net);
+}
+
 void RoomRouter::Room::leave_spectator(std::uint32_t peer) {
     stream.leave(peer);
     spectators.erase(peer);
@@ -279,8 +349,8 @@ void RoomRouter::Room::close_spectators(RejectReason reason, eng::IServerTranspo
     }
 }
 
-bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
-                           eng::IServerTransport& net) {
+bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings, eng::IServerTransport& net,
+                           bool rematch) {
     const auto now = room.game->current_tick();
     if (room.changed_at && now - *room.changed_at < kSettingsCooldown)
         return false;
@@ -298,7 +368,8 @@ bool RoomRouter::configure(Room& room, const RoomSettingsMsg& settings,
     } else {
         // Reapplying even the exact same settings starts a new series at the
         // final results screen. The owner cannot erase a loss between maps.
-        if ((room.series_started || same_rules) && room.competition.stage != SeriesStage::Finished)
+        if ((room.series_started || (same_rules && !rematch)) &&
+            room.competition.stage != SeriesStage::Finished)
             return false;
         if ((settings.best_of &&
              (!series_mode(settings.mode) || settings.map.starts_with(kCustomMapPrefix))) ||
@@ -395,6 +466,11 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     RoomTransport view{net, room.peers};
     replacement->resume_players(*room.game, view);
     room.game = std::move(replacement);
+    if (!room.code.empty()) {
+        for (const auto peer : room.peers)
+            room.game->send_identity(peer, view);
+        room.publish_party(view, true);
+    }
     bind_review(room);
     room.recent_chat.clear();
     grant_admins(room, net);
@@ -512,11 +588,15 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
             {event.type, peer, event.channel, {writer.data().begin(), writer.data().end()}}, view);
         if (reports_.admin(profile))
             notice(peer, ModerationKind::AdminGranted, net);
-        if (hello->name != requested_name)
+        // The party roster identifies the local player by their connection,
+        // just as it identifies guests. Welcome alone only supplies a slot.
+        if (!room->code.empty() || hello->name != requested_name)
             room->game->send_identity(peer, view);
         if (!room->code.empty()) {
             room->send_info(peer, view);
             room->send_competition(peer, view);
+            if (!room->party.empty())
+                room->send_party(peer, view);
         }
         eng::log::info("{} room {}: '{}' joined, {} humans, {} players",
                        room->code.empty() ? "Public" : "Private", room->number, hello->name,
@@ -557,6 +637,10 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         RoomTransport view{net, room.peers};
         if (event.type == eng::NetEvent::Type::Disconnected) {
             room.peers.erase(peer);
+            room.next_party_join.erase(peer);
+            room.next_party_ready.erase(peer);
+            if (room.party.erase(peer))
+                room.publish_party(view);
             if (!room.code.empty())
                 room.drop_competitor(peer, view);
             room.names.erase(peer);
@@ -596,6 +680,12 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
                     room.upload = {};
                 }
             }
+            return;
+        }
+        if (type == MessageType::PartyAction) {
+            if (!room.code.empty() && event.channel == eng::NetChannel::Reliable && !room.closed)
+                if (const auto action = read_party_action(reader))
+                    party_action(room, peer, action->action, net);
             return;
         }
         if (type == MessageType::CompetitionAction) {
@@ -731,6 +821,7 @@ void RoomRouter::tick(eng::IServerTransport& net) {
                 finish_shared_match(*it);
             }
             if (before == MatchPhase::Ended) {
+                it->publish_party(view, true);
                 it->retired = false;
                 it->recent_chat.clear();
                 if (it->archived_replay)

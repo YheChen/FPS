@@ -104,6 +104,9 @@ speaking the same protocol.
   Both knife attacks leave the view clear of bullet tracers.
 - **Cosmetics** — earn three weapon finishes, three emblems and three wall
   sprays at levels 2, 5 and 10. Preview every item beside Classes.
+- **Lobby** — preview maps and use Play Again for the last bot setup.
+  Find recent players and rooms, invite friends to a party, mark yourself
+  ready and return to the lobby together.
 - **Classes** — name, duplicate and reset three combinations of primary, secondary, tactical
   grenade and perk. Each class also gets a knife and a frag. Select a
   class in the menu, during warmup or while waiting to respawn. Rotate the
@@ -275,7 +278,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 56.
+  Currently protocol 57.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -569,7 +572,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,388 Catch2 test cases (1,375 with client off) + a shell test suite
+tests/            1,396 Catch2 test cases (1,383 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -717,6 +720,18 @@ port. With a plain hostname, use `HOST:PORT` or `HOST --port PORT`.
 With `--connect HOST`, add `--create-private` or `--room CODE`.
 A browser link ending in `?room=CODE` joins that room. For a self-hosted
 native build, set `-DFPS_CLIENT_URL=https://your-client.example/`.
+Choose **Party → Copy Party Link** to invite friends with
+`?room=CODE&party=1`. On desktop use `--room CODE --party`. The host
+joins on creation. Guests with an ordinary code can join through Party.
+**Ready** shows your plans to the group. Competitive ready-up still
+controls the start of organized matches. When a match ends, the host can
+choose **Play Again**. **Leave Party** opts out without leaving the match.
+**Leave Together** returns the remaining party members to their lobbies.
+
+In the offline lobby, **Play Again** loads the last successful bot match’s
+map, mode, count and difficulty. Select a recent room to fill its code,
+then check the server address and join. Expired codes require a new invite.
+
 The host can change the map, mode, bot count and skill between matches.
 Choose from the server's configured maps. Use `--max-rooms N` to limit
 simultaneous matches (default 4, range 1–64).
@@ -1175,8 +1190,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,388 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,375, omitting the Opus and desktop transport tests.
+**1,396 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,383, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1291,6 +1306,11 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+The device keeps the last six human names and four room codes. Party
+membership lasts for the connection. Only a server countdown provides an
+estimated wait. A lobby without enough players shows a waiting message.
+Map plans come from shipped collision geometry via `tools/gen_lobby_plans.py`.
 
 Damage arcs use only the attacker's last visible position in the current
 snapshot. A ring signals damage with no visible source. The warning for a

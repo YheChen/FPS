@@ -90,6 +90,10 @@ bool decode_message(std::span<const std::uint8_t> bytes) {
             return complete(read_room_settings(reader));
         case MessageType::RoomInfo:
             return complete(read_room_info(reader));
+        case MessageType::PartyAction:
+            return complete(read_party_action(reader));
+        case MessageType::PartyState:
+            return complete(read_party_state(reader));
         case MessageType::ProfileProgress:
             return complete(read_profile_progress(reader));
         case MessageType::RocketExploded:

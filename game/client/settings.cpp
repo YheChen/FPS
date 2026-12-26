@@ -16,8 +16,12 @@
 #include <variant>
 
 #include "game/shared/attachments.h"
+#include "game/shared/bot.h"
+#include "game/shared/house_presets.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/protocol.h"
 #include "game/shared/secure_random.h"
+#include "game/shared/zombies.h"
 
 namespace game {
 namespace {
@@ -217,6 +221,53 @@ void read_class(PlayerClass& target, std::string_view value) {
         target = choice;
 }
 
+bool valid_local_match(const SavedBotMatch& local) {
+    constexpr std::string_view stems =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    const std::string_view path = local.map;
+    if (path.size() <= 9 || path.size() > 128 || !path.starts_with("maps/") ||
+        !path.ends_with(".glb") ||
+        path.substr(5, path.size() - 9).find_first_not_of(stems) != std::string_view::npos ||
+        path == "maps/showcase.glb" || local.mode > kLastMatchMode ||
+        local.skill > static_cast<std::uint8_t>(BotSkill::Deadly))
+        return false;
+
+    const bool zombies =
+        std::find(kZombieMaps.begin(), kZombieMaps.end(), path) != kZombieMaps.end();
+    if (local.mode == MatchMode::Zombies)
+        return zombies && local.bots <= kMaxZombieBots;
+    if (zombies || (local.mode == MatchMode::Duel && local.bots != 1))
+        return false;
+    return local.bots > 0 && local.bots < kMaxPlayers;
+}
+
+void read_local_match(Settings& settings, std::string_view value) {
+    std::array<std::uint8_t, 3> fields{};
+    for (auto& field : fields) {
+        const auto comma = value.find(',');
+        const auto n = number<std::uint8_t>(value.substr(0, comma));
+        if (!n || comma == std::string_view::npos)
+            return;
+        field = *n;
+        value.remove_prefix(comma + 1);
+    }
+    if (value.size() <= 128)
+        settings.remember_match(
+            {std::string(value), static_cast<MatchMode>(fields[0]), fields[1], fields[2]});
+}
+
+template <std::size_t N>
+bool remember(std::array<std::string, N>& list, std::string_view item) {
+    if (list.front() == item)
+        return false;
+    const auto found = std::find(list.begin(), list.end(), item);
+    if (found == list.end())
+        list.back() = item;
+    std::rotate(list.begin(), found == list.end() ? list.end() - 1 : found,
+                found == list.end() ? list.end() : found + 1);
+    return true;
+}
+
 // Older phone saves have a shadow preference but no AO or fog. Wait for
 // touch_configured before filling in missing values, regardless of line order.
 struct SavedEffects {
@@ -246,6 +297,12 @@ void read_field(Settings& s, SavedEffects& effects, std::string_view key, std::s
         s.last_ip = value;
     else if (key == "profile_secret" && valid_profile_secret(value))
         s.profile_secret = value;
+    else if (key == "local_match")
+        read_local_match(s, value);
+    else if (key == "recent_player")
+        s.remember_player(value);
+    else if (key == "recent_room")
+        s.remember_room(value);
     else if (key == "selected_class")
         read_choice(s.selected_class, value, s.classes.size() - 1);
     else if (key.starts_with("class_name.")) {
@@ -336,12 +393,45 @@ void reset_preferences(Settings& settings, bool touch) {
     defaults.name = settings.name;
     defaults.last_ip = settings.last_ip;
     defaults.profile_secret = settings.profile_secret;
+    defaults.last_match = settings.last_match;
+    defaults.recent_players = settings.recent_players;
+    defaults.recent_rooms = settings.recent_rooms;
     defaults.classes = settings.classes;
     defaults.class_names = settings.class_names;
     defaults.selected_class = settings.selected_class;
     defaults.bindings = settings.bindings;
     defaults.pad_bindings = settings.pad_bindings;
     settings = defaults;
+}
+
+bool Settings::remember_match(const RoomSettingsMsg& setup) {
+    const SavedBotMatch candidate{setup.map, setup.mode, setup.bots, setup.skill};
+    if (!valid_local_match(candidate) || last_match == candidate)
+        return false;
+    last_match = candidate;
+    return true;
+}
+
+bool Settings::restore_match(RoomSettingsMsg& target,
+                             std::span<const std::string> installed) const {
+    // The menu keeps Zombies maps separate from the ordinary rotation.
+    if (!last_match || !valid_local_match(*last_match) ||
+        (last_match->mode != MatchMode::Zombies &&
+         std::find(installed.begin(), installed.end(), last_match->map) == installed.end()))
+        return false;
+    target = {last_match->map, last_match->mode, last_match->bots, last_match->skill};
+    adapt_house_rules(target.rules, target.mode);
+    return true;
+}
+
+bool Settings::remember_player(std::string_view label) {
+    return valid_text(label, kMaxNameLength) &&
+           label.find_first_not_of(' ') != std::string_view::npos &&
+           remember(recent_players, label);
+}
+
+bool Settings::remember_room(std::string_view code) {
+    return valid_room_code(code) && remember(recent_rooms, code);
 }
 
 bool Settings::rename_class(std::size_t index, std::string_view label) {
@@ -544,6 +634,16 @@ std::string serialize_settings(const Settings& settings) {
         text += std::format("last_ip={}\n", settings.last_ip);
     if (valid_profile_secret(settings.profile_secret))
         text += std::format("profile_secret={}\n", settings.profile_secret);
+    if (const auto& match = settings.last_match; match && valid_local_match(*match))
+        text += std::format("local_match={},{},{},{}\n", static_cast<int>(match->mode), match->bots,
+                            match->skill, match->map);
+    // Replaying oldest first rebuilds the most-recent-first order.
+    for (auto it = settings.recent_players.rbegin(); it != settings.recent_players.rend(); ++it)
+        if (valid_text(*it, kMaxNameLength))
+            text += std::format("recent_player={}\n", *it);
+    for (auto it = settings.recent_rooms.rbegin(); it != settings.recent_rooms.rend(); ++it)
+        if (valid_room_code(*it))
+            text += std::format("recent_room={}\n", *it);
     text += std::format("selected_class={}\n", settings.selected_class);
     for (std::size_t i = 0; i < settings.classes.size(); ++i) {
         if (valid_class_name(settings.class_names[i]))

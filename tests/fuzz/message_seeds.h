@@ -121,6 +121,8 @@ inline std::vector<std::vector<std::uint8_t>> message_seeds() {
         "maps/arena04.glb", MatchMode::Search, kMaxPlayers - 1, 3, false, true, 5, true, true};
     add(settings);
     add(RoomInfoMsg{"WXYZ", true, settings});
+    add(PartyActionMsg{PartyAction::Ready});
+    add(PartyStateMsg{{{1, false}, {7, true}}, false});
     add(ProfileProgressMsg{7,
                            std::numeric_limits<std::uint32_t>::max(),
                            true,

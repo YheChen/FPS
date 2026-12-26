@@ -1244,6 +1244,25 @@ void write(eng::ByteWriter& w, const RoomInfoMsg& m) {
     write_room_settings_body(w, m.settings);
 }
 
+void write(eng::ByteWriter& w, const PartyActionMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::PartyAction));
+    w.u8(static_cast<std::uint8_t>(m.action));
+}
+
+void write(eng::ByteWriter& w, const PartyStateMsg& m) {
+    w.u8(static_cast<std::uint8_t>(MessageType::PartyState));
+    w.u8(m.return_to_lobby ? 1u : 0u);
+    if (m.members.size() > kMaxPlayers) {
+        w.u8(0xff);
+        return;
+    }
+    w.u8(static_cast<std::uint8_t>(m.members.size()));
+    for (const auto& member : m.members) {
+        w.u32(member.peer);
+        w.u8(member.ready ? 1u : 0u);
+    }
+}
+
 void write(eng::ByteWriter& w, const CompetitionActionMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::CompetitionAction));
     w.u8(static_cast<std::uint8_t>(m.action));
@@ -2063,6 +2082,37 @@ std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
         return std::nullopt;
     }
     return RoomInfoMsg{*code, *owner != 0, *settings};
+}
+
+std::optional<PartyActionMsg> read_party_action(eng::ByteReader& r) {
+    const auto action = r.u8();
+    if (!action || *action > static_cast<std::uint8_t>(PartyAction::PlayAgain) || !r.finished())
+        return std::nullopt;
+    return PartyActionMsg{static_cast<PartyAction>(*action)};
+}
+
+std::optional<PartyStateMsg> read_party_state(eng::ByteReader& r) {
+    const auto leaving = r.u8();
+    const auto count = r.u8();
+    if (!leaving || *leaving > 1 || !count || *count > kMaxPlayers ||
+        (*leaving != 0 && *count != 0))
+        return std::nullopt;
+
+    PartyStateMsg state;
+    state.return_to_lobby = *leaving != 0;
+    state.members.reserve(*count);
+    for (std::uint8_t i = 0; i < *count; ++i) {
+        const auto peer = r.u32();
+        const auto ready = r.u8();
+        if (!peer || *peer == 0 || !ready || *ready > 1 ||
+            std::any_of(state.members.begin(), state.members.end(),
+                        [&](const PartyMember& member) { return member.peer == *peer; }))
+            return std::nullopt;
+        state.members.push_back({*peer, *ready != 0});
+    }
+    if (!r.finished())
+        return std::nullopt;
+    return state;
 }
 
 std::optional<CompetitionActionMsg> read_competition_action(eng::ByteReader& r) {

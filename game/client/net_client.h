@@ -145,6 +145,14 @@ public:
     const HouseRules& rules() const { return rules_; }
     const RoomSettingsMsg& room_settings() const { return room_settings_; }
     bool room_owner() const { return room_owner_; }
+    const PartyStateMsg& party() const { return party_; }
+    void party_action(PartyAction action);
+    bool in_party() const { return my_party_member() != nullptr; }
+    bool party_ready() const {
+        const auto* member = my_party_member();
+        return member && member->ready;
+    }
+    bool take_party_return() { return std::exchange(party_return_, false); }
     const CompetitionStateMsg& competition() const { return competition_; }
     void competition_action(CompetitionAction action, std::uint8_t map = 0);
     bool paused() const { return competition_.pause_ticks != 0; }
@@ -389,6 +397,7 @@ private:
     bool install_map(std::string_view path);
     void handle_message(const std::vector<std::uint8_t>& data);
     void clear_death_view();
+    const PartyMember* my_party_member() const;
 
     std::unique_ptr<eng::IClientTransport> transport_;
     std::unique_ptr<VoiceChat> voice_ = std::make_unique<VoiceChat>();
@@ -399,6 +408,8 @@ private:
     bool room_owner_ = false;
     HouseRules rules_{};
     RoomSettingsMsg room_settings_;
+    PartyStateMsg party_;
+    bool party_return_ = false;
     CompetitionStateMsg competition_;
     bool pause_reset_ = false;
     std::optional<RoomInfoMsg> pending_room_info_;

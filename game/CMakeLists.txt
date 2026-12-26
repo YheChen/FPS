@@ -289,6 +289,9 @@ add_executable(fps_client
     client/survival_hud.h
     client/damage_cues.h
     client/damage_cues.cpp
+    client/lobby_panel.cpp
+    client/lobby_panel.h
+    client/lobby_plans.h
     client/match_panels.cpp
     client/match_panels.h
     client/practice_range.h

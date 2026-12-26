@@ -4,12 +4,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
 
 #include "engine/platform/input.h"
 #include "game/shared/player_class.h"
+#include "game/shared/protocol.h"
 
 namespace game {
 
@@ -86,6 +88,16 @@ std::string_view action_name(PadAction action);
 std::string_view binding_name(eng::PadButton button);
 std::optional<eng::PadButton> pressed_pad_button(const eng::InputState& input);
 
+// Keep only the local choices. No server address, invite or identity is
+// needed to start the same bot match.
+struct SavedBotMatch {
+    std::string map;
+    MatchMode mode = MatchMode::Tdm;
+    std::uint8_t bots = 5;
+    std::uint8_t skill = 1;
+    bool operator==(const SavedBotMatch&) const = default;
+};
+
 struct Settings {
     float sensitivity = 0.002f;      // radians per pixel
     float touch_sensitivity = 1.0f;  // multiplier for a drag on the look side
@@ -102,6 +114,13 @@ struct Settings {
     std::string name = "player";
     std::string last_ip = "127.0.0.1";
     std::string profile_secret;  // Bearer token. Only expose on explicit request.
+    std::optional<SavedBotMatch> last_match;
+    std::array<std::string, 6> recent_players{};
+    std::array<std::string, 4> recent_rooms{};
+    bool remember_match(const RoomSettingsMsg& setup);
+    bool restore_match(RoomSettingsMsg& target, std::span<const std::string> installed) const;
+    bool remember_player(std::string_view label);
+    bool remember_room(std::string_view code);
     std::array<PlayerClass, kDefaultClasses.size()> classes = kDefaultClasses;
     // Local labels never travel with a spawn request.
     static std::array<std::string, kDefaultClasses.size()> default_class_names() {

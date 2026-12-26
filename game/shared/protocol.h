@@ -30,7 +30,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 56;
+inline constexpr std::uint16_t kProtocolVersion = 57;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -134,6 +134,8 @@ enum class MessageType : std::uint8_t {
     LibraryPage = 53,        // server -> requesting player, reliable
     LibraryResult = 54,      // server -> requesting player, reliable
     DeathRecap = 55,         // server -> victim only, reliable
+    PartyAction = 56,        // private room player -> server, reliable
+    PartyState = 57,         // server -> private room players, reliable
 };
 
 // The highest value read_message_type will accept, written ONCE and next to
@@ -148,7 +150,7 @@ enum class MessageType : std::uint8_t {
 // The durable guard is not this constant, it is a round-trip test per
 // message: a message whose type the reader rejects cannot decode, and its
 // round-trip test says so immediately.
-inline constexpr MessageType kLastMessageType = MessageType::DeathRecap;
+inline constexpr MessageType kLastMessageType = MessageType::PartyState;
 
 // An SDP session description runs to a couple of kilobytes, the reason
 // long_str exists. A candidate line is short.
@@ -465,6 +467,25 @@ struct RoomInfoMsg {
     std::string code;
     bool owner = false;  // True only for the recipient who created this room.
     RoomSettingsMsg settings;
+};
+
+// Party readiness is separate from tournament ready-up. Only the server
+// chooses the acting peer and which party members can follow a group exit.
+enum class PartyAction : std::uint8_t { Join, Ready, Leave, LeaveTogether, PlayAgain };
+
+struct PartyActionMsg {
+    PartyAction action = PartyAction::Join;
+};
+
+struct PartyMember {
+    std::uint32_t peer = 0;  // Human identity from PlayerJoined, stable across a room reset.
+    bool ready = false;
+    bool operator==(const PartyMember&) const = default;
+};
+
+struct PartyStateMsg {
+    std::vector<PartyMember> members;
+    bool return_to_lobby = false;  // Empty roster, sent only to those leaving together.
 };
 
 inline constexpr std::uint8_t kMaxSeriesMaps = 16;
@@ -1228,6 +1249,8 @@ void write_house_rules(eng::ByteWriter& w, const HouseRules& rules);
 std::optional<HouseRules> read_house_rules(eng::ByteReader& r, MatchMode mode);
 void write(eng::ByteWriter& w, const RoomSettingsMsg& m);
 void write(eng::ByteWriter& w, const RoomInfoMsg& m);
+void write(eng::ByteWriter& w, const PartyActionMsg& m);
+void write(eng::ByteWriter& w, const PartyStateMsg& m);
 void write(eng::ByteWriter& w, const CompetitionActionMsg& m);
 void write(eng::ByteWriter& w, const CompetitionStateMsg& m);
 void write(eng::ByteWriter& w, const MapChunkMsg& m);
@@ -1289,6 +1312,8 @@ std::optional<ClientHello> read_client_hello(eng::ByteReader& r, RejectReason* e
 std::optional<ClassChoiceMsg> read_class_choice(eng::ByteReader& r);
 std::optional<RoomSettingsMsg> read_room_settings(eng::ByteReader& r);
 std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r);
+std::optional<PartyActionMsg> read_party_action(eng::ByteReader& r);
+std::optional<PartyStateMsg> read_party_state(eng::ByteReader& r);
 std::optional<CompetitionActionMsg> read_competition_action(eng::ByteReader& r);
 std::optional<CompetitionStateMsg> read_competition_state(eng::ByteReader& r);
 std::optional<MapChunkMsg> read_map_chunk(eng::ByteReader& r);

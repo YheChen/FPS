@@ -192,6 +192,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
             args.watch = next_value().value_or("");
         } else if (arg == "--room") {
             args.room = next_value().value_or("");
+        } else if (arg == "--party") {
+            args.party = true;
         } else if (arg == "--create-private") {
             args.create_private = true;
         } else if (arg == "--connect") {
@@ -390,6 +392,7 @@ ClientArgs parse_client_args(int argc, char** argv) {
     }
     if (const auto code = query_param("room")) {
         args.room = *code;
+        args.party = query_param("party") == "1";
         args.connect_host = kWebServer;
     }
     if (const auto connect = query_param("connect")) {
@@ -427,6 +430,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
     }
     if (args.parts && (!args.weapon || !valid_attachments(*args.weapon, *args.parts)))
         args.error = "Choose a compatible gun with --weapon to preview attachments.";
+    if (args.party && (!args.room || args.watch))
+        args.error = "Join a party with --room CODE --party.";
     if (args.room && args.create_private)
         args.error = "Choose either --room or --create-private.";
     if ((args.room || args.create_private) && (args.bots || args.replay_path))

@@ -4235,3 +4235,17 @@ Protocol 56, replay 18 and stats version 9 are unchanged.
 - No profile deletions, score resets or merging of matching custom names.
 - The filter handles common disguises without trying to identify every
   Unicode lookalike.
+
+## M141 — Lobby and matchmaking ✅
+
+Play Again restores a validated local setup. Thirteen generated collision plans let players inspect maps without downloading browser packages. Recent people and rooms are stored locally. Connection progress follows the handshake and start estimates use only the server countdown.
+
+Protocol 56 → 57 adds private party actions and state. Party links opt in with party=1. The router resolves each member by connection, checks host actions and keeps social readiness separate from tournament rules. Private resets reassign slots, so the server refreshes the local peer identity too. The browser restart test now uses Play Again because cycling from the restored map would request a different map.
+
+**Measured results.** Two independent WebSocket clients joined by code, saw both ready and returned to the lobby together. Router tests checked expiry, rematch and opt-outs. The 60-second six-bot run held 60 Hz. 1,383 client-off checks and 1,396 Catch2 cases plus TLS passed. GCC checked 236/298 units. A browser capture showed the scores panel over recent rooms, so the web lobby opens history separately. WebAssembly, format and includes passed. Regenerating all 13 plans produced identical bytes.
+
+**Not done, deliberately**
+
+- No guessed queue times. The server does not forecast when enough people will arrive.
+- Party status ends at disconnect. Recent room entries fill the code only.
+- Plans show a ground-level overview and may omit upper routes.

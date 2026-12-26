@@ -483,7 +483,7 @@ void RoomRouter::handle_event(const eng::NetEvent& event, eng::IServerTransport&
         }
         const auto requested_name = hello->name;
         hello->name = sanitize_chat(hello->name);
-        if (hello->name.empty() || filter_.matches(hello->name))
+        if (!filter_.rankable_name(hello->name))
             hello->name = hello->spectator
                               ? "Spectator"
                               : "Player " + std::to_string(room->game->next_slot(profile));

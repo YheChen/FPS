@@ -29,6 +29,8 @@ void RoomRouter::enable_moderation(const std::filesystem::path& bans,
     bans_ = BanStore(bans);
     reports_ = ReportStore(bans.parent_path());
     filter_ = WordFilter(words);
+    if (stats_)
+        stats_->set_name_filter(filter_);
     library_ = MapLibrary(bans.parent_path() / "maps");
     refresh_featured();
 }

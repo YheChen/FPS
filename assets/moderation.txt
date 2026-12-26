@@ -1,5 +1,11 @@
 # One word per line. Restart the server after editing this list.
+# Chat masks whole words. Names also check disguised and reversed spellings.
 asshole
 bitch
 fuck
+nigga
+niggas
+nigger
+niggers
+saggin
 shit

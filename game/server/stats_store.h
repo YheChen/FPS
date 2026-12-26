@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "game/server/moderation.h"
 #include "game/shared/challenges.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/rating.h"
@@ -82,6 +83,10 @@ public:
     // writes nothing if the store is unhealthy or the path is unset.
     bool save() const;
 
+    // Apply the server's current name rules to all public results, including
+    // records saved before the rules changed. Never rewrite profile history.
+    void set_name_filter(const WordFilter& filter) { name_filter_ = filter; }
+
     // Both tables ranked by kills, then fewer deaths, name and profile.
     std::vector<PlayerRecord> top(std::size_t count) const;
     // Profiles with completed Survival runs, ordered by wave, then name and profile.
@@ -108,6 +113,7 @@ private:
     using Records = std::map<std::string, PlayerRecord, std::less<>>;
     Records legacy_;
     Records profiles_;
+    WordFilter name_filter_;
     std::filesystem::path path_;
     bool healthy_ = true;
 };

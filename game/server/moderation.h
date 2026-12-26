@@ -98,10 +98,15 @@ public:
 
     bool matches(std::string_view text) const;
     std::string mask(std::string_view text) const;
+    // Display names also catch disguised words. Guests can play without ranking.
+    bool blocked_name(std::string_view name) const;
+    bool rankable_name(std::string_view name) const;
 
 private:
     bool read_words(std::istream& input, const std::filesystem::path* source = nullptr);
     std::set<std::string> words_;
+    // Keep the reported slurs off public boards even without a word list.
+    std::set<std::string> name_words_{"nigga", "nigger"};
 };
 
 }  // namespace game

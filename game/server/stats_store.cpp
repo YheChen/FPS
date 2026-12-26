@@ -402,10 +402,12 @@ std::vector<PlayerRecord> StatsStore::top(std::size_t count) const {
     std::vector<PlayerRecord> ordered;
     ordered.reserve(size());
     for (const auto& [key, record] : legacy_) {
-        ordered.push_back(record);
+        if (name_filter_.rankable_name(record.name))
+            ordered.push_back(record);
     }
     for (const auto& [key, record] : profiles_) {
-        ordered.push_back(record);
+        if (name_filter_.rankable_name(record.name))
+            ordered.push_back(record);
     }
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
         if (a.kills != b.kills) {
@@ -425,7 +427,7 @@ std::vector<PlayerRecord> StatsStore::top(std::size_t count) const {
 std::vector<PlayerRecord> StatsStore::top_waves(std::size_t count) const {
     std::vector<PlayerRecord> ordered;
     for (const auto& [key, record] : profiles_) {
-        if (record.best_wave > 0)
+        if (record.best_wave > 0 && name_filter_.rankable_name(record.name))
             ordered.push_back(record);
     }
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
@@ -441,7 +443,7 @@ std::vector<PlayerRecord> StatsStore::top_waves(std::size_t count) const {
 std::vector<PlayerRecord> StatsStore::top_rounds(std::size_t count) const {
     std::vector<PlayerRecord> ordered;
     for (const auto& [key, record] : profiles_) {
-        if (record.best_round > 0)
+        if (record.best_round > 0 && name_filter_.rankable_name(record.name))
             ordered.push_back(record);
     }
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
@@ -457,7 +459,7 @@ std::vector<PlayerRecord> StatsStore::top_rounds(std::size_t count) const {
 std::vector<PlayerRecord> StatsStore::top_escapes(std::size_t count) const {
     std::vector<PlayerRecord> ordered;
     for (const auto& [key, record] : profiles_) {
-        if (record.earliest_escape > 0)
+        if (record.earliest_escape > 0 && name_filter_.rankable_name(record.name))
             ordered.push_back(record);
     }
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {
@@ -473,7 +475,8 @@ std::vector<PlayerRecord> StatsStore::top_escapes(std::size_t count) const {
 std::vector<PlayerRecord> StatsStore::top_ratings(std::size_t count) const {
     std::vector<PlayerRecord> ordered;
     for (const auto& [key, record] : profiles_) {
-        if (rank_tier(record.rating) != RankTier::Unranked)
+        if (rank_tier(record.rating) != RankTier::Unranked &&
+            name_filter_.rankable_name(record.name))
             ordered.push_back(record);
     }
     std::sort(ordered.begin(), ordered.end(), [](const PlayerRecord& a, const PlayerRecord& b) {

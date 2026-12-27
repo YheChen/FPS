@@ -65,6 +65,7 @@ struct ClientArgs {
     // could not be captured at all, because --screenshot only ever caught the
     // frame the run ended on, by which time every transition has finished.
     std::optional<double> screenshot_at;
+    std::optional<std::string> screenshot_burst;  // Prefix for eight consecutive native frames.
     std::optional<std::string> screenshot_marker;
     std::optional<std::string> screenshot_zombie;
     std::optional<std::string> screenshot_players;  // A pair of kit characters at a fixed pose.

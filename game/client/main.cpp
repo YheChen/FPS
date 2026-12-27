@@ -1109,6 +1109,14 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto args = game::parse_client_args(argc, argv);
+    if (args.screenshot_burst &&
+        (args.screenshot_burst->empty() || !args.screenshot_at || !args.run_seconds ||
+         args.screenshot || args.frame_study || args.horde_benchmark || args.tutorial_capture)) {
+        eng::log::error(
+            "Use --screenshot-burst PREFIX with --screenshot-at and --run-seconds "
+            "outside a benchmark or another capture.");
+        return 1;
+    }
     if (args.frame_study &&
         (!args.run_seconds || args.connect_host || args.editor || args.watch ||
          args.start_local_match() || args.screenshot_marker || args.tutorial_capture ||
@@ -2083,6 +2091,7 @@ int main(int argc, char** argv) {
     // Latched, so --screenshot-at writes exactly one PNG rather than
     // re-writing the same path on every frame after its deadline.
     bool screenshot_written = false;
+    unsigned burst_frame = 0;
     double results_seconds = 0;
     // clock.elapsed() at the first RENDERED frame, because that is the zero
     // --screenshot-at has to be measured from. Loading assets, compiling
@@ -5453,6 +5462,14 @@ int main(int argc, char** argv) {
                              window->height_px());
         if (args.results_capture && results_phase() && !showing_highlight && net->summary())
             results_seconds += dt;
+        // Consecutive back buffers from a single fight catch one-frame
+        // glitches. Never charge the readbacks to a timing run.
+        if (args.screenshot_burst && burst_frame < 8 && render_seconds >= *args.screenshot_at &&
+            window->width_px() > 0 && window->height_px() > 0) {
+            eng::save_framebuffer_png(std::format("{}-{}.png", *args.screenshot_burst, burst_frame),
+                                      window->width_px(), window->height_px());
+            ++burst_frame;
+        }
         const bool screenshot_due =
             args.screenshot && !screenshot_written &&
             (args.results_capture

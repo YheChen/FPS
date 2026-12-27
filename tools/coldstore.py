@@ -164,7 +164,9 @@ def machinery(arena):
     arena.place("box_frame", (14, 2, -1), (4, 4, 10))
     # The dispatch counter carries a bank of roller shutters, the first
     # weapon mount and the plant's temperature readout.
-    sign(arena, -14, 3.04, 4.26, "COLD STORE", .108)
+    # Leave a dark gutter above the beacon panel and between the temperature
+    # plates. Otherwise the lettering runs together under bloom at dispatch.
+    sign(arena, -14, 3.35, 4.26, "COLD STORE", .092)
     for x in (-18, -10):
         arena.decor("box_frame", (x, 1.54, 4.22), (2.9, 2.98, .12))
         for i in range(9):
@@ -388,7 +390,7 @@ def extraction(arena):
                     (.09, .08 * (i + 1), .04))
     arena.decor("box_frame", (bx, by - .25, bz + .04), (.67, .37, .08))
     arena.decor("box_mint", (bx, by - .25, bz + .09), (.42, .21, .09))
-    sign(arena, bx, by + 1.23, bz - .15, "BEACON", .065, "box_mint")
+    sign(arena, bx, by + 1.14, bz - .15, "BEACON", .058, "box_mint")
     arena.marker("preview_exfil", (-14, .25, 14.85))
 
 

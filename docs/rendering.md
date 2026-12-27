@@ -449,8 +449,10 @@ on Mesa software GL and Chrome SwiftShader. Each pair shares one job, binary,
 quality preset, path and animation clock. Each run skips 12 frames and
 records 72 intervals between swaps. The median averages the central two
 values. P95 uses the nearest rank. Four extra frames synchronize at pass
-boundaries to estimate costs separately. The reported stage times include
-synchronization overhead and do not add up to a normal frame time.
+boundaries to estimate costs separately. Native stage times include
+synchronization overhead and do not add up to a normal frame time. Chrome
+can queue WebGL work across processes. Treat its stage timers as submission
+costs only and use the full frame intervals for browser comparisons.
 
 Desktop runs use `--no-vsync --run-seconds 300 --frame-study after` with
 `--map maps/coldstore.glb` or `--horde-benchmark instanced`. Supply
@@ -465,3 +467,10 @@ Cold Store follows a sideways pass along the sorter. The crowd uses the
 existing courtyard camera and animation atlas. Ambient occlusion and lit
 draws share camera depth using identical, invariant vertex transformations.
 Only opaque passes use the retained depth. Glass keeps its original sorting.
+
+For visual review the Linux worker also captures the dispatch signs under
+fire and eight consecutive frames of a live match at each quality preset.
+Use `--screenshot-burst PREFIX` with `--screenshot-at S` and `--run-seconds`
+for numbered PNGs starting at the first rendered frame at or after S.
+The live shots show motion and effects. Their timing depends on the match
+and PNG readback, so they never enter the benchmark.

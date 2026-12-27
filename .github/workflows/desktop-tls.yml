@@ -403,13 +403,26 @@ jobs:
             for variant in after before; do
               capture_study horde "$quality" "$variant" --horde-benchmark instanced
             done
-            # Separate live action and effects from deterministic timings.
-            for moment in 4 5; do
-              xvfb-run -a ./build/game/fps_client --map maps/coldstore.glb --mode zombies --bots 3 \
-                --auto-fire --quality "$quality" --run-seconds 10 --screenshot-at "$moment" \
-                --screenshot "$out/fight-$quality-$moment.png"
-              test -s "$out/fight-$quality-$moment.png"
-            done
+            # Look north at the two dispatch signs, then south toward the
+            # breach. Neither readback is part of the frame measurements.
+            xvfb-run -a ./build/game/fps_client --map maps/coldstore.glb --mode zombies --bots 3 \
+              --auto-fire --quality "$quality" --run-seconds 10 --screenshot-at 4 \
+              --screenshot "$out/dispatch-$quality.png"
+            test -s "$out/dispatch-$quality.png"
+
+            ./build/game/fps_server --port 18721 --mode zombies --map maps/coldstore.glb \
+              --zombie-crowd 48 --run-seconds 55 >"$out/server-$quality.log" 2>&1 &
+            server=$!
+            trap 'kill "$server" 2>/dev/null || true' EXIT
+            sleep 2
+            xvfb-run -a ./build/game/fps_client --map maps/coldstore.glb --connect 127.0.0.1:18721 \
+              --auto-fire --fixed-yaw -2.7 --fixed-pitch -0.06 --quality "$quality" \
+              --run-seconds 22 --screenshot-at 12 --screenshot-burst "$out/fight-$quality"
+            for frame in {0..7}; do test -s "$out/fight-$quality-$frame.png"; done
+            kill -INT "$server"
+            wait "$server"
+            trap - EXIT
+            grep -m1 -E "Zombies: round [0-9]+, [1-9][0-9]* up" "$out/server-$quality.log"
           done
           python3 tools/frame_study.py "$out" desktop
 

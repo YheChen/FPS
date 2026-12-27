@@ -4371,7 +4371,13 @@ The map combines adjacent visible depth ranges and reuses camera visibility
 and material bindings. The opaque lighting pass reuses camera depth from
 ambient occlusion and avoids filtering shadows for unlit faces. Post effects
 use integer reads at exact texel centres and keep filtering elsewhere.
-No protocol change.
+
+The first live shots showed the Cold Store and Beacon panels running
+together under bloom. Separating their lettering changed only decorative
+transforms. Regenerating the map left the floor plan byte-identical.
+Chrome on Low took 19 seconds for nine warmup frames. Its original
+two-minute deadline expired before it could report a distribution, so
+the capture now waits longer for the same 72 intervals. No protocol change.
 
 **Measured results.** 1,438 server-only tests and 1,451 Catch2 cases plus TLS passed.
 Pinned formatting, includes, both GCC passes, WebAssembly and the six-bot CTF

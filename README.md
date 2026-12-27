@@ -1362,7 +1362,9 @@ Frame timings are specific to the renderer, hardware and resolution.
 The paired runs use the same executable and input path, isolated profiles,
 and dedicated software rendering on hosted Linux. Use `--frame-study before`
 or `--frame-study after` with `--map maps/coldstore.glb` or
-`--horde-benchmark instanced` and `--run-seconds 120` to reproduce the path.
+`--horde-benchmark instanced` and `--run-seconds 300` to reproduce the path.
+Use `--screenshot-burst PREFIX --screenshot-at 12 --run-seconds 22` in a
+separate desktop match to compare eight consecutive frames of an effect.
 
 Reconnects use elapsed time, including time spent in a suspended tab.
 An attempt can wait 12 seconds for a welcome. A profile change cancels

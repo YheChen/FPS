@@ -89,6 +89,7 @@ add_executable(engine_tests
     game/nav_regression_tests.cpp
     game/objectives_tests.cpp
     game/challenges_tests.cpp
+    game/input_queue_tests.cpp
     game/profile_tests.cpp
     game/cosmetics_tests.cpp
     game/rating_tests.cpp

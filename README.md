@@ -290,6 +290,10 @@ speaking the same protocol.
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
   Currently protocol 59.
+- **Connection recovery** — retry a temporary drop with the same profile
+  and room, cancel while waiting and get a specific next step for a full,
+  unreachable or incompatible server. [Uptime checks](docs/uptime.md)
+  cover the public web client and game server.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -583,7 +587,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,440 Catch2 test cases (1,427 with client off) + a shell test suite
+tests/            1,447 Catch2 test cases (1,434 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -779,8 +783,15 @@ remote administration on desktop or in the browser.
 recovery code. In the lobby, enter that code on another device to replace
 the current profile. Back up the current code first. If the settings file
 or browser storage is unavailable, the code may only last for the session.
-After an ordinary drop, choose Quick Play again or enter the same private
-room code. During a planned update, stay in the game. The client retries
+An interrupted match retries automatically for up to 55 seconds. The server
+holds a profile's seat for 60 seconds during play. A private host rejoins
+using the original room code. Choose **Cancel** to stop. A full room or an
+unreachable first connection offers other options. For incompatible versions
+choose **Reload** in the browser or install the latest desktop build. Saved
+preferences stay on the device. If the browser refuses to capture the mouse,
+check site permissions and choose **Retry mouse capture**.
+
+During a planned update, stay in the game. The client retries
 Quick Play for about 14 minutes. Private rooms close when the server exits,
 so the host needs to create a new room and share the new code.
 A second active sign-in is rejected.
@@ -1227,8 +1238,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,440 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,427, omitting the Opus and desktop transport tests.
+**1,447 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,434, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1304,7 +1315,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 18 records doors and class attachments alongside house rules and match events.** A fresh server consumes the
+- **Replay version 19 uses the same input catch-up rules as the live server.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -1343,6 +1354,13 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Reconnects use elapsed time, including time spent in a suspended tab.
+An attempt can wait 12 seconds for a welcome. A profile change cancels
+a pending retry. Leaving a match explicitly never starts one. The
+[uptime workflow](docs/uptime.md) checks availability every 15 minutes,
+alerts via GitHub Actions after three failed samples and reports recovery
+in the next successful check.
 
 Match results display the server's progress totals once per match. Replay
 and menu visits never grant XP. Only players in the match see their own

@@ -109,6 +109,15 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
     await visit('reconnected');
     await checkUi('restore-class');
 
+    // The offline walkthrough saved a custom HUD, class edits and a profile.
+    // Compare the complete settings file without printing its recovery key.
+    const settingsDigest = async () => {
+        const saved = await evaluate("localStorage.getItem('fps.settings.v1')");
+        assert(saved?.includes('hud_scale=1.5') && saved.includes('profile_secret='),
+               'missing custom layout or profile before checking upgrade persistence');
+        return createHash('sha256').update(saved).digest('hex');
+    };
+    const previousSettings = await settingsDigest();
     await deploy(root, site, 2);
     await evaluate('window.dispatchEvent(new Event("online"))');
     await until('document.querySelector("#update")?.offsetWidth', 'update offer');
@@ -116,7 +125,8 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
     await evaluate('document.querySelector("#update").click()');
     await until('window.testRevision === 2 && window.menuMs', 'updated lobby');
     await until(offlineReady, 'updated cache');
-    log('Background update offered, reload ran the changed client');
+    assert.equal(await settingsDigest(), previousSettings, 'background update changed preferences');
+    log('Background update ran the changed client and retained settings');
 
     // Simulate a protocol bump before the next background check. Even an
     // unchanged wasm must come from the network on the forced reload.
@@ -126,7 +136,8 @@ export async function checkVisits({ url, site, log, root, pwa, timeout, fatal, s
     await until('window.testRevision === 3 && window.menuMs', 'forced update');
     assert(site.requests.slice(start).some(r => r.rel === 'fps_client.wasm' && r.bytes),
            'protocol reload did not fetch fresh wasm');
-    log('Protocol reload bypassed cached build');
+    assert.equal(await settingsDigest(), previousSettings, 'protocol update changed preferences');
+    log('Protocol reload bypassed the cache and retained settings');
 
     const beforeMap = site.requests.length;
     await checkUi(true);

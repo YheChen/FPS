@@ -181,6 +181,7 @@ namespace {
 // The body is JavaScript, and clang-format reads it as C++: it turns the
 // object literal's `frames:` into a `frames :` label. Still valid JS, but it
 // reads like a typo, so this one block opts out.
+EM_JS(void, fps_set_mouse_capture, (int playing), { Module.setMouseCapture(!!playing); });
 EM_JS(void, fps_publish_smoke, (int frames, double seconds, int distinct_colors, double mean_luma, const char* screen), {
     const previous = Module.fpsSmoke;
     Module.fpsSmoke = {
@@ -1693,13 +1694,15 @@ int main(int argc, char** argv) {
         if (!reconnect.host.starts_with("wss://"))
             eng::log::warn("Unencrypted connection. Use wss:// for online play.");
 #endif
-        reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
+        if (!reconnect.waiting())
+            reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
         spectator = {};
         reconnect.hello.player_class = selected_build();
         recent_peers = {};
+        reconnect.begin_attempt();
         net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
         if (!net) {
-            menu_error = "Could not connect. Check the server address or play locally.";
+            menu_error = game::offline_message(reconnect.host.starts_with("wss://"));
             return false;
         }
         prediction.emplace(world, spawn, arena_markers.traversal);
@@ -2017,6 +2020,7 @@ int main(int argc, char** argv) {
     };
 
     eng::Clock clock;
+    double retry_clock = clock.elapsed();
     eng::FixedTimestep step{1.0 / game::kTickRate};
 
     sync_cursor();
@@ -2227,6 +2231,14 @@ int main(int argc, char** argv) {
         }
 
         const double dt = clock.tick();
+        const double retry_now = clock.elapsed();
+        reconnect.advance(retry_now - retry_clock, connecting() && !local.active());
+        retry_clock = retry_now;
+        if (reconnect.expired()) {
+            reconnect.timeout(menu_error);
+            if (online)
+                leave_session();
+        }
 
         // View angles update every render frame for minimal aim latency;
         // simulation consumes the latest angles at each fixed tick.
@@ -2331,12 +2343,13 @@ int main(int argc, char** argv) {
         const bool reload_requested = !blocked && settings.pressed(input, game::Action::Reload);
         bool reload_consumed = false;
 
+        const bool was_connecting = connecting();
+        const bool was_member = online && net->in_party();
         const bool paused = session_menu && (!online || local.active());
         if (online && !paused) {
             net->set_simulation(sim_config);
             if (local.active())
                 local.advance(dt);
-            const bool was_connecting = connecting();
             const auto previous_phase = net->match_phase();
             const bool party_lobby = net->party().in_lobby;
             net->advance_effects(static_cast<float>(dt));
@@ -2600,7 +2613,10 @@ int main(int argc, char** argv) {
             }
             // Server gone or refused us: back to the menu.
             const bool rejected = net->state() == game::NetClient::State::Rejected;
-            if (map_error || net->state() == game::NetClient::State::Disconnected || rejected) {
+            const bool disconnected = net->state() == game::NetClient::State::Disconnected;
+            const bool no_welcome =
+                was_connecting && connecting() && !local.active() && reconnect.handshake <= 0;
+            if (map_error || disconnected || rejected || no_welcome) {
                 const auto reason = rejected ? std::optional{net->reject_reason()} : std::nullopt;
                 if (!net->moderation().removal().empty()) {
                     reconnect.stop_waiting();
@@ -2609,26 +2625,19 @@ int main(int argc, char** argv) {
                     reconnect.stop_waiting();
                     eng::log::error("{}", *map_error);
                     menu_error = *map_error;
-                } else if (!reconnect.handle_failure(menu_error, net->updating(), reason)) {
-                    if (rejected) {
-                        menu_error = net->rejection_message();
-                    } else if (!observing() && !net->server_map().empty() &&
-                               net->match_phase() == game::MatchPhase::Playing) {
-                        menu_error =
-                            reconnect.hello.room.empty()
-                                ? "Disconnected. Choose Quick Play within 60s to rejoin."
-                                : std::format(
-                                      "Disconnected. Join with code {} within 60s to rejoin.",
-                                      reconnect.hello.room);
-                    } else {
-                        menu_error = "Disconnected from server.";
-#if !defined(__EMSCRIPTEN__)
-                        if (net->server_map().empty() && reconnect.host.starts_with("wss://"))
-                            menu_error =
-                                "Could not establish a secure connection. Check the server address "
-                                "and certificate.";
-#endif
-                    }
+                } else if (local.active()) {
+                    reconnect.stop_waiting();
+                    menu_error = "Local match stopped. Restart the bot match.";
+                } else if (disconnected && !was_connecting && !net->lost_connection()) {
+                    reconnect.stop_waiting();
+                    menu_error = "The server sent an invalid map. Try a different room.";
+                } else if (!reconnect.handle_failure(menu_error, net->updating(), reason,
+                                                     net->lost_connection())) {
+                    menu_error = rejected
+                                     ? net->rejection_message()
+                                     : game::offline_message(reconnect.host.starts_with("wss://"));
+                } else if (reconnect.kind == game::RetryKind::Temporary && was_member) {
+                    join_party = true;
                 }
                 leave_session();
             }
@@ -4747,11 +4756,12 @@ int main(int argc, char** argv) {
                 action = MenuAction::Tutorial;
 #endif
             else
-                action = menu.draw(
-                    {context, message, reconnect.attempts, reconnect.seconds_until, touch_enabled,
-                     net ? net->match_phase() : game::MatchPhase::Playing, testing_draft,
-                     online ? &*net : nullptr, &base_arsenal, &weapon_preview},
-                    settings, menu_name, menu_ip, input);
+                action =
+                    menu.draw({context, message, reconnect.attempts, reconnect.seconds_until,
+                               touch_enabled, net ? net->match_phase() : game::MatchPhase::Playing,
+                               testing_draft, online ? &*net : nullptr, &base_arsenal,
+                               &weapon_preview, reconnect.kind, reconnect.remaining},
+                              settings, menu_name, menu_ip, input);
 #if !defined(__EMSCRIPTEN__)
             if (args.tutorial_capture && tutorial && tutorial->lesson == game::Lesson::Complete &&
                 walkthrough.current == game::Lesson::Complete && walkthrough.captured)
@@ -4964,12 +4974,18 @@ int main(int argc, char** argv) {
             }
 #if defined(__EMSCRIPTEN__)
             if (action == MenuAction::Reload) {
+                game::save_settings(settings);
+                reconnect.stop_waiting();
                 emscripten_run_script(
                     "window.fpsReloadFresh ? window.fpsReloadFresh() : location.reload()");
             }
 #endif
+            if (mode == Mode::Menu && reconnect.waiting() && !reconnect.hello.spectator &&
+                reconnect.hello.secret != settings.profile_secret) {
+                reconnect.stop_waiting();
+                menu_error = "Profile changed. Join again with your current profile.";
+            }
             if (mode == Mode::Menu && reconnect.waiting()) {
-                reconnect.seconds_until -= static_cast<float>(dt);
                 if (reconnect.seconds_until <= 0.0f) {
                     if (connect()) {
                         start_session(Mode::Online);
@@ -5306,18 +5322,13 @@ int main(int argc, char** argv) {
                         (tutorial->lesson == game::Lesson::Look && input.gamepad_connected()));
         }
 #if defined(__EMSCRIPTEN__)
-        if (!in_menu && window->relative_mouse() && !locked && !chat_open && !scores_open &&
-            (!online || observing() || (net->self_alive() && !net->combat_frozen()))) {
-            const auto size = ImGui::GetIO().DisplaySize;
-            const float s = game::ui::scale();
-            const float x = size.x * 0.5f;
-            const float y = size.y * 0.68f;
-            auto* draw = ImGui::GetBackgroundDrawList();
-            draw->AddRectFilled({x - 116 * s, y - 18 * s}, {x + 116 * s, y + 18 * s},
-                                game::ui::panel);
-            game::ui::text(draw, {x, y}, 17 * s, game::ui::white, "Click to capture mouse",
-                           {0.5f, 0.5f});
-        }
+        const bool offer_mouse =
+            !touch_enabled && !in_menu && !show_debug && !chat_open && !scores_open &&
+            !showing_highlight && !args.horde_benchmark &&
+            (mode == Mode::Offline ||
+             (online &&
+              (observing() ? spectator.free() : (net->self_alive() && !net->combat_frozen()))));
+        fps_set_mouse_capture(offer_mouse);
 #else
         // ImGui and the menu artwork already use display-encoded colors.
         glDisable(GL_FRAMEBUFFER_SRGB);

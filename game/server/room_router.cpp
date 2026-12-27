@@ -33,6 +33,7 @@ namespace {
 constexpr auto kDrainTicks = static_cast<std::uint32_t>(RoomRouter::kDrainSeconds * kTickRate);
 constexpr auto kReminderTicks = static_cast<std::uint32_t>(30 * kTickRate);
 constexpr auto kEmptyTicks = static_cast<std::uint32_t>(60 * kTickRate);
+constexpr auto kLobbyGuestTicks = static_cast<std::uint32_t>(60 * kTickRate);
 constexpr auto kSettingsCooldown = static_cast<std::uint32_t>(kTickRate);
 
 // Never poll the shared socket here. main has already drained it, and the
@@ -264,6 +265,7 @@ void RoomRouter::Room::send_party(std::uint32_t peer, eng::IServerTransport& net
                                   bool leave) const {
     PartyStateMsg state;
     state.return_to_lobby = leave;
+    state.in_lobby = party_lobby && party.contains(peer);
     if (!leave) {
         for (const auto& [id, ready] : party)
             state.members.push_back({id, ready});
@@ -273,7 +275,16 @@ void RoomRouter::Room::send_party(std::uint32_t peer, eng::IServerTransport& net
     net.send(peer, writer.data(), eng::NetChannel::Reliable, true);
 }
 
+void RoomRouter::Room::release_lobby() {
+    if (party_lobby) {
+        party_lobby = false;
+        game->hold_intermission(retired || settings.best_of != 0);
+    }
+}
+
 void RoomRouter::Room::publish_party(eng::IServerTransport& net, bool reset_ready) {
+    if (!owner || !party.contains(*owner))
+        release_lobby();
     if (reset_ready) {
         if (party.empty())
             return;
@@ -314,14 +325,24 @@ void RoomRouter::party_action(Room& room, std::uint32_t peer, PartyAction action
                 return;
             // This is a lobby request, not a kick. Ordinary code joins
             // and players who opted out can finish their match in place.
+            room.release_lobby();
             const auto leaving = std::exchange(room.party, {});
             for (const auto member : room.peers)
                 room.send_party(member, net, leaving.contains(member));
             return;
         }
-        case PartyAction::PlayAgain:
+        case PartyAction::ReturnToLobby:
             if (room.owner != peer || !room.party.contains(peer) || draining() || room.retired ||
-                room.game->phase() != MatchPhase::Ended)
+                room.game->phase() != MatchPhase::Ended || room.settings.best_of ||
+                room.party_lobby || room.lobby_guest_ticks >= kLobbyGuestTicks)
+                return;
+            room.party_lobby = true;
+            room.game->hold_intermission(true);
+            room.publish_party(net, true);
+            return;
+        case PartyAction::PlayAgain:
+            if (room.owner != peer || (!room.party.contains(peer) && room.peers.size() != 1) ||
+                draining() || room.retired || room.game->phase() != MatchPhase::Ended)
                 return;
             if (configure(room, room.settings, net, true))
                 room.publish_competition(net, true);
@@ -466,6 +487,8 @@ bool RoomRouter::replace_game(Room& room, const RoomSettingsMsg& settings,
     RoomTransport view{net, room.peers};
     replacement->resume_players(*room.game, view);
     room.game = std::move(replacement);
+    room.party_lobby = false;
+    room.lobby_guest_ticks = 0;
     if (!room.code.empty()) {
         for (const auto peer : room.peers)
             room.game->send_identity(peer, view);
@@ -812,6 +835,12 @@ void RoomRouter::tick(eng::IServerTransport& net) {
             prepare_competition(*it, net);
         else
             it->game->refresh_challenges(today, view);
+        // A normal invite is not consent to wait indefinitely. Count every
+        // tick with a guest across joins, leaves and repeated lobby requests.
+        if (it->party_lobby && it->party.size() < it->peers.size() &&
+            ++it->lobby_guest_ticks >= kLobbyGuestTicks) {
+            it->release_lobby();
+        }
         const auto before = it->game->phase();
         it->game->tick(view);
         if (before != it->game->phase()) {
@@ -821,6 +850,7 @@ void RoomRouter::tick(eng::IServerTransport& net) {
                 finish_shared_match(*it);
             }
             if (before == MatchPhase::Ended) {
+                it->lobby_guest_ticks = 0;
                 it->publish_party(view, true);
                 it->retired = false;
                 it->recent_chat.clear();

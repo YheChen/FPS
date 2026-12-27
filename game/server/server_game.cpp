@@ -18,6 +18,7 @@
 #include "game/shared/break_damage.h"
 #include "game/shared/duel.h"
 #include "game/shared/hitscan.h"
+#include "game/shared/interaction.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/lift_motion.h"
 #include "game/shared/penetration.h"
@@ -42,7 +43,6 @@ constexpr std::size_t kVoiceMinCharge = 48;
 constexpr int kMaxTalkers = 3;
 constexpr std::uint8_t kVoiceHoldTicks = 12;
 constexpr float kVoiceRange = 20.0f;
-constexpr int kStarvationJumpTicks = 6;
 
 // One shot reports one zone, but a shotgun's pellets can land in several.
 // Head beats body beats limb, so a spray that catches a head still reads as
@@ -832,24 +832,12 @@ void ServerGame::tick(eng::IServerTransport& net) {
             command = decide(player.bot_state, senses, config, kTickSeconds,
                              hash_combine(tick_, id), move_);
             command.sequence = ++player.last_processed_input;
-        } else {
-            // Consume exactly one input per tick, in order. When starved
-            // (loss or jitter), reuse the last command briefly, then
-            // fast-forward. Inputs are consumed even while dead so sequence
-            // acks keep flowing.
-            const auto next = player.pending.find(player.last_processed_input + 1);
-            if (next != player.pending.end()) {
-                command = next->second;
-                player.pending.erase(next);
-                player.last_processed_input = command.sequence;
-                player.starved_ticks = 0;
-            } else if (!player.pending.empty() && ++player.starved_ticks >= kStarvationJumpTicks) {
-                const auto first = player.pending.begin();
-                command = first->second;
-                player.last_processed_input = first->first;
-                player.pending.erase(first);
-                player.starved_ticks = 0;
-            }
+        } else if (const auto next = pop_input(player.pending, player.last_processed_input,
+                                               player.last_command, player.input_timing)) {
+            // Acknowledge all retired samples, including when dead. Only
+            // this one selected command can move, shoot or advance a timer.
+            command = *next;
+            player.last_processed_input = command.sequence;
         }
         if (search || duel || survival || zombies) {
             // Allow ordinary packet jitter, but a single sample cannot
@@ -1351,8 +1339,27 @@ void ServerGame::send_snapshots(eng::IServerTransport& net) {
         if (tick_ % 300 == 0)
             eng::log::info("Visibility: player {} sent {} enemies", recipient, enemies);
         snapshot.objectives = objectives_.state;
-        if (coop_mode(mode()))
-            snapshot.survival = survival_view(slot->replicated);
+        if (coop_mode(mode())) {
+            auto& view = snapshot.survival;
+            view = survival_view(slot->replicated);
+            // A watcher borrows a viewpoint, never its owner's Use progress.
+            if (slot->alive && phase_ == MatchPhase::Playing) {
+                for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
+                    if (view.revive_ticks[id] && players_[id]->down.reviver == recipient) {
+                        view.reviving = id;
+                        break;
+                    }
+                }
+                // Another player can finish the last board later in this tick.
+                if (mode() == MatchMode::Zombies && view.reviving == kNoPlayer &&
+                    slot->repair_ticks && slot->repairing &&
+                    *slot->repairing < economy_.boards.size() &&
+                    economy_.boards[*slot->repairing] < kWindowBoards) {
+                    view.repair_window = static_cast<std::uint8_t>(*slot->repairing);
+                    view.repair_ticks = slot->repair_ticks;
+                }
+            }
+        }
         if (mode() == MatchMode::Zombies) {
             snapshot.zombies = zombie_views(source);
             snapshot.economy = economy_;
@@ -2627,11 +2634,7 @@ std::array<Interaction, kMaxPlayers> ServerGame::hold_inputs() const {
             continue;
         const auto& p = *players_[id];
         const auto& cmd = p.last_command;
-        const bool moving = !p.state.on_ground ||
-                            glm::length(glm::vec2{p.state.velocity.x, p.state.velocity.z}) > 0.1f ||
-                            has_button(cmd, Button::Forward) || has_button(cmd, Button::Back) ||
-                            has_button(cmd, Button::Left) || has_button(cmd, Button::Right) ||
-                            has_button(cmd, Button::Jump);
+        const bool moving = moving_for_interaction(p.state, cmd);
         inputs[id] = {has_button(cmd, Button::Use), moving, p.damaged};
     }
     return inputs;
@@ -2788,6 +2791,14 @@ void ServerGame::open_vote() {
         options, [&](std::size_t i) { return i >= operator_maps_ && eligible(i); });
     if (featured != options.end() && featured != options.begin())
         std::iter_swap(options.begin() + 1, featured);
+    // Keep the scheduled default and featured map. Reserve the third
+    // option for a rematch when the current map is still in the pool.
+    if (options.size() > 3 && rotation_index_ < rotation_.size() && eligible(current) &&
+        rotation_[current].name == map_name_ && rotation_[current].mode == mode()) {
+        const auto rematch = std::find(options.begin() + 2, options.end(), current);
+        if (rematch != options.end())
+            std::iter_swap(options.begin() + 2, rematch);
+    }
     for (const auto index : options) {
         const auto& entry = rotation_[index];
         if (!eligible(index))
@@ -3239,7 +3250,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         player.view_yaw = 0;
         player.view_pitch = 0;
         player.last_class_choice.reset();
-        player.starved_ticks = 0;
+        player.input_timing = {};
         player.input_packets_this_second = 0;
         player.view_tick = player.pending.empty() ? 0 : player.view_tick;
         player.bot_state = {};

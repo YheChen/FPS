@@ -920,6 +920,90 @@ TEST_CASE("snapshots are unreliable, sequenced, and ack the client's inputs", "[
     CHECK(acked.back().last_processed_input == 6);
 }
 
+TEST_CASE("An eight-tick client stall does not leave input permanently behind",
+          "[server][prediction][stutter][replay]") {
+    const auto map = box_map(flat_floor(60), default_spawns());
+    Harness h(map);
+    REQUIRE(h.join(1, "runner") == 0);
+    TempDir dir;
+    const auto path = dir.file("stall.replay");
+    h.game.start_recording(path);
+    h.tick(60);
+    const auto start = h.observed(1, 0);
+    REQUIRE(start);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, map.meshes);
+    game::Prediction client(world, start->position, map.markers.traversal);
+    client.reconcile(start->position, start->velocity, true, 0);
+    const auto send = [&](bool forward, bool fire) {
+        game::InputCommand cmd;
+        cmd.sequence = ++h.sequence[1];
+        game::set_button(cmd, game::Button::Forward, forward);
+        game::set_button(cmd, game::Button::Fire, fire);
+        client.tick(cmd);
+        h.net.queue_message(1, test::input_bytes(cmd.sequence, cmd), eng::NetChannel::Sequenced);
+    };
+
+    // The render loop can emit eight ticks after one long frame. The server
+    // was still advancing during the stall. Resume at exactly one input per
+    // tick, so the old FIFO would keep seven queued indefinitely.
+    h.tick(8);
+    for (int i = 0; i < 8; ++i)
+        send(true, false);
+    std::size_t first_backlog = 0;
+    int first_caught_up = 0;
+    int confirmed = 0;
+    int shots = 0;
+    float worst_error = 0;
+    for (int elapsed = 1; elapsed <= 121; ++elapsed) {
+        h.net.clear();
+        if (elapsed > 1)
+            send(elapsed <= 60, elapsed == 12);
+        h.pump();
+        h.tick();
+        shots += static_cast<int>(h.net.count(MsgType::FireEvent));
+        if (h.game.current_tick() % game::kSnapshotDivisor)
+            continue;
+        const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE(frames.size() == 1);
+        const auto& frame = frames.front();
+        REQUIRE(frame.players.size() == 1);
+        const auto& sp = frame.players.front();
+        const game::PlayerState state{sp.position,
+                                      sp.velocity,
+                                      (sp.flags & game::kFlagOnGround) != 0,
+                                      (sp.flags & game::kFlagCrouching) != 0,
+                                      (sp.flags & game::kFlagSprinting) != 0,
+                                      sp.tech};
+        const auto result =
+            client.reconcile(state, frame.last_processed_input, sp.yaw, frame.server_tick);
+        REQUIRE(result.replayed == h.sequence[1] - frame.last_processed_input);
+        if (elapsed == 1)
+            first_backlog = result.replayed;
+        if (first_caught_up != 0) {
+            worst_error = std::max(worst_error, result.error_meters);
+            ++confirmed;
+        } else if (result.replayed == 0) {
+            first_caught_up = elapsed;
+        }
+    }
+    CAPTURE(first_backlog, first_caught_up, confirmed, worst_error, client.pending().size());
+    CHECK(first_backlog == 7);
+    CHECK(first_caught_up == 4);
+    CHECK(confirmed == 39);
+    CHECK(worst_error < 0.0001f);
+    CHECK(client.pending().empty());
+    CHECK(client.predicted_tick() == h.game.current_tick());
+    CHECK(shots == 1);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.checksum() == h.game.replay_checksum());
+}
+
 TEST_CASE("a gap in the input stream is waited out, then skipped", "[server]") {
     Harness h;
     REQUIRE(h.join(1, "laggy"));
@@ -3104,6 +3188,40 @@ TEST_CASE("Featured rotation remaps an active hash and rejects invalid files and
     CHECK(h.game.map_name() == home.name);
 }
 
+TEST_CASE("Local rematch shortens the intermission without a second payout", "[server][results]") {
+    Harness h;
+    h.game.request_local_rematch();
+    CHECK(h.game.phase() == game::MatchPhase::Playing);
+    h.tick(17900);
+    REQUIRE(h.join(1, "player"));
+    h.tick(120);
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    REQUIRE(h.net.count(MsgType::MatchSummary) == 1);
+    h.game.request_local_rematch();
+    h.game.request_local_rematch();
+    h.tick(1);
+    CHECK(h.game.phase() == game::MatchPhase::Playing);
+    CHECK(h.net.count(MsgType::MatchSummary) == 1);
+}
+
+TEST_CASE("Large rotations keep the scheduled default and a rematch vote", "[server][results]") {
+    Harness h;
+    h.game.set_map_rotation({rotation_entry(kMapName, 60), rotation_entry("maps/b.glb", 60),
+                             rotation_entry("maps/c.glb", 60), rotation_entry("maps/d.glb", 60),
+                             rotation_entry("maps/e.glb", 60)});
+    h.tick(17900);
+    REQUIRE(h.join(1, "player"));
+    h.tick(120);
+    const auto votes = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(votes.empty());
+    const auto& choices = votes.back().choices;
+    REQUIRE(choices.size() == 3);
+    CHECK(choices.front().map == "maps/b.glb");
+    CHECK(std::any_of(choices.begin(), choices.end(), [](const auto& item) {
+        return item.map == kMapName && item.mode == game::MatchMode::Tdm;
+    }));
+}
+
 TEST_CASE("the map advances at match end and everyone is told", "[server][rotation]") {
     Harness h;
     h.game.set_map_rotation(two_map_rotation());
@@ -3427,8 +3545,14 @@ TEST_CASE("survivors can revive in place and bleed out without a normal respawn"
         game::set_button(help, game::Button::Use, true);
         h.drive(1, help, 90);
         CHECK(latest().survival.revive_ticks[1] >= 88);
+        CHECK(latest().survival.reviving == 1);
+        const auto other = decode_to(h.net.sent, 2, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(other.empty());
+        CHECK(other.back().survival.revive_ticks[1] >= 88);
+        CHECK(other.back().survival.reviving == game::kNoPlayer);
         h.drive(1, {}, 3);
         CHECK(latest().survival.revive_ticks[1] == 0);
+        CHECK(latest().survival.reviving == game::kNoPlayer);
         h.drive(1, help, 179);
         CHECK(h.net.count(MsgType::PlayerRespawned) == 0);
         h.drive_tick(1, help);
@@ -3752,13 +3876,56 @@ TEST_CASE("an unopened area never sends a zombie, opening its barrier wakes its 
     CHECK(first_zombie(h.game)->window == 1);
 }
 
-TEST_CASE("window damage, repairs and purchases replay from inputs",
-          "[server][zombies][economy][replay]") {
+namespace {
+
+game::MapGeometry repair_room() {
     auto map = zombie_room({{0, 1, 0}});
     map.markers.wallguns = {{{1.8f, 1.5f, 0}, game::kSmgSlot, 300, 75, {-1, 0, 0}}};
     map.markers.windows = {{{0, 0, -2}, {0, 0, 1}, 0}};
     map.markers.zombie_spawns = {{{2, 0, -4}, 0, 0}};
     map.meshes.push_back(test::box({1, 1.5f, -2}, {0.6f, 3, 0.25f}));
+    return map;
+}
+
+}  // namespace
+
+TEST_CASE("window progress is private and restarts after looking away",
+          "[server][zombies][economy]") {
+    Harness h(repair_room());
+    REQUIRE(h.join(1, "repairer") == 0);
+    for (int i = 0; i < 450 && h.game.economy().boards[0] == game::kWindowBoards; ++i)
+        h.drive_tick(1, {});
+    REQUIRE(h.game.economy().boards[0] == game::kWindowBoards - 1);
+    REQUIRE(h.join(2, "watcher") == 1);
+    const auto latest = [&](std::uint32_t peer) {
+        const auto frames = decode_to(h.net.sent, peer, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE_FALSE(frames.empty());
+        return frames.back().survival;
+    };
+    game::InputCommand use;
+    game::set_button(use, game::Button::Use, true);
+    h.drive(1, use, 9);
+    CHECK(latest(1).repair_window == 0);
+    CHECK(latest(1).repair_ticks >= 7);
+    CHECK(latest(2).repair_window == game::kNoRepairWindow);
+    CHECK(latest(2).repair_ticks == 0);
+
+    use.yaw = 1.57f;  // The wall gun replaces the window, still holding Use.
+    h.drive(1, use, game::kSnapshotDivisor);
+    CHECK(latest(1).repair_window == game::kNoRepairWindow);
+    CHECK(latest(1).repair_ticks == 0);
+    CHECK(h.game.economy().points[0] == game::kZombieStartPoints);
+    use.yaw = 0.0f;
+    h.drive(1, use, game::kSnapshotDivisor);
+    CHECK(latest(1).repair_ticks > 0);
+    CHECK(latest(1).repair_ticks <= game::kSnapshotDivisor);
+    h.drive(1, {}, game::kSnapshotDivisor);
+    CHECK(latest(1).repair_ticks == 0);
+}
+
+TEST_CASE("window damage, repairs and purchases replay from inputs",
+          "[server][zombies][economy][replay]") {
+    auto map = repair_room();
     Harness h(map);
     TempDir dir;
     const auto file = dir.file("windows.replay");

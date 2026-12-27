@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 
 #include "engine/core/log.h"
 #include "engine/rendering/gl.h"
+#include "game/client/map_draws.h"
 #include "game/shared/map_chunks.h"
 
 namespace game {
@@ -52,15 +55,43 @@ glm::mat4 MapRenderer::load(const eng::GltfModel& model, eng::Sky::Params& sky) 
     masked_.clear();
     transparent_.clear();
     batches_.clear();
+    meshes_.clear();
+    last_view_.reset();
     eng::Bounds bounds;
-    for (const auto& chunk : map_chunks(model)) {
+    const auto chunks = map_chunks(model);
+    std::size_t vertices = 0;
+    std::size_t indices = 0;
+    for (const auto& chunk : chunks) {
+        vertices += chunk.mesh.vertices.size();
+        indices += chunk.mesh.indices.size();
+    }
+    // A single GL draw takes a signed count. Fall back to the per-chunk
+    // buffers if the entire map cannot be addressed in a single draw.
+    const bool pack = !baseline_ && vertices <= std::numeric_limits<std::uint32_t>::max() &&
+                      indices <= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max());
+    eng::MeshData packed;
+    if (pack) {
+        packed.vertices.reserve(vertices);
+        packed.indices.reserve(indices);
+    }
+    for (const auto& chunk : chunks) {
         bounds.expand(chunk.bounds.min);
         bounds.expand(chunk.bounds.max);
         const auto material = chunk.material < 0
                                   ? eng::GltfMaterial{}
                                   : model.materials[static_cast<std::size_t>(chunk.material)];
-        batches_.push_back({eng::GpuMesh::upload(chunk.mesh), chunk.bounds, material});
+        MapDraw range;
+        if (pack) {
+            range = append_map_draw(packed, chunk.mesh);
+        } else {
+            range.mesh = meshes_.size();
+            meshes_.push_back(eng::GpuMesh::upload(chunk.mesh));
+            range.count = meshes_.back().index_count();
+        }
+        batches_.push_back({range, chunk.bounds, material});
     }
+    if (!packed.indices.empty())
+        meshes_.push_back(eng::GpuMesh::upload(packed));
     for (const auto& batch : batches_) {
         if (batch.material.alpha_mode == eng::AlphaMode::Mask)
             masked_.push_back(&batch);
@@ -83,16 +114,44 @@ const eng::Texture2D& MapRenderer::texture(int index, const eng::Texture2D& fall
                : fallback;
 }
 
+void MapRenderer::prepare_camera(const glm::mat4& view_projection) {
+    // The AO prepass and lighting pass use the exact same projection.
+    // Sun cascades test their own bounds, including offscreen casters.
+    if (!baseline_ && last_view_ && *last_view_ == view_projection)
+        return;
+    for (auto& batch : batches_)
+        batch.visible = in_view(view_projection, batch.bounds);
+    last_view_ = view_projection;
+}
+
+void MapRenderer::submit(const MapDraw& range) const {
+    meshes_[range.mesh].draw_range(range.first, range.count);
+}
+
 int MapRenderer::depth(const eng::Shader& shader, const eng::Shader& masked,
                        const glm::mat4& depth_matrix, const eng::Texture2D& white,
-                       bool cull_front) const {
+                       bool cull_front) {
     int calls = 0;
     static_geometry(shader);
+    if (!cull_front)
+        prepare_camera(depth_matrix);
+    const auto visible = [&](const Batch& batch) {
+        return cull_front ? in_view(depth_matrix, batch.bounds) : batch.visible;
+    };
+    MapDraw pending;
     for (const auto& batch : batches_) {
-        if (batch.material.alpha_mode != eng::AlphaMode::Opaque ||
-            !in_view(depth_matrix, batch.bounds))
+        if (batch.material.alpha_mode != eng::AlphaMode::Opaque || !visible(batch))
             continue;
-        batch.mesh.draw();
+        if (pending.count && pending.extend(batch.range))
+            continue;
+        if (pending.count) {
+            submit(pending);
+            ++calls;
+        }
+        pending = batch.range;
+    }
+    if (pending.count) {
+        submit(pending);
         ++calls;
     }
     if (masked_.empty())
@@ -105,11 +164,11 @@ int MapRenderer::depth(const eng::Shader& shader, const eng::Shader& masked,
     if (cull_front)
         glDisable(GL_CULL_FACE);
     for (const auto* batch : masked_) {
-        if (!in_view(depth_matrix, batch->bounds))
+        if (!visible(*batch))
             continue;
         texture(batch->material.base_color_image, white).bind(0);
         masked.set_vec2("u_coverage", coverage(batch->material));
-        batch->mesh.draw();
+        submit(batch->range);
         ++calls;
     }
     if (cull_front)
@@ -119,16 +178,26 @@ int MapRenderer::depth(const eng::Shader& shader, const eng::Shader& masked,
 }
 
 void MapRenderer::draw(const Batch& batch, const eng::Shader& shader, const eng::Texture2D& white,
-                       const eng::Texture2D& flat) const {
+                       const eng::Texture2D& flat, const eng::GltfMaterial* previous) const {
     const auto& m = batch.material;
-    texture(m.base_color_image, white).bind(0);
-    texture(m.normal_image, flat).bind(3);
-    shader.set_float("u_normal_strength", m.normal_image < 0 ? 0.0f : m.normal_scale);
-    shader.set_vec3("u_tint", glm::vec3{m.base_color});
-    shader.set_vec3("u_emissive", m.emissive);
-    shader.set_vec2("u_metallic_roughness", {m.metallic, m.roughness});
-    shader.set_vec2("u_coverage", coverage(m));
-    batch.mesh.draw();
+    // Most kit surfaces change only the tint. Keep the state cache local
+    // to one shader pass so a weapon or cutout draw cannot invalidate it.
+    if (!previous || previous->base_color_image != m.base_color_image)
+        texture(m.base_color_image, white).bind(0);
+    if (!previous || previous->normal_image != m.normal_image)
+        texture(m.normal_image, flat).bind(3);
+    if (!previous || previous->normal_image != m.normal_image ||
+        previous->normal_scale != m.normal_scale)
+        shader.set_float("u_normal_strength", m.normal_image < 0 ? 0.0f : m.normal_scale);
+    if (!previous || previous->base_color != m.base_color)
+        shader.set_vec3("u_tint", glm::vec3{m.base_color});
+    if (!previous || previous->emissive != m.emissive)
+        shader.set_vec3("u_emissive", m.emissive);
+    if (!previous || previous->metallic != m.metallic || previous->roughness != m.roughness)
+        shader.set_vec2("u_metallic_roughness", {m.metallic, m.roughness});
+    if (!previous || coverage(*previous) != coverage(m))
+        shader.set_vec2("u_coverage", coverage(m));
+    submit(batch.range);
 }
 
 int MapRenderer::opaque(const eng::Shader& shader, const std::optional<eng::Shader>& cutout,
@@ -138,16 +207,19 @@ int MapRenderer::opaque(const eng::Shader& shader, const std::optional<eng::Shad
     shader.set_mat3("u_normal_matrix", glm::mat3{1.0f});
     shader.set_int("u_blend", 0);
     transparent_.clear();
+    prepare_camera(view_projection);
     int calls = 0;
+    const eng::GltfMaterial* previous = nullptr;
     for (const auto& batch : batches_) {
-        if (batch.material.alpha_mode == eng::AlphaMode::Mask ||
-            !in_view(view_projection, batch.bounds))
+        if (batch.material.alpha_mode == eng::AlphaMode::Mask || !batch.visible)
             continue;
         if (batch.material.alpha_mode == eng::AlphaMode::Blend) {
             transparent_.push_back(&batch);
             continue;
         }
-        draw(batch, shader, white, flat);
+        draw(batch, shader, white, flat, previous);
+        if (!baseline_)
+            previous = &batch.material;
         ++calls;
     }
     if (cutout) {
@@ -156,7 +228,7 @@ int MapRenderer::opaque(const eng::Shader& shader, const std::optional<eng::Shad
         cutout->set_mat3("u_normal_matrix", glm::mat3{1.0f});
         cutout->set_int("u_blend", 0);
         for (const auto* batch : masked_) {
-            if (in_view(view_projection, batch->bounds)) {
+            if (batch->visible) {
                 draw(*batch, *cutout, white, flat);
                 ++calls;
             }

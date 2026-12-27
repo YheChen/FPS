@@ -8,6 +8,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "engine/assets/gltf_loader.h"
+#include "game/client/map_draws.h"
 
 namespace {
 
@@ -152,6 +153,57 @@ TEST_CASE("perspective culling follows the camera and handles boxes behind it", 
     CHECK_FALSE(game::in_view(vp, {{0, -1, -1}, {1, 1, 1}}));
     CHECK_FALSE(game::in_view(vp, {{2, -1, -1}, {2.5f, 1, 1}}));
     CHECK_FALSE(game::in_view(vp, {{13, -1, -1}, {14, 1, 1}}));
+}
+
+TEST_CASE("Packed map draws keep world vertices, winding and gaps between opaque runs", "[map]") {
+    eng::GltfModel model;
+    model.materials.emplace_back();
+    model.materials.emplace_back().alpha_mode = eng::AlphaMode::Mask;
+    model.materials.emplace_back().alpha_mode = eng::AlphaMode::Blend;
+    auto& primitives = model.meshes.emplace_back().primitives;
+    for (int material : {0, -1, 1, 2})
+        primitives.push_back({eng::MeshData::unit_cube(), material});
+    instance(model, "crate", {0, 2, 0});
+    instance(model, "stack", {30, 1, 4});
+    model.nodes.back().transform[0][0] = -1;
+
+    const auto chunks = game::map_chunks(model);
+    REQUIRE(chunks.size() == 8);
+    eng::MeshData packed;
+    std::size_t vertices = 0;
+    std::size_t indices = 0;
+    for (const auto& chunk : chunks) {
+        const auto draw = game::append_map_draw(packed, chunk.mesh);
+        CHECK(draw.first == indices);
+        CHECK(draw.count == chunk.mesh.indices.size());
+        indices += chunk.mesh.indices.size();
+        vertices += chunk.mesh.vertices.size();
+        REQUIRE(packed.vertices.size() == vertices);
+        REQUIRE(packed.indices.size() == indices);
+        for (std::size_t i = 0; i < draw.count; ++i) {
+            const auto& before = chunk.mesh.vertices.at(chunk.mesh.indices.at(i));
+            const auto& after = packed.vertices.at(packed.indices.at(draw.first + i));
+            CHECK(after.position == before.position);
+            CHECK(after.uv == before.uv);
+            CHECK(after.normal == before.normal);
+            CHECK(after.tangent == before.tangent);
+        }
+    }
+}
+
+TEST_CASE("Depth draws combine consecutive cells but never cross another mesh or skipped range",
+          "[map]") {
+    game::MapDraw draw{0, 15, 9};
+    REQUIRE(draw.extend({0, 24, 6}));
+    CHECK(draw.first == 15u);
+    CHECK(draw.count == 15u);
+    CHECK_FALSE(draw.extend({0, 36, 12}));
+    CHECK_FALSE(draw.extend({1, 30, 12}));
+    CHECK_FALSE(draw.extend({0, 0, 15}));
+    CHECK(draw.first == 15u);
+    CHECK(draw.count == 15u);
+    REQUIRE(draw.extend({0, 30, 12}));
+    CHECK(draw.count == 27u);
 }
 
 }  // namespace

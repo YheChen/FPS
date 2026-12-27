@@ -7,10 +7,8 @@
 // header, never <glad/gl.h> directly, so the divergence lives in one place.
 #if defined(__EMSCRIPTEN__)
 #include <GLES3/gl3.h>
-// Desktop-only tokens that GLES 3.0 lacks but our code references. The
-// default WebGL framebuffer is already sRGB-correct, so enabling
-// GL_FRAMEBUFFER_SRGB is both unnecessary and undefined here; we guard
-// the call site, but define the token so shared code still compiles.
+// GLES 3.0 lacks this desktop token. Guard the call sites and apply
+// the sRGB transfer function in the final shader on WebGL.
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
 #endif

@@ -35,6 +35,7 @@
 #include "game/shared/highlight.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
+#include "game/shared/input_queue.h"
 #include "game/shared/kill_cam.h"
 #include "game/shared/lag_comp.h"
 #include "game/shared/map_geometry.h"
@@ -130,6 +131,11 @@ public:
     std::uint16_t intermission_ticks() const { return static_cast<std::uint16_t>(restart_ticks_); }
     void set_competition(const RoomSettingsMsg& settings);
     void hold_warmup(bool hold) { hold_warmup_ = hold; }
+    // LocalMatch uses the normal end-of-match transition on its next tick.
+    void request_local_rematch() {
+        if (phase_ == MatchPhase::Ended && !series_ && !hold_intermission_ && rotation_.empty())
+            restart_ticks_ = 1;
+    }
     void hold_intermission(bool hold) { hold_intermission_ = hold; }
     void pause_match(Team team, bool immediate = false);
     void resume_match();
@@ -319,7 +325,7 @@ private:
         std::uint32_t last_processed_input = 0;
         std::map<std::uint32_t, InputCommand> pending;  // seq -> command
         InputCommand last_command;                      // reused when starved
-        int starved_ticks = 0;
+        InputTiming input_timing;
 
         // The last couple of seconds of where this player was looking, so a
         // victim can be shown their own death from the killer's eyes.

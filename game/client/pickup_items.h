@@ -7,11 +7,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <format>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include "engine/physics/physics_world.h"
+#include "game/client/interaction_hud.h"
+#include "game/client/pickup_prompt.h"
+#include "game/shared/penetration.h"
 
 #include "engine/rendering/camera.h"
 #include "game/client/hud_layout.h"
@@ -134,10 +140,19 @@ void submit_pickups(const auto& net, std::span<const PickupSpawn> layout, float 
 
 inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera,
                             std::span<const PickupSpawn> layout, bool touch,
-                            const Settings& settings) {
+                            const Settings& settings, const eng::PhysicsWorld& world,
+                            const Loadout& loadout, const Arsenal& arsenal, bool active) {
     if (!net.has_pickup_state(layout.size()) || net.match_phase() != MatchPhase::Playing) {
         return;
     }
+    const Health hp{net.self_health(), 100.0f * net.rules().health_scale,
+                    static_cast<float>(net.self_armor())};
+    const auto target =
+        active
+            ? pickup_prompt(layout, net.pickup_ticks(), hp, loadout, arsenal, camera.position,
+                            camera.forward(),
+                            [&](glm::vec3 p) { return blast_visible(world, camera.position, p); })
+            : std::nullopt;
     for (std::size_t i = 0; i < layout.size(); ++i) {
         const auto& item = layout[i];
         const auto ticks = net.pickup_ticks()[i];
@@ -145,6 +160,13 @@ inline void draw_pickup_hud(const NetClient& net, const eng::Camera& camera,
             continue;
         }
         const auto style = pickup_ui::style(item.kind);
+        if (target && i == target->index) {
+            draw_interaction(camera, item.position + glm::vec3{0, 0.62f, 0},
+                             std::format("{}  /  {}", style.name,
+                                         target->useful ? "Walk over to collect" : "Already full"),
+                             !target->useful);
+            continue;
+        }
         const auto label = ticks == 0 ? std::string(style.name)
                                       : std::format("{}  {}s", style.name, (ticks + 59) / 60);
         draw_world_label(camera, item.position + glm::vec3{0.0f, 1.16f, 0.0f}, label, style.tint);

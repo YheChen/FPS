@@ -114,14 +114,28 @@
   #status { color: #cad7e4; }
   #percent { float: right; color: #ffcf45; font-variant-numeric: tabular-nums; }
   #retry { margin-top: 1.4rem; }
-  #retry, #update {
+  #retry, #update, #capture-mouse {
     padding: .8rem 1.4rem;
     border: 0;
     color: #0b1017;
     background: #ffcf45;
     cursor: pointer;
   }
-  :is(#retry, #update):is(:hover, :focus-visible) { background: #ffe098; }
+  :is(#retry, #update, #capture-mouse):is(:hover, :focus-visible) { background: #ffe098; }
+  #capture {
+    position: fixed;
+    top: 68%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: max-content;
+    max-width: min(90vw, 25rem);
+    padding: .45rem;
+    background: #0b1017ed;
+    text-align: center;
+    font: 600 .875rem/1.4 system-ui, sans-serif;
+  }
+  #capture-message:not(:empty) { margin: .3rem .5rem .7rem; }
+  #capture-mouse { font: inherit; }
   #update {
     position: fixed;
     top: max(.75rem, env(safe-area-inset-top));
@@ -281,6 +295,10 @@
   </details>
 </aside>
 <button id="update" hidden>Update ready — reload</button>
+<div id="capture" hidden>
+  <div id="capture-message" role="status"></div>
+  <button id="capture-mouse" aria-describedby="capture-message">Capture mouse</button>
+</div>
 <div id="rotate" role="status">Rotate your phone to play</div>
 <script type="text/javascript">
   var Module = (function () {
@@ -309,8 +327,61 @@
       }, { capture: true, once: true });
     }
 
+    // An SDL request can be deferred until a gesture and still be denied by
+    // the browser. Relative mode alone does not mean the pointer is locked.
+    const capture = document.getElementById('capture');
+    const captureMessage = document.getElementById('capture-message');
+    const captureButton = document.getElementById('capture-mouse');
+    let mouseAllowed = false;
+    let retryPending = false;
+    function setMouseCapture(playing) {
+      mouseAllowed = playing && !touchEnabled && splash.hidden;
+      const hidden = !mouseAllowed || document.pointerLockElement === canvas;
+      if (capture.hidden === hidden) return;
+      capture.hidden = hidden;
+      if (!hidden) {
+        captureButton.hidden = !canvas.requestPointerLock;
+        captureButton.textContent = 'Capture mouse';
+        captureMessage.textContent = captureButton.hidden ?
+          'Mouse capture is unavailable. Try another browser or use a controller.' : '';
+      }
+    }
+    function denied() {
+      retryPending = false;
+      if (capture.hidden || document.pointerLockElement === canvas) return;
+      captureMessage.textContent = 'Mouse capture was blocked. Allow it for this site and try again.';
+      captureButton.textContent = 'Retry mouse capture';
+    }
+    document.addEventListener('pointerlockerror', denied);
+    document.addEventListener('pointerlockchange', () => {
+      if (document.pointerLockElement === canvas) {
+        // A permission prompt can resolve after the user opened the menu.
+        if (retryPending && !mouseAllowed) document.exitPointerLock();
+        capture.hidden = true;
+      }
+      retryPending = false;
+    });
+    // SDL listens for mouse-down on the canvas and mouse-up on the
+    // document. Keep the whole retry gesture away from combat controls.
+    captureButton.addEventListener('mouseup', event => event.stopPropagation());
+    for (const keyEvent of ['keydown', 'keyup']) {
+      captureButton.addEventListener(keyEvent, event => {
+        if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
+      });
+    }
+    captureButton.addEventListener('click', async () => {
+      if (capture.hidden || captureButton.hidden) return;
+      canvas.focus({ preventScroll: true });
+      retryPending = true;
+      try {
+        // Older browsers return void and signal failure with pointerlockerror.
+        await canvas.requestPointerLock();
+      } catch { denied(); }
+    });
+
     function fail(message) {
       if (!retry.hidden) return;
+      setMouseCapture(false);
       if (document.pointerLockElement === canvas) document.exitPointerLock();
       splash.hidden = false;
       document.getElementById('track').hidden = true;
@@ -340,6 +411,7 @@
     return {
       canvas: canvas,
       touchEnabled: touchEnabled,
+      setMouseCapture: setMouseCapture,
       setStatus: function (text) {
         if (!retry.hidden) return;
         if (!text) {

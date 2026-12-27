@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 57, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 59, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -79,8 +79,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 53 | LibraryPage | S→C | R | on listing | ≤ 726 B | up to four shared maps |
 | 54 | LibraryResult | S→C | R | on action or listing error | 4 or 61 B | action, status and map identifier |
 | 55 | DeathRecap | S→**victim** | R | on death (M140) | 16 B | killer, source, weapon, HP dealt, HP received and killer HP |
-| 56 | PartyAction | C→S | R | on player action | 2 B | join, toggle ready, leave, leave together or play again |
-| 57 | PartyState | S→C | R | on private party changes | 3–83 B | return to lobby, member count and peer readiness |
+| 56 | PartyAction | C→S | R | on player action | 2 B | join, toggle ready, leave, leave together, rematch or open party lobby |
+| 57 | PartyState | S→C | R | on private party changes | 3–83 B | lobby state, member count and peer readiness |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -147,7 +147,7 @@ sockets, incompatible guns and truncated records reject the entire message.
 | 6 | foregrip | grip | all primaries |
 | 7 | extended magazine | magazine | all primaries and the pistol |
 
-Replay version 18 uses the same class record for each player in the
+Replay version 19 uses the same class record for each player in the
 starting roster, for joining players and for later changes. The replay
 stores the original arsenal. Playback applies each player's modifiers
 once at spawn. Earlier replay versions are rejected.
@@ -405,7 +405,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 18 replay. The replay stores
+the settings in a room reply and a version 19 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -438,26 +438,37 @@ numbers continue across the reset.
 If the server declines a creator's request, it sends that player the current
 `RoomInfo` without a reset.
 
-### Private parties (M141, protocol 57, reliable)
+### Private parties (M141 and M145, protocol 59, reliable)
 
-**PartyAction** carries one u8. Values are 0 to join, 1 to toggle party
-readiness, 2 to leave the party while staying in the room, 3 to return
-together to the lobby and 4 to play again. The server derives identity
-from the connection. Only the host can request the group actions, and
-party readiness is independent of competition ready-up. The host must
-belong to the party to use either group action. Play Again requires an
-ended match and reuses the current private room settings. Replacing a
-match clears party ready flags while keeping the member list.
+**PartyAction** carries one u8. The server derives the actor from the
+connection. Only private players can send actions. Spectators cannot act.
 
-**PartyState** starts with two u8 fields, a return-to-lobby flag (0 or 1)
-and a member count (0–16). Each member has a unique nonzero u32 peer ID
-from `PlayerJoined` and a u8 ready flag (0 or 1). Private players receive
-their own `PlayerJoined` too, including after a new welcome. This keeps
-party status tied to the same human when player slots move.
+| Value | Action |
+| --- | --- |
+| 0 | Join the party. |
+| 1 | Toggle party readiness independently of competition ready-up. |
+| 2 | Leave the party and stay in the room. |
+| 3 | Leave together. A host in the party sends members back to their individual menus. |
+| 4 | Rematch. A lone host or a host in the party can restart an ended match with the current settings. An unfinished series still controls map changes. |
+| 5 | Return to the connected party lobby after a single match. Only the host in the party can request this. |
 
-A roster replaces the previous list. A group departure sends the return
-flag with an empty list only to party members. An empty list with the
-flag clear leaves the recipient in the room.
+Entering the party lobby keeps the room code and roster. The server holds
+the end of intermission until the host starts a match or leaves the party.
+If any player outside the party is present, the server holds for at most
+60 cumulative seconds with such players. Ready flags clear on entry and
+on match reset. Hosting a rematch does not require social readiness.
+
+**PartyState** starts with a u8 state and a u8 member count (0–16).
+Each member has a unique nonzero u32 peer ID from `PlayerJoined` and a
+u8 ready flag (0 or 1). Private players receive their own `PlayerJoined`
+too, including after a new welcome. This keeps party status tied to the
+same human when player slots move.
+
+A roster replaces the previous list. State 0 is ordinary membership,
+including an empty party. State 1 requires an empty roster and directs
+the recipient to disconnect. State 2 requires a nonempty roster and
+shows the connected party lobby. Only party members receive 1 or 2.
+All other state values are invalid.
 
 ### CompetitionAction and CompetitionState (M96, protocol 37, reliable)
 
@@ -561,6 +572,19 @@ damage and enforces a shared cooldown for both attacks. With the sniper
 equipped, a command can set both Aim and Fire to shoot accurately on the
 first tick of raising the scope.
 
+The server simulates one command per player per tick. A missing sequence
+can wait six ticks for a redundant copy. After three consecutive ticks
+with more than one pending command, the server combines consecutive
+repeats of the applied buttons and weapon slot without purchases. It uses
+the last repeat's aim and sequence, preserving the first sample of each
+press and release. It never combines across a missing sequence. A snapshot
+acknowledges every sample through the selected sequence, so the predictor
+retires skipped samples alongside the simulated one.
+
+Replay version 19 uses this scheduling rule on the same recorded arrivals.
+Version 18 could simulate an older input from the same burst and produce
+a different checksum. The network packet layout remains unchanged.
+
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
 connection on the packet that crosses it; the counter resets every 60 ticks.
 Ten malformed messages (`kMaxBadMessages`) also kick.
@@ -623,7 +647,7 @@ door closes. An omitted delta section inherits the acknowledged mask.
 The client rejects bits outside the loaded map's door count and applies
 the mask to collision before replaying pending inputs.
 
-Replay version 18 stores the starting mask (u32) after the Zombies crowd
+Replay version 19 stores the starting mask (u32) after the Zombies crowd
 size and before the weapon count. Control 9 opens a door and 10 closes
 one. Each carries a zero-based door index (0–31) in the peer field and
 two zero bytes after the control code. Playback checks the mask and
@@ -680,7 +704,7 @@ bit 6, and only Zombies uses bits 8–10.
 | 3 | strikes | u8 count 0–16, then 19 bytes per strike |
 | 4 | sentries | u8 count 0–16, then 20 bytes per sentry |
 | 5 | rockets | u8 count 0–32, then 29 bytes per rocket |
-| 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 12 + 4·downed B in Survival and Zombies |
+| 6 | round or wave, including private funds | 26 B in Search & Destroy and Duel, 13 + 4·downed B in Survival, 15 + 4·downed B in Zombies |
 | 9 | Zombies economy | 93 B plus 2 B per modified player and 5 B per active or cooling trap, before hazards |
 | 10 | boss and acid | 1 B plus 6 B for a live boss and 8 B per acid projectile or patch |
 | 8 | zombies | u8 count 0–48, then 7 or 10 bytes per zombie (below), written after every other section |
@@ -816,7 +840,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 18 uses
+team flags even when a delta inherits those fields. Replay version 19 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -870,7 +894,7 @@ even round until a team leads after a complete pair. If a tie lasts through
 round 254 the server reuses round numbers starting at 13. Each team's
 `MatchState` score remains a u16 and keeps counting past seven.
 
-### Survival (M91, protocol 34)
+### Survival (M91 and M144, protocol 58)
 
 Team A's `MatchState` score is the wave reached (0–32000). During play the
 match timer reports seconds left in the break, zero during a wave. Revives
@@ -889,12 +913,18 @@ whenever a field changes, including the recipient's money alone.
 | boss_mask | u16 | zero or one visible team B slot, only on a fifth wave with enemies remaining |
 | bleed_ticks, revive_ticks | two u16 per set down bit, in ascending slot order | 1–900 ticks to bleed out, 0–180 ticks of revive progress |
 | money | u16 | recipient's funds, 0–16000 |
+| reviving | u8 | slot of the casualty this recipient is helping (0–15 with positive revive progress), or 255 |
+
+The revive timers are visible to teammates. Only a living team A recipient
+can have a private Use target. Watchers, including a player following the
+helper, see 255. The automatic solo rescue in Zombies fills the public
+timer without claiming a Use target.
 
 Both masks must fit the current presence mask and must be disjoint, even
 when inherited from the baseline. A replacement clears the timers of any
 slot absent from the new down mask.
 
-### Zombies (M126–133, protocol 53)
+### Zombies (M126–133 and M144, protocol 58)
 
 Up to eight players join team A. The server maintains the horde in its
 own pool of 64 entities. Team A's `MatchState` score is the round reached
@@ -911,6 +941,14 @@ eight-player total for that round, or 64 if that is larger, since a server
 measuring with `--zombie-crowd` keeps up to 64 up), `break_ticks` is 0–600, `boss_mask` is
 zero, and the down mask may name only team A players. Money keeps its
 Survival limit and stays at zero. Zombies uses a separate points balance.
+
+After `reviving`, Zombies appends `repair_window` and `repair_ticks` (u8
+each). Idle is exactly (255, 0). An active repair names window 0–15 with
+fewer than six boards and 1–44 ticks held by this recipient. A completed
+board at tick 45, a release or a switch to a different action clears the
+hold. A revive and a repair cannot be active together. The receiver checks
+the actor and board count after reconstructing the delta, including when
+the wave or economy was inherited.
 
 Section 9 comes after the wave and before the horde. It contains sixteen
 u32 points totals in player ID order (0–9,999,999), a u16 mask of open
@@ -977,7 +1015,7 @@ their predicted shots against the same capsules.
 by a zombie, a bloater blast or acid reports kill source 5 and killer
 255. A bloater burst uses GrenadeExploded with thrower 255.
 
-Replay version 18 writes the starting round (u16, 1–999) and optional
+Replay version 19 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
 open door mask. Other modes require 1 and 0 respectively. House rules
 remain part of the recording. Version 15 allows up to three teammates

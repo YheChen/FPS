@@ -31,6 +31,7 @@ public:
         std::shared_ptr<const BoxMap> custom = {}, HouseRules rules = {});
     bool active() const { return state_ != nullptr; }
     void stop();
+    void rematch();
 
     // Pass only unpaused frames. No elapsed wall time accumulates on pause.
     void advance(double frame_seconds);

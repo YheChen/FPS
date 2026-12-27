@@ -18,6 +18,7 @@
 #include "game/client/challenge_feed.h"
 #include "game/client/library_state.h"
 #include "game/client/moderation_state.h"
+#include "game/client/results.h"
 #include "game/client/rocket_view.h"
 #include "game/client/snapshot_loss.h"
 #include "game/client/voice_chat.h"
@@ -134,6 +135,7 @@ public:
     State state() const { return state_; }
     const char* state_name() const;
     // The notice can arrive in the same poll as a rejection or disconnect.
+    bool lost_connection() const { return lost_connection_; }
     bool updating() const { return updating_; }
     // Only meaningful in State::Rejected.
     RejectReason reject_reason() const { return reject_reason_; }
@@ -233,6 +235,8 @@ public:
     // Includes legacy records. Names are display labels and may repeat.
     const LeaderboardMsg& leaderboard() const { return leaderboard_; }
     bool level_up() const { return level_up_; }
+    const ResultsProgress& results() const { return results_; }
+    ResultsProgress& results() { return results_; }
     ChallengeFeed& challenges() { return challenges_; }
     NameCard summary_card(std::uint8_t id) const { return summary_cards_[id]; }
     float self_health() const { return self_health_; }
@@ -271,6 +275,9 @@ public:
     const RoundView& round() const { return round_; }
     const SurvivalView& survival() const { return survival_; }
     const ZombieEconomy& economy() const { return economy_; }
+    std::uint8_t repair_ticks(std::size_t window_index) const {
+        return survival_.repair_window == window_index ? survival_.repair_ticks : 0;
+    }
     const ZombieBossView& zombie_boss() const { return zombie_boss_; }
     const std::vector<AcidView>& acid() const { return acid_; }
     std::uint16_t money() const { return money_; }
@@ -417,6 +424,7 @@ private:
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;
     State state_ = State::Connecting;
+    bool lost_connection_ = false;
     bool updating_ = false;
     RejectReason reject_reason_ = RejectReason::VersionMismatch;
     std::uint8_t my_id_ = 0;
@@ -481,6 +489,7 @@ private:
     std::optional<MatchSummaryMsg> summary_;
     std::array<NameCard, kMaxPlayers> summary_cards_{};
     bool level_up_ = false;
+    ResultsProgress results_;
     std::optional<HighlightMsg> highlight_;
     std::vector<VoteChoice> vote_choices_;
     std::uint16_t match_seconds_ = 0;

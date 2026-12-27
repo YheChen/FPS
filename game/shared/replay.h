@@ -19,8 +19,9 @@
 
 namespace game {
 
-// Version 18 records the initial door mask and each authoritative change.
-inline constexpr std::uint16_t kReplayVersion = 18;
+// Version 19 coalesces backlogged held inputs. Replaying those same
+// arrivals through the earlier FIFO can produce a different simulation.
+inline constexpr std::uint16_t kReplayVersion = 19;
 inline constexpr std::size_t kMaxReplayBytes = 32u * 1024u * 1024u;
 inline constexpr std::uint32_t kMaxReplayTicks = 2u * 60u * 60u * 60u;
 inline constexpr std::size_t kMaxReplayEvents = 1'000'000;

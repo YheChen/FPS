@@ -37,6 +37,9 @@
 //   --zombie-run   play Cold Store offline with three allied bots to round ten.
 //   --horde PATH   benchmark 48 actors in the courtyard (baseline or instanced).
 //   --callouts M   join a bot match and log caption and music events for mode M.
+//   --frame-study before|after  collect the fixed render path and a matching
+//                  PNG with --map maps/coldstore.glb or --horde instanced,
+//                  --quality and --screenshots DIR.
 //   --quality Q    override AO, shadows and fog together (off, low, high).
 //   --bots N       start a local TDM match and check that the player joins.
 //   --full-match   wait for the authoritative scoreboard with --bots.
@@ -131,6 +134,14 @@ if (has('--map') && !/^maps\/[a-zA-Z0-9_-]+\.glb$/.test(MAP)) {
 }
 const SCREENSHOTS = flag('--screenshots');
 const ZERO_CANVAS = has('--zero-canvas');
+const FRAME_STUDY = flag('--frame-study');
+if (has('--frame-study') && (!['before', 'after'].includes(FRAME_STUDY) ||
+    (MAP !== 'maps/coldstore.glb' && HORDE !== 'instanced') ||
+    !['off', 'low', 'high'].includes(flag('--quality')) ||
+    !SCREENSHOTS || UI || MEASURE || CONNECT || has('--bots') || has('--settle-ms') || ZERO_CANVAS)) {
+    throw new Error('Use --frame-study before|after with --map maps/coldstore.glb or --horde instanced, ' +
+                    '--quality off|low|high and --screenshots DIR');
+}
 const ZERO_CANVAS_MS = 3_000;
 const ROOT = resolve(flag('--dir', 'build/web/game'));
 const PAGE = 'fps_client.html';
@@ -184,9 +195,11 @@ function startFileServer(root) {
             const query = new URL(req.url, 'http://localhost').searchParams;
             if (rel === PAGE && (((MAP || HORDE) && query.has('benchmark')) || (YAW && query.has('connect')))) {
                 // Set argv before the generated Emscripten loader consumes Module.
-                const argv = HORDE ? ['--horde-benchmark', HORDE, '--run-seconds', '300']
-                                 : MAP ? ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300']
+                const seconds = FRAME_STUDY ? '900' : '300';
+                const argv = HORDE ? ['--horde-benchmark', HORDE, '--run-seconds', seconds]
+                                 : MAP ? ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', seconds]
                                  : ['--fixed-yaw', YAW];
+                if (FRAME_STUDY) argv.push('--frame-study', FRAME_STUDY);
                 body = Buffer.from(body.toString().replace(
                     /<script\b[^>]*src=["']?fps_client\.js[^>]*>/i,
                     (tag) => `<script>Module.arguments = ${JSON.stringify(argv)}</script>${tag}`));
@@ -613,10 +626,66 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
     await expect('editor-return', 'editor');
     await escape();
     await expect('editor-back', 'lobby');
+    // Headless Chrome has no permission dialog. Simulate both the older
+    // pointerlockerror path and a rejected promise, then allow a click.
+    // The client still handles the real menu, mouse events and Escape.
+    const evaluate = async expression => {
+        const { result, exceptionDetails } = await send('Runtime.evaluate', {
+            expression, returnByValue: true, awaitPromise: true,
+        });
+        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? expression);
+        return result.value;
+    };
+    await evaluate(`(() => {
+        const canvas = Module.canvas;
+        const mock = window.lockTest = { requests: 0, clicks: 0, armed: false };
+        canvas.requestPointerLock = () => {
+            if (!mock.armed) return;
+            if (++mock.requests === 1)
+                return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+            Object.defineProperty(document, 'pointerLockElement', { configurable: true, value: canvas });
+            document.dispatchEvent(new Event('pointerlockchange'));
+        };
+        document.exitPointerLock = () => {
+            delete document.pointerLockElement;
+            document.dispatchEvent(new Event('pointerlockchange'));
+        };
+        mock.fire = () => ++mock.clicks;
+    })()`);
     await click(232, 583);
     await expect('practice');
+    const [x, y] = await evaluate(`(() => {
+        document.dispatchEvent(new Event('pointerlockerror'));
+        const button = document.getElementById('capture-mouse');
+        if (!button.offsetWidth || button.textContent !== 'Retry mouse capture')
+            throw new Error('Missing pointer lock retry');
+        lockTest.armed = true;
+        Module.canvas.addEventListener('mousedown', lockTest.fire);
+        const rect = button.getBoundingClientRect();
+        return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    })()`);
+    await click(x, y);
+    await expect('capture-blocked', 'practice');
+    if (!await evaluate("lockTest.requests === 1 && !!document.getElementById('capture-mouse').offsetWidth"))
+        throw new Error('Denied capture must wait for another click');
+    await click(x, y);
+    await expect('capture-retried', 'practice');
+    if (!await evaluate(`lockTest.requests === 2 && !lockTest.clicks &&
+        document.pointerLockElement === Module.canvas && document.getElementById('capture').hidden`))
+        throw new Error('Retry did not capture the mouse or also fired into the game');
     await escape();
     await expect('pause');
+    await evaluate(`(() => {
+        document.getElementById('capture-mouse').click();
+        if (!document.getElementById('capture').hidden || lockTest.requests !== 2)
+            throw new Error('Pointer lock requested in the pause menu');
+        if (document.pointerLockElement === Module.canvas) document.exitPointerLock();
+        Module.canvas.removeEventListener('mousedown', lockTest.fire);
+        delete Module.canvas.requestPointerLock;
+        delete document.exitPointerLock;
+        delete window.lockTest;
+    })()`);
+    log('Mouse capture denial, retry without firing and menu release passed');
     await click(232, 371);
     await expect('resume', 'practice');
     await escape();
@@ -635,6 +704,46 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
     await expect('local-resume', 'match');
 }
 
+// The client times the same frame sequence as desktop. Listen to the
+// console instead of running JS on the page between measured frames.
+async function saveFrameStudy(consoleLines, fatal, read, waitFor, capture) {
+    const marker = 'FrameStudy ';
+    // Software rendering on Cold Store can take several seconds per frame.
+    // Keep the sample count fixed and leave headroom for the final capture.
+    const deadline = Date.now() + 12 * 60_000;
+    let line;
+    while (!fatal() && Date.now() < deadline) {
+        line = consoleLines.find(l => l.text.includes(marker + '{'));
+        if (line) break;
+        await sleep(250);
+    }
+    if (!line) throw new Error('Client did not complete the frame study');
+    const result = JSON.parse(line.text.slice(line.text.indexOf(marker) + marker.length));
+    const { frames, median_ms, p95_ms } = result;
+    if (frames !== 72 || !Number.isFinite(median_ms) || median_ms <= 0 ||
+        !Number.isFinite(p95_ms) || p95_ms < median_ms)
+        throw new Error('Expected 72 frames and valid median and p95 frame times');
+
+    // Leave time for the compositor to display the frozen end pose before
+    // requesting a PNG. The readback cannot contribute to either percentile.
+    const last = await read();
+    const end = last && await waitFor(v => v && v.frames >= last.frames + 2, 60_000);
+    const expected = HORDE ? 'Horde instanced actors=48' : `Map: ${MAP}`;
+    if (end?.ui !== (HORDE ? 'horde' : 'practice') ||
+        !consoleLines.some(l => l.text.includes(expected)))
+        throw new Error(`Missing benchmark scene: ${expected}`);
+
+    const name = `web-${HORDE ? 'horde' : 'map'}-${flag('--quality')}-${FRAME_STUDY}`;
+    const { data } = await capture();
+    const image = Buffer.from(data, 'base64');
+    if (image.readUInt32BE(16) !== 1280 || image.readUInt32BE(20) !== 720)
+        throw new Error('Expected a 1280x720 frame study capture');
+    await mkdir(SCREENSHOTS, { recursive: true });
+    await writeFile(join(SCREENSHOTS, name + '.png'), image);
+    await writeFile(join(SCREENSHOTS, name + '.json'), JSON.stringify(result) + '\n');
+    log(name, JSON.stringify(result));
+}
+
 async function main() {
     if (has('--delay-ms')) {
         if (!has('--measure') || PWA || !Number.isSafeInteger(DELAY_MS) || DELAY_MS < 0) {
@@ -643,8 +752,8 @@ async function main() {
         log(`adding ${DELAY_MS} ms before each HTTP response`);
     }
     if (has('--screenshots') &&
-        (!(UI || CONNECT) || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
-        throw new Error('Use --ui or --connect with --screenshots DIR to save captures');
+        (!(UI || CONNECT || FRAME_STUDY) || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
+        throw new Error('Use --ui, --connect or --frame-study with --screenshots DIR to save captures');
     }
     await checkArtifacts(ROOT);
 
@@ -700,7 +809,7 @@ async function main() {
         await cdp.send('Runtime.enable', {}, sessionId);
         await cdp.send('Log.enable', {}, sessionId);
         await cdp.send('Page.enable', {}, sessionId);
-        if (UI || MEASURE) {
+        if (UI || MEASURE || FRAME_STUDY) {
             await cdp.send('Emulation.setDeviceMetricsOverride', {
                 width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
             }, sessionId);
@@ -753,7 +862,7 @@ async function main() {
             page.searchParams.set('name', 'smoketest');
         }
         const url = page.href;
-        if (MAP || HORDE || CONNECT) {
+        if ((MAP || HORDE || CONNECT) && !FRAME_STUDY) {
             await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
                 source: `
                     window.webglDraws = 0;
@@ -841,9 +950,8 @@ async function main() {
                 sessionId);
         }
 
-        // The fingerprint is published on the first frame at or after 30 with
-        // a real drawable, so waiting for it covers both "did it start" and
-        // "is it still going".
+        // Normally the fingerprint is published at frame 30 or later. Frame
+        // studies take the readback during warmup to avoid skewing samples.
         const smoke = await waitFor((v) => v && v.distinctColors > 0, STARTUP_TIMEOUT_MS);
 
         const failures = [];
@@ -866,6 +974,16 @@ async function main() {
                     `the frame has ${smoke.distinctColors} distinct colours ` +
                     `(need >= ${MIN_DISTINCT_COLORS}) -- the renderer produced a flat image, ` +
                     'which is what a failed shader compile looks like');
+            }
+
+            if (FRAME_STUDY) {
+                try {
+                    await saveFrameStudy(consoleLines, fatal, read, waitFor, () =>
+                        cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId));
+                } catch (err) {
+                    failures.push(err.message);
+                }
+                return report(failures, consoleLines, exceptions);
             }
 
             // Step 2: frame rate, measured with the client's own monotonic

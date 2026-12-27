@@ -35,18 +35,24 @@ add_executable(engine_tests
     client/zombie_tracks_tests.cpp
     client/zombie_animation_tests.cpp
     client/horde_batch_tests.cpp
+    client/frame_study_tests.cpp
     client/minimap_plan_tests.cpp
     client/minimap_contacts_tests.cpp
     client/settings_tests.cpp
     client/tutorial_tests.cpp
     client/update_retry_tests.cpp
     client/challenge_feed_tests.cpp
+    client/results_tests.cpp
+    client/results_actions_tests.cpp
+    client/highlight_playback_tests.cpp
     client/cosmetic_picker_tests.cpp
     client/moderation_state_tests.cpp
     client/library_state_tests.cpp
     client/server_address_tests.cpp
     client/touch_tests.cpp
     client/hud_bindings_tests.cpp
+    client/pickup_prompt_tests.cpp
+    client/search_prompts_tests.cpp
     client/hud_layout_tests.cpp
     client/hud_colours_tests.cpp
     client/snapshot_loss_tests.cpp
@@ -84,6 +90,7 @@ add_executable(engine_tests
     game/nav_regression_tests.cpp
     game/objectives_tests.cpp
     game/challenges_tests.cpp
+    game/input_queue_tests.cpp
     game/profile_tests.cpp
     game/cosmetics_tests.cpp
     game/rating_tests.cpp

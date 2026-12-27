@@ -38,6 +38,8 @@ add_library(game_shared STATIC
     shared/grenade.cpp
     shared/grenade.h
     shared/input_command.h
+    shared/input_queue.h
+    shared/interaction.h
     shared/interpolation.cpp
     shared/interpolation.h
     shared/map_chunks.cpp
@@ -198,6 +200,9 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/tutorial.cpp
         client/tutorial.h
         client/challenge_feed.h
+        client/results.h
+        client/results_actions.h
+        client/highlight_timeline.h
         client/cosmetic_picker.h
         client/moderation_state.cpp
         client/moderation_state.h
@@ -296,6 +301,13 @@ add_executable(fps_client
     client/hud_display.h
     client/damage_cues.h
     client/damage_cues.cpp
+    client/interaction_hud.cpp
+    client/interaction_hud.h
+    client/frame_study.h
+    client/map_draws.h
+    client/results_controls.h
+    client/pickup_prompt.h
+    client/search_prompts.h
     client/lobby_panel.cpp
     client/lobby_panel.h
     client/lobby_plans.h

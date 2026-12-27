@@ -70,6 +70,7 @@
 #include "game/client/damage_cues.h"
 #include "game/client/fly_camera.h"
 #include "game/client/footfall_audio.h"
+#include "game/client/frame_study.h"
 #include "game/client/gamepad.h"
 #include "game/client/grenade_hud.h"
 #include "game/client/highlight_playback.h"
@@ -79,6 +80,7 @@
 #include "game/client/hud_bindings.h"
 #include "game/client/hud_display.h"
 #include "game/client/impact_decals.h"
+#include "game/client/interaction_hud.h"
 #include "game/client/library_ui.h"
 #include "game/client/local_match.h"
 #include "game/client/map_editor.h"
@@ -99,6 +101,7 @@
 #include "game/client/practice_range.h"
 #include "game/client/ragdolls.h"
 #include "game/client/replay_session.h"
+#include "game/client/results_controls.h"
 #include "game/client/rocket_view.h"
 #include "game/client/scoreboard.h"
 #include "game/client/search_hud.h"
@@ -141,6 +144,7 @@
 #include "game/shared/hitscan.h"
 #include "game/shared/house_rules.h"
 #include "game/shared/input_command.h"
+#include "game/shared/interaction.h"
 #include "game/shared/interpolation.h"
 #include "game/shared/lift_motion.h"
 #include "game/shared/map_chunks.h"
@@ -178,6 +182,7 @@ namespace {
 // The body is JavaScript, and clang-format reads it as C++: it turns the
 // object literal's `frames:` into a `frames :` label. Still valid JS, but it
 // reads like a typo, so this one block opts out.
+EM_JS(void, fps_set_mouse_capture, (int playing), { Module.setMouseCapture(!!playing); });
 EM_JS(void, fps_publish_smoke, (int frames, double seconds, int distinct_colors, double mean_luma, const char* screen), {
     const previous = Module.fpsSmoke;
     Module.fpsSmoke = {
@@ -315,6 +320,11 @@ out vec4 o_color;
 // either would produce a NaN and paint the surface black.
 #ifndef HORDE
 vec3 shading_normal(vec3 n) {
+#ifndef STUDY_REFERENCE
+    // Uniform for the entire draw, so derivatives in the sampled path
+    // remain defined. Many actors and kit materials have no normal map.
+    if (u_normal_strength == 0.0) return n;
+#endif
     // Sampled BEFORE the guard, deliberately. texture() picks its mip level
     // from screen-space derivatives, and GLSL ES 3.00 leaves those undefined
     // inside non-uniform control flow -- which the branch below becomes the
@@ -368,7 +378,13 @@ void main() {
     // in a shadow texel, which is a property of the triangle. Feeding it the
     // bumpy normal would modulate the bias per texel and speckle flat walls
     // with acne.
+#ifdef STUDY_REFERENCE
     float visibility = sun_visibility(v_world_pos, geometric, l, radius);
+#else
+    // Back-facing fragments get zero direct light. Their ambient sky
+    // lighting needs no sun visibility or cascade blend.
+    float visibility = dot(n,l)>0.0 ? sun_visibility(v_world_pos, geometric, l, radius) : 0.0;
+#endif
     vec3 direct = direct_surface(n, view_dir, l, albedo, metal, rough);
     // A blended pane has no surface in the camera depth texture.
     float ao = u_use_ao && !u_blend ? texture(u_ao, gl_FragCoord.xy * u_inv_target).r : 1.0;
@@ -408,7 +424,15 @@ uniform mat4 u_model;
 uniform mat4 u_light_view_projection;
 void main() {
     v_uv = a_uv;
+#ifdef STUDY_REFERENCE
     gl_Position = u_light_view_projection * u_model * skin_matrix() * vec4(a_position, 1.0);
+#else
+    // Match the lit vertex shader operation for operation. Camera depth
+    // from the AO pass becomes the opaque visibility buffer.
+    mat4 skin = skin_matrix();
+    vec4 world = u_model * skin * vec4(a_position, 1.0);
+    gl_Position = u_light_view_projection * world;
+#endif
 }
 )";
 
@@ -1085,6 +1109,24 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto args = game::parse_client_args(argc, argv);
+    if (args.screenshot_burst &&
+        (args.screenshot_burst->empty() || !args.screenshot_at || !args.run_seconds ||
+         args.screenshot || args.frame_study || args.horde_benchmark || args.tutorial_capture)) {
+        eng::log::error(
+            "Use --screenshot-burst PREFIX with --screenshot-at and --run-seconds "
+            "outside a benchmark or another capture.");
+        return 1;
+    }
+    if (args.frame_study &&
+        (!args.run_seconds || args.connect_host || args.editor || args.watch ||
+         args.start_local_match() || args.screenshot_marker || args.tutorial_capture ||
+         args.replay_path || args.room || args.create_private || args.zombie_baseline ||
+         (!args.horde_benchmark && args.map != "maps/coldstore.glb"))) {
+        eng::log::error(
+            "--frame-study requires offline Cold Store or --horde-benchmark instanced and "
+            "--run-seconds");
+        return 1;
+    }
     if (args.horde_benchmark &&
         (!args.run_seconds || args.editor || args.start_local_match() || args.connect_host ||
          args.watch || args.screenshot_marker || args.replay_path || args.tutorial_capture ||
@@ -1131,11 +1173,11 @@ int main(int argc, char** argv) {
     if (!window) {
         return 1;
     }
-    Settings settings = game::load_settings();
+    Settings settings = args.frame_study ? Settings{} : game::load_settings();
 #if defined(__EMSCRIPTEN__)
     const bool touch_enabled = EM_ASM_INT({ return Module.touchEnabled ? 1 : 0; }) != 0;
     window->set_touch_controls(touch_enabled);
-    if (touch_enabled && !settings.touch_configured) {
+    if (!args.frame_study && touch_enabled && !settings.touch_configured) {
         game::apply_touch_defaults(settings);
         game::save_settings(settings);
     }
@@ -1145,8 +1187,12 @@ int main(int argc, char** argv) {
     auto imgui = eng::ImGuiLayer::create(*window);
     // Both vertex stages get the same skinning helper prepended, so the two
     // passes cannot disagree about where a skinned vertex ends up.
-    const std::string lit_vertex = std::string(kSkinningGlsl) + std::string(kLitVertexSource);
-    const std::string depth_vertex = std::string(kSkinningGlsl) + std::string(kDepthVertexSource);
+    const std::string vertex_prefix =
+        args.study_before ? "#define STUDY_REFERENCE\n" : "invariant gl_Position;\n";
+    const std::string lit_vertex =
+        vertex_prefix + std::string(kSkinningGlsl) + std::string(kLitVertexSource);
+    const std::string depth_vertex =
+        vertex_prefix + std::string(kSkinningGlsl) + std::string(kDepthVertexSource);
     std::optional<eng::Shader> lit_shader;
     std::optional<eng::Shader> cutout_shader;
     auto depth_shader = eng::Shader::create("shadow_depth", depth_vertex, "void main() {}");
@@ -1155,8 +1201,8 @@ int main(int argc, char** argv) {
     auto shadow_quality = args.quality.value_or(settings.shadows);
     auto shadow_map = eng::ShadowMap::create(shadow_resolution(shadow_quality));
     auto particle_renderer = eng::ParticleRenderer::create(kMaxParticles);
-    auto postfx =
-        eng::PostFx::create(window->width_px(), window->height_px(), settings.render_scale);
+    auto postfx = eng::PostFx::create(window->width_px(), window->height_px(),
+                                      settings.render_scale, args.study_before);
     auto sky = eng::Sky::create();
     game::SmokeRenderer smoke;
     game::BreakEffects cover;
@@ -1198,6 +1244,7 @@ int main(int argc, char** argv) {
     const eng::GltfModel* arena = nullptr;
 
     game::MapRenderer map_renderer;
+    map_renderer.set_baseline(args.study_before);
 
     // Stand-ins for untextured geometry (cloth, targets) so the lit shader
     // always has something bound to sample. (128,128,255) decodes to a
@@ -1365,6 +1412,7 @@ int main(int argc, char** argv) {
         // even when the material is opaque. Specialize once at map load.
         const auto lamp_count = std::min(loaded->lamps.size(), eng::kMaxLamps);
         const auto source = std::string{"#define LAMP_COUNT "} + std::to_string(lamp_count) + "\n" +
+                            (args.study_before ? "#define STUDY_REFERENCE\n" : "") +
                             std::string{game::kShadowFilterGlsl} + std::string{game::kFogGlsl} +
                             std::string{eng::kEnvironmentGlsl} +
                             std::string{game::kSurfaceLightingGlsl} +
@@ -1690,13 +1738,15 @@ int main(int argc, char** argv) {
         if (!reconnect.host.starts_with("wss://"))
             eng::log::warn("Unencrypted connection. Use wss:// for online play.");
 #endif
-        reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
+        if (!reconnect.waiting())
+            reconnect.hello.secret = reconnect.hello.spectator ? "" : settings.profile_secret;
         spectator = {};
         reconnect.hello.player_class = selected_build();
         recent_peers = {};
+        reconnect.begin_attempt();
         net = game::NetClient::connect(reconnect.host, reconnect.port, reconnect.hello);
         if (!net) {
-            menu_error = "Could not connect. Check the server address or play locally.";
+            menu_error = game::offline_message(reconnect.host.starts_with("wss://"));
             return false;
         }
         prediction.emplace(world, spawn, arena_markers.traversal);
@@ -1755,7 +1805,10 @@ int main(int argc, char** argv) {
         launch_from_args = true;
         deferred = game::MenuAction::Bots;
 #else
-        if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal))
+        game::HouseRules launch_rules;
+        if (args.results_capture && game::timed_rules(args.bot_mode))
+            launch_rules.time_limit = 10;
+        if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal, launch_rules))
             mode = Mode::Online;
 #endif
     } else if (args.connect_host || args.room || args.create_private || args.watch) {
@@ -1957,12 +2010,16 @@ int main(int argc, char** argv) {
             return game::Hotbar{1u << game::kRifleSlot};
         return game::Hotbar{loadout.owned, tutorial ? game::PlayerClass{} : active_class};
     };
+    const auto results_phase = [&] {
+        return online && !observing() && net->match_phase() == game::MatchPhase::Ended;
+    };
     const auto sync_cursor = [&] {
-        const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
-                              mode != Mode::MapPreview && !connecting() && !session_menu &&
-                              !show_debug && (!observing() || spectator.free()) &&
-                              (mode != Mode::Replay || (theater.view == game::ReplayView::Free &&
-                                                        input.is_down(eng::MouseButton::Right)));
+        const bool captured =
+            !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
+            mode != Mode::MapPreview && !connecting() && !session_menu && !results_phase() &&
+            !show_debug && (!observing() || spectator.free()) &&
+            (mode != Mode::Replay ||
+             (theater.view == game::ReplayView::Free && input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
             window->set_relative_mouse(captured);
         }
@@ -2007,6 +2064,7 @@ int main(int argc, char** argv) {
     };
 
     eng::Clock clock;
+    double retry_clock = clock.elapsed();
     eng::FixedTimestep step{1.0 / game::kTickRate};
 
     sync_cursor();
@@ -2014,8 +2072,7 @@ int main(int argc, char** argv) {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
 #if !defined(__EMSCRIPTEN__)
-    // WebGL's default framebuffer is already sRGB-correct; there is no
-    // GL_FRAMEBUFFER_SRGB enable in GLES 3.0.
+    // WebGL performs this conversion in the final post-processing shader.
     glEnable(GL_FRAMEBUFFER_SRGB);
 #endif
 
@@ -2033,6 +2090,8 @@ int main(int argc, char** argv) {
     // Latched, so --screenshot-at writes exactly one PNG rather than
     // re-writing the same path on every frame after its deadline.
     bool screenshot_written = false;
+    unsigned burst_frame = 0;
+    double results_seconds = 0;
     // clock.elapsed() at the first RENDERED frame, because that is the zero
     // --screenshot-at has to be measured from. Loading assets, compiling
     // shaders and opening a window costs well over a second, so a deadline
@@ -2052,6 +2111,7 @@ int main(int argc, char** argv) {
     double horde_start = 0.0;
 #endif
     unsigned horde_frames = 0;
+    game::FrameStudy study;
 
     bool running = true;
     // The frame body is a lambda so the same code drives a native while-loop
@@ -2140,6 +2200,10 @@ int main(int argc, char** argv) {
             show_debug = !show_debug;
             sync_cursor();
         }
+        // Never let the tap which skipped a highlight activate an exit.
+        const bool results_visible = results_phase() && !highlight.active() && !session_menu &&
+                                     !escape && !chat_open && !show_debug &&
+                                     net->summary().has_value();
         const bool scoreboard_held =
             args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
         const bool can_switch =
@@ -2211,7 +2275,19 @@ int main(int argc, char** argv) {
             }
         }
 
-        const double dt = clock.tick();
+        const double frame_seconds = clock.tick();
+        const bool studying =
+            args.frame_study && (mode == Mode::Offline || mode == Mode::MapPreview);
+        const double dt =
+            studying ? (study.profiling() || study.complete() ? 0.0 : 1.0 / 60.0) : frame_seconds;
+        const double retry_now = clock.elapsed();
+        reconnect.advance(retry_now - retry_clock, connecting() && !local.active());
+        retry_clock = retry_now;
+        if (reconnect.expired()) {
+            reconnect.timeout(menu_error);
+            if (online)
+                leave_session();
+        }
 
         // View angles update every render frame for minimal aim latency;
         // simulation consumes the latest angles at each fixed tick.
@@ -2316,13 +2392,15 @@ int main(int argc, char** argv) {
         const bool reload_requested = !blocked && settings.pressed(input, game::Action::Reload);
         bool reload_consumed = false;
 
+        const bool was_connecting = connecting();
+        const bool was_member = online && net->in_party();
         const bool paused = session_menu && (!online || local.active());
         if (online && !paused) {
             net->set_simulation(sim_config);
             if (local.active())
                 local.advance(dt);
-            const bool was_connecting = connecting();
             const auto previous_phase = net->match_phase();
+            const bool party_lobby = net->party().in_lobby;
             net->advance_effects(static_cast<float>(dt));
             if (net->server_map() == map_path)
                 net->set_door_count(arena_markers.traversal.doors.size());
@@ -2344,6 +2422,18 @@ int main(int argc, char** argv) {
                 if (changed)
                     game::save_settings(settings);
             }
+            if (!party_lobby && net->party().in_lobby) {
+                menu.reset();
+                menu.open_party();
+                session_menu = true;
+                chat_open = false;
+                show_debug = false;
+            } else if (party_lobby && !net->party().in_lobby && menu.showing_party()) {
+                menu.reset();
+                session_menu = false;
+            }
+            if (party_lobby != net->party().in_lobby || previous_phase != net->match_phase())
+                sync_cursor();
             match_audio.observe(*net);
             // A first map download can defer the rest of this frame.
             if (was_connecting && !connecting()) {
@@ -2506,6 +2596,7 @@ int main(int argc, char** argv) {
             // geometry and treat a change the server just told us how to
             // follow as a mismatch.
             if (const auto next_map = net->take_map_change()) {
+                highlight = {};
                 if (load_arena(*next_map, net->custom_map(*next_map))) {
                     rebuild_after_map_load();
                     eng::log::info("Rotated to '{}'", *next_map);
@@ -2571,7 +2662,10 @@ int main(int argc, char** argv) {
             }
             // Server gone or refused us: back to the menu.
             const bool rejected = net->state() == game::NetClient::State::Rejected;
-            if (map_error || net->state() == game::NetClient::State::Disconnected || rejected) {
+            const bool disconnected = net->state() == game::NetClient::State::Disconnected;
+            const bool no_welcome =
+                was_connecting && connecting() && !local.active() && reconnect.handshake <= 0;
+            if (map_error || disconnected || rejected || no_welcome) {
                 const auto reason = rejected ? std::optional{net->reject_reason()} : std::nullopt;
                 if (!net->moderation().removal().empty()) {
                     reconnect.stop_waiting();
@@ -2580,26 +2674,19 @@ int main(int argc, char** argv) {
                     reconnect.stop_waiting();
                     eng::log::error("{}", *map_error);
                     menu_error = *map_error;
-                } else if (!reconnect.handle_failure(menu_error, net->updating(), reason)) {
-                    if (rejected) {
-                        menu_error = net->rejection_message();
-                    } else if (!observing() && !net->server_map().empty() &&
-                               net->match_phase() == game::MatchPhase::Playing) {
-                        menu_error =
-                            reconnect.hello.room.empty()
-                                ? "Disconnected. Choose Quick Play within 60s to rejoin."
-                                : std::format(
-                                      "Disconnected. Join with code {} within 60s to rejoin.",
-                                      reconnect.hello.room);
-                    } else {
-                        menu_error = "Disconnected from server.";
-#if !defined(__EMSCRIPTEN__)
-                        if (net->server_map().empty() && reconnect.host.starts_with("wss://"))
-                            menu_error =
-                                "Could not establish a secure connection. Check the server address "
-                                "and certificate.";
-#endif
-                    }
+                } else if (local.active()) {
+                    reconnect.stop_waiting();
+                    menu_error = "Local match stopped. Restart the bot match.";
+                } else if (disconnected && !was_connecting && !net->lost_connection()) {
+                    reconnect.stop_waiting();
+                    menu_error = "The server sent an invalid map. Try a different room.";
+                } else if (!reconnect.handle_failure(menu_error, net->updating(), reason,
+                                                     net->lost_connection())) {
+                    menu_error = rejected
+                                     ? net->rejection_message()
+                                     : game::offline_message(reconnect.host.starts_with("wss://"));
+                } else if (reconnect.kind == game::RetryKind::Temporary && was_member) {
+                    join_party = true;
                 }
                 leave_session();
             }
@@ -3607,6 +3694,8 @@ int main(int argc, char** argv) {
         } else if (online && !showing_highlight) {
             watching = game::spectate_teammate(*net, remote_render_tick, camera, movement);
         }
+        if (studying && !args.horde_benchmark)
+            study.cold_store(camera);
         camera.aspect = window->aspect();
         // Sights narrow the FOV. Driven by the SAME ads_fraction the server
         // uses for the cone, so the zoom and the accuracy it implies arrive
@@ -3845,7 +3934,8 @@ int main(int argc, char** argv) {
         if (mode == Mode::Offline && !tutorial) {
             const float cycle =
                 kMannequinPhaseSeconds * static_cast<float>(kMannequinPhases.size());
-            const float phase = std::fmod(static_cast<float>(clock.elapsed()), cycle);
+            const float phase =
+                std::fmod(studying ? study.seconds() : static_cast<float>(clock.elapsed()), cycle);
             const MannequinPhase& demo =
                 kMannequinPhases[static_cast<std::size_t>(phase / kMannequinPhaseSeconds)];
             update_character_animation(dummy_animation,
@@ -4090,7 +4180,7 @@ int main(int argc, char** argv) {
 
         const glm::mat4 view_projection = camera.view_projection();
         zombie_renderer->begin(view_projection, camera.position,
-                               static_cast<float>(clock.elapsed()));
+                               studying ? study.seconds() : static_cast<float>(clock.elapsed()));
         const auto hazard = [&](game::zombies_ui::Hazard shape, const glm::mat4& model,
                                 const glm::vec3& tint) {
             draw_items.push_back({model, DrawKind::Hazard, static_cast<int>(shape), tint});
@@ -4270,6 +4360,19 @@ int main(int argc, char** argv) {
             audio->update(world, static_cast<float>(dt));
 
         int draw_calls = 0;
+        // Separate diagnostic frames. Never stall the command stream during
+        // normal gameplay or the 72 frames used for percentiles.
+        const bool measure_passes = studying && study.profiling();
+        if (measure_passes) {
+            glFinish();
+            study.begin_probe(clock.elapsed());
+        }
+        const auto end_pass = [&](game::FrameStudy::Pass pass) {
+            if (measure_passes) {
+                glFinish();
+                study.mark(pass, clock.elapsed());
+            }
+        };
 
         // Native TLS progresses in poll(). A cold graphics driver may spend
         // seconds compiling the first world draw underneath the opaque
@@ -4394,6 +4497,7 @@ int main(int argc, char** argv) {
                 shadow_map->end_depth_pass(window->width_px(), window->height_px());
             }
 
+            end_pass(game::FrameStudy::Pass::Shadow);
             // Pass 2: lit, from the camera, into the HDR post-processing target.
             // The clear colour is black and is never meant to be seen: the sky
             // pass below fills every pixel the world does not, so flat black in a
@@ -4406,8 +4510,11 @@ int main(int argc, char** argv) {
                 glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
                 draw_depth(view_projection, false);
                 postfx->compute_ao(camera.projection(), ao == game::Quality::High);
+                if (!args.study_before)
+                    glDepthFunc(GL_LEQUAL);
             }
 
+            end_pass(game::FrameStudy::Pass::Occlusion);
             const auto fog = args.quality.value_or(settings.fog);
             sky->bake_environment(sky_params, arena->lighting.sun_direction);
             postfx->bind_ao(4);
@@ -4511,6 +4618,7 @@ int main(int argc, char** argv) {
                 lit_shader->bind();
             }
 
+            glDepthFunc(GL_LESS);
             // Sky last of the opaque work, not first. Its triangle sits exactly
             // on the far plane (gl_Position.z == w, depth func LEQUAL), so the
             // depth test throws it away wherever the arena already covered the
@@ -4654,10 +4762,12 @@ int main(int argc, char** argv) {
             // Resolve the HDR scene to the screen. Everything below this point
             // (HUD, ImGui) draws straight to the default framebuffer, so it is
             // never tonemapped, bloomed or blurred -- text must stay crisp.
+            end_pass(game::FrameStudy::Pass::World);
             postfx_settings.bloom = settings.bloom;
             postfx_settings.fxaa = settings.fxaa;
             postfx->resolve(postfx_settings);
             draw_calls += postfx->last_pass_count();
+            end_pass(game::FrameStudy::Pass::Resolve);
         }
 
 #if defined(__EMSCRIPTEN__)
@@ -4665,8 +4775,9 @@ int main(int argc, char** argv) {
         // would otherwise mask a broken 3D renderer in the web smoke test.
         // Read back once, after startup and the first nonzero canvas size.
         ++web_frames;
-        if (!awaiting_join && web_distinct_colors == 0 && web_frames >= kSmokeSignatureFrame &&
-            window->width_px() > 0 && window->height_px() > 0) {
+        if (!awaiting_join && web_distinct_colors == 0 &&
+            web_frames >= (args.frame_study ? 9 : kSmokeSignatureFrame) && window->width_px() > 0 &&
+            window->height_px() > 0) {
             if (const auto signature =
                     eng::read_framebuffer_signature(window->width_px(), window->height_px())) {
                 web_distinct_colors = signature->distinct_colors;
@@ -4718,11 +4829,12 @@ int main(int argc, char** argv) {
                 action = MenuAction::Tutorial;
 #endif
             else
-                action = menu.draw(
-                    {context, message, reconnect.attempts, reconnect.seconds_until, touch_enabled,
-                     net ? net->match_phase() : game::MatchPhase::Playing, testing_draft,
-                     online ? &*net : nullptr, &base_arsenal, &weapon_preview},
-                    settings, menu_name, menu_ip, input);
+                action =
+                    menu.draw({context, message, reconnect.attempts, reconnect.seconds_until,
+                               touch_enabled, net ? net->match_phase() : game::MatchPhase::Playing,
+                               testing_draft, online ? &*net : nullptr, &base_arsenal,
+                               &weapon_preview, reconnect.kind, reconnect.remaining},
+                              settings, menu_name, menu_ip, input);
 #if !defined(__EMSCRIPTEN__)
             if (args.tutorial_capture && tutorial && tutorial->lesson == game::Lesson::Complete &&
                 walkthrough.current == game::Lesson::Complete && walkthrough.captured)
@@ -4935,12 +5047,18 @@ int main(int argc, char** argv) {
             }
 #if defined(__EMSCRIPTEN__)
             if (action == MenuAction::Reload) {
+                game::save_settings(settings);
+                reconnect.stop_waiting();
                 emscripten_run_script(
                     "window.fpsReloadFresh ? window.fpsReloadFresh() : location.reload()");
             }
 #endif
+            if (mode == Mode::Menu && reconnect.waiting() && !reconnect.hello.spectator &&
+                reconnect.hello.secret != settings.profile_secret) {
+                reconnect.stop_waiting();
+                menu_error = "Profile changed. Join again with your current profile.";
+            }
             if (mode == Mode::Menu && reconnect.waiting()) {
-                reconnect.seconds_until -= static_cast<float>(dt);
                 if (reconnect.seconds_until <= 0.0f) {
                     if (connect()) {
                         start_session(Mode::Online);
@@ -5043,7 +5161,18 @@ int main(int argc, char** argv) {
                                  touch_enabled);
             }
         }
+        const auto use_command =
+            recent_commands.empty() ? game::InputCommand{} : recent_commands.front();
+        const bool holding_use =
+            active_inputs && game::has_button(use_command, game::Button::Use) &&
+            (settings.held(input, game::Action::Use) ||
+             settings.held(input, game::PadAction::Interact) || touch.held(game::TouchButton::Use));
+        const bool moving_for_use = game::moving_for_interaction(player, use_command);
         const game::HudBindings hints{settings, touch_enabled, pad_view || pad.active};
+        if (mode == Mode::Offline && active_inputs && !tutorial)
+            game::draw_door_prompt(camera, hints, nullptr, arena_markers.traversal, world, player,
+                                   movement, open_doors, view_yaw, view_pitch);
+        bool exit_results = false;
         if (showing_highlight && !in_menu) {
             highlight.draw_card(hints);
         } else if (online && !in_menu) {
@@ -5059,19 +5188,29 @@ int main(int argc, char** argv) {
                     game::draw_match_hud(*net, camera, remote_render_tick, arena_markers.objectives,
                                          hints);
                 } else if (net->match_mode() == game::MatchMode::Search) {
-                    game::draw_search_hud(*net, camera, watching, arena_markers.sites, hints);
+                    game::draw_search_hud(*net, camera, watching, arena_markers.sites, hints,
+                                          player, holding_use, moving_for_use);
                 } else if (game::coop_mode(net->match_mode())) {
                     game::draw_survival_hud(*net, watching, settings, touch_enabled,
                                             hints.controller, arena_markers, world, player,
                                             game::view_direction(view_yaw, view_pitch), loadout,
-                                            arsenal);
+                                            arsenal, camera, holding_use, moving_for_use);
                 } else {
                     game::draw_match_hud(*net, camera, remote_render_tick, arena_markers.objectives,
                                          hints);
-                    if (!hardcore)
-                        game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled,
-                                              settings);
                 }
+                if (active_inputs && net->self_alive() && !net->combat_frozen()) {
+                    game::draw_door_prompt(camera, hints, &*net, arena_markers.traversal, world,
+                                           player, movement, open_doors, view_yaw, view_pitch);
+                    if (net->match_mode() == game::MatchMode::Search &&
+                        net->match_phase() == game::MatchPhase::Playing)
+                        game::search_ui::draw_bomb_pickup(camera, *net, player);
+                }
+                if (!hardcore && !game::coop_mode(net->match_mode()) &&
+                    !game::round_mode(net->match_mode()) && !game::party_mode(net->match_mode()))
+                    game::draw_pickup_hud(*net, camera, arena_markers.pickups, touch_enabled,
+                                          settings, world, loadout, arsenal,
+                                          active_inputs && net->self_alive());
                 if (!hardcore && audio && (settings.sound_cues || args.sound_cues) &&
                     !kill_cam_active)
                     game::draw_sound_cues(
@@ -5090,6 +5229,38 @@ int main(int argc, char** argv) {
             game::draw_match_panels(*net, kill_feed, scores_open,
                                     touch.scoreboard ? touch.ranking_drag() : rating_order,
                                     touch.scoreboard, hints);
+            if (results_phase() && !chat_open && !show_debug) {
+                using enum game::ResultsAction;
+                const auto choice = game::draw_results_controls(
+                    *net, input, local.active(), highlight.can_replay(*net),
+                    results_visible && !blocked, pad_view || input.gamepad_connected(),
+                    touch_enabled);
+                switch (choice) {
+                    case Replay:
+                        highlight.request_replay();
+                        break;
+                    case RestartLocal:
+                        local.rematch();
+                        break;
+                    case RestartRoom:
+                        net->party_action(game::PartyAction::PlayAgain);
+                        break;
+                    case PartyLobby:
+                        net->party_action(game::PartyAction::ReturnToLobby);
+                        break;
+                    case OpenParty:
+                        menu.open_party();
+                        session_menu = true;
+                        sync_cursor();
+                        break;
+                    case Leave:
+                        exit_results = true;
+                        break;
+                    case None:
+                    case VoteRematch:
+                        break;
+                }
+            }
             if (!scores_open && net->buy_phase() && net->self_alive())
                 game::search_ui::draw_shop(*net, settings, shop, touch_enabled,
                                            input.gamepad_connected());
@@ -5224,18 +5395,13 @@ int main(int argc, char** argv) {
                         (tutorial->lesson == game::Lesson::Look && input.gamepad_connected()));
         }
 #if defined(__EMSCRIPTEN__)
-        if (!in_menu && window->relative_mouse() && !locked && !chat_open && !scores_open &&
-            (!online || observing() || (net->self_alive() && !net->combat_frozen()))) {
-            const auto size = ImGui::GetIO().DisplaySize;
-            const float s = game::ui::scale();
-            const float x = size.x * 0.5f;
-            const float y = size.y * 0.68f;
-            auto* draw = ImGui::GetBackgroundDrawList();
-            draw->AddRectFilled({x - 116 * s, y - 18 * s}, {x + 116 * s, y + 18 * s},
-                                game::ui::panel);
-            game::ui::text(draw, {x, y}, 17 * s, game::ui::white, "Click to capture mouse",
-                           {0.5f, 0.5f});
-        }
+        const bool offer_mouse =
+            !touch_enabled && !in_menu && !show_debug && !chat_open && !scores_open &&
+            !showing_highlight && !args.horde_benchmark && !args.frame_study &&
+            (mode == Mode::Offline ||
+             (online &&
+              (observing() ? spectator.free() : (net->self_alive() && !net->combat_frozen()))));
+        fps_set_mouse_capture(offer_mouse);
 #else
         // ImGui and the menu artwork already use display-encoded colors.
         glDisable(GL_FRAMEBUFFER_SRGB);
@@ -5264,11 +5430,14 @@ int main(int argc, char** argv) {
         if (online && !in_menu && !chat_open)
             match_audio.draw_caption(!scores_open && net->buy_phase() && net->self_alive());
         imgui->end_frame();
+        if (exit_results)
+            leave_session();
 #if !defined(__EMSCRIPTEN__)
         glEnable(GL_FRAMEBUFFER_SRGB);
 #endif
 
-        const bool last_frame = args.run_seconds && clock.elapsed() >= *args.run_seconds;
+        const bool last_frame = (args.run_seconds && clock.elapsed() >= *args.run_seconds) ||
+                                (studying && study.final_frame());
 
 #if !defined(__EMSCRIPTEN__)
         // Grab the finished frame from the back buffer before it is swapped
@@ -5290,11 +5459,23 @@ int main(int argc, char** argv) {
         if (tutorial && args.tutorial_capture)
             walkthrough.save(*args.tutorial_capture, *tutorial, window->width_px(),
                              window->height_px());
+        if (args.results_capture && results_phase() && !showing_highlight && net->summary())
+            results_seconds += dt;
+        // Consecutive back buffers from a single fight catch one-frame
+        // glitches. Never charge the readbacks to a timing run.
+        if (args.screenshot_burst && burst_frame < 8 && render_seconds >= *args.screenshot_at &&
+            window->width_px() > 0 && window->height_px() > 0) {
+            eng::save_framebuffer_png(std::format("{}-{}.png", *args.screenshot_burst, burst_frame),
+                                      window->width_px(), window->height_px());
+            ++burst_frame;
+        }
         const bool screenshot_due =
             args.screenshot && !screenshot_written &&
-            (args.screenshot_at ? render_seconds >= *args.screenshot_at && window->width_px() > 0 &&
-                                      window->height_px() > 0
-                                : last_frame);
+            (args.results_capture
+                 ? results_seconds >= 1.8
+                 : (args.screenshot_at ? render_seconds >= *args.screenshot_at &&
+                                             window->width_px() > 0 && window->height_px() > 0
+                                       : last_frame));
         if (screenshot_due) {
             eng::save_framebuffer_png(*args.screenshot, window->width_px(), window->height_px());
             screenshot_written = true;
@@ -5319,6 +5500,8 @@ int main(int argc, char** argv) {
 #endif
 
         window->swap();
+        if (studying && study.present(clock.elapsed(), draw_calls))
+            eng::log::info("FrameStudy {}", study.report(window->width_px(), window->height_px()));
         if (args.horde_benchmark) {
             ++horde_frames;
             if (horde_frames == 1) {
@@ -5361,7 +5544,7 @@ int main(int argc, char** argv) {
         frame();
     }
 
-    if (mode != Mode::MapPreview) {
+    if (!args.frame_study && mode != Mode::MapPreview) {
         settings.name = menu_name[0] != '\0' ? menu_name : settings.name;
         settings.last_ip = menu_ip[0] != '\0' ? menu_ip : settings.last_ip;
         game::save_settings(settings);

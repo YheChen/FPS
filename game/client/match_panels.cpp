@@ -22,16 +22,19 @@
 #include "game/client/match_hud.h"
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
+#include "game/client/results.h"
 #include "game/client/scoreboard.h"
 #include "game/client/search_hud.h"
 #include "game/client/streak_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
 #include "game/client/zombies_hud.h"
+#include "game/shared/challenges.h"
 #include "game/shared/cosmetics.h"
 #include "game/shared/objectives.h"
 #include "game/shared/party.h"
 #include "game/shared/player_color.h"
+#include "game/shared/profile.h"
 #include "game/shared/series.h"
 
 namespace game {
@@ -135,11 +138,8 @@ void draw_progress(ImDrawList* draw, ImVec2 center, float s, const NetClient& ne
 
 // A slot may have changed hands since the reliable summary was sent.
 std::string_view zombie_result(const NetClient& net, const MatchSummaryMsg& summary) {
-    const auto mine =
-        std::find_if(summary.rows.begin(), summary.rows.end(), [&](const MatchRow& row) {
-            return row.id == net.my_id() && row.name == net.player_name(row.id);
-        });
-    return zombies_ui::escape_result(summary, mine == summary.rows.end() ? kNoPlayer : mine->id);
+    const auto* mine = net.results().personal(summary, net.my_id(), net.player_name(net.my_id()));
+    return zombies_ui::escape_result(summary, mine ? mine->id : kNoPlayer);
 }
 
 // Objective scores survive a player leaving. Only FFA uses individual kills.
@@ -414,14 +414,11 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     const auto& state = net.competition();
     const bool finished = state.stage == SeriesStage::Finished;
     const bool series = finished || state.stage == SeriesStage::Playing;
-    // The first 272 units of rows fit between the awards and the vote. Move
-    // the whole vote block down once the rows reach their minimum height.
-    const float row_height = score_row_height(summary.rows.size(), 272);
-    const float extra = std::max(0.0f, static_cast<float>(summary.rows.size()) * row_height - 272);
-    const float height = (net.spectator() && !series ? 506.0f : 620.0f) + extra;
-    const float s = std::min({ui::scale(), display.x / 992, display.y / (height + 32)});
-    const float x = (display.x - 960 * s) * 0.5f;
-    const float y = (display.y - height * s) * 0.5f;
+    const auto layout = results_layout(display.x, display.y, ui::scale(), summary.rows.size(),
+                                       net.spectator(), series);
+    const auto [x, y, s, height, vote, row_height, row_top] = layout;
+    const auto& progress = net.results();
+    const auto* personal = progress.personal(summary, net.my_id(), net.player_name(net.my_id()));
     const auto at = [&](float u, float v) { return ImVec2{x + u * s, y + v * s}; };
     const auto rect = [&](float u, float v, float w, float h, ImU32 color) {
         draw->AddRectFilled(at(u, v), at(u + w, v + h), color);
@@ -462,7 +459,15 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
     rect(0, 0, 960, height, ui::panel);
     rect(0, 0, 960, 3, ui::accent);
     label(22, 26, 380, 16, ui::accent, mode_display(net.match_mode()).heading);
-    draw_progress(draw, at(560, 26), s, net);
+    if (personal && survival) {
+        if (const auto me = net.players().find(net.my_id()); me != net.players().end()) {
+            const bool zombies = net.match_mode() == MatchMode::Zombies;
+            const auto record = zombies ? me->second.best_round : me->second.best_wave;
+            if (record)
+                label(446, 26, 290, 16, ui::muted,
+                      std::format("BEST {} {}", zombies ? "ROUND" : "WAVE", record));
+        }
+    }
     label(22, 60, 410, 42, ui::white, result);
     if (survival) {
         label(
@@ -481,27 +486,46 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         label(938, 26, 180, 16, ui::muted, "SERIES WINNER", true);
         label(938, 60, 180, 38, ui::accent, state.score[0] > state.score[1] ? "TEAM A" : "TEAM B",
               true);
+    } else if (!series && net.party().in_lobby) {
+        label(938, 26, 180, 16, ui::muted, "PARTY LOBBY", true);
+        label(938, 60, 180, 32, ui::accent, "WAITING", true);
     } else {
         label(938, 26, 180, 16, ui::muted, series ? "NEXT MAP" : "NEXT MATCH", true);
         label(938, 60, 180, 38, ui::accent, std::format("00:{:02}", net.match_seconds()), true);
     }
 
+    const auto* mvp = find_row(match_mvp(net.match_mode(), summary));
+    rect(22, 96, 223, 72, mvp ? ui::accent : fade(ui::accent, 0.08f));
+    if (mvp) {
+        // Draw the crown directly. The scoreboard font is ASCII only.
+        draw->AddTriangleFilled(at(35, 110), at(49, 120), at(37, 120), ui::ink);
+        draw->AddTriangleFilled(at(45, 108), at(52, 120), at(38, 120), ui::ink);
+        draw->AddTriangleFilled(at(55, 110), at(53, 120), at(41, 120), ui::ink);
+        rect(37, 121, 16, 2, ui::ink);
+        label(63, 116, 168, 16, ui::ink, "MATCH MVP");
+        label(36, 144, 195, 25, ui::ink, mvp->name);
+    } else {
+        label(36, 116, 195, 16, ui::accent, "MATCH MVP");
+        label(36, 144, 195, 19, ui::muted, "No qualifier");
+    }
     const auto award = [&](float u, std::string_view title, std::uint8_t id, auto value) {
-        rect(u, 96, 300, 72, fade(ui::accent, 0.08f));
-        label(u + 14, 116, 272, 16, ui::accent, title);
+        rect(u, 96, 223, 72, fade(ui::accent, 0.08f));
+        label(u + 14, 116, 195, 16, ui::accent, title);
         if (const auto* row = find_row(id)) {
-            label(u + 14, 144, 178, 23, ui::white, row->name);
-            label(u + 286, 144, 86, 23, ui::accent, value(*row), true);
+            const auto detail = value(*row);
+            const auto space = std::min(70.0f, ui::measure(21 * s, detail, true).x / s);
+            label(u + 14, 144, 186 - space, 22, ui::white, row->name);
+            label(u + 209, 144, space, 21, ui::accent, detail, true);
         } else {
-            label(u + 14, 144, 272, 19, ui::muted, "No qualifier");
+            label(u + 14, 144, 195, 19, ui::muted, "No qualifier");
         }
     };
-    award(22, "MOST DAMAGE", summary.most_damage,
+    award(253, "MOST DAMAGE", summary.most_damage,
           [](const MatchRow& row) { return std::to_string(row.damage); });
-    award(330, "BEST ACCURACY   /   20+ SHOTS", summary.best_accuracy, accuracy);
+    award(484, "BEST ACCURACY   /   20+ SHOTS", summary.best_accuracy, accuracy);
     const auto& mode = mode_display(net.match_mode());
     if (chamber) {
-        award(638, mode.award, summary.winner, [](const MatchRow& row) {
+        award(715, mode.award, summary.winner, [](const MatchRow& row) {
             const auto lives = lives_left(row.deaths);
             return std::format("{} {}", lives, lives == 1 ? "LIFE" : "LIVES");
         });
@@ -509,14 +533,79 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         const auto best = std::max_element(
             summary.rows.begin(), summary.rows.end(),
             [](const auto& a, const auto& b) { return a.longest_ticks < b.longest_ticks; });
-        award(638, "LONGEST LIFE", best == summary.rows.end() ? kNoPlayer : best->id,
+        award(715, "LONGEST LIFE", best == summary.rows.end() ? kNoPlayer : best->id,
               [](const MatchRow& row) { return std::format("{}s", row.longest_ticks / 60); });
     } else {
-        award(638, mode.award, summary.most_objectives,
+        award(715, mode.award, summary.most_objectives,
               [](const MatchRow& row) { return std::to_string(row.objectives); });
     }
 
-    label(36, 196, 170, 16, ui::muted, "PLAYER");
+    if (personal) {
+        rect(22, 176, 251, 108, fade(ui::white, 0.06f));
+        label(36, 194, 223, 16, ui::accent, "YOUR MATCH");
+        label(36, 225, 223, 27, ui::white,
+              std::format("{} K   /   {} D   /   {} A", personal->kills, personal->deaths,
+                          personal->assists));
+        label(36, 258, 223, 17, ui::muted,
+              std::format("{} damage   /   {} accuracy", personal->damage, accuracy(*personal)));
+
+        rect(281, 176, 213, 108, fade(ui::white, 0.06f));
+        if (const auto xp = progress.xp()) {
+            const auto color = ui::name_card_color(xp->level);
+            const bool up = net.level_up() && xp->level == net.summary_card(personal->id).level;
+            label(295, 194, 185, 16, color,
+                  std::format("{} {}", up ? "LEVEL UP TO" : "LEVEL", xp->level));
+            label(295, 225, 185, 27, ui::white, std::format("+{} XP", xp->gained));
+            rect(295, 247, 185, 5, ui::line);
+            if (xp->fill > 0)
+                rect(295, 247, 185 * xp->fill, 5, color);
+            label(295, 267, 185, 15, ui::muted,
+                  xp->level == kMaxProfileLevel
+                      ? std::format("{} XP   /   MAX LEVEL", xp->total)
+                      : std::format("{} XP to level {}", kXpPerLevel - xp->total % kXpPerLevel,
+                                    xp->level + 1));
+        } else {
+            label(295, 194, 185, 16, ui::muted, "PROFILE");
+            label(295, 226, 185, 20, ui::white, "XP unavailable");
+        }
+
+        if (progress.goal(0)) {
+            for (std::size_t i = 0; i < kChallengeCount; ++i) {
+                const bool weekly = i >= kDailyCount;
+                const auto goal = *progress.goal(i);
+                const float left = weekly ? 724.0f : 502.0f;
+                const float cy = 215 + 24 * static_cast<float>(i % kDailyCount);
+                if (i % kDailyCount == 0) {
+                    rect(left, 176, 214, 108, fade(ui::white, 0.06f));
+                    label(left + 14, 193, 186, 16, ui::accent, weekly ? "WEEKLY" : "DAILY");
+                }
+                const bool complete = goal.count == goal.target;
+                label(left + 14, cy, 130, 16, goal.changed ? ui::white : ui::muted, goal.title);
+                label(left + 200, cy, 50, 16,
+                      complete       ? kTitleColor
+                      : goal.changed ? ui::accent
+                                     : ui::muted,
+                      std::format("{} / {}", goal.count, goal.target), true);
+                rect(left + 14, cy + 10, 186, 3, ui::line);
+                if (goal.fill > 0)
+                    rect(left + 14, cy + 10, 186 * goal.fill, 3,
+                         complete       ? kTitleColor
+                         : goal.changed ? ui::accent
+                                        : ui::muted);
+            }
+        } else {
+            rect(502, 176, 436, 108, fade(ui::white, 0.06f));
+            label(516, 194, 408, 16, ui::muted, "CHALLENGES");
+            label(516, 226, 408, 20, ui::white, "Available in public matches");
+            label(516, 255, 408, 17, ui::muted, "Requires a profile and at least two players");
+        }
+    } else if (!net.spectator()) {
+        rect(22, 176, 916, 108, fade(ui::white, 0.06f));
+        label(36, 211, 888, 21, ui::white, "No personal stats for this match");
+        label(36, 245, 888, 17, ui::muted,
+              "Your personal results will appear after the next match");
+    }
+    label(36, row_top - 16, 170, 16, ui::muted, "PLAYER");
     const bool landing = net.match_mode() == MatchMode::Zombies && summary.exfil_complete;
     constexpr std::array<float, 8> columns{326, 390, 454, 536, 642, 734, 826, 924};
     const std::array<std::string_view, 8> headings{"KILLS",
@@ -530,11 +619,11 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
                                                                        : mode.stat,
                                                    landing ? "ESCAPE" : "LONGEST LIFE"};
     for (std::size_t i = 0; i < columns.size(); ++i) {
-        label(columns[i], 196, i < 3 ? 56.0f : 82.0f, 16, ui::muted, headings[i], true);
+        label(columns[i], row_top - 16, i < 3 ? 56.0f : 82.0f, 16, ui::muted, headings[i], true);
     }
-    float top = 212;
+    float top = row_top;
     for (const auto& row : summary.rows) {
-        const bool mine = row.id == net.my_id() && row.name == net.player_name(row.id);
+        const bool mine = &row == personal;
         rect(22, top, 916, row_height - 2,
              fade(mine ? ui::accent : ui::white, mine ? 0.14f : 0.045f));
         const float cy = top + (row_height - 2) * 0.5f;
@@ -569,7 +658,6 @@ void draw_summary(ImDrawList* draw, const NetClient& net, const MatchSummaryMsg&
         top += row_height;
     }
 
-    const float vote = 508 + extra;
     if (series) {
         label(22, vote, 515, 22, ui::accent,
               std::format("BEST OF {}   /   {}", state.picks.size(), competition_ui::score(state)));
@@ -917,6 +1005,7 @@ void draw_match_panels(NetClient& net, const std::deque<KillFeedEntry>& feed, bo
     auto* draw = ImGui::GetBackgroundDrawList();
     const auto notice = net.challenges().show(ImGui::GetIO().DeltaTime);
     if (scores_open && net.match_phase() == MatchPhase::Ended && net.summary()) {
+        net.results().advance(ImGui::GetIO().DeltaTime);
         draw_summary(draw, net, *net.summary(), hints);
     } else if (scores_open) {
         draw_scores(draw, net, rating_order, touch_scores);

@@ -12,7 +12,6 @@
 namespace game {
 namespace {
 
-constexpr std::uint8_t kRepairTicks = 45;
 constexpr std::uint8_t kPaidRepairsPerRound = 10;
 constexpr std::uint32_t kRepairPoints = 10;
 

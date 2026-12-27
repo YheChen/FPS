@@ -31,6 +31,7 @@ namespace {
 // palette follows. Avoid texture reads for unused skin influences.
 static_assert(HordeBatch::kHeader == 1);
 constexpr auto kVertex = R"(
+invariant gl_Position;
 layout(location = 0) in vec3 a_position;
 layout(location = 3) in uvec4 a_joints;
 layout(location = 4) in vec4 a_weights;

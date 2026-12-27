@@ -543,6 +543,11 @@ void write_survival(eng::ByteWriter& w, const Snapshot& m) {
         }
     }
     w.u16(m.money);
+    w.u8(view.reviving);
+    if (m.objectives.mode == MatchMode::Zombies) {
+        w.u8(view.repair_window);
+        w.u8(view.repair_ticks);
+    }
 }
 
 bool read_survival(eng::ByteReader& r, Snapshot& m) {
@@ -583,18 +588,43 @@ bool read_survival(eng::ByteReader& r, Snapshot& m) {
     if (!money || *money > 16000)
         return false;
     m.money = *money;
+    const auto reviving = r.u8();
+    if (!reviving || !valid_player_or_none(*reviving) ||
+        (*reviving != kNoPlayer && !view.revive_ticks[*reviving]))
+        return false;
+    view.reviving = *reviving;
+    if (m.objectives.mode == MatchMode::Zombies) {
+        const auto window = r.u8();
+        const auto ticks = r.u8();
+        if (!window || !ticks || *ticks >= kRepairTicks ||
+            (*ticks == 0 ? *window != kNoRepairWindow : *window >= m.economy.boards.size()) ||
+            (*ticks && view.reviving != kNoPlayer))
+            return false;
+        view.repair_window = *window;
+        view.repair_ticks = *ticks;
+    }
     return true;
 }
 
 // A delta can hide a player or change a team's slot without updating the
 // wave section. Validate inherited masks against today's visible roster too.
 // Zombies has no enemy players at all.
-bool valid_survival_masks(const Snapshot& m, std::uint16_t present) {
+bool valid_survival_masks(const Snapshot& m, std::uint16_t present, std::uint8_t owner) {
+    // The actor or board count can change without a new wave section.
+    const auto& view = m.survival;
+    if (view.repair_ticks && (view.repair_window >= m.economy.boards.size() ||
+                              m.economy.boards[view.repair_window] >= kWindowBoards))
+        return false;
+    bool can_hold = false;
     std::uint16_t enemies = 0;
     for (const auto& player : m.players) {
         if (player.flags & kFlagTeamB)
             enemies |= bit(player.player_id);
+        else if (player.player_id == owner && (player.flags & kFlagAlive))
+            can_hold = !(view.down_mask & bit(owner));
     }
+    if (!can_hold && (view.reviving != kNoPlayer || view.repair_ticks))
+        return false;
     if (m.objectives.mode == MatchMode::Zombies &&
         (enemies || m.players.size() > kMaxZombiePlayers))
         return false;
@@ -1251,7 +1281,7 @@ void write(eng::ByteWriter& w, const PartyActionMsg& m) {
 
 void write(eng::ByteWriter& w, const PartyStateMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::PartyState));
-    w.u8(m.return_to_lobby ? 1u : 0u);
+    w.u8((m.return_to_lobby ? 1u : 0u) | (m.in_lobby ? 2u : 0u));
     if (m.members.size() > kMaxPlayers) {
         w.u8(0xff);
         return;
@@ -2086,20 +2116,21 @@ std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
 
 std::optional<PartyActionMsg> read_party_action(eng::ByteReader& r) {
     const auto action = r.u8();
-    if (!action || *action > static_cast<std::uint8_t>(PartyAction::PlayAgain) || !r.finished())
+    if (!action || *action > static_cast<std::uint8_t>(PartyAction::ReturnToLobby) || !r.finished())
         return std::nullopt;
     return PartyActionMsg{static_cast<PartyAction>(*action)};
 }
 
 std::optional<PartyStateMsg> read_party_state(eng::ByteReader& r) {
-    const auto leaving = r.u8();
+    const auto mode = r.u8();
     const auto count = r.u8();
-    if (!leaving || *leaving > 1 || !count || *count > kMaxPlayers ||
-        (*leaving != 0 && *count != 0))
+    if (!mode || *mode > 2 || !count || *count > kMaxPlayers || (*mode == 1 && *count != 0) ||
+        (*mode == 2 && *count == 0))
         return std::nullopt;
 
     PartyStateMsg state;
-    state.return_to_lobby = *leaving != 0;
+    state.return_to_lobby = *mode == 1;
+    state.in_lobby = *mode == 2;
     state.members.reserve(*count);
     for (std::uint8_t i = 0; i < *count; ++i) {
         const auto peer = r.u32();
@@ -2565,7 +2596,7 @@ std::optional<Snapshot> read_snapshot_delta(eng::ByteReader& r, std::span<const 
         return std::nullopt;
     if (mode == MatchMode::Zombies && !valid_boss(m))
         return std::nullopt;
-    if ((coop_mode(mode) && !valid_survival_masks(m, *present)) || !r.finished()) {
+    if ((coop_mode(mode) && !valid_survival_masks(m, *present, *owner)) || !r.finished()) {
         return std::nullopt;
     }
     return m;

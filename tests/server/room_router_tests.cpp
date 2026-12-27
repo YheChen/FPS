@@ -764,6 +764,110 @@ TEST_CASE("Invited peers see ready status, play again together and eventually ex
     CHECK(h.net.count_to(3, Type::ServerWelcome) == 0);
 }
 
+TEST_CASE("Results lead back to a connected party that can vote and launch a rematch",
+          "[server][rooms][party]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    auto settings = h.last(1, Type::RoomInfo, game::read_room_info).settings;
+    settings.rules.time_limit = 10;
+    h.send(1, settings);
+    for (const auto peer : {1u, 2u}) {
+        h.party(peer, Party::Join);
+        h.party(peer, Party::Ready);
+    }
+    h.tick(601);
+    REQUIRE(h.phase() == Phase::Playing);
+    h.party(1, Party::ReturnToLobby);
+    CHECK_FALSE(h.roster(2).in_lobby);
+    h.tick(610);
+    REQUIRE(h.phase() == Phase::Ended);
+    h.party(2, Party::ReturnToLobby);
+    CHECK_FALSE(h.roster(1).in_lobby);
+    h.send(2, game::VoteCastMsg{0});
+    REQUIRE(h.last(1, Type::VoteTally, game::read_vote_tally).choices.at(0).votes == 1);
+    h.net.clear();
+    h.party(1, Party::ReturnToLobby);
+    for (const auto peer : {1u, 2u}) {
+        const auto state = h.roster(peer);
+        CHECK_FALSE(state.return_to_lobby);
+        CHECK(state.in_lobby);
+        CHECK(state.members == std::vector<game::PartyMember>{{1, false}, {2, false}});
+    }
+    h.party(2, Party::Ready);
+    h.party(1, Party::ReturnToLobby);  // A second click cannot erase a guest's readiness.
+    h.tick(3660);
+    REQUIRE(h.phase() == Phase::Ended);
+    CHECK(h.roster(1).members == std::vector<game::PartyMember>{{1, false}, {2, true}});
+    h.party(2, Party::PlayAgain);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    h.party(1, Party::PlayAgain);
+    for (const auto peer : {1u, 2u}) {
+        CHECK(h.last(peer, Type::RoomInfo, game::read_room_info).code == code);
+        CHECK(h.phase(peer) == Phase::Warmup);
+        CHECK_FALSE(h.roster(peer).in_lobby);
+        CHECK(h.roster(peer).members == std::vector<game::PartyMember>{{1, false}, {2, false}});
+    }
+    CHECK(h.net.count(Type::MatchSummary) == 0);
+    CHECK(h.net.disconnected.empty());
+}
+
+TEST_CASE("A party lobby cannot trap outsiders or outlive the host", "[server][rooms][party]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    auto settings = h.last(1, Type::RoomInfo, game::read_room_info).settings;
+    settings.rules.time_limit = 10;
+    h.send(1, settings);
+    h.party(1, Party::Join);
+    h.party(2, Party::Join);
+    h.tick(1210);
+    REQUIRE(h.phase() == Phase::Ended);
+    h.party(1, Party::ReturnToLobby);
+    REQUIRE(h.roster(2).in_lobby);
+    h.tick(1210);
+    REQUIRE(h.phase() == Phase::Ended);
+    SECTION("disconnect") {
+        h.leave(1);
+        CHECK_FALSE(h.roster(2).in_lobby);
+        h.tick(1);
+    }
+    SECTION("host opts out") {
+        h.party(1, Party::Leave);
+        CHECK_FALSE(h.roster(2).in_lobby);
+        h.tick(1);
+    }
+    SECTION("a normal code join starts a bounded wait") {
+        h.join(3, "solo", code);
+        CHECK_FALSE(h.roster(3).in_lobby);
+        h.tick(3599);
+        CHECK(h.phase(3) == Phase::Ended);
+        h.party(1, Party::ReturnToLobby);
+        h.tick(1);
+        CHECK(h.phase(3) == Phase::Warmup);
+    }
+    CHECK(h.phase(2) == Phase::Warmup);
+    CHECK_FALSE(h.roster(2).in_lobby);
+}
+
+TEST_CASE("A lone private host can rematch without a party", "[server][rooms][party]") {
+    Rooms h;
+    const auto code = h.create_private(1);
+    h.join(2, "guest", code);
+    auto settings = h.last(1, Type::RoomInfo, game::read_room_info).settings;
+    settings.rules.time_limit = 10;
+    h.send(1, settings);
+    h.tick(1210);
+    REQUIRE(h.phase() == Phase::Ended);
+    h.net.clear();
+    h.party(1, Party::PlayAgain);
+    CHECK(h.net.count(Type::ServerWelcome) == 0);
+    h.leave(2);
+    h.party(1, Party::PlayAgain);
+    CHECK(h.phase() == Phase::Warmup);
+    CHECK(h.last(1, Type::RoomInfo, game::read_room_info).code == code);
+}
+
 TEST_CASE("Party exit follows opt-in connections only and stays private",
           "[server][rooms][party]") {
     Rooms h;
@@ -1319,6 +1423,11 @@ TEST_CASE("A series carries wins across maps, renews ready-up and ends on a majo
         CHECK(h.competition(2).score[1] == 0);
         if (map == 0) {
             REQUIRE(h.competition().stage == Stage::Playing);
+            h.party(1, Party::Join);
+            h.party(1, Party::ReturnToLobby);
+            CHECK_FALSE(h.roster(1).in_lobby);
+            h.party(1, Party::PlayAgain);
+            CHECK(h.competition().stage == Stage::Playing);
             auto reset = settings;
             reset.best_of = 0;
             h.send(1, reset);
@@ -1643,9 +1752,12 @@ TEST_CASE("Default and blocked names get distinct guest labels for the player an
 TEST_CASE("Health checks and browser smoke runs stay off public boards after a match",
           "[server][rooms][moderation][profile]") {
     Rooms h;
-    h.stats.record_match("smoketest");  // Legacy name-only entry.
+    // A higher-scoring legacy probe must not use up a leaderboard slot.
+    h.stats.record_kill("smoketest");
+    h.stats.record_kill("smoketest");
     h.stats.record_kill("Smoke");
-    h.join(1, "smoketest");                      // Health check, no profile.
+    h.join(1, "smoketest");  // Health check, no profile.
+    CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 0");
     h.join(2, "smoketest", {}, false, kSecret);  // Browser with a fresh profile.
     CHECK(h.last(1, Type::PlayerJoined, game::read_player_joined).name == "Player 1");
     h.tick(600);  // Public warmup.
@@ -1661,7 +1773,14 @@ TEST_CASE("Health checks and browser smoke runs stay off public boards after a m
     const auto board = h.last(1, Type::Leaderboard, game::read_leaderboard);
     REQUIRE(board.entries.size() == 1);
     CHECK(board.entries.front().name == "Smoke");
-    CHECK(h.stats.top(10).size() == 1);
+
+    const auto saved = game::StatsStore::deserialize(h.stats.serialize());
+    REQUIRE(saved);
+    CHECK(saved->size() == 3);
+    const auto first = saved->top(1);
+    REQUIRE(first.size() == 1);
+    CHECK(first.front().name == "Smoke");
+    CHECK(saved->top(10).size() == 1);
 }
 
 TEST_CASE("Joining a public room only sends eligible saved names on both leaderboards",

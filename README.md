@@ -209,6 +209,9 @@ speaking the same protocol.
   and bots. Face away from a flash to reduce the whiteout and muffled audio.
 - **Fog of war** — each client receives enemies in view, within hearing
   range, briefly after contact or revealed by a team UAV. Smoke blocks sight.
+- **Match results** — see the MVP, your performance, XP and challenge
+  progress. Replay the highlight, vote, rematch or take the party back
+  to its private lobby.
 - **Play of the Game** — watch the highest-scoring sequence from its
   player's perspective before voting. Press Space to skip.
 - **Impact decals** — bullets chip concrete or metal on either side of thin
@@ -242,6 +245,8 @@ speaking the same protocol.
   a grenade during the ten-second freeze. Hold `E` at A or B to plant for
   three seconds or defuse for seven. Stay still and avoid damage. Survive to
   keep gear, or watch a teammate until the next round.
+- **Interaction prompts** — see the active target, your bound control,
+  hold progress and why a purchase or action is unavailable.
 - **Custom HUD** — adjust size and opacity, reposition individual panels
   or choose Minimal. Set team and hitmarker colours independently. Display
   frame rate, ping and estimated snapshot loss.
@@ -285,7 +290,15 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 57.
+  Currently protocol 59.
+- **Rendering performance** — fewer redundant depth draws, early visibility
+  checks and direct post-processing samples at matching resolutions. Web
+  shadows and midtones now use the desktop display curve. Compare
+  [Cold Store and 48 zombies](docs/rendering.md#frame-study) on desktop and web.
+- **Connection recovery** — retry a temporary drop with the same profile
+  and room, cancel while waiting and get a specific next step for a full,
+  unreachable or incompatible server. [Uptime checks](docs/uptime.md)
+  cover the public web client and game server.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -579,7 +592,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,415 Catch2 test cases (1,402 with client off) + a shell test suite
+tests/            1,453 Catch2 test cases (1,440 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -732,7 +745,9 @@ Choose **Party → Copy Party Link** to invite friends with
 joins on creation. Guests with an ordinary code can join through Party.
 **Ready** shows your plans to the group. Competitive ready-up still
 controls the start of organized matches. When a match ends, the host can
-choose **Play Again**. **Leave Party** opts out without leaving the match.
+choose **Rematch** for another game or **Lobby with Party** to keep
+the room code and roster. Mark yourselves ready again. The host can
+choose **Start Match** from the party screen. **Leave Party** opts out without leaving the match.
 **Leave Together** returns the remaining party members to their lobbies.
 
 In the offline lobby, **Play Again** loads the last successful bot match’s
@@ -773,8 +788,15 @@ remote administration on desktop or in the browser.
 recovery code. In the lobby, enter that code on another device to replace
 the current profile. Back up the current code first. If the settings file
 or browser storage is unavailable, the code may only last for the session.
-After an ordinary drop, choose Quick Play again or enter the same private
-room code. During a planned update, stay in the game. The client retries
+An interrupted match retries automatically for up to 55 seconds. The server
+holds a profile's seat for 60 seconds during play. A private host rejoins
+using the original room code. Choose **Cancel** to stop. A full room or an
+unreachable first connection offers other options. For incompatible versions
+choose **Reload** in the browser or install the latest desktop build. Saved
+preferences stay on the device. If the browser refuses to capture the mouse,
+check site permissions and choose **Retry mouse capture**.
+
+During a planned update, stay in the game. The client retries
 Quick Play for about 14 minutes. Private rooms close when the server exits,
 so the host needs to create a new room and share the new code.
 A second active sign-in is rejected.
@@ -1087,7 +1109,7 @@ the zoom. With the knife (`3`), left-click to slash for 55 base damage or
 right-click to stab for 110. Hold either button to repeat. To see the
 stab in practice, run `fps_client --run-seconds 5 --weapon 5 --aim`.
 
-During results, press `1`, `2` or `3` to choose a map and mode. Press a
+During results, click or tap a ballot or press `1`, `2` or `3` to choose a map and mode. Press a
 different number to change your vote. A tie keeps the scheduled rotation.
 
 Throw a tactical with `Q`. Hold `G` to cook a frag and release to throw it.
@@ -1102,6 +1124,15 @@ To check corner visibility, use `--fake-latency 150` on the native client.
 It adds 150 ms each way. The server logs enemy counts every five seconds.
 
 Press `Space` during Play of the Game to go straight to the summary.
+**Replay Highlight** revisits it until the next match. On a controller,
+use X to replay, Y for a rematch and B for the lobby or party room.
+A local rematch restarts immediately. In public matches **Vote Rematch**
+casts one vote for the same map and mode when eligible. Series keep
+their own schedule.
+
+For a native results screenshot, use `--results-capture --bots 7 --mode ffa`
+with `--run-seconds 45 --screenshot results.png`. This uses a ten-second
+bot match and captures the summary after the highlight.
 
 Use **Settings** for aim, display, audio and graphics. In **Controls**, pick
 an action and press a key or mouse button. `Esc` cancels and duplicate
@@ -1111,6 +1142,10 @@ In **Settings → General**, choose hold or toggle for aim and crouch separately
 Scoped sensitivity applies to 2× and 4× sights. Automatic sprint yields to
 crouch and aim. Auto switch chooses a loaded weapon in hotbar order when
 you fire the last round, falling back to an owned knife.
+Look at a door or a machine to see the **Use** binding. Hold it to
+plant, defuse, revive or repair. Walk over a highlighted supply to collect
+it. Shops show what you equip or refill and how many points you lack.
+
 Open **Settings → HUD** to change scale (75–150%) or opacity (30–100%).
 Position moves vitals, equipment, hotbar, objectives and map within their
 available space. Colours offers four team palettes and independent body,
@@ -1208,8 +1243,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,415 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,402, omitting the Opus and desktop transport tests.
+**1,453 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,440, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1285,7 +1320,7 @@ the code most:
   players means guessing their inputs; interpolating them means rendering them
   slightly late. Lag compensation is what pays that ~108 ms back at the moment
   it matters, which is the shot.
-- **Replay version 18 records doors and class attachments alongside house rules and match events.** A fresh server consumes the
+- **Replay version 19 uses the same input catch-up rules as the live server.** A fresh server consumes the
   recorded inputs at their original ticks. The command-line player checks
   a rolling checksum of movement, combat and match results. Older files
   and files for a different protocol require their original viewer.
@@ -1324,6 +1359,30 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Frame timings are specific to the renderer, hardware and resolution.
+The paired runs use the same executable and input path, isolated profiles,
+and dedicated software rendering on hosted Linux. Use `--frame-study before`
+or `--frame-study after` with `--map maps/coldstore.glb` or
+`--horde-benchmark instanced` and `--run-seconds 300` to reproduce the path.
+Use `--screenshot-burst PREFIX --screenshot-at 24.5 --run-seconds 34` in a
+separate desktop match to compare eight consecutive frames of an effect.
+
+Reconnects use elapsed time, including time spent in a suspended tab.
+An attempt can wait 12 seconds for a welcome. A profile change cancels
+a pending retry. Leaving a match explicitly never starts one. The
+[uptime workflow](docs/uptime.md) checks availability every 15 minutes,
+alerts via GitHub Actions after three failed samples and reports recovery
+in the next successful check.
+
+Match results display the server's progress totals once per match. Replay
+and menu visits never grant XP. Only players in the match see their own
+breakdown. Party lobbies retain connected members until launch. When
+others share the room, the lobby wait is capped at one minute.
+
+Interaction progress comes from the server. Releasing the button clears
+the meter immediately. A closed line of sight hides the supply highlight.
+The door check can only see occupants present in your snapshot.
 
 HUD positions use percentages of the travel available on the current
 screen. The highest requested scale can shrink to keep controls clear.

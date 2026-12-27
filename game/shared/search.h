@@ -41,6 +41,21 @@ inline void start_round(RoundView& round, std::uint8_t number, std::uint16_t sco
     round.attackers = round_attackers(number, score_limit);
 }
 
+inline constexpr float kBombPickupRadius = 1.25f;
+inline constexpr float kPlantRadius = 3.0f;
+inline constexpr float kDefuseRadius = 2.0f;
+inline constexpr int kPlantTicks = 3 * 60;
+inline constexpr int kDefuseTicks = 7 * 60;
+
+// Site order breaks ties even when the second site is closer to the player.
+inline std::uint8_t plant_site(glm::vec3 feet, const Sites& sites) {
+    for (std::uint8_t i = 0; i < sites.size(); ++i) {
+        if (glm::distance(feet, sites[i]) <= kPlantRadius)
+            return i;
+    }
+    return kNoPlayer;
+}
+
 // Called after damage and movement. Only living players can hold Use. The
 // finishing actor survives for the transition tick so the server can pay
 // them without a second, separately ordered stream of scoring events.
@@ -122,7 +137,7 @@ inline void advance_round(RoundView& round, const Sites& sites, const Contestant
             for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
                 const auto& player = players[id];
                 if (player.alive && player.team == round.attackers &&
-                    glm::distance(player.position, round.bomb) <= 1.25f) {
+                    glm::distance(player.position, round.bomb) <= kBombPickupRadius) {
                     round.carrier = id;
                     round.bomb = player.position;
                     break;
@@ -131,15 +146,10 @@ inline void advance_round(RoundView& round, const Sites& sites, const Contestant
         }
         std::uint8_t site = kNoPlayer;
         if (round.carrier != kNoPlayer && inputs[round.carrier].holding()) {
-            for (std::uint8_t i = 0; i < sites.size(); ++i) {
-                if (glm::distance(round.bomb, sites[i]) <= 3.0f) {
-                    site = i;
-                    break;
-                }
-            }
+            site = plant_site(round.bomb, sites);
         }
         hold(site == kNoPlayer ? kNoPlayer : round.carrier);
-        if (round.progress == 3 * 60) {
+        if (round.progress == kPlantTicks) {
             round.phase = RoundPhase::Planted;
             round.ticks = 40 * 60;
             round.site = site;
@@ -157,14 +167,14 @@ inline void advance_round(RoundView& round, const Sites& sites, const Contestant
     for (std::uint8_t id = 0; id < kMaxPlayers; ++id) {
         const auto& player = players[id];
         if (player.alive && player.team == defenders && inputs[id].holding() &&
-            glm::distance(player.position, round.bomb) <= 2.0f) {
+            glm::distance(player.position, round.bomb) <= kDefuseRadius) {
             if (defuser == kNoPlayer || id == round.actor) {
                 defuser = id;
             }
         }
     }
     hold(defuser);
-    if (round.progress == 7 * 60) {
+    if (round.progress == kDefuseTicks) {
         finish(defenders, RoundReason::Defused);
     } else if (--round.ticks == 0) {
         finish(round.attackers, RoundReason::Detonated);

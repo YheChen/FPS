@@ -92,6 +92,8 @@ private:
         // Social party state follows connections across map changes. Its
         // readiness is independent of competitive warmup and map vetoes.
         std::map<std::uint32_t, bool> party;
+        bool party_lobby = false;
+        std::uint32_t lobby_guest_ticks = 0;
         std::map<std::uint32_t, std::uint64_t> next_party_join;
         std::map<std::uint32_t, std::uint64_t> next_party_ready;
         std::optional<std::uint32_t> changed_at;
@@ -110,6 +112,7 @@ private:
         void send_map(std::uint32_t peer, eng::IServerTransport& net) const;
         void send_info(std::uint32_t peer, eng::IServerTransport& net) const;
         void send_party(std::uint32_t peer, eng::IServerTransport& net, bool leave = false) const;
+        void release_lobby();
         void publish_party(eng::IServerTransport& net, bool reset_ready = false);
         void send_competition(std::uint32_t peer, eng::IServerTransport& net) const;
         void publish_competition(eng::IServerTransport& net, bool include_settings = false);

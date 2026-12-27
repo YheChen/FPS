@@ -1,5 +1,7 @@
 #pragma once
 
+#include "game/client/update_retry.h"
+
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -70,12 +72,15 @@ struct MenuStatus {
     NetClient* net = nullptr;
     const Arsenal* arsenal = nullptr;
     WeaponPreview* preview = nullptr;
+    RetryKind retry = RetryKind::None;
+    double retry_remaining = 0;
 };
 
 class Menu {
 public:
     Menu(const std::filesystem::path& assets, const Settings& preferences);
     void open_party() { page_ = Page::Party; }
+    bool showing_party() const { return page_ == Page::Party; }
 
     MenuAction draw(const MenuStatus& status, Settings& settings, std::span<char> name,
                     std::span<char> address, const eng::InputState& input);

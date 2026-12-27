@@ -4272,6 +4272,137 @@ Save scale, opacity, five panel offsets, a minimal layout, four team palettes an
 - Loss describes missing usable updates, including late or undecodable packets.
 - Scope, flashes, menu text and input targets retain their visibility. Panel travel is bounded to avoid covering controls.
 
+## M144 — Interaction and pickup prompts ✅
+
+A single prompt highlights the chosen door, pickup, machine, bomb or teammate.
+It follows the player's bindings and displays cost, power and inventory
+restrictions. The server's hold and purchase rules exposed two traps. Search
+stows the equipped gun on purchase, and an ally's revive timer may belong to
+a different helper. The shop now names the stowed weapon. The server sends
+the recipient's revive target and repair progress. Releasing Use clears the
+meter straight away. Zombies distinguishes new guns from refills. Walking
+over supplies still collects them automatically.
+
+Protocol 57 → 58 adds one byte to a Survival wave section and three to a
+Zombies section. Replay inputs remain unchanged.
+
+**Measured results.** 1,412 tests passed with the client off, 1,425 Catch2 cases
+plus TLS with it on. New tests cover overlapping sites and supplies, moving
+during a hold, helper changes, repairs, malformed deltas and shop shortfalls.
+Both GCC passes, pinned formatting, includes and WebAssembly build passed.
+A six-bot CTF server held 60 Hz for a minute and shut down cleanly.
+
+**Not done, deliberately**
+
+- Keep the server in charge of which action succeeds. A hidden occupant
+  may still prevent a door from closing.
+- Keep automatic pickup and existing inventory rules.
+
+## M145 — Match results and replay highlights ✅
+
+Results select an MVP from the frozen match rows, show a personal
+breakdown and animate the server's XP and challenge totals. A reused slot
+could otherwise show a late arrival someone else's progress, so personal
+rows require participation. Replaying the saved clip rewinds a presentation
+cursor. No payout or vote runs again. The local server can end intermission
+on its next tick. Public rematches use the ordinary ballot, preserving its
+scheduled default. A private host can restart or bring party members back
+to the same room and code. A host leaving releases the lobby, and any
+nonmembers limit its hold to a minute.
+
+Protocol 58 → 59 adds a party action and a lobby state in the existing flag
+byte. Replay inputs are unchanged.
+
+**Measured results.** 1,427 server-only tests, 1,440 Catch2 cases plus TLS with
+the client, both GCC passes, pinned formatting, includes and WebAssembly
+passed. Tests cover skipping and replaying, frozen progress, changes of
+ownership, room timers and vote eligibility. Two independent WebSocket
+connections finished a ten-second game, saw the same vote, kept their
+party in the lobby, readied again and entered rematch warmup. The six-bot
+CTF server ran for 60 seconds.
+
+**Not done, deliberately**
+
+- Keep one server-selected highlight only until results close.
+- Keep competitive series scheduling and existing XP rules.
+- Party membership does not survive a disconnect.
+
+## M146 — Connection reliability and error messages ✅
+
+Temporary retries use the original profile and room code, a 55-second
+deadline and a cancel option. Recreating a private room would have lost
+the reserved seat. Full rooms, unreachable hosts and incompatible clients
+now offer different next steps. Browser mouse capture has a dedicated retry
+and settings stay in device storage across upgrades.
+
+After an eight-command burst, consuming exactly one queued sample on each
+tick left seven pending indefinitely. Three ticks of persistent backlog
+now allow the server to combine consecutive repeats of a held state.
+Edges, purchases and sequence gaps stay separate. Simulation still advances
+one tick. Replay 18 → 19 captures the new scheduling semantics. No protocol change.
+
+A scheduled workflow samples the public site and game status every
+15 minutes. Three consecutive failures trigger an Actions alert and the
+next passing check reports recovery.
+
+**Measured results.** 1,434 server-only tests and 1,447 Catch2 cases plus TLS
+passed. The stalled client had seven inputs pending after 121 ticks before
+the fix. Afterward the tick-four acknowledgment (67 ms) showed zero pending
+and 39 more snapshots showed zero movement error, one shot and a matching
+replay checksum. A real server refused an old version and a new guest in a
+full room, then restored the dropped owner's slot, team and role after 1.5s.
+GCC, includes, format and both builds passed. Six offline uptime fixtures
+passed and the read-only production sample found protocol 59 at both ends.
+
+**Not done, deliberately**
+
+- Keep manual reload and update choices. No forced refresh mid-match.
+- Report via Actions notifications and run summaries. No outbound webhook
+  or real production outage was used to test alerting.
+
+## M147 — Performance and visual polish ✅
+
+The benchmark compares both paths in one executable on the same worker.
+Cold Store and the 48-zombie courtyard use a fixed animation clock. A
+separate set of synchronized frames profiles the render passes. Measuring
+only the original mean would have hidden stalls during the camera turn.
+
+The map combines adjacent visible depth ranges and reuses camera visibility
+and material bindings. The opaque lighting pass reuses camera depth from
+ambient occlusion and avoids filtering shadows for unlit faces. Post effects
+use integer reads at exact texel centres and keep filtering elsewhere.
+
+The first live shots showed the Cold Store and Beacon panels running
+together under bloom. Separating their lettering changed only decorative
+transforms. Regenerating the map left the floor plan byte-identical.
+Chrome on Low took 19 seconds for nine warmup frames. Its original
+two-minute deadline expired before it could report a distribution, so
+the capture now waits longer for the same 72 intervals. The first burst
+also caught the barricades before the breach. It now allows for the ten
+seconds of warmup and the time it takes to remove the six boards.
+
+The browser's dark scene colours matched the desktop's linear values.
+The last WebGL pass now converts them to sRGB once, after anti-aliasing
+when enabled. Desktop still uses the framebuffer conversion. No protocol
+change.
+
+**Measured results.** 1,439 server-only tests and 1,452 Catch2 cases plus TLS passed.
+Pinned formatting, includes, both GCC passes, WebAssembly and the six-bot CTF
+server passed. A CPU probe on the 72 Cold Store frames measured 469.35 to
+43.74 static opaque depth submissions on High and 305.47 to 22.71 on Low.
+[Paired results and captures](rendering.md#paired-frame-times-after-visual-fixes)
+show the native High world pass falling from 159.80 to 62.95 ms. Median
+High frame time on Cold Store fell 42% on desktop and 10% in Chrome.
+Chrome Low map p95 rose 53% in that run. Desktop Off p95 rose slightly
+in both scenes. The wall sample now matches between platforms. Eight
+consecutive frames at each quality showed the reload transition against
+the incoming crowd without visible flicker.
+
+**Not done, deliberately**
+
+- Keep all quality presets, shadow resolutions, light counts and actor counts.
+- No claim of hardware GPU performance from software renderers.
+
 ## M149 — Keep automated checks off leaderboards ✅
 
 The WebSocket health check joins as a guest, but a saved `smoketest`
@@ -4279,14 +4410,17 @@ entry still appeared beside players. The browser check also used a
 different name and could earn progress on a temporary profile. Both
 now use `smoketest`. The server reserves that name on join and when
 ranking saved scores. This covers all five boards without changing
-protocol 57 or stats version 9.
+protocol 59 or stats version 9.
 
 **Measured results.** After a full simulated match with both kinds of
 probe, the only ranked name was Smoke. Reloading saved scores kept
-probe entries off career, rating, wave, round and escape boards. The
-WebSocket and Chrome checks also joined a local six-bot server, and
-the same single result survived restart. All 1,402 server cases and
-1,415 desktop cases plus TLS passed.
+probe entries off career, rating, wave, round and escape boards.
+On a six-bot server, two legacy probe scores with 999 and 750 kills
+stayed hidden while Smoke ranked with two kills. A guest join, a fresh
+profile join and a server restart all preserved that result. The
+`probe-joins` check exercises the WebSocket tool and Chrome against
+the same temporary server. All 1,440 server cases and 1,453 desktop
+cases plus TLS passed.
 
 **Not done, deliberately**
 

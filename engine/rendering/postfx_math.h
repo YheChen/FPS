@@ -31,8 +31,25 @@ float bloom_weight(float pixel_luminance, float threshold, float knee);
 // instead of washing bright colours toward white.
 glm::vec3 aces_tonemap(const glm::vec3& color);
 
+// Linear display channel to sRGB bytes expressed in [0, 1]. Only the
+// final pass on a target without automatic sRGB conversion needs this.
+float srgb_channel(float linear);
+
 // Half a framebuffer dimension for the bloom chain, never below 1: a 1-pixel
 // wide window must not produce a zero-sized render target.
 int half_resolution(int size);
+
+// Texel-centre samples may skip filtering only if the source and
+// destination match. FXAA moves any upscaling from composite to its own
+// output pass. Compare allocated sizes after rounding a render scale.
+struct DirectSamples {
+    bool composite;
+    bool fxaa;
+};
+
+constexpr DirectSamples direct_samples(glm::ivec2 scene, glm::ivec2 drawable, bool fxaa) {
+    const bool native = scene.x == drawable.x && scene.y == drawable.y;
+    return {fxaa || native, fxaa && native};
+}
 
 }  // namespace eng

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -150,17 +151,39 @@ constexpr std::string_view kBlurFragment = R"(
 in vec2 v_uv;
 uniform sampler2D u_source;
 uniform vec2 u_direction;   // (1/width, 0) or (0, 1/height)
+uniform bool u_direct;
 out vec4 o_color;
 void main() {
     const float offsets[3] = float[3](0.0, 1.3846153846, 3.2307692308);
     const float weights[3] = float[3](0.2270270270, 0.3162162162, 0.0702702703);
-    vec3 sum = texture(u_source, v_uv).rgb * weights[0];
+    // The two blur targets always match. Only the centre tap is integral.
+    vec3 center = u_direct ? texelFetch(u_source, ivec2(gl_FragCoord.xy), 0).rgb
+                           : texture(u_source, v_uv).rgb;
+    vec3 sum = center * weights[0];
     for (int i = 1; i < 3; ++i) {
         vec2 delta = u_direction * offsets[i];
         sum += texture(u_source, v_uv + delta).rgb * weights[i];
         sum += texture(u_source, v_uv - delta).rgb * weights[i];
     }
     o_color = vec4(sum, 1.0);
+}
+)";
+
+// WebGL presents sRGB bytes without the desktop framebuffer conversion.
+// Encode only the final output. FXAA still samples linear tonemapped data.
+// Mirrors eng::srgb_channel in postfx_math.cpp.
+constexpr std::string_view kDisplayOutput = R"(
+#ifdef GL_ES
+uniform bool u_encode_srgb;
+#endif
+vec4 display_output(vec3 rgb) {
+#ifdef GL_ES
+    if (u_encode_srgb) {
+        rgb = mix(1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055, 12.92 * rgb,
+                  lessThanEqual(rgb, vec3(0.0031308)));
+    }
+#endif
+    return vec4(rgb, 1.0);
 }
 )";
 
@@ -172,15 +195,17 @@ uniform sampler2D u_scene;
 uniform sampler2D u_bloom;
 uniform float u_exposure;
 uniform float u_bloom_intensity;
+uniform bool u_direct;
 out vec4 o_color;
 vec3 aces(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 void main() {
-    vec3 color = texture(u_scene, v_uv).rgb;
+    vec3 color = u_direct ? texelFetch(u_scene, ivec2(gl_FragCoord.xy), 0).rgb
+                          : texture(u_scene, v_uv).rgb;
     color += texture(u_bloom, v_uv).rgb * u_bloom_intensity;
-    o_color = vec4(aces(max(color * u_exposure, 0.0)), 1.0);
+    o_color = display_output(aces(max(color * u_exposure, 0.0)));
 }
 )";
 
@@ -191,22 +216,38 @@ constexpr std::string_view kFxaaFragment = R"(
 in vec2 v_uv;
 uniform sampler2D u_source;
 uniform vec2 u_texel;
+uniform bool u_direct;
 out vec4 o_color;
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 void main() {
-    vec3 center = texture(u_source, v_uv).rgb;
+    vec3 center;
+    float l_nw, l_ne, l_sw, l_se;
+    // Uniform across the draw. At 1:1 these five taps all land at texel
+    // centres. texelFetch ignores CLAMP_TO_EDGE, even on a 1x1 canvas.
+    if (u_direct) {
+        ivec2 p = ivec2(gl_FragCoord.xy);
+        ivec2 lo = max(p - 1, ivec2(0));
+        ivec2 hi = min(p + 1, textureSize(u_source, 0) - 1);
+        center = texelFetch(u_source, p, 0).rgb;
+        l_nw = luma(texelFetch(u_source, lo, 0).rgb);
+        l_ne = luma(texelFetch(u_source, ivec2(hi.x, lo.y), 0).rgb);
+        l_sw = luma(texelFetch(u_source, ivec2(lo.x, hi.y), 0).rgb);
+        l_se = luma(texelFetch(u_source, hi, 0).rgb);
+    } else {
+        center = texture(u_source, v_uv).rgb;
+        l_nw = luma(texture(u_source, v_uv + vec2(-u_texel.x, -u_texel.y)).rgb);
+        l_ne = luma(texture(u_source, v_uv + vec2( u_texel.x, -u_texel.y)).rgb);
+        l_sw = luma(texture(u_source, v_uv + vec2(-u_texel.x,  u_texel.y)).rgb);
+        l_se = luma(texture(u_source, v_uv + vec2( u_texel.x,  u_texel.y)).rgb);
+    }
     float l_center = luma(center);
-    float l_nw = luma(texture(u_source, v_uv + vec2(-u_texel.x, -u_texel.y)).rgb);
-    float l_ne = luma(texture(u_source, v_uv + vec2( u_texel.x, -u_texel.y)).rgb);
-    float l_sw = luma(texture(u_source, v_uv + vec2(-u_texel.x,  u_texel.y)).rgb);
-    float l_se = luma(texture(u_source, v_uv + vec2( u_texel.x,  u_texel.y)).rgb);
 
     float l_min = min(l_center, min(min(l_nw, l_ne), min(l_sw, l_se)));
     float l_max = max(l_center, max(max(l_nw, l_ne), max(l_sw, l_se)));
     // Flat enough to leave alone. Without this early out, FXAA smears
     // texture detail across the whole frame.
     if (l_max - l_min < 0.06 * l_max + 0.0312) {
-        o_color = vec4(center, 1.0);
+        o_color = display_output(center);
         return;
     }
 
@@ -220,21 +261,24 @@ void main() {
     vec3 b = a * 0.5 + 0.25 * (texture(u_source, v_uv + direction * -0.5).rgb +
                                texture(u_source, v_uv + direction * 0.5).rgb);
     float l_b = luma(b);
-    o_color = vec4((l_b < l_min || l_b > l_max) ? a : b, 1.0);
+    o_color = display_output((l_b < l_min || l_b > l_max) ? a : b);
 }
 )";
 
 }  // namespace
 
-std::optional<PostFx> PostFx::create(int width, int height, float render_scale) {
+std::optional<PostFx> PostFx::create(int width, int height, float render_scale, bool baseline) {
     PostFx fx;
+    fx.baseline_ = baseline;
 
     fx.ao_ = Shader::create("postfx_ao", kFullscreenVertex, kAoFragment);
     fx.ao_blur_ = Shader::create("postfx_ao_blur", kFullscreenVertex, kAoBlurFragment);
     fx.bright_ = Shader::create("postfx_bright", kFullscreenVertex, kBrightFragment);
     fx.blur_ = Shader::create("postfx_blur", kFullscreenVertex, kBlurFragment);
-    fx.composite_ = Shader::create("postfx_composite", kFullscreenVertex, kCompositeFragment);
-    fx.fxaa_ = Shader::create("postfx_fxaa", kFullscreenVertex, kFxaaFragment);
+    fx.composite_ = Shader::create("postfx_composite", kFullscreenVertex,
+                                   std::string(kDisplayOutput) + std::string(kCompositeFragment));
+    fx.fxaa_ = Shader::create("postfx_fxaa", kFullscreenVertex,
+                              std::string(kDisplayOutput) + std::string(kFxaaFragment));
     if (!fx.ao_ || !fx.ao_blur_ || !fx.bright_ || !fx.blur_ || !fx.composite_ || !fx.fxaa_) {
         return std::nullopt;
     }
@@ -307,7 +351,8 @@ PostFx::PostFx(PostFx&& other) noexcept
       drawable_(other.drawable_),
       width_(other.width_),
       height_(other.height_),
-      last_pass_count_(other.last_pass_count_) {}
+      last_pass_count_(other.last_pass_count_),
+      baseline_(other.baseline_) {}
 
 PostFx& PostFx::operator=(PostFx&& other) noexcept {
     if (this != &other) {
@@ -329,6 +374,7 @@ PostFx& PostFx::operator=(PostFx&& other) noexcept {
         width_ = other.width_;
         height_ = other.height_;
         last_pass_count_ = other.last_pass_count_;
+        baseline_ = other.baseline_;
     }
     return *this;
 }
@@ -381,7 +427,10 @@ void PostFx::compute_ao(const glm::mat4& projection, bool high_quality) {
 
     scene_->bind();
     glEnable(GL_DEPTH_TEST);
-    glClear(GL_DEPTH_BUFFER_BIT);
+    // Reuse the opaque depth for early rejection in the expensive lit
+    // pass. Blurring AO touched only the two half-resolution targets.
+    if (baseline_)
+        glClear(GL_DEPTH_BUFFER_BIT);
 }
 
 void PostFx::bind_ao(std::uint32_t unit) const {
@@ -411,6 +460,7 @@ void PostFx::resolve(const Settings& settings) {
 
         blur_->bind();
         blur_->set_int("u_source", 0);
+        blur_->set_int("u_direct", !baseline_);
 
         bloom_b_->bind();
         blur_->set_vec2("u_direction", {1.0f / width, 0.0f});
@@ -436,6 +486,10 @@ void PostFx::resolve(const Settings& settings) {
         glViewport(0, 0, drawable_.x, drawable_.y);
     }
     composite_->bind();
+    const auto direct = direct_samples({width_, height_}, drawable_, fxaa);
+    composite_->set_int("u_direct", !baseline_ && direct.composite);
+    if constexpr (kGlIsWebGL)
+        composite_->set_int("u_encode_srgb", !baseline_ && !fxaa);
     composite_->set_int("u_scene", 0);
     composite_->set_int("u_bloom", 1);
     composite_->set_float("u_exposure", settings.exposure);
@@ -449,7 +503,10 @@ void PostFx::resolve(const Settings& settings) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, drawable_.x, drawable_.y);
         fxaa_->bind();
+        if constexpr (kGlIsWebGL)
+            fxaa_->set_int("u_encode_srgb", !baseline_);
         fxaa_->set_int("u_source", 0);
+        fxaa_->set_int("u_direct", !baseline_ && direct.fxaa);
         fxaa_->set_vec2("u_texel",
                         {1.0f / static_cast<float>(width_), 1.0f / static_cast<float>(height_)});
         ldr_->bind_color(0);

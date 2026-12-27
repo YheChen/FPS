@@ -70,6 +70,7 @@
 #include "game/client/damage_cues.h"
 #include "game/client/fly_camera.h"
 #include "game/client/footfall_audio.h"
+#include "game/client/frame_study.h"
 #include "game/client/gamepad.h"
 #include "game/client/grenade_hud.h"
 #include "game/client/highlight_playback.h"
@@ -319,6 +320,11 @@ out vec4 o_color;
 // either would produce a NaN and paint the surface black.
 #ifndef HORDE
 vec3 shading_normal(vec3 n) {
+#ifndef STUDY_REFERENCE
+    // Uniform for the entire draw, so derivatives in the sampled path
+    // remain defined. Many actors and kit materials have no normal map.
+    if (u_normal_strength == 0.0) return n;
+#endif
     // Sampled BEFORE the guard, deliberately. texture() picks its mip level
     // from screen-space derivatives, and GLSL ES 3.00 leaves those undefined
     // inside non-uniform control flow -- which the branch below becomes the
@@ -372,7 +378,13 @@ void main() {
     // in a shadow texel, which is a property of the triangle. Feeding it the
     // bumpy normal would modulate the bias per texel and speckle flat walls
     // with acne.
+#ifdef STUDY_REFERENCE
     float visibility = sun_visibility(v_world_pos, geometric, l, radius);
+#else
+    // Back-facing fragments get zero direct light. Their ambient sky
+    // lighting needs no sun visibility or cascade blend.
+    float visibility = dot(n,l)>0.0 ? sun_visibility(v_world_pos, geometric, l, radius) : 0.0;
+#endif
     vec3 direct = direct_surface(n, view_dir, l, albedo, metal, rough);
     // A blended pane has no surface in the camera depth texture.
     float ao = u_use_ao && !u_blend ? texture(u_ao, gl_FragCoord.xy * u_inv_target).r : 1.0;
@@ -412,7 +424,15 @@ uniform mat4 u_model;
 uniform mat4 u_light_view_projection;
 void main() {
     v_uv = a_uv;
+#ifdef STUDY_REFERENCE
     gl_Position = u_light_view_projection * u_model * skin_matrix() * vec4(a_position, 1.0);
+#else
+    // Match the lit vertex shader operation for operation. Camera depth
+    // from the AO pass becomes the opaque visibility buffer.
+    mat4 skin = skin_matrix();
+    vec4 world = u_model * skin * vec4(a_position, 1.0);
+    gl_Position = u_light_view_projection * world;
+#endif
 }
 )";
 
@@ -1089,6 +1109,24 @@ int main(int argc, char** argv) {
         return 0;
     }
     const auto args = game::parse_client_args(argc, argv);
+    if (args.screenshot_burst &&
+        (args.screenshot_burst->empty() || !args.screenshot_at || !args.run_seconds ||
+         args.screenshot || args.frame_study || args.horde_benchmark || args.tutorial_capture)) {
+        eng::log::error(
+            "Use --screenshot-burst PREFIX with --screenshot-at and --run-seconds "
+            "outside a benchmark or another capture.");
+        return 1;
+    }
+    if (args.frame_study &&
+        (!args.run_seconds || args.connect_host || args.editor || args.watch ||
+         args.start_local_match() || args.screenshot_marker || args.tutorial_capture ||
+         args.replay_path || args.room || args.create_private || args.zombie_baseline ||
+         (!args.horde_benchmark && args.map != "maps/coldstore.glb"))) {
+        eng::log::error(
+            "--frame-study requires offline Cold Store or --horde-benchmark instanced and "
+            "--run-seconds");
+        return 1;
+    }
     if (args.horde_benchmark &&
         (!args.run_seconds || args.editor || args.start_local_match() || args.connect_host ||
          args.watch || args.screenshot_marker || args.replay_path || args.tutorial_capture ||
@@ -1135,11 +1173,11 @@ int main(int argc, char** argv) {
     if (!window) {
         return 1;
     }
-    Settings settings = game::load_settings();
+    Settings settings = args.frame_study ? Settings{} : game::load_settings();
 #if defined(__EMSCRIPTEN__)
     const bool touch_enabled = EM_ASM_INT({ return Module.touchEnabled ? 1 : 0; }) != 0;
     window->set_touch_controls(touch_enabled);
-    if (touch_enabled && !settings.touch_configured) {
+    if (!args.frame_study && touch_enabled && !settings.touch_configured) {
         game::apply_touch_defaults(settings);
         game::save_settings(settings);
     }
@@ -1149,8 +1187,12 @@ int main(int argc, char** argv) {
     auto imgui = eng::ImGuiLayer::create(*window);
     // Both vertex stages get the same skinning helper prepended, so the two
     // passes cannot disagree about where a skinned vertex ends up.
-    const std::string lit_vertex = std::string(kSkinningGlsl) + std::string(kLitVertexSource);
-    const std::string depth_vertex = std::string(kSkinningGlsl) + std::string(kDepthVertexSource);
+    const std::string vertex_prefix =
+        args.study_before ? "#define STUDY_REFERENCE\n" : "invariant gl_Position;\n";
+    const std::string lit_vertex =
+        vertex_prefix + std::string(kSkinningGlsl) + std::string(kLitVertexSource);
+    const std::string depth_vertex =
+        vertex_prefix + std::string(kSkinningGlsl) + std::string(kDepthVertexSource);
     std::optional<eng::Shader> lit_shader;
     std::optional<eng::Shader> cutout_shader;
     auto depth_shader = eng::Shader::create("shadow_depth", depth_vertex, "void main() {}");
@@ -1159,8 +1201,8 @@ int main(int argc, char** argv) {
     auto shadow_quality = args.quality.value_or(settings.shadows);
     auto shadow_map = eng::ShadowMap::create(shadow_resolution(shadow_quality));
     auto particle_renderer = eng::ParticleRenderer::create(kMaxParticles);
-    auto postfx =
-        eng::PostFx::create(window->width_px(), window->height_px(), settings.render_scale);
+    auto postfx = eng::PostFx::create(window->width_px(), window->height_px(),
+                                      settings.render_scale, args.study_before);
     auto sky = eng::Sky::create();
     game::SmokeRenderer smoke;
     game::BreakEffects cover;
@@ -1202,6 +1244,7 @@ int main(int argc, char** argv) {
     const eng::GltfModel* arena = nullptr;
 
     game::MapRenderer map_renderer;
+    map_renderer.set_baseline(args.study_before);
 
     // Stand-ins for untextured geometry (cloth, targets) so the lit shader
     // always has something bound to sample. (128,128,255) decodes to a
@@ -1369,6 +1412,7 @@ int main(int argc, char** argv) {
         // even when the material is opaque. Specialize once at map load.
         const auto lamp_count = std::min(loaded->lamps.size(), eng::kMaxLamps);
         const auto source = std::string{"#define LAMP_COUNT "} + std::to_string(lamp_count) + "\n" +
+                            (args.study_before ? "#define STUDY_REFERENCE\n" : "") +
                             std::string{game::kShadowFilterGlsl} + std::string{game::kFogGlsl} +
                             std::string{eng::kEnvironmentGlsl} +
                             std::string{game::kSurfaceLightingGlsl} +
@@ -2028,8 +2072,7 @@ int main(int argc, char** argv) {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
 #if !defined(__EMSCRIPTEN__)
-    // WebGL's default framebuffer is already sRGB-correct; there is no
-    // GL_FRAMEBUFFER_SRGB enable in GLES 3.0.
+    // WebGL performs this conversion in the final post-processing shader.
     glEnable(GL_FRAMEBUFFER_SRGB);
 #endif
 
@@ -2047,6 +2090,7 @@ int main(int argc, char** argv) {
     // Latched, so --screenshot-at writes exactly one PNG rather than
     // re-writing the same path on every frame after its deadline.
     bool screenshot_written = false;
+    unsigned burst_frame = 0;
     double results_seconds = 0;
     // clock.elapsed() at the first RENDERED frame, because that is the zero
     // --screenshot-at has to be measured from. Loading assets, compiling
@@ -2067,6 +2111,7 @@ int main(int argc, char** argv) {
     double horde_start = 0.0;
 #endif
     unsigned horde_frames = 0;
+    game::FrameStudy study;
 
     bool running = true;
     // The frame body is a lambda so the same code drives a native while-loop
@@ -2230,7 +2275,11 @@ int main(int argc, char** argv) {
             }
         }
 
-        const double dt = clock.tick();
+        const double frame_seconds = clock.tick();
+        const bool studying =
+            args.frame_study && (mode == Mode::Offline || mode == Mode::MapPreview);
+        const double dt =
+            studying ? (study.profiling() || study.complete() ? 0.0 : 1.0 / 60.0) : frame_seconds;
         const double retry_now = clock.elapsed();
         reconnect.advance(retry_now - retry_clock, connecting() && !local.active());
         retry_clock = retry_now;
@@ -3645,6 +3694,8 @@ int main(int argc, char** argv) {
         } else if (online && !showing_highlight) {
             watching = game::spectate_teammate(*net, remote_render_tick, camera, movement);
         }
+        if (studying && !args.horde_benchmark)
+            study.cold_store(camera);
         camera.aspect = window->aspect();
         // Sights narrow the FOV. Driven by the SAME ads_fraction the server
         // uses for the cone, so the zoom and the accuracy it implies arrive
@@ -3883,7 +3934,8 @@ int main(int argc, char** argv) {
         if (mode == Mode::Offline && !tutorial) {
             const float cycle =
                 kMannequinPhaseSeconds * static_cast<float>(kMannequinPhases.size());
-            const float phase = std::fmod(static_cast<float>(clock.elapsed()), cycle);
+            const float phase =
+                std::fmod(studying ? study.seconds() : static_cast<float>(clock.elapsed()), cycle);
             const MannequinPhase& demo =
                 kMannequinPhases[static_cast<std::size_t>(phase / kMannequinPhaseSeconds)];
             update_character_animation(dummy_animation,
@@ -4128,7 +4180,7 @@ int main(int argc, char** argv) {
 
         const glm::mat4 view_projection = camera.view_projection();
         zombie_renderer->begin(view_projection, camera.position,
-                               static_cast<float>(clock.elapsed()));
+                               studying ? study.seconds() : static_cast<float>(clock.elapsed()));
         const auto hazard = [&](game::zombies_ui::Hazard shape, const glm::mat4& model,
                                 const glm::vec3& tint) {
             draw_items.push_back({model, DrawKind::Hazard, static_cast<int>(shape), tint});
@@ -4308,6 +4360,19 @@ int main(int argc, char** argv) {
             audio->update(world, static_cast<float>(dt));
 
         int draw_calls = 0;
+        // Separate diagnostic frames. Never stall the command stream during
+        // normal gameplay or the 72 frames used for percentiles.
+        const bool measure_passes = studying && study.profiling();
+        if (measure_passes) {
+            glFinish();
+            study.begin_probe(clock.elapsed());
+        }
+        const auto end_pass = [&](game::FrameStudy::Pass pass) {
+            if (measure_passes) {
+                glFinish();
+                study.mark(pass, clock.elapsed());
+            }
+        };
 
         // Native TLS progresses in poll(). A cold graphics driver may spend
         // seconds compiling the first world draw underneath the opaque
@@ -4432,6 +4497,7 @@ int main(int argc, char** argv) {
                 shadow_map->end_depth_pass(window->width_px(), window->height_px());
             }
 
+            end_pass(game::FrameStudy::Pass::Shadow);
             // Pass 2: lit, from the camera, into the HDR post-processing target.
             // The clear colour is black and is never meant to be seen: the sky
             // pass below fills every pixel the world does not, so flat black in a
@@ -4444,8 +4510,11 @@ int main(int argc, char** argv) {
                 glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
                 draw_depth(view_projection, false);
                 postfx->compute_ao(camera.projection(), ao == game::Quality::High);
+                if (!args.study_before)
+                    glDepthFunc(GL_LEQUAL);
             }
 
+            end_pass(game::FrameStudy::Pass::Occlusion);
             const auto fog = args.quality.value_or(settings.fog);
             sky->bake_environment(sky_params, arena->lighting.sun_direction);
             postfx->bind_ao(4);
@@ -4549,6 +4618,7 @@ int main(int argc, char** argv) {
                 lit_shader->bind();
             }
 
+            glDepthFunc(GL_LESS);
             // Sky last of the opaque work, not first. Its triangle sits exactly
             // on the far plane (gl_Position.z == w, depth func LEQUAL), so the
             // depth test throws it away wherever the arena already covered the
@@ -4692,10 +4762,12 @@ int main(int argc, char** argv) {
             // Resolve the HDR scene to the screen. Everything below this point
             // (HUD, ImGui) draws straight to the default framebuffer, so it is
             // never tonemapped, bloomed or blurred -- text must stay crisp.
+            end_pass(game::FrameStudy::Pass::World);
             postfx_settings.bloom = settings.bloom;
             postfx_settings.fxaa = settings.fxaa;
             postfx->resolve(postfx_settings);
             draw_calls += postfx->last_pass_count();
+            end_pass(game::FrameStudy::Pass::Resolve);
         }
 
 #if defined(__EMSCRIPTEN__)
@@ -4703,8 +4775,9 @@ int main(int argc, char** argv) {
         // would otherwise mask a broken 3D renderer in the web smoke test.
         // Read back once, after startup and the first nonzero canvas size.
         ++web_frames;
-        if (!awaiting_join && web_distinct_colors == 0 && web_frames >= kSmokeSignatureFrame &&
-            window->width_px() > 0 && window->height_px() > 0) {
+        if (!awaiting_join && web_distinct_colors == 0 &&
+            web_frames >= (args.frame_study ? 9 : kSmokeSignatureFrame) && window->width_px() > 0 &&
+            window->height_px() > 0) {
             if (const auto signature =
                     eng::read_framebuffer_signature(window->width_px(), window->height_px())) {
                 web_distinct_colors = signature->distinct_colors;
@@ -5324,7 +5397,7 @@ int main(int argc, char** argv) {
 #if defined(__EMSCRIPTEN__)
         const bool offer_mouse =
             !touch_enabled && !in_menu && !show_debug && !chat_open && !scores_open &&
-            !showing_highlight && !args.horde_benchmark &&
+            !showing_highlight && !args.horde_benchmark && !args.frame_study &&
             (mode == Mode::Offline ||
              (online &&
               (observing() ? spectator.free() : (net->self_alive() && !net->combat_frozen()))));
@@ -5363,7 +5436,8 @@ int main(int argc, char** argv) {
         glEnable(GL_FRAMEBUFFER_SRGB);
 #endif
 
-        const bool last_frame = args.run_seconds && clock.elapsed() >= *args.run_seconds;
+        const bool last_frame = (args.run_seconds && clock.elapsed() >= *args.run_seconds) ||
+                                (studying && study.final_frame());
 
 #if !defined(__EMSCRIPTEN__)
         // Grab the finished frame from the back buffer before it is swapped
@@ -5387,6 +5461,14 @@ int main(int argc, char** argv) {
                              window->height_px());
         if (args.results_capture && results_phase() && !showing_highlight && net->summary())
             results_seconds += dt;
+        // Consecutive back buffers from a single fight catch one-frame
+        // glitches. Never charge the readbacks to a timing run.
+        if (args.screenshot_burst && burst_frame < 8 && render_seconds >= *args.screenshot_at &&
+            window->width_px() > 0 && window->height_px() > 0) {
+            eng::save_framebuffer_png(std::format("{}-{}.png", *args.screenshot_burst, burst_frame),
+                                      window->width_px(), window->height_px());
+            ++burst_frame;
+        }
         const bool screenshot_due =
             args.screenshot && !screenshot_written &&
             (args.results_capture
@@ -5418,6 +5500,8 @@ int main(int argc, char** argv) {
 #endif
 
         window->swap();
+        if (studying && study.present(clock.elapsed(), draw_calls))
+            eng::log::info("FrameStudy {}", study.report(window->width_px(), window->height_px()));
         if (args.horde_benchmark) {
             ++horde_frames;
             if (horde_frames == 1) {
@@ -5460,7 +5544,7 @@ int main(int argc, char** argv) {
         frame();
     }
 
-    if (mode != Mode::MapPreview) {
+    if (!args.frame_study && mode != Mode::MapPreview) {
         settings.name = menu_name[0] != '\0' ? menu_name : settings.name;
         settings.last_ip = menu_ip[0] != '\0' ? menu_ip : settings.last_ip;
         game::save_settings(settings);

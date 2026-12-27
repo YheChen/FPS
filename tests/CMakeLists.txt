@@ -35,6 +35,7 @@ add_executable(engine_tests
     client/zombie_tracks_tests.cpp
     client/zombie_animation_tests.cpp
     client/horde_batch_tests.cpp
+    client/frame_study_tests.cpp
     client/minimap_plan_tests.cpp
     client/minimap_contacts_tests.cpp
     client/settings_tests.cpp

@@ -4359,3 +4359,46 @@ passed and the read-only production sample found protocol 59 at both ends.
 - Keep manual reload and update choices. No forced refresh mid-match.
 - Report via Actions notifications and run summaries. No outbound webhook
   or real production outage was used to test alerting.
+
+## M147 — Performance and visual polish ✅
+
+The benchmark compares both paths in one executable on the same worker.
+Cold Store and the 48-zombie courtyard use a fixed animation clock. A
+separate set of synchronized frames profiles the render passes. Measuring
+only the original mean would have hidden stalls during the camera turn.
+
+The map combines adjacent visible depth ranges and reuses camera visibility
+and material bindings. The opaque lighting pass reuses camera depth from
+ambient occlusion and avoids filtering shadows for unlit faces. Post effects
+use integer reads at exact texel centres and keep filtering elsewhere.
+
+The first live shots showed the Cold Store and Beacon panels running
+together under bloom. Separating their lettering changed only decorative
+transforms. Regenerating the map left the floor plan byte-identical.
+Chrome on Low took 19 seconds for nine warmup frames. Its original
+two-minute deadline expired before it could report a distribution, so
+the capture now waits longer for the same 72 intervals. The first burst
+also caught the barricades before the breach. It now allows for the ten
+seconds of warmup and the time it takes to remove the six boards.
+
+The browser's dark scene colours matched the desktop's linear values.
+The last WebGL pass now converts them to sRGB once, after anti-aliasing
+when enabled. Desktop still uses the framebuffer conversion. No protocol
+change.
+
+**Measured results.** 1,439 server-only tests and 1,452 Catch2 cases plus TLS passed.
+Pinned formatting, includes, both GCC passes, WebAssembly and the six-bot CTF
+server passed. A CPU probe on the 72 Cold Store frames measured 469.35 to
+43.74 static opaque depth submissions on High and 305.47 to 22.71 on Low.
+[Paired results and captures](rendering.md#paired-frame-times-after-visual-fixes)
+show the native High world pass falling from 159.80 to 62.95 ms. Median
+High frame time on Cold Store fell 42% on desktop and 10% in Chrome.
+Chrome Low map p95 rose 53% in that run. Desktop Off p95 rose slightly
+in both scenes. The wall sample now matches between platforms. Eight
+consecutive frames at each quality showed the reload transition against
+the incoming crowd without visible flicker.
+
+**Not done, deliberately**
+
+- Keep all quality presets, shadow resolutions, light counts and actor counts.
+- No claim of hardware GPU performance from software renderers.

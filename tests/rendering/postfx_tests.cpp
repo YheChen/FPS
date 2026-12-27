@@ -112,6 +112,17 @@ TEST_CASE("tonemap treats channels independently", "[postfx]") {
     CHECK(mapped.r == Approx(eng::aces_tonemap(glm::vec3{4.0f}).r));
 }
 
+TEST_CASE("The web display transfer matches desktop sRGB even in dark rooms", "[postfx]") {
+    CHECK(eng::srgb_channel(0.0f) == 0.0f);
+    CHECK(eng::srgb_channel(0.0031308f) == Approx(0.04044994f));
+    CHECK(eng::srgb_channel(0.18f) == Approx(0.461356f));
+    CHECK(eng::srgb_channel(1.0f) == Approx(1.0f));
+    // Quantized Cold Store wall in the desktop and browser frame study.
+    CHECK(std::lround(eng::srgb_channel(29.0f / 255.0f) * 255.0f) == 95);
+    CHECK(std::lround(eng::srgb_channel(61.0f / 255.0f) * 255.0f) == 134);
+    CHECK(std::lround(eng::srgb_channel(102.0f / 255.0f) * 255.0f) == 170);
+}
+
 TEST_CASE("half resolution never collapses to zero", "[postfx]") {
     CHECK(eng::half_resolution(1920) == 960);
     CHECK(eng::half_resolution(721) == 360);
@@ -119,6 +130,22 @@ TEST_CASE("half resolution never collapses to zero", "[postfx]") {
     CHECK(eng::half_resolution(1) == 1);
     CHECK(eng::half_resolution(0) == 1);
     CHECK(eng::half_resolution(-4) == 1);
+}
+
+TEST_CASE("Only matching post-process targets use direct texel reads", "[postfx]") {
+    for (const auto size : {glm::ivec2{1, 1}, glm::ivec2{719, 405}, glm::ivec2{1920, 1080}}) {
+        const auto native = eng::direct_samples(size, size, true);
+        CHECK(native.composite);
+        CHECK(native.fxaa);
+        CHECK(eng::direct_samples(size, size, false).composite);
+        for (const auto offset : {glm::ivec2{1, 0}, glm::ivec2{0, 1}, glm::ivec2{1, 1}}) {
+            const auto output = size + offset;
+            const auto scaled = eng::direct_samples(size, output, true);
+            CHECK(scaled.composite);
+            CHECK_FALSE(scaled.fxaa);
+            CHECK_FALSE(eng::direct_samples(size, output, false).composite);
+        }
+    }
 }
 
 }  // namespace

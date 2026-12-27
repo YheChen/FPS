@@ -1,6 +1,7 @@
 #include "engine/rendering/postfx_math.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace eng {
 
@@ -26,6 +27,11 @@ glm::vec3 aces_tonemap(const glm::vec3& color) {
     const glm::vec3 clamped = glm::max(color, glm::vec3{0.0f});
     const glm::vec3 mapped = (clamped * (a * clamped + b)) / (clamped * (c * clamped + d) + e);
     return glm::clamp(mapped, glm::vec3{0.0f}, glm::vec3{1.0f});
+}
+
+float srgb_channel(float linear) {
+    const float x = std::clamp(linear, 0.0f, 1.0f);
+    return x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
 }
 
 int half_resolution(int size) {

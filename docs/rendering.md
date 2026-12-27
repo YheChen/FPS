@@ -78,11 +78,10 @@ you change a curve, change both.
   0×0 until it is laid out, so failing on it aborts startup on the web while
   working fine natively.
 
-Colour management is deliberately unchanged from before this milestone:
-`GL_FRAMEBUFFER_SRGB` still does the final encode natively, and the LDR
-intermediate stores tonemapped *linear* values in 8 bits. That can band in
-dark gradients; moving the whole chain to an explicit gamma step is a
-separate change.
+Native rendering uses `GL_FRAMEBUFFER_SRGB` for the final encode. The
+browser writes sRGB values to the canvas in the last shader, either
+composite or FXAA. Both paths keep the 8-bit LDR intermediate linear
+for edge detection. ImGui draws its own display colours afterward.
 
 ## Sky (M40)
 
@@ -441,3 +440,100 @@ every web client. Serve the build and check the console:
 ```bash
 cd build/web/game && python3 -m http.server 8931
 ```
+
+## Frame study
+
+Pull request checks compare Cold Store and 48 animated zombies at 1280×720
+on Mesa software GL and Chrome SwiftShader. Each pair shares one job, binary,
+quality preset, path and animation clock. Each run skips 12 frames and
+records 72 intervals between swaps. The median averages the central two
+values. P95 uses the nearest rank. Four extra frames synchronize at pass
+boundaries to estimate costs separately. Native stage times include
+synchronization overhead and do not add up to a normal frame time. Chrome
+can queue WebGL work across processes. Treat its stage timers as submission
+costs only and use the full frame intervals for browser comparisons.
+
+Desktop runs use `--no-vsync --run-seconds 300 --frame-study after` with
+`--map maps/coldstore.glb` or `--horde-benchmark instanced`. Supply
+`--quality off`, `low` or `high` and a `--screenshot` path. For the reference
+path change `after` to `before`. Browser runs use `node tools/web_smoke.mjs`
+with the same quality and study flags, `--screenshots DIR` and either
+`--map maps/coldstore.glb` or `--horde instanced`. The desktop and web
+frame-study artifacts include matched final poses, JSON and a Markdown
+table linking each measurement to its capture.
+
+Cold Store follows a sideways pass along the sorter. The crowd uses the
+existing courtyard camera and animation atlas. Ambient occlusion and lit
+draws share camera depth using identical, invariant vertex transformations.
+Only opaque passes use the retained depth. Glass keeps its original sorting.
+
+For visual review the Linux worker also captures the dispatch signs under
+fire and eight consecutive frames of a live match at each quality preset.
+Use `--screenshot-burst PREFIX` with `--screenshot-at S` and `--run-seconds`
+for numbered PNGs starting at the first rendered frame at or after S.
+The live shots show motion and effects. Their timing depends on the match
+and PNG readback, so they never enter the benchmark.
+
+### What the first comparison showed
+
+The [desktop study](https://github.com/YheChen/FPS/actions/runs/52073486022)
+at `c8dc09f` found the world pass dominated Cold Store on High. At the end
+of the path that pass took 212.87 ms before and 76.70 ms after. The shadow
+pass took 34.21 and 33.81 ms. Reusing the occlusion pass's depth lets
+hidden fragments fail early in the world pass. Combining static runs cut
+average total draw calls from 642.4 to 216.7. High median / p95 dropped
+from 293.16 / 302.98 to 164.35 / 167.38 ms.
+
+The [browser comparison](https://github.com/YheChen/FPS/actions/runs/52073486011)
+exposed a second issue. At pixel (1060, 356) on High the Cold Store wall
+was RGB (29, 61, 102) in Chrome and (95, 134, 170) on desktop. Applying
+the sRGB transfer to each browser channel predicts the desktop values.
+The reference path keeps the old output for comparison. The new browser
+path includes the cost of the conversion in its timings.
+
+In that first pair all twelve medians improved. Two Off results had worse
+p95 times. The desktop horde went from 50.89 to 59.30 ms and the browser
+map went from 1776.10 to 2838.30 ms. Off skips the occlusion pass and
+cannot benefit from its early depth rejection. The runners vary between
+jobs. Compare each pair on its own worker.
+
+### Paired frame times after visual fixes
+
+Results at `d3b0614` include the final browser colour conversion. Values
+are median / p95 in milliseconds at 1280×720. Lower is faster. Each row
+compares two paths on one hosted runner. The
+[desktop](https://github.com/YheChen/FPS/actions/runs/52079950329) and
+[web](https://github.com/YheChen/FPS/actions/runs/52079950292) frame-study
+artifacts retain the raw JSON and PNG pairs for 30 days. The numbers below
+are software-renderer measurements. They do not predict GPU frame rates.
+
+| Renderer | Scene | Preset | Before (ms) | After (ms) |
+| --- | --- | --- | ---: | ---: |
+| Mesa | Cold Store | Off | 91.22 / 94.74 | 89.68 / 95.56 |
+| Mesa | Cold Store | Low | 191.66 / 197.51 | 113.28 / 118.32 |
+| Mesa | Cold Store | High | 231.60 / 244.81 | 135.19 / 140.33 |
+| Mesa | 48 zombies | Off | 39.76 / 41.69 | 40.61 / 43.44 |
+| Mesa | 48 zombies | Low | 88.47 / 91.03 | 75.38 / 77.42 |
+| Mesa | 48 zombies | High | 94.75 / 97.05 | 84.33 / 88.53 |
+| Chrome | Cold Store | Off | 958.90 / 2007.30 | 913.35 / 1710.80 |
+| Chrome | Cold Store | Low | 1942.05 / 2177.90 | 1857.35 / 3338.90 |
+| Chrome | Cold Store | High | 2237.10 / 3981.40 | 2006.20 / 3906.80 |
+| Chrome | 48 zombies | Off | 188.30 / 372.70 | 171.05 / 340.80 |
+| Chrome | 48 zombies | Low | 330.15 / 663.60 | 310.35 / 627.00 |
+| Chrome | 48 zombies | High | 371.65 / 744.30 | 339.25 / 677.50 |
+
+The High map median dropped 42% on desktop and 10% in Chrome. The
+desktop world pass fell from 159.80 to 62.95 ms. The two desktop Off
+rows had slightly higher p95, and Off in the courtyard also had a higher
+median. Chrome Low on Cold Store had a lower median but a 53% higher p95.
+The earlier run did not reproduce this Low spike. Neither run isolates
+its cause, so they do not establish a consistent improvement in stalls.
+
+The wall sample now matches desktop at (95, 134, 170). In all six desktop
+pairs the mean absolute channel difference was below 0.001% of full
+scale. The separated dispatch lettering stayed legible at all presets.
+In the three eight-frame bursts, the crowd crossed the windows and the
+reload prompt stayed visible against nearby zombies. The High sequence
+caught a hit and the damage ring as health dropped from 100 to 60. No
+unexpected flicker, clipping or sudden jumps were visible in those short
+sequences. They cannot rule out intermittent problems in longer matches.

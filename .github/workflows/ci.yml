@@ -263,6 +263,31 @@ jobs:
             done
           done
 
+      # Keep both sides of every comparison on this runner. Use fresh
+      # Chrome profiles and alternate ordering between workloads.
+      - name: Compare frame times and capture matched views in SwiftShader
+        if: github.event_name == 'pull_request'
+        run: |
+          for quality in off low high; do
+            for variant in before after; do
+              node tools/web_smoke.mjs --map maps/coldstore.glb --quality "$quality" \
+                --frame-study "$variant" --screenshots "$RUNNER_TEMP/web-frame-study"
+            done
+            for variant in after before; do
+              node tools/web_smoke.mjs --horde instanced --quality "$quality" \
+                --frame-study "$variant" --screenshots "$RUNNER_TEMP/web-frame-study"
+            done
+          done
+          python3 tools/frame_study.py "$RUNNER_TEMP/web-frame-study" web
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: web-frame-study
+          path: ${{ runner.temp }}/web-frame-study
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Reach round ten in offline Zombies with three bot teammates
         if: github.event_name == 'pull_request'
         timeout-minutes: 95

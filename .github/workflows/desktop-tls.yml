@@ -82,6 +82,12 @@ jobs:
           xvfb-run -a ./build/game/fps_client --mode tdm --bots 1 --grenade 4 \
             --quality off --run-seconds 7 --screenshot-at 5.5 \
             --screenshot "$directory/recap.png" >"$directory/recap.log" 2>&1
+          # Capture an actual short bot match once Play of the Game ends.
+          xvfb-run -a ./build/game/fps_client --mode ffa --bots 7 --auto-fire \
+            --quality off --run-seconds 45 --results-capture \
+            --screenshot "$directory/results.png" >"$directory/results.log" 2>&1
+          test -s "$directory/results.png"
+          grep -F "Match summary received" "$directory/results.log"
           for mode in ffa tdm ctf domination search gungame killconfirmed hardpoint survival infected oitc duel zombies; do
             bots=3
             if [ "$mode" = duel ]; then bots=1; fi

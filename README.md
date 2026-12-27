@@ -208,6 +208,9 @@ speaking the same protocol.
   and bots. Face away from a flash to reduce the whiteout and muffled audio.
 - **Fog of war** — each client receives enemies in view, within hearing
   range, briefly after contact or revealed by a team UAV. Smoke blocks sight.
+- **Match results** — see the MVP, your performance, XP and challenge
+  progress. Replay the highlight, vote, rematch or take the party back
+  to its private lobby.
 - **Play of the Game** — watch the highest-scoring sequence from its
   player's perspective before voting. Press Space to skip.
 - **Impact decals** — bullets chip concrete or metal on either side of thin
@@ -286,7 +289,7 @@ speaking the same protocol.
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
-  Currently protocol 58.
+  Currently protocol 59.
 - **Three network transports** — ENet/UDP for trusted LANs, a
   hand-written RFC 6455 WebSocket server for browsers and desktop clients
   ([`engine/net/websocket_host.cpp`](engine/net/websocket_host.cpp)), and
@@ -580,7 +583,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,425 Catch2 test cases (1,412 with client off) + a shell test suite
+tests/            1,440 Catch2 test cases (1,427 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -733,7 +736,9 @@ Choose **Party → Copy Party Link** to invite friends with
 joins on creation. Guests with an ordinary code can join through Party.
 **Ready** shows your plans to the group. Competitive ready-up still
 controls the start of organized matches. When a match ends, the host can
-choose **Play Again**. **Leave Party** opts out without leaving the match.
+choose **Rematch** for another game or **Lobby with Party** to keep
+the room code and roster. Mark yourselves ready again. The host can
+choose **Start Match** from the party screen. **Leave Party** opts out without leaving the match.
 **Leave Together** returns the remaining party members to their lobbies.
 
 In the offline lobby, **Play Again** loads the last successful bot match’s
@@ -1088,7 +1093,7 @@ the zoom. With the knife (`3`), left-click to slash for 55 base damage or
 right-click to stab for 110. Hold either button to repeat. To see the
 stab in practice, run `fps_client --run-seconds 5 --weapon 5 --aim`.
 
-During results, press `1`, `2` or `3` to choose a map and mode. Press a
+During results, click or tap a ballot or press `1`, `2` or `3` to choose a map and mode. Press a
 different number to change your vote. A tie keeps the scheduled rotation.
 
 Throw a tactical with `Q`. Hold `G` to cook a frag and release to throw it.
@@ -1103,6 +1108,15 @@ To check corner visibility, use `--fake-latency 150` on the native client.
 It adds 150 ms each way. The server logs enemy counts every five seconds.
 
 Press `Space` during Play of the Game to go straight to the summary.
+**Replay Highlight** revisits it until the next match. On a controller,
+use X to replay, Y for a rematch and B for the lobby or party room.
+A local rematch restarts immediately. In public matches **Vote Rematch**
+casts one vote for the same map and mode when eligible. Series keep
+their own schedule.
+
+For a native results screenshot, use `--results-capture --bots 7 --mode ffa`
+with `--run-seconds 45 --screenshot results.png`. This uses a ten-second
+bot match and captures the summary after the highlight.
 
 Use **Settings** for aim, display, audio and graphics. In **Controls**, pick
 an action and press a key or mouse button. `Esc` cancels and duplicate
@@ -1213,8 +1227,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,425 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,412, omitting the Opus and desktop transport tests.
+**1,440 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,427, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1329,6 +1343,11 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+Match results display the server's progress totals once per match. Replay
+and menu visits never grant XP. Only players in the match see their own
+breakdown. Party lobbies retain connected members until launch. When
+others share the room, the lobby wait is capped at one minute.
 
 Interaction progress comes from the server. Releasing the button clears
 the meter immediately. A closed line of sight hides the supply highlight.

@@ -2804,6 +2804,14 @@ void ServerGame::open_vote() {
         options, [&](std::size_t i) { return i >= operator_maps_ && eligible(i); });
     if (featured != options.end() && featured != options.begin())
         std::iter_swap(options.begin() + 1, featured);
+    // Keep the scheduled default and featured map. Reserve the third
+    // option for a rematch when the current map is still in the pool.
+    if (options.size() > 3 && rotation_index_ < rotation_.size() && eligible(current) &&
+        rotation_[current].name == map_name_ && rotation_[current].mode == mode()) {
+        const auto rematch = std::find(options.begin() + 2, options.end(), current);
+        if (rematch != options.end())
+            std::iter_swap(options.begin() + 2, rematch);
+    }
     for (const auto index : options) {
         const auto& entry = rotation_[index];
         if (!eligible(index))

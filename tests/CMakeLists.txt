@@ -41,6 +41,9 @@ add_executable(engine_tests
     client/tutorial_tests.cpp
     client/update_retry_tests.cpp
     client/challenge_feed_tests.cpp
+    client/results_tests.cpp
+    client/results_actions_tests.cpp
+    client/highlight_playback_tests.cpp
     client/cosmetic_picker_tests.cpp
     client/moderation_state_tests.cpp
     client/library_state_tests.cpp

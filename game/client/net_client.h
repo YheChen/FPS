@@ -18,6 +18,7 @@
 #include "game/client/challenge_feed.h"
 #include "game/client/library_state.h"
 #include "game/client/moderation_state.h"
+#include "game/client/results.h"
 #include "game/client/rocket_view.h"
 #include "game/client/snapshot_loss.h"
 #include "game/client/voice_chat.h"
@@ -233,6 +234,8 @@ public:
     // Includes legacy records. Names are display labels and may repeat.
     const LeaderboardMsg& leaderboard() const { return leaderboard_; }
     bool level_up() const { return level_up_; }
+    const ResultsProgress& results() const { return results_; }
+    ResultsProgress& results() { return results_; }
     ChallengeFeed& challenges() { return challenges_; }
     NameCard summary_card(std::uint8_t id) const { return summary_cards_[id]; }
     float self_health() const { return self_health_; }
@@ -484,6 +487,7 @@ private:
     std::optional<MatchSummaryMsg> summary_;
     std::array<NameCard, kMaxPlayers> summary_cards_{};
     bool level_up_ = false;
+    ResultsProgress results_;
     std::optional<HighlightMsg> highlight_;
     std::vector<VoteChoice> vote_choices_;
     std::uint16_t match_seconds_ = 0;

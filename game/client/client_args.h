@@ -35,9 +35,10 @@ struct ClientArgs {
     bool screenshot_phone = false;
     bool screenshot_minimap = false;
     bool minimap_trace = false;
-    bool auto_fire = false;   // pull the trigger every other tick
-    bool auto_ping = false;   // hold the wheel from 1 to 3 s and release on Defend here
-    bool scoreboard = false;  // hold the scoreboard open for a screenshot
+    bool auto_fire = false;        // pull the trigger every other tick
+    bool auto_ping = false;        // hold the wheel from 1 to 3 s and release on Defend here
+    bool results_capture = false;  // Native short bot match, capture after the highlight.
+    bool scoreboard = false;       // hold the scoreboard open for a screenshot
     // --aim: hold the sights up. Exists for the same reason --auto-fire
     // does: aim down sights changes the FOV, the cone and the reticle,
     // and none of that could be captured in a screenshot without a way

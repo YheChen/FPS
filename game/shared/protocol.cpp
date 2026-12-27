@@ -1281,7 +1281,7 @@ void write(eng::ByteWriter& w, const PartyActionMsg& m) {
 
 void write(eng::ByteWriter& w, const PartyStateMsg& m) {
     w.u8(static_cast<std::uint8_t>(MessageType::PartyState));
-    w.u8(m.return_to_lobby ? 1u : 0u);
+    w.u8((m.return_to_lobby ? 1u : 0u) | (m.in_lobby ? 2u : 0u));
     if (m.members.size() > kMaxPlayers) {
         w.u8(0xff);
         return;
@@ -2116,20 +2116,21 @@ std::optional<RoomInfoMsg> read_room_info(eng::ByteReader& r) {
 
 std::optional<PartyActionMsg> read_party_action(eng::ByteReader& r) {
     const auto action = r.u8();
-    if (!action || *action > static_cast<std::uint8_t>(PartyAction::PlayAgain) || !r.finished())
+    if (!action || *action > static_cast<std::uint8_t>(PartyAction::ReturnToLobby) || !r.finished())
         return std::nullopt;
     return PartyActionMsg{static_cast<PartyAction>(*action)};
 }
 
 std::optional<PartyStateMsg> read_party_state(eng::ByteReader& r) {
-    const auto leaving = r.u8();
+    const auto mode = r.u8();
     const auto count = r.u8();
-    if (!leaving || *leaving > 1 || !count || *count > kMaxPlayers ||
-        (*leaving != 0 && *count != 0))
+    if (!mode || *mode > 2 || !count || *count > kMaxPlayers || (*mode == 1 && *count != 0) ||
+        (*mode == 2 && *count == 0))
         return std::nullopt;
 
     PartyStateMsg state;
-    state.return_to_lobby = *leaving != 0;
+    state.return_to_lobby = *mode == 1;
+    state.in_lobby = *mode == 2;
     state.members.reserve(*count);
     for (std::uint8_t i = 0; i < *count; ++i) {
         const auto peer = r.u32();

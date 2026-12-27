@@ -30,7 +30,7 @@
 // returning nullopt means "hostile or corrupt packet - drop it".
 namespace game {
 
-inline constexpr std::uint16_t kProtocolVersion = 58;
+inline constexpr std::uint16_t kProtocolVersion = 59;
 inline constexpr std::uint8_t kMaxPlayers = 16;
 inline constexpr std::uint8_t kMaxSpectators = 16;
 inline constexpr std::size_t kMaxPickups = 16;
@@ -471,7 +471,14 @@ struct RoomInfoMsg {
 
 // Party readiness is separate from tournament ready-up. Only the server
 // chooses the acting peer and which party members can follow a group exit.
-enum class PartyAction : std::uint8_t { Join, Ready, Leave, LeaveTogether, PlayAgain };
+enum class PartyAction : std::uint8_t {
+    Join,
+    Ready,
+    Leave,
+    LeaveTogether,
+    PlayAgain,
+    ReturnToLobby
+};
 
 struct PartyActionMsg {
     PartyAction action = PartyAction::Join;
@@ -486,6 +493,7 @@ struct PartyMember {
 struct PartyStateMsg {
     std::vector<PartyMember> members;
     bool return_to_lobby = false;  // Empty roster, sent only to those leaving together.
+    bool in_lobby = false;         // The party remains connected to the private room between games.
 };
 
 inline constexpr std::uint8_t kMaxSeriesMaps = 16;

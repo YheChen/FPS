@@ -76,6 +76,7 @@ class Menu {
 public:
     Menu(const std::filesystem::path& assets, const Settings& preferences);
     void open_party() { page_ = Page::Party; }
+    bool showing_party() const { return page_ == Page::Party; }
 
     MenuAction draw(const MenuStatus& status, Settings& settings, std::span<char> name,
                     std::span<char> address, const eng::InputState& input);

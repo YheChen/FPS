@@ -100,6 +100,7 @@
 #include "game/client/practice_range.h"
 #include "game/client/ragdolls.h"
 #include "game/client/replay_session.h"
+#include "game/client/results_controls.h"
 #include "game/client/rocket_view.h"
 #include "game/client/scoreboard.h"
 #include "game/client/search_hud.h"
@@ -1757,7 +1758,10 @@ int main(int argc, char** argv) {
         launch_from_args = true;
         deferred = game::MenuAction::Bots;
 #else
-        if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal))
+        game::HouseRules launch_rules;
+        if (args.results_capture && game::timed_rules(args.bot_mode))
+            launch_rules.time_limit = 10;
+        if (start_bots(map_path, args.bot_mode, args.bots, game::BotSkill::Normal, launch_rules))
             mode = Mode::Online;
 #endif
     } else if (args.connect_host || args.room || args.create_private || args.watch) {
@@ -1959,12 +1963,16 @@ int main(int argc, char** argv) {
             return game::Hotbar{1u << game::kRifleSlot};
         return game::Hotbar{loadout.owned, tutorial ? game::PlayerClass{} : active_class};
     };
+    const auto results_phase = [&] {
+        return online && !observing() && net->match_phase() == game::MatchPhase::Ended;
+    };
     const auto sync_cursor = [&] {
-        const bool captured = !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
-                              mode != Mode::MapPreview && !connecting() && !session_menu &&
-                              !show_debug && (!observing() || spectator.free()) &&
-                              (mode != Mode::Replay || (theater.view == game::ReplayView::Free &&
-                                                        input.is_down(eng::MouseButton::Right)));
+        const bool captured =
+            !touch_enabled && mode != Mode::Menu && mode != Mode::Editor &&
+            mode != Mode::MapPreview && !connecting() && !session_menu && !results_phase() &&
+            !show_debug && (!observing() || spectator.free()) &&
+            (mode != Mode::Replay ||
+             (theater.view == game::ReplayView::Free && input.is_down(eng::MouseButton::Right)));
         if (captured != window->relative_mouse()) {
             window->set_relative_mouse(captured);
         }
@@ -2035,6 +2043,7 @@ int main(int argc, char** argv) {
     // Latched, so --screenshot-at writes exactly one PNG rather than
     // re-writing the same path on every frame after its deadline.
     bool screenshot_written = false;
+    double results_seconds = 0;
     // clock.elapsed() at the first RENDERED frame, because that is the zero
     // --screenshot-at has to be measured from. Loading assets, compiling
     // shaders and opening a window costs well over a second, so a deadline
@@ -2142,6 +2151,10 @@ int main(int argc, char** argv) {
             show_debug = !show_debug;
             sync_cursor();
         }
+        // Never let the tap which skipped a highlight activate an exit.
+        const bool results_visible = results_phase() && !highlight.active() && !session_menu &&
+                                     !escape && !chat_open && !show_debug &&
+                                     net->summary().has_value();
         const bool scoreboard_held =
             args.scoreboard || touch.scoreboard || settings.held(input, game::Action::Scoreboard);
         const bool can_switch =
@@ -2325,6 +2338,7 @@ int main(int argc, char** argv) {
                 local.advance(dt);
             const bool was_connecting = connecting();
             const auto previous_phase = net->match_phase();
+            const bool party_lobby = net->party().in_lobby;
             net->advance_effects(static_cast<float>(dt));
             if (net->server_map() == map_path)
                 net->set_door_count(arena_markers.traversal.doors.size());
@@ -2346,6 +2360,18 @@ int main(int argc, char** argv) {
                 if (changed)
                     game::save_settings(settings);
             }
+            if (!party_lobby && net->party().in_lobby) {
+                menu.reset();
+                menu.open_party();
+                session_menu = true;
+                chat_open = false;
+                show_debug = false;
+            } else if (party_lobby && !net->party().in_lobby && menu.showing_party()) {
+                menu.reset();
+                session_menu = false;
+            }
+            if (party_lobby != net->party().in_lobby || previous_phase != net->match_phase())
+                sync_cursor();
             match_audio.observe(*net);
             // A first map download can defer the rest of this frame.
             if (was_connecting && !connecting()) {
@@ -2508,6 +2534,7 @@ int main(int argc, char** argv) {
             // geometry and treat a change the server just told us how to
             // follow as a mismatch.
             if (const auto next_map = net->take_map_change()) {
+                highlight = {};
                 if (load_arena(*next_map, net->custom_map(*next_map))) {
                     rebuild_after_map_load();
                     eng::log::info("Rotated to '{}'", *next_map);
@@ -5056,6 +5083,7 @@ int main(int argc, char** argv) {
         if (mode == Mode::Offline && active_inputs && !tutorial)
             game::draw_door_prompt(camera, hints, nullptr, arena_markers.traversal, world, player,
                                    movement, open_doors, view_yaw, view_pitch);
+        bool exit_results = false;
         if (showing_highlight && !in_menu) {
             highlight.draw_card(hints);
         } else if (online && !in_menu) {
@@ -5112,6 +5140,38 @@ int main(int argc, char** argv) {
             game::draw_match_panels(*net, kill_feed, scores_open,
                                     touch.scoreboard ? touch.ranking_drag() : rating_order,
                                     touch.scoreboard, hints);
+            if (results_phase() && !chat_open && !show_debug) {
+                using enum game::ResultsAction;
+                const auto choice = game::draw_results_controls(
+                    *net, input, local.active(), highlight.can_replay(*net),
+                    results_visible && !blocked, pad_view || input.gamepad_connected(),
+                    touch_enabled);
+                switch (choice) {
+                    case Replay:
+                        highlight.request_replay();
+                        break;
+                    case RestartLocal:
+                        local.rematch();
+                        break;
+                    case RestartRoom:
+                        net->party_action(game::PartyAction::PlayAgain);
+                        break;
+                    case PartyLobby:
+                        net->party_action(game::PartyAction::ReturnToLobby);
+                        break;
+                    case OpenParty:
+                        menu.open_party();
+                        session_menu = true;
+                        sync_cursor();
+                        break;
+                    case Leave:
+                        exit_results = true;
+                        break;
+                    case None:
+                    case VoteRematch:
+                        break;
+                }
+            }
             if (!scores_open && net->buy_phase() && net->self_alive())
                 game::search_ui::draw_shop(*net, settings, shop, touch_enabled,
                                            input.gamepad_connected());
@@ -5286,6 +5346,8 @@ int main(int argc, char** argv) {
         if (online && !in_menu && !chat_open)
             match_audio.draw_caption(!scores_open && net->buy_phase() && net->self_alive());
         imgui->end_frame();
+        if (exit_results)
+            leave_session();
 #if !defined(__EMSCRIPTEN__)
         glEnable(GL_FRAMEBUFFER_SRGB);
 #endif
@@ -5312,11 +5374,15 @@ int main(int argc, char** argv) {
         if (tutorial && args.tutorial_capture)
             walkthrough.save(*args.tutorial_capture, *tutorial, window->width_px(),
                              window->height_px());
+        if (args.results_capture && results_phase() && !showing_highlight && net->summary())
+            results_seconds += dt;
         const bool screenshot_due =
             args.screenshot && !screenshot_written &&
-            (args.screenshot_at ? render_seconds >= *args.screenshot_at && window->width_px() > 0 &&
-                                      window->height_px() > 0
-                                : last_frame);
+            (args.results_capture
+                 ? results_seconds >= 1.8
+                 : (args.screenshot_at ? render_seconds >= *args.screenshot_at &&
+                                             window->width_px() > 0 && window->height_px() > 0
+                                       : last_frame));
         if (screenshot_due) {
             eng::save_framebuffer_png(*args.screenshot, window->width_px(), window->height_px());
             screenshot_written = true;

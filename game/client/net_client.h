@@ -135,6 +135,7 @@ public:
     State state() const { return state_; }
     const char* state_name() const;
     // The notice can arrive in the same poll as a rejection or disconnect.
+    bool lost_connection() const { return lost_connection_; }
     bool updating() const { return updating_; }
     // Only meaningful in State::Rejected.
     RejectReason reject_reason() const { return reject_reason_; }
@@ -423,6 +424,7 @@ private:
     std::optional<RoomInfoMsg> pending_room_info_;
     bool room_reset_ = false;
     State state_ = State::Connecting;
+    bool lost_connection_ = false;
     bool updating_ = false;
     RejectReason reject_reason_ = RejectReason::VersionMismatch;
     std::uint8_t my_id_ = 0;

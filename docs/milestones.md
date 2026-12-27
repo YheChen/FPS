@@ -4326,3 +4326,36 @@ CTF server ran for 60 seconds.
 - Keep one server-selected highlight only until results close.
 - Keep competitive series scheduling and existing XP rules.
 - Party membership does not survive a disconnect.
+
+## M146 — Connection reliability and error messages ✅
+
+Temporary retries use the original profile and room code, a 55-second
+deadline and a cancel option. Recreating a private room would have lost
+the reserved seat. Full rooms, unreachable hosts and incompatible clients
+now offer different next steps. Browser mouse capture has a dedicated retry
+and settings stay in device storage across upgrades.
+
+After an eight-command burst, consuming exactly one queued sample on each
+tick left seven pending indefinitely. Three ticks of persistent backlog
+now allow the server to combine consecutive repeats of a held state.
+Edges, purchases and sequence gaps stay separate. Simulation still advances
+one tick. Replay 18 → 19 captures the new scheduling semantics. No protocol change.
+
+A scheduled workflow samples the public site and game status every
+15 minutes. Three consecutive failures trigger an Actions alert and the
+next passing check reports recovery.
+
+**Measured results.** 1,434 server-only tests and 1,447 Catch2 cases plus TLS
+passed. The stalled client had seven inputs pending after 121 ticks before
+the fix. Afterward the tick-four acknowledgment (67 ms) showed zero pending
+and 39 more snapshots showed zero movement error, one shot and a matching
+replay checksum. A real server refused an old version and a new guest in a
+full room, then restored the dropped owner's slot, team and role after 1.5s.
+GCC, includes, format and both builds passed. Six offline uptime fixtures
+passed and the read-only production sample found protocol 59 at both ends.
+
+**Not done, deliberately**
+
+- Keep manual reload and update choices. No forced refresh mid-match.
+- Report via Actions notifications and run summaries. No outbound webhook
+  or real production outage was used to test alerting.

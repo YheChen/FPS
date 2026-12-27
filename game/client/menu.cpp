@@ -1783,9 +1783,25 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
     const Column footer{draw, margin, display.y - 62 * s, s};
     draw->AddLine(footer.at(0, 0), {display.x - margin, footer.y}, line);
     if (lobby && status.attempts > 0) {
-        const auto retry = std::format("Server updating   /   Retry {} in {:.0f}s", status.attempts,
+        const bool lost = status.retry == RetryKind::Temporary;
+        const bool mismatch = status.retry == RetryKind::Incompatible;
+        const auto title = lost       ? "Connection lost"
+                           : mismatch ? "Incompatible version"
+                                      : "Server updating";
+        const auto retry = std::format("Retry {} in {:.0f}s", status.attempts,
                                        std::ceil(std::max(status.retry_seconds, 0.0f)));
-        text(draw, footer.at(0, 30), 17 * s, accent, retry, kMiddle);
+        const auto detail = lost ? std::format("{}   /   {:.0f}s left", retry,
+                                               std::ceil(std::max(0.0, status.retry_remaining)))
+                                 : retry;
+#if defined(__EMSCRIPTEN__)
+        const auto head = mismatch ? "Incompatible version / Reload" : title;
+#else
+        const auto head = mismatch ? "Incompatible version / Update client" : title;
+#endif
+        const float font =
+            std::min(16 * s, 16 * s * 240 * s / std::max(1.0f, measure(16 * s, head, true).x));
+        text(draw, footer.at(0, 18), font, accent, head, kMiddle, true);
+        text(draw, footer.at(0, 40), 16 * s, white, detail, kMiddle);
         const auto link = [&](float dx, const char* label) {
             ImGui::SetCursorScreenPos(footer.at(dx, 10));
             const bool pressed =
@@ -1794,11 +1810,11 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                  label, kCenter, true);
             return pressed;
         };
-        if (link(252, "STOP RETRY")) {
+        if (link(228, "CANCEL")) {
             action = MenuAction::CancelRetry;
         }
 #if defined(__EMSCRIPTEN__)
-        if (link(348, "RELOAD")) {
+        if (!lost && link(320, "RELOAD")) {
             action = MenuAction::Reload;
         }
 #endif

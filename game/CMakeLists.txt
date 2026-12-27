@@ -38,6 +38,7 @@ add_library(game_shared STATIC
     shared/grenade.cpp
     shared/grenade.h
     shared/input_command.h
+    shared/input_queue.h
     shared/interaction.h
     shared/interpolation.cpp
     shared/interpolation.h

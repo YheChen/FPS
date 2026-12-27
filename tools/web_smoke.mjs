@@ -613,10 +613,66 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
     await expect('editor-return', 'editor');
     await escape();
     await expect('editor-back', 'lobby');
+    // Headless Chrome has no permission dialog. Simulate both the older
+    // pointerlockerror path and a rejected promise, then allow a click.
+    // The client still handles the real menu, mouse events and Escape.
+    const evaluate = async expression => {
+        const { result, exceptionDetails } = await send('Runtime.evaluate', {
+            expression, returnByValue: true, awaitPromise: true,
+        });
+        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? expression);
+        return result.value;
+    };
+    await evaluate(`(() => {
+        const canvas = Module.canvas;
+        const mock = window.lockTest = { requests: 0, clicks: 0, armed: false };
+        canvas.requestPointerLock = () => {
+            if (!mock.armed) return;
+            if (++mock.requests === 1)
+                return Promise.reject(new DOMException('Denied', 'NotAllowedError'));
+            Object.defineProperty(document, 'pointerLockElement', { configurable: true, value: canvas });
+            document.dispatchEvent(new Event('pointerlockchange'));
+        };
+        document.exitPointerLock = () => {
+            delete document.pointerLockElement;
+            document.dispatchEvent(new Event('pointerlockchange'));
+        };
+        mock.fire = () => ++mock.clicks;
+    })()`);
     await click(232, 583);
     await expect('practice');
+    const [x, y] = await evaluate(`(() => {
+        document.dispatchEvent(new Event('pointerlockerror'));
+        const button = document.getElementById('capture-mouse');
+        if (!button.offsetWidth || button.textContent !== 'Retry mouse capture')
+            throw new Error('Missing pointer lock retry');
+        lockTest.armed = true;
+        Module.canvas.addEventListener('mousedown', lockTest.fire);
+        const rect = button.getBoundingClientRect();
+        return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    })()`);
+    await click(x, y);
+    await expect('capture-blocked', 'practice');
+    if (!await evaluate("lockTest.requests === 1 && !!document.getElementById('capture-mouse').offsetWidth"))
+        throw new Error('Denied capture must wait for another click');
+    await click(x, y);
+    await expect('capture-retried', 'practice');
+    if (!await evaluate(`lockTest.requests === 2 && !lockTest.clicks &&
+        document.pointerLockElement === Module.canvas && document.getElementById('capture').hidden`))
+        throw new Error('Retry did not capture the mouse or also fired into the game');
     await escape();
     await expect('pause');
+    await evaluate(`(() => {
+        document.getElementById('capture-mouse').click();
+        if (!document.getElementById('capture').hidden || lockTest.requests !== 2)
+            throw new Error('Pointer lock requested in the pause menu');
+        if (document.pointerLockElement === Module.canvas) document.exitPointerLock();
+        Module.canvas.removeEventListener('mousedown', lockTest.fire);
+        delete Module.canvas.requestPointerLock;
+        delete document.exitPointerLock;
+        delete window.lockTest;
+    })()`);
+    log('Mouse capture denial, retry without firing and menu release passed');
     await click(232, 371);
     await expect('resume', 'practice');
     await escape();

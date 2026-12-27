@@ -1,5 +1,7 @@
 #pragma once
 
+#include "game/client/update_retry.h"
+
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -70,6 +72,8 @@ struct MenuStatus {
     NetClient* net = nullptr;
     const Arsenal* arsenal = nullptr;
     WeaponPreview* preview = nullptr;
+    RetryKind retry = RetryKind::None;
+    double retry_remaining = 0;
 };
 
 class Menu {

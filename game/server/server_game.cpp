@@ -43,7 +43,6 @@ constexpr std::size_t kVoiceMinCharge = 48;
 constexpr int kMaxTalkers = 3;
 constexpr std::uint8_t kVoiceHoldTicks = 12;
 constexpr float kVoiceRange = 20.0f;
-constexpr int kStarvationJumpTicks = 6;
 
 // One shot reports one zone, but a shotgun's pellets can land in several.
 // Head beats body beats limb, so a spray that catches a head still reads as
@@ -833,24 +832,12 @@ void ServerGame::tick(eng::IServerTransport& net) {
             command = decide(player.bot_state, senses, config, kTickSeconds,
                              hash_combine(tick_, id), move_);
             command.sequence = ++player.last_processed_input;
-        } else {
-            // Consume exactly one input per tick, in order. When starved
-            // (loss or jitter), reuse the last command briefly, then
-            // fast-forward. Inputs are consumed even while dead so sequence
-            // acks keep flowing.
-            const auto next = player.pending.find(player.last_processed_input + 1);
-            if (next != player.pending.end()) {
-                command = next->second;
-                player.pending.erase(next);
-                player.last_processed_input = command.sequence;
-                player.starved_ticks = 0;
-            } else if (!player.pending.empty() && ++player.starved_ticks >= kStarvationJumpTicks) {
-                const auto first = player.pending.begin();
-                command = first->second;
-                player.last_processed_input = first->first;
-                player.pending.erase(first);
-                player.starved_ticks = 0;
-            }
+        } else if (const auto next = pop_input(player.pending, player.last_processed_input,
+                                               player.last_command, player.input_timing)) {
+            // Acknowledge all retired samples, including when dead. Only
+            // this one selected command can move, shoot or advance a timer.
+            command = *next;
+            player.last_processed_input = command.sequence;
         }
         if (search || duel || survival || zombies) {
             // Allow ordinary packet jitter, but a single sample cannot
@@ -3263,7 +3250,7 @@ void ServerGame::restart_match(eng::IServerTransport& net) {
         player.view_yaw = 0;
         player.view_pitch = 0;
         player.last_class_choice.reset();
-        player.starved_ticks = 0;
+        player.input_timing = {};
         player.input_packets_this_second = 0;
         player.view_tick = player.pending.empty() ? 0 : player.view_tick;
         player.bot_state = {};

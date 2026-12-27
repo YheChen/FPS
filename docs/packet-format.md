@@ -147,7 +147,7 @@ sockets, incompatible guns and truncated records reject the entire message.
 | 6 | foregrip | grip | all primaries |
 | 7 | extended magazine | magazine | all primaries and the pistol |
 
-Replay version 18 uses the same class record for each player in the
+Replay version 19 uses the same class record for each player in the
 starting roster, for joining players and for later changes. The replay
 stores the original arsenal. Playback applies each player's modifiers
 once at spawn. Earlier replay versions are rejected.
@@ -405,7 +405,7 @@ overtime only in Search and rejects pauses in FFA, Gun Game, Infected and
 One in the Chamber.
 
 **House rules** have the same format in a welcome, a settings request,
-the settings in a room reply and a version 18 replay. The replay stores
+the settings in a room reply and a version 19 replay. The replay stores
 them immediately after the bot weapon slot. Earlier replays are rejected.
 
 | Fields in wire order | Type | Validation |
@@ -572,6 +572,19 @@ damage and enforces a shared cooldown for both attacks. With the sniper
 equipped, a command can set both Aim and Fire to shoot accurately on the
 first tick of raising the scope.
 
+The server simulates one command per player per tick. A missing sequence
+can wait six ticks for a redundant copy. After three consecutive ticks
+with more than one pending command, the server combines consecutive
+repeats of the applied buttons and weapon slot without purchases. It uses
+the last repeat's aim and sequence, preserving the first sample of each
+press and release. It never combines across a missing sequence. A snapshot
+acknowledges every sample through the selected sequence, so the predictor
+retires skipped samples alongside the simulated one.
+
+Replay version 19 uses this scheduling rule on the same recorded arrivals.
+Version 18 could simulate an older input from the same burst and produce
+a different checksum. The network packet layout remains unchanged.
+
 Rate limit: > 200 input packets/s (`kMaxInputPacketsPerSecond`) drops the
 connection on the packet that crosses it; the counter resets every 60 ticks.
 Ten malformed messages (`kMaxBadMessages`) also kick.
@@ -634,7 +647,7 @@ door closes. An omitted delta section inherits the acknowledged mask.
 The client rejects bits outside the loaded map's door count and applies
 the mask to collision before replaying pending inputs.
 
-Replay version 18 stores the starting mask (u32) after the Zombies crowd
+Replay version 19 stores the starting mask (u32) after the Zombies crowd
 size and before the weapon count. Control 9 opens a door and 10 closes
 one. Each carries a zero-based door index (0–31) in the peer field and
 two zero bytes after the control code. Playback checks the mask and
@@ -827,7 +840,7 @@ Both require zero pickups, streak, rewards, strikes and sentries. Only an
 infected recipient can receive a nonzero UAV timer. One in the Chamber
 also requires zero rockets. Players without a perk must have Light Step
 clear. The receiver validates health and inventory against the reconstructed
-team flags even when a delta inherits those fields. Replay version 18 uses
+team flags even when a delta inherits those fields. Replay version 19 uses
 the recorded starting tick, teams and inputs to reproduce both modes.
 
 `ObjectiveEvent` carries four u8 fields in the order below. Teams are
@@ -1002,7 +1015,7 @@ their predicted shots against the same capsules.
 by a zombie, a bloater blast or acid reports kill source 5 and killer
 255. A bloater burst uses GrenadeExploded with thrower 255.
 
-Replay version 18 writes the starting round (u16, 1–999) and optional
+Replay version 19 writes the starting round (u16, 1–999) and optional
 measurement crowd size (u8, 0–64) after the checksum and before the
 open door mask. Other modes require 1 and 0 respectively. House rules
 remain part of the recording. Version 15 allows up to three teammates

@@ -1,0 +1,58 @@
+name: Production uptime
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  pull_request:
+    paths:
+      - .github/workflows/uptime.yml
+      - tools/uptime.py
+      - tools/test_uptime.py
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B tools/test_uptime.py
+
+  monitor:
+    # A fork must provide both of its own endpoints to opt in.
+    if: >-
+      github.event_name == 'schedule' &&
+      (github.repository == 'YheChen/FPS' || (vars.FPS_CLIENT_URL && vars.FPS_WEB_SERVER_URL))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+      actions: read
+    concurrency: production-uptime
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Find the last completed availability check
+        id: history
+        timeout-minutes: 1
+        # A history API failure must never suppress the probes.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/uptime.yml/runs" \
+            -f event=schedule -f status=completed -f per_page=10 \
+            --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].conclusion // "unknown"')
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+      - name: Check public client and server
+        env:
+          FPS_PREVIOUS_UPTIME: ${{ steps.history.outputs.previous }}
+          FPS_WEB_SERVER_URL: ${{ vars.FPS_WEB_SERVER_URL || 'wss://fps-server.yanzhenchen.ca' }}
+          FPS_CLIENT_URL: ${{ vars.FPS_CLIENT_URL || 'https://fps.yanzhenchen.ca' }}
+        run: python3 -B tools/uptime.py

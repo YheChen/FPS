@@ -920,6 +920,90 @@ TEST_CASE("snapshots are unreliable, sequenced, and ack the client's inputs", "[
     CHECK(acked.back().last_processed_input == 6);
 }
 
+TEST_CASE("An eight-tick client stall does not leave input permanently behind",
+          "[server][prediction][stutter][replay]") {
+    const auto map = box_map(flat_floor(60), default_spawns());
+    Harness h(map);
+    REQUIRE(h.join(1, "runner") == 0);
+    TempDir dir;
+    const auto path = dir.file("stall.replay");
+    h.game.start_recording(path);
+    h.tick(60);
+    const auto start = h.observed(1, 0);
+    REQUIRE(start);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, map.meshes);
+    game::Prediction client(world, start->position, map.markers.traversal);
+    client.reconcile(start->position, start->velocity, true, 0);
+    const auto send = [&](bool forward, bool fire) {
+        game::InputCommand cmd;
+        cmd.sequence = ++h.sequence[1];
+        game::set_button(cmd, game::Button::Forward, forward);
+        game::set_button(cmd, game::Button::Fire, fire);
+        client.tick(cmd);
+        h.net.queue_message(1, test::input_bytes(cmd.sequence, cmd), eng::NetChannel::Sequenced);
+    };
+
+    // The render loop can emit eight ticks after one long frame. The server
+    // was still advancing during the stall. Resume at exactly one input per
+    // tick, so the old FIFO would keep seven queued indefinitely.
+    h.tick(8);
+    for (int i = 0; i < 8; ++i)
+        send(true, false);
+    std::size_t first_backlog = 0;
+    int first_caught_up = 0;
+    int confirmed = 0;
+    int shots = 0;
+    float worst_error = 0;
+    for (int elapsed = 1; elapsed <= 121; ++elapsed) {
+        h.net.clear();
+        if (elapsed > 1)
+            send(elapsed <= 60, elapsed == 12);
+        h.pump();
+        h.tick();
+        shots += static_cast<int>(h.net.count(MsgType::FireEvent));
+        if (h.game.current_tick() % game::kSnapshotDivisor)
+            continue;
+        const auto frames = decode_to(h.net.sent, 1, MsgType::Snapshot, game::read_snapshot);
+        REQUIRE(frames.size() == 1);
+        const auto& frame = frames.front();
+        REQUIRE(frame.players.size() == 1);
+        const auto& sp = frame.players.front();
+        const game::PlayerState state{sp.position,
+                                      sp.velocity,
+                                      (sp.flags & game::kFlagOnGround) != 0,
+                                      (sp.flags & game::kFlagCrouching) != 0,
+                                      (sp.flags & game::kFlagSprinting) != 0,
+                                      sp.tech};
+        const auto result =
+            client.reconcile(state, frame.last_processed_input, sp.yaw, frame.server_tick);
+        REQUIRE(result.replayed == h.sequence[1] - frame.last_processed_input);
+        if (elapsed == 1)
+            first_backlog = result.replayed;
+        if (first_caught_up != 0) {
+            worst_error = std::max(worst_error, result.error_meters);
+            ++confirmed;
+        } else if (result.replayed == 0) {
+            first_caught_up = elapsed;
+        }
+    }
+    CAPTURE(first_backlog, first_caught_up, confirmed, worst_error, client.pending().size());
+    CHECK(first_backlog == 7);
+    CHECK(first_caught_up == 4);
+    CHECK(confirmed == 39);
+    CHECK(worst_error < 0.0001f);
+    CHECK(client.pending().empty());
+    CHECK(client.predicted_tick() == h.game.current_tick());
+    CHECK(shots == 1);
+    REQUIRE(h.game.write_replay());
+    const auto replay = game::read_replay_file(path);
+    REQUIRE(replay);
+    game::MatchReplay playback(map, *replay);
+    while (!playback.finished())
+        playback.step();
+    CHECK(playback.checksum() == h.game.replay_checksum());
+}
+
 TEST_CASE("a gap in the input stream is waited out, then skipped", "[server]") {
     Harness h;
     REQUIRE(h.join(1, "laggy"));

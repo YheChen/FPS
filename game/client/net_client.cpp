@@ -84,12 +84,14 @@ std::string NetClient::rejection_message() const {
         return "This profile is already playing. Disconnect the other session first.";
     if (reject_reason_ == RejectReason::BadProfile)
         return "Invalid profile code. Restore it under Settings / Profile.";
+    if (reject_reason_ == RejectReason::ServerFull)
+        return capacity_message(hello_.room, spectator());
+    if (reject_reason_ == RejectReason::VersionMismatch)
+        return "Incompatible version. Update the client or reload the game.";
     if (!hello_.room.empty()) {
         if (reject_reason_ == RejectReason::RoomNotFound)
             return "Room " + hello_.room +
                    " expired or is unavailable. Check the server or request a new invite.";
-        if (reject_reason_ == RejectReason::ServerFull)
-            return "Room " + hello_.room + " is full.";
     }
     return std::string("Server rejected the connection: ") + reject_reason_name(reject_reason_);
 }
@@ -253,6 +255,7 @@ void NetClient::poll() {
                 break;
             }
             case eng::NetEvent::Type::Disconnected:
+                lost_connection_ = lost_connection_ || state_ == State::InGame;
                 eng::log::warn("Disconnected from server");
                 state_ = (state_ == State::Rejected) ? State::Rejected : State::Disconnected;
                 break;

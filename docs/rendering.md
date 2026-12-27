@@ -496,3 +496,44 @@ p95 times. The desktop horde went from 50.89 to 59.30 ms and the browser
 map went from 1776.10 to 2838.30 ms. Off skips the occlusion pass and
 cannot benefit from its early depth rejection. The runners vary between
 jobs. Compare each pair on its own worker.
+
+### Paired frame times after visual fixes
+
+Results at `d3b0614` include the final browser colour conversion. Values
+are median / p95 in milliseconds at 1280×720. Lower is faster. Each row
+compares two paths on one hosted runner. The
+[desktop](https://github.com/YheChen/FPS/actions/runs/52079950329) and
+[web](https://github.com/YheChen/FPS/actions/runs/52079950292) frame-study
+artifacts retain the raw JSON and PNG pairs for 30 days. The numbers below
+are software-renderer measurements. They do not predict GPU frame rates.
+
+| Renderer | Scene | Preset | Before (ms) | After (ms) |
+| --- | --- | --- | ---: | ---: |
+| Mesa | Cold Store | Off | 91.22 / 94.74 | 89.68 / 95.56 |
+| Mesa | Cold Store | Low | 191.66 / 197.51 | 113.28 / 118.32 |
+| Mesa | Cold Store | High | 231.60 / 244.81 | 135.19 / 140.33 |
+| Mesa | 48 zombies | Off | 39.76 / 41.69 | 40.61 / 43.44 |
+| Mesa | 48 zombies | Low | 88.47 / 91.03 | 75.38 / 77.42 |
+| Mesa | 48 zombies | High | 94.75 / 97.05 | 84.33 / 88.53 |
+| Chrome | Cold Store | Off | 958.90 / 2007.30 | 913.35 / 1710.80 |
+| Chrome | Cold Store | Low | 1942.05 / 2177.90 | 1857.35 / 3338.90 |
+| Chrome | Cold Store | High | 2237.10 / 3981.40 | 2006.20 / 3906.80 |
+| Chrome | 48 zombies | Off | 188.30 / 372.70 | 171.05 / 340.80 |
+| Chrome | 48 zombies | Low | 330.15 / 663.60 | 310.35 / 627.00 |
+| Chrome | 48 zombies | High | 371.65 / 744.30 | 339.25 / 677.50 |
+
+The High map median dropped 42% on desktop and 10% in Chrome. The
+desktop world pass fell from 159.80 to 62.95 ms. The two desktop Off
+rows had slightly higher p95, and Off in the courtyard also had a higher
+median. Chrome Low on Cold Store had a lower median but a 53% higher p95.
+The earlier run did not reproduce this Low spike. Neither run isolates
+its cause, so they do not establish a consistent improvement in stalls.
+
+The wall sample now matches desktop at (95, 134, 170). In all six desktop
+pairs the mean absolute channel difference was below 0.001% of full
+scale. The separated dispatch lettering stayed legible at all presets.
+In the three eight-frame bursts, the crowd crossed the windows and the
+reload prompt stayed visible against nearby zombies. The High sequence
+caught a hit and the damage ring as health dropped from 100 to 60. No
+unexpected flicker, clipping or sudden jumps were visible in those short
+sequences. They cannot rule out intermittent problems in longer matches.

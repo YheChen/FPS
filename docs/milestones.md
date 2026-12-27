@@ -4390,7 +4390,13 @@ change.
 Pinned formatting, includes, both GCC passes, WebAssembly and the six-bot CTF
 server passed. A CPU probe on the 72 Cold Store frames measured 469.35 to
 43.74 static opaque depth submissions on High and 305.47 to 22.71 on Low.
-The paired runner artifacts include median and p95 frame times and captures.
+[Paired results and captures](rendering.md#paired-frame-times-after-visual-fixes)
+show the native High world pass falling from 159.80 to 62.95 ms. Median
+High frame time on Cold Store fell 42% on desktop and 10% in Chrome.
+Chrome Low map p95 rose 53% in that run. Desktop Off p95 rose slightly
+in both scenes. The wall sample now matches between platforms. Eight
+consecutive frames at each quality showed the reload transition against
+the incoming crowd without visible flicker.
 
 **Not done, deliberately**
 

@@ -14,7 +14,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 65 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -392,7 +392,7 @@ jobs:
             local scene="$1" quality="$2" variant="$3"
             shift 3
             xvfb-run -a ./build/game/fps_client --quality "$quality" --frame-study "$variant" \
-              --no-vsync --run-seconds 120 --screenshot "$stem.png" "$@" 2>&1 | tee "$stem.log"
+              --no-vsync --run-seconds 300 --screenshot "$stem.png" "$@" 2>&1 | tee "$stem.log"
             grep -F 'FrameStudy {' "$stem.log" | sed 's/^.*FrameStudy //' > "$stem.json"
             if [[ "$scene" == horde ]]; then grep -F 'Horde instanced actors=48' "$stem.log"; fi
           }

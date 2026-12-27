@@ -452,7 +452,7 @@ values. P95 uses the nearest rank. Four extra frames synchronize at pass
 boundaries to estimate costs separately. The reported stage times include
 synchronization overhead and do not add up to a normal frame time.
 
-Desktop runs use `--no-vsync --run-seconds 120 --frame-study after` with
+Desktop runs use `--no-vsync --run-seconds 300 --frame-study after` with
 `--map maps/coldstore.glb` or `--horde-benchmark instanced`. Supply
 `--quality off`, `low` or `high` and a `--screenshot` path. For the reference
 path change `after` to `before`. Browser runs use `node tools/web_smoke.mjs`

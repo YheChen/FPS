@@ -195,8 +195,9 @@ function startFileServer(root) {
             const query = new URL(req.url, 'http://localhost').searchParams;
             if (rel === PAGE && (((MAP || HORDE) && query.has('benchmark')) || (YAW && query.has('connect')))) {
                 // Set argv before the generated Emscripten loader consumes Module.
-                const argv = HORDE ? ['--horde-benchmark', HORDE, '--run-seconds', '300']
-                                 : MAP ? ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', '300']
+                const seconds = FRAME_STUDY ? '900' : '300';
+                const argv = HORDE ? ['--horde-benchmark', HORDE, '--run-seconds', seconds]
+                                 : MAP ? ['--map', MAP, '--fixed-yaw', '0', '--run-seconds', seconds]
                                  : ['--fixed-yaw', YAW];
                 if (FRAME_STUDY) argv.push('--frame-study', FRAME_STUDY);
                 body = Buffer.from(body.toString().replace(
@@ -707,7 +708,9 @@ async function checkUi(cdp, sessionId, waitFor, read, nextMap = false, consoleLi
 // console instead of running JS on the page between measured frames.
 async function saveFrameStudy(consoleLines, fatal, read, waitFor, capture) {
     const marker = 'FrameStudy ';
-    const deadline = Date.now() + 120_000;
+    // Software rendering on Cold Store can take several seconds per frame.
+    // Keep the sample count fixed and leave headroom for the final capture.
+    const deadline = Date.now() + 12 * 60_000;
     let line;
     while (!fatal() && Date.now() < deadline) {
         line = consoleLines.find(l => l.text.includes(marker + '{'));
@@ -724,7 +727,7 @@ async function saveFrameStudy(consoleLines, fatal, read, waitFor, capture) {
     // Leave time for the compositor to display the frozen end pose before
     // requesting a PNG. The readback cannot contribute to either percentile.
     const last = await read();
-    const end = last && await waitFor(v => v && v.frames >= last.frames + 2, 10_000);
+    const end = last && await waitFor(v => v && v.frames >= last.frames + 2, 60_000);
     const expected = HORDE ? 'Horde instanced actors=48' : `Map: ${MAP}`;
     if (end?.ui !== (HORDE ? 'horde' : 'practice') ||
         !consoleLines.some(l => l.text.includes(expected)))

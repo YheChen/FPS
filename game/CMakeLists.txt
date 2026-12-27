@@ -303,6 +303,8 @@ add_executable(fps_client
     client/damage_cues.cpp
     client/interaction_hud.cpp
     client/interaction_hud.h
+    client/frame_study.h
+    client/map_draws.h
     client/results_controls.h
     client/pickup_prompt.h
     client/search_prompts.h

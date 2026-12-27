@@ -34,7 +34,9 @@ public:
         float bloom_intensity = 0.55f;
     };
 
-    static std::optional<PostFx> create(int width, int height, float render_scale = 1.0f);
+    // The frame study can reproduce the M146 depth clear and filtered reads.
+    static std::optional<PostFx> create(int width, int height, float render_scale = 1.0f,
+                                        bool baseline = false);
 
     ~PostFx();
     PostFx(PostFx&& other) noexcept;
@@ -51,7 +53,9 @@ public:
     void begin_scene(const glm::vec4& clear_color);
 
     // After the camera depth pass. Restores the scene target and viewport,
-    // enables colour writes and clears depth for the normal lit draw.
+    // enables colour writes and keeps opaque depth, except in the baseline.
+    // The matching lit pass must accept equal depth (GL_LEQUAL) and use
+    // the same vertex transforms as the depth pass.
     void compute_ao(const glm::mat4& projection, bool high_quality);
 
     // Red is ambient visibility in [0, 1] until resolve(). The binding is
@@ -92,6 +96,7 @@ private:
     int width_ = 0;
     int height_ = 0;
     int last_pass_count_ = 0;
+    bool baseline_ = false;
 };
 
 }  // namespace eng

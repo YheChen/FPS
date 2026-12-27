@@ -376,6 +376,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Compare frame times on Cold Store and a 48-zombie crowd
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/study-profile
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/desktop-frame-study"
+          mkdir -p "$FPS_USER_DATA_DIR" "$out"
+          capture_study() {
+            local stem="$out/desktop-$1-$2-$3"
+            local scene="$1" quality="$2" variant="$3"
+            shift 3
+            xvfb-run -a ./build/game/fps_client --quality "$quality" --frame-study "$variant" \
+              --no-vsync --run-seconds 120 --screenshot "$stem.png" "$@" 2>&1 | tee "$stem.log"
+            grep -F 'FrameStudy {' "$stem.log" | sed 's/^.*FrameStudy //' > "$stem.json"
+            if [[ "$scene" == horde ]]; then grep -F 'Horde instanced actors=48' "$stem.log"; fi
+          }
+          for quality in off low high; do
+            for variant in before after; do
+              capture_study map "$quality" "$variant" --map maps/coldstore.glb
+            done
+            for variant in after before; do
+              capture_study horde "$quality" "$variant" --horde-benchmark instanced
+            done
+            # Separate live action and effects from deterministic timings.
+            for moment in 4 5; do
+              xvfb-run -a ./build/game/fps_client --map maps/coldstore.glb --mode zombies --bots 3 \
+                --auto-fire --quality "$quality" --run-seconds 10 --screenshot-at "$moment" \
+                --screenshot "$out/fight-$quality-$moment.png"
+              test -s "$out/fight-$quality-$moment.png"
+            done
+          done
+          python3 tools/frame_study.py "$out" desktop
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: desktop-frame-study
+          path: ${{ runner.temp }}/desktop-frame-study
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Capture the Zombies match and attack poses on a virtual display
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

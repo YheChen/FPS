@@ -20,6 +20,8 @@ public:
 
     // Binds the VAO and issues one indexed draw call.
     void draw() const;
+    // Offsets and sizes count indices, not triangles or bytes.
+    void draw_range(std::uint32_t first, std::uint32_t count) const;
     // gl_InstanceID selects the instance's row in a joint atlas.
     void draw_instanced(std::uint32_t instances) const;
 

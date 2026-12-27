@@ -4359,3 +4359,27 @@ passed and the read-only production sample found protocol 59 at both ends.
 - Keep manual reload and update choices. No forced refresh mid-match.
 - Report via Actions notifications and run summaries. No outbound webhook
   or real production outage was used to test alerting.
+
+## M147 — Performance and visual polish ✅
+
+The benchmark compares both paths in one executable on the same worker.
+Cold Store and the 48-zombie courtyard use a fixed animation clock. A
+separate set of synchronized frames profiles the render passes. Measuring
+only the original mean would have hidden stalls during the camera turn.
+
+The map combines adjacent visible depth ranges and reuses camera visibility
+and material bindings. The opaque lighting pass reuses camera depth from
+ambient occlusion and avoids filtering shadows for unlit faces. Post effects
+use integer reads at exact texel centres and keep filtering elsewhere.
+No protocol change.
+
+**Measured results.** 1,438 server-only tests and 1,451 Catch2 cases plus TLS passed.
+Pinned formatting, includes, both GCC passes, WebAssembly and the six-bot CTF
+server passed. A CPU probe on the 72 Cold Store frames measured 469.35 to
+43.74 static opaque depth submissions on High and 305.47 to 22.71 on Low.
+The paired runner artifacts include median and p95 frame times and captures.
+
+**Not done, deliberately**
+
+- Keep all quality presets, shadow resolutions, light counts and actor counts.
+- No claim of hardware GPU performance from software renderers.

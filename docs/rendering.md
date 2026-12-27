@@ -441,3 +441,27 @@ every web client. Serve the build and check the console:
 ```bash
 cd build/web/game && python3 -m http.server 8931
 ```
+
+## Frame study
+
+Pull request checks compare Cold Store and 48 animated zombies at 1280×720
+on Mesa software GL and Chrome SwiftShader. Each pair shares one job, binary,
+quality preset, path and animation clock. Each run skips 12 frames and
+records 72 intervals between swaps. The median averages the central two
+values. P95 uses the nearest rank. Four extra frames synchronize at pass
+boundaries to estimate costs separately. The reported stage times include
+synchronization overhead and do not add up to a normal frame time.
+
+Desktop runs use `--no-vsync --run-seconds 120 --frame-study after` with
+`--map maps/coldstore.glb` or `--horde-benchmark instanced`. Supply
+`--quality off`, `low` or `high` and a `--screenshot` path. For the reference
+path change `after` to `before`. Browser runs use `node tools/web_smoke.mjs`
+with the same quality and study flags, `--screenshots DIR` and either
+`--map maps/coldstore.glb` or `--horde instanced`. The desktop and web
+frame-study artifacts include matched final poses, JSON and a Markdown
+table linking each measurement to its capture.
+
+Cold Store follows a sideways pass along the sorter. The crowd uses the
+existing courtyard camera and animation atlas. Ambient occlusion and lit
+draws share camera depth using identical, invariant vertex transformations.
+Only opaque passes use the retained depth. Glass keeps its original sorting.

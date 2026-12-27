@@ -136,7 +136,7 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M144 — Interaction and pickup prompts](#m144--interaction-and-pickup-prompts) | S | M127, M133, M142 helps |
 | [x] | [M145 — Match results and replay highlights](#m145--match-results-and-replay-highlights) | M | M70, M93, M102, M141 |
 | [x] | [M146 — Connection reliability and error messages](#m146--connection-reliability-and-error-messages) | M | M81, M118 |
-| [ ] | [M147 — Performance and visual polish](#m147--performance-and-visual-polish) | L | M105, M131 |
+| [x] | [M147 — Performance and visual polish](#m147--performance-and-visual-polish) | L | M105, M131 |
 | [x] | [M148 — Public leaderboard names](#m148--public-leaderboard-names) | S | M80, M81 |
 
 ---

@@ -121,4 +121,20 @@ TEST_CASE("half resolution never collapses to zero", "[postfx]") {
     CHECK(eng::half_resolution(-4) == 1);
 }
 
+TEST_CASE("Only matching post-process targets use direct texel reads", "[postfx]") {
+    for (const auto size : {glm::ivec2{1, 1}, glm::ivec2{719, 405}, glm::ivec2{1920, 1080}}) {
+        const auto native = eng::direct_samples(size, size, true);
+        CHECK(native.composite);
+        CHECK(native.fxaa);
+        CHECK(eng::direct_samples(size, size, false).composite);
+        for (const auto offset : {glm::ivec2{1, 0}, glm::ivec2{0, 1}, glm::ivec2{1, 1}}) {
+            const auto output = size + offset;
+            const auto scaled = eng::direct_samples(size, output, true);
+            CHECK(scaled.composite);
+            CHECK_FALSE(scaled.fxaa);
+            CHECK_FALSE(eng::direct_samples(size, output, false).composite);
+        }
+    }
+}
+
 }  // namespace

@@ -246,6 +246,12 @@ ClientArgs parse_client_args(int argc, char** argv) {
                     eng::log::warn("--screenshot-at '{}' is not a non-negative number", *value);
                 }
             }
+        } else if (arg == "--frame-study") {
+            const auto variant = next_value().value_or("");
+            args.study_before = variant == "before";
+            args.frame_study = args.study_before || variant == "after";
+            if (!args.frame_study)
+                args.error = "Choose before or after for the frame study.";
         } else if (arg == "--horde-benchmark") {
             const auto path = next_value();
             args.zombie_baseline = path == "baseline";

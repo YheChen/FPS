@@ -91,8 +91,15 @@ GpuMesh& GpuMesh::operator=(GpuMesh&& other) noexcept {
 }
 
 void GpuMesh::draw() const {
+    draw_range(0, index_count_);
+}
+
+void GpuMesh::draw_range(std::uint32_t first, std::uint32_t count) const {
+    ENG_ASSERT(first <= index_count_ && count <= index_count_ - first, "mesh range out of bounds");
+    const auto offset = static_cast<std::uintptr_t>(first) * sizeof(std::uint32_t);
     glBindVertexArray(vao_);
-    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(index_count_), GL_UNSIGNED_INT, nullptr);
+    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(count), GL_UNSIGNED_INT,
+                   reinterpret_cast<const void*>(offset));
     glBindVertexArray(0);
 }
 

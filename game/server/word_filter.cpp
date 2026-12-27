@@ -170,7 +170,9 @@ bool WordFilter::rankable_name(std::string_view name) const {
     substitute("\xE2\x80\x8B", "");  // Zero-width space
     substitute("\xEF\xBB\xBF", "");  // Byte order mark
     const auto lower = trim(label);
-    if (lower.empty() || lower == "player" || lower == "spectator")
+    // Reserve the exact name used by both the health and browser probes.
+    // This also excludes their old name-only rows on servers with saved stats.
+    if (lower.empty() || lower == "player" || lower == "spectator" || lower == "smoketest")
         return false;
     // Browsers collapse repeated spaces in the generated "Player N" label.
     constexpr std::string_view prefix = "player ";

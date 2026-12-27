@@ -593,6 +593,56 @@ jobs:
       - name: It starts, loads the map, and serves
         run: ./build/release/game/fps_server --ws-port 7778 --no-enet --bots 2 --run-seconds 5
 
+      - name: Share the Linux server with the probe test
+        if: github.event_name == 'pull_request' && matrix.distro == 'ubuntu'
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-server
+          path: build/release/game/fps_server
+          retention-days: 1
+          if-no-files-found: error
+
+  # Exercise the actual probe names. Offline Chrome never sends ClientHello,
+  # and a successful WebSocket handshake alone says nothing about ranking.
+  probe-joins:
+    if: github.event_name == 'pull_request'
+    needs: [web, deploy-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-server
+          path: build/probe
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-client
+          path: build/web/game
+      - name: Verify both smoke clients join as numbered guests
+        run: |
+          set -euo pipefail
+          chmod +x build/probe/fps_server
+          build/probe/fps_server --no-enet --ws-port 18726 --bots 6 --run-seconds 180 >server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; tail -30 server.log' EXIT
+          sleep 2
+          python3 tools/ws_smoke.py 127.0.0.1 18726
+          node tools/web_smoke.mjs --connect 127.0.0.1:18726 --quality off | tee browser.log
+          grep -F 'draws/frame on the match screen' browser.log
+          kill -INT "$server"
+          wait "$server"
+          trap - EXIT
+          grep -F 'Public room 1:' server.log
+          test "$(grep -Ec "Public room 1: 'Player [0-9]+' joined" server.log)" -eq 2
+
   # The container image and compose stack from deploy/. Built and RUN, because
   # an image that builds but whose health check never passes is worse than no
   # image -- compose would sit there restarting it.

@@ -4402,3 +4402,27 @@ the incoming crowd without visible flicker.
 
 - Keep all quality presets, shadow resolutions, light counts and actor counts.
 - No claim of hardware GPU performance from software renderers.
+
+## M149 — Keep automated checks off leaderboards ✅
+
+The WebSocket health check joins as a guest, but a saved `smoketest`
+entry still appeared beside players. The browser check also used a
+different name and could earn progress on a temporary profile. Both
+now use `smoketest`. The server reserves that name on join and when
+ranking saved scores. This covers all five boards without changing
+protocol 59 or stats version 9.
+
+**Measured results.** After a full simulated match with both kinds of
+probe, the only ranked name was Smoke. Reloading saved scores kept
+probe entries off career, rating, wave, round and escape boards.
+On a six-bot server, two legacy probe scores with 999 and 750 kills
+stayed hidden while Smoke ranked with two kills. A guest join, a fresh
+profile join and a server restart all preserved that result. The
+`probe-joins` check exercises the WebSocket tool and Chrome against
+the same temporary server. All 1,440 server cases and 1,453 desktop
+cases plus TLS passed.
+
+**Not done, deliberately**
+
+- No deletion of stored progress or restrictions on names like Smoke or
+  SmokeTester. The reserved name gives a client no special privileges.

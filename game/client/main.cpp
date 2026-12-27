@@ -2072,8 +2072,7 @@ int main(int argc, char** argv) {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
 #if !defined(__EMSCRIPTEN__)
-    // WebGL's default framebuffer is already sRGB-correct; there is no
-    // GL_FRAMEBUFFER_SRGB enable in GLES 3.0.
+    // WebGL performs this conversion in the final post-processing shader.
     glEnable(GL_FRAMEBUFFER_SRGB);
 #endif
 

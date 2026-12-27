@@ -4377,9 +4377,16 @@ together under bloom. Separating their lettering changed only decorative
 transforms. Regenerating the map left the floor plan byte-identical.
 Chrome on Low took 19 seconds for nine warmup frames. Its original
 two-minute deadline expired before it could report a distribution, so
-the capture now waits longer for the same 72 intervals. No protocol change.
+the capture now waits longer for the same 72 intervals. The first burst
+also caught the barricades before the breach. It now allows for the ten
+seconds of warmup and the time it takes to remove the six boards.
 
-**Measured results.** 1,438 server-only tests and 1,451 Catch2 cases plus TLS passed.
+The browser's dark scene colours matched the desktop's linear values.
+The last WebGL pass now converts them to sRGB once, after anti-aliasing
+when enabled. Desktop still uses the framebuffer conversion. No protocol
+change.
+
+**Measured results.** 1,439 server-only tests and 1,452 Catch2 cases plus TLS passed.
 Pinned formatting, includes, both GCC passes, WebAssembly and the six-bot CTF
 server passed. A CPU probe on the 72 Cold Store frames measured 469.35 to
 43.74 static opaque depth submissions on High and 305.47 to 22.71 on Low.

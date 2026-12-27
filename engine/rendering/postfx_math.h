@@ -31,6 +31,10 @@ float bloom_weight(float pixel_luminance, float threshold, float knee);
 // instead of washing bright colours toward white.
 glm::vec3 aces_tonemap(const glm::vec3& color);
 
+// Linear display channel to sRGB bytes expressed in [0, 1]. Only the
+// final pass on a target without automatic sRGB conversion needs this.
+float srgb_channel(float linear);
+
 // Half a framebuffer dimension for the bloom chain, never below 1: a 1-pixel
 // wide window must not produce a zero-sized render target.
 int half_resolution(int size);

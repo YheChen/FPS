@@ -410,6 +410,8 @@ jobs:
               --screenshot "$out/dispatch-$quality.png"
             test -s "$out/dispatch-$quality.png"
 
+            # Ten seconds of warmup, then the crowd crosses the lane,
+            # removes six boards and climbs through the windows.
             ./build/game/fps_server --port 18721 --mode zombies --map maps/coldstore.glb \
               --zombie-crowd 48 --run-seconds 55 >"$out/server-$quality.log" 2>&1 &
             server=$!
@@ -417,7 +419,7 @@ jobs:
             sleep 2
             xvfb-run -a ./build/game/fps_client --map maps/coldstore.glb --connect 127.0.0.1:18721 \
               --auto-fire --fixed-yaw -2.7 --fixed-pitch -0.06 --quality "$quality" \
-              --run-seconds 22 --screenshot-at 12 --screenshot-burst "$out/fight-$quality"
+              --run-seconds 34 --screenshot-at 24.5 --screenshot-burst "$out/fight-$quality"
             for frame in {0..7}; do test -s "$out/fight-$quality-$frame.png"; done
             kill -INT "$server"
             wait "$server"

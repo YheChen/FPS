@@ -78,11 +78,10 @@ you change a curve, change both.
   0×0 until it is laid out, so failing on it aborts startup on the web while
   working fine natively.
 
-Colour management is deliberately unchanged from before this milestone:
-`GL_FRAMEBUFFER_SRGB` still does the final encode natively, and the LDR
-intermediate stores tonemapped *linear* values in 8 bits. That can band in
-dark gradients; moving the whole chain to an explicit gamma step is a
-separate change.
+Native rendering uses `GL_FRAMEBUFFER_SRGB` for the final encode. The
+browser writes sRGB values to the canvas in the last shader, either
+composite or FXAA. Both paths keep the 8-bit LDR intermediate linear
+for edge detection. ImGui draws its own display colours afterward.
 
 ## Sky (M40)
 
@@ -474,3 +473,26 @@ Use `--screenshot-burst PREFIX` with `--screenshot-at S` and `--run-seconds`
 for numbered PNGs starting at the first rendered frame at or after S.
 The live shots show motion and effects. Their timing depends on the match
 and PNG readback, so they never enter the benchmark.
+
+### What the first comparison showed
+
+The [desktop study](https://github.com/YheChen/FPS/actions/runs/52073486022)
+at `c8dc09f` found the world pass dominated Cold Store on High. At the end
+of the path that pass took 212.87 ms before and 76.70 ms after. The shadow
+pass took 34.21 and 33.81 ms. Reusing the occlusion pass's depth lets
+hidden fragments fail early in the world pass. Combining static runs cut
+average total draw calls from 642.4 to 216.7. High median / p95 dropped
+from 293.16 / 302.98 to 164.35 / 167.38 ms.
+
+The [browser comparison](https://github.com/YheChen/FPS/actions/runs/52073486011)
+exposed a second issue. At pixel (1060, 356) on High the Cold Store wall
+was RGB (29, 61, 102) in Chrome and (95, 134, 170) on desktop. Applying
+the sRGB transfer to each browser channel predicts the desktop values.
+The reference path keeps the old output for comparison. The new browser
+path includes the cost of the conversion in its timings.
+
+In that first pair all twelve medians improved. Two Off results had worse
+p95 times. The desktop horde went from 50.89 to 59.30 ms and the browser
+map went from 1776.10 to 2838.30 ms. Off skips the occlusion pass and
+cannot benefit from its early depth rejection. The runners vary between
+jobs. Compare each pair on its own worker.

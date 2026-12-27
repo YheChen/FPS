@@ -291,7 +291,8 @@ speaking the same protocol.
   (bounds, enum ranges, string caps, NaN/Inf rejection), versioned handshake.
   Currently protocol 59.
 - **Rendering performance** — fewer redundant depth draws, early visibility
-  checks and direct post-processing samples at matching resolutions. Compare
+  checks and direct post-processing samples at matching resolutions. Web
+  shadows and midtones now use the desktop display curve. Compare
   [Cold Store and 48 zombies](docs/rendering.md#frame-study) on desktop and web.
 - **Connection recovery** — retry a temporary drop with the same profile
   and room, cancel while waiting and get a specific next step for a full,
@@ -590,7 +591,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame (a library, so it is testable),
                   signalling router, persistent stats store, main loop
 
-tests/            1,451 Catch2 test cases (1,438 with client off) + a shell test suite
+tests/            1,452 Catch2 test cases (1,439 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1241,8 +1242,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,451 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,438, omitting the Opus and desktop transport tests.
+**1,452 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,439, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1363,7 +1364,7 @@ The paired runs use the same executable and input path, isolated profiles,
 and dedicated software rendering on hosted Linux. Use `--frame-study before`
 or `--frame-study after` with `--map maps/coldstore.glb` or
 `--horde-benchmark instanced` and `--run-seconds 300` to reproduce the path.
-Use `--screenshot-burst PREFIX --screenshot-at 12 --run-seconds 22` in a
+Use `--screenshot-burst PREFIX --screenshot-at 24.5 --run-seconds 34` in a
 separate desktop match to compare eight consecutive frames of an effect.
 
 Reconnects use elapsed time, including time spent in a suspended tab.

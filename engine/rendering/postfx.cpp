@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -168,6 +169,24 @@ void main() {
 }
 )";
 
+// WebGL presents sRGB bytes without the desktop framebuffer conversion.
+// Encode only the final output. FXAA still samples linear tonemapped data.
+// Mirrors eng::srgb_channel in postfx_math.cpp.
+constexpr std::string_view kDisplayOutput = R"(
+#ifdef GL_ES
+uniform bool u_encode_srgb;
+#endif
+vec4 display_output(vec3 rgb) {
+#ifdef GL_ES
+    if (u_encode_srgb) {
+        rgb = mix(1.055 * pow(rgb, vec3(1.0 / 2.4)) - 0.055, 12.92 * rgb,
+                  lessThanEqual(rgb, vec3(0.0031308)));
+    }
+#endif
+    return vec4(rgb, 1.0);
+}
+)";
+
 // Composite bloom, apply exposure, ACES tonemap.
 // Mirrors eng::aces_tonemap in postfx_math.cpp.
 constexpr std::string_view kCompositeFragment = R"(
@@ -186,7 +205,7 @@ void main() {
     vec3 color = u_direct ? texelFetch(u_scene, ivec2(gl_FragCoord.xy), 0).rgb
                           : texture(u_scene, v_uv).rgb;
     color += texture(u_bloom, v_uv).rgb * u_bloom_intensity;
-    o_color = vec4(aces(max(color * u_exposure, 0.0)), 1.0);
+    o_color = display_output(aces(max(color * u_exposure, 0.0)));
 }
 )";
 
@@ -228,7 +247,7 @@ void main() {
     // Flat enough to leave alone. Without this early out, FXAA smears
     // texture detail across the whole frame.
     if (l_max - l_min < 0.06 * l_max + 0.0312) {
-        o_color = vec4(center, 1.0);
+        o_color = display_output(center);
         return;
     }
 
@@ -242,7 +261,7 @@ void main() {
     vec3 b = a * 0.5 + 0.25 * (texture(u_source, v_uv + direction * -0.5).rgb +
                                texture(u_source, v_uv + direction * 0.5).rgb);
     float l_b = luma(b);
-    o_color = vec4((l_b < l_min || l_b > l_max) ? a : b, 1.0);
+    o_color = display_output((l_b < l_min || l_b > l_max) ? a : b);
 }
 )";
 
@@ -256,8 +275,10 @@ std::optional<PostFx> PostFx::create(int width, int height, float render_scale, 
     fx.ao_blur_ = Shader::create("postfx_ao_blur", kFullscreenVertex, kAoBlurFragment);
     fx.bright_ = Shader::create("postfx_bright", kFullscreenVertex, kBrightFragment);
     fx.blur_ = Shader::create("postfx_blur", kFullscreenVertex, kBlurFragment);
-    fx.composite_ = Shader::create("postfx_composite", kFullscreenVertex, kCompositeFragment);
-    fx.fxaa_ = Shader::create("postfx_fxaa", kFullscreenVertex, kFxaaFragment);
+    fx.composite_ = Shader::create("postfx_composite", kFullscreenVertex,
+                                   std::string(kDisplayOutput) + std::string(kCompositeFragment));
+    fx.fxaa_ = Shader::create("postfx_fxaa", kFullscreenVertex,
+                              std::string(kDisplayOutput) + std::string(kFxaaFragment));
     if (!fx.ao_ || !fx.ao_blur_ || !fx.bright_ || !fx.blur_ || !fx.composite_ || !fx.fxaa_) {
         return std::nullopt;
     }
@@ -467,6 +488,8 @@ void PostFx::resolve(const Settings& settings) {
     composite_->bind();
     const auto direct = direct_samples({width_, height_}, drawable_, fxaa);
     composite_->set_int("u_direct", !baseline_ && direct.composite);
+    if constexpr (kGlIsWebGL)
+        composite_->set_int("u_encode_srgb", !baseline_ && !fxaa);
     composite_->set_int("u_scene", 0);
     composite_->set_int("u_bloom", 1);
     composite_->set_float("u_exposure", settings.exposure);
@@ -480,6 +503,8 @@ void PostFx::resolve(const Settings& settings) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, drawable_.x, drawable_.y);
         fxaa_->bind();
+        if constexpr (kGlIsWebGL)
+            fxaa_->set_int("u_encode_srgb", !baseline_);
         fxaa_->set_int("u_source", 0);
         fxaa_->set_int("u_direct", !baseline_ && direct.fxaa);
         fxaa_->set_vec2("u_texel",

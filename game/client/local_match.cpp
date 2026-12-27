@@ -104,6 +104,11 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     return std::move(pair.client);
 }
 
+void LocalMatch::rematch() {
+    if (state_)
+        state_->server.request_local_rematch();
+}
+
 void LocalMatch::stop() {
     state_.reset();
 }

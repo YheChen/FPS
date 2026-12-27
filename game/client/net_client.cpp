@@ -541,6 +541,8 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                 const auto it = players_.find(progress->player_id);
                 if (it != players_.end() && !it->second.bot) {
                     it->second.xp = progress->xp;
+                    if (progress->player_id == my_id_)
+                        results_.observe_xp(progress->xp);
                     it->second.best_wave = progress->best_wave;
                     it->second.best_round = progress->best_round;
                     it->second.tier = progress->tier;
@@ -555,8 +557,10 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
             break;
         }
         case MessageType::ChallengeProgress: {
-            if (const auto update = read_challenge_progress(reader); update && !spectator())
+            if (const auto update = read_challenge_progress(reader); update && !spectator()) {
                 challenges_.receive(*update);
+                results_.observe_challenges(update->progress);
+            }
             break;
         }
         case MessageType::Leaderboard: {
@@ -846,6 +850,7 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
         case MessageType::MatchState: {
             if (const auto m = read_match_state(reader)) {
                 has_match_state_ = true;
+                results_.phase(m->phase);
                 match_mode_ = m->mode;
                 if (match_phase_ != m->phase) {
                     if (m->phase != MatchPhase::Ended)
@@ -890,8 +895,11 @@ void NetClient::handle_message(const std::vector<std::uint8_t>& data) {
                                team_score_a_, team_score_b_);
                 // On the reliable channel progress arrives first. Freeze it
                 // now so a reused slot cannot repaint the finished match.
+                results_.finish();
                 summary_cards_ = {};
                 for (const auto& row : summary->rows) {
+                    if (row.id == my_id_ && !results_.participated())
+                        continue;
                     const auto it = players_.find(row.id);
                     if (it != players_.end() && row.name == it->second.name)
                         summary_cards_[row.id] = it->second.name_card();

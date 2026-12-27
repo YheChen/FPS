@@ -3104,6 +3104,40 @@ TEST_CASE("Featured rotation remaps an active hash and rejects invalid files and
     CHECK(h.game.map_name() == home.name);
 }
 
+TEST_CASE("Local rematch shortens the intermission without a second payout", "[server][results]") {
+    Harness h;
+    h.game.request_local_rematch();
+    CHECK(h.game.phase() == game::MatchPhase::Playing);
+    h.tick(17900);
+    REQUIRE(h.join(1, "player"));
+    h.tick(120);
+    REQUIRE(h.game.phase() == game::MatchPhase::Ended);
+    REQUIRE(h.net.count(MsgType::MatchSummary) == 1);
+    h.game.request_local_rematch();
+    h.game.request_local_rematch();
+    h.tick(1);
+    CHECK(h.game.phase() == game::MatchPhase::Playing);
+    CHECK(h.net.count(MsgType::MatchSummary) == 1);
+}
+
+TEST_CASE("Large rotations keep the scheduled default and a rematch vote", "[server][results]") {
+    Harness h;
+    h.game.set_map_rotation({rotation_entry(kMapName, 60), rotation_entry("maps/b.glb", 60),
+                             rotation_entry("maps/c.glb", 60), rotation_entry("maps/d.glb", 60),
+                             rotation_entry("maps/e.glb", 60)});
+    h.tick(17900);
+    REQUIRE(h.join(1, "player"));
+    h.tick(120);
+    const auto votes = decode_to(h.net.sent, 1, MsgType::VoteTally, game::read_vote_tally);
+    REQUIRE_FALSE(votes.empty());
+    const auto& choices = votes.back().choices;
+    REQUIRE(choices.size() == 3);
+    CHECK(choices.front().map == "maps/b.glb");
+    CHECK(std::any_of(choices.begin(), choices.end(), [](const auto& item) {
+        return item.map == kMapName && item.mode == game::MatchMode::Tdm;
+    }));
+}
+
 TEST_CASE("the map advances at match end and everyone is told", "[server][rotation]") {
     Harness h;
     h.game.set_map_rotation(two_map_rotation());

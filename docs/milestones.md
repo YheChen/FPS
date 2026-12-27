@@ -4297,3 +4297,32 @@ A six-bot CTF server held 60 Hz for a minute and shut down cleanly.
 - Keep the server in charge of which action succeeds. A hidden occupant
   may still prevent a door from closing.
 - Keep automatic pickup and existing inventory rules.
+
+## M145 — Match results and replay highlights ✅
+
+Results select an MVP from the frozen match rows, show a personal
+breakdown and animate the server's XP and challenge totals. A reused slot
+could otherwise show a late arrival someone else's progress, so personal
+rows require participation. Replaying the saved clip rewinds a presentation
+cursor. No payout or vote runs again. The local server can end intermission
+on its next tick. Public rematches use the ordinary ballot, preserving its
+scheduled default. A private host can restart or bring party members back
+to the same room and code. A host leaving releases the lobby, and any
+nonmembers limit its hold to a minute.
+
+Protocol 58 → 59 adds a party action and a lobby state in the existing flag
+byte. Replay inputs are unchanged.
+
+**Measured results.** 1,427 server-only tests, 1,440 Catch2 cases plus TLS with
+the client, both GCC passes, pinned formatting, includes and WebAssembly
+passed. Tests cover skipping and replaying, frozen progress, changes of
+ownership, room timers and vote eligibility. Two independent WebSocket
+connections finished a ten-second game, saw the same vote, kept their
+party in the lobby, readied again and entered rematch warmup. The six-bot
+CTF server ran for 60 seconds.
+
+**Not done, deliberately**
+
+- Keep one server-selected highlight only until results close.
+- Keep competitive series scheduling and existing XP rules.
+- Party membership does not survive a disconnect.

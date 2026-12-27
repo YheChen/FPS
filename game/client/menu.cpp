@@ -1569,14 +1569,16 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
     } else if (page_ == Page::Party && status.context == MenuContext::Match && status.net) {
         auto& net = *status.net;
-        body.title("PARTY", 130, 56);
+        body.title(net.party().in_lobby ? "PARTY LOBBY" : "PARTY", 130, 56);
         if (wide)
             draw_map_preview(body.at(452, 112), detail_width, s, room_.settings.map);
         const bool timed = net.has_match_state() && net.match_seconds() &&
                            ((status.phase == MatchPhase::Warmup && !room_.settings.ready_up &&
                              !veto_in_progress(net.competition().stage)) ||
                             (status.phase == MatchPhase::Ended && !room_.settings.best_of));
-        const auto notice = timed ? std::format("ESTIMATED START   /   {}s", net.match_seconds())
+        const auto notice = net.party().in_lobby ? (room_.owner ? "START WHEN YOUR PARTY IS READY"
+                                                                : "WAITING FOR HOST")
+                            : timed ? std::format("ESTIMATED START   /   {}s", net.match_seconds())
                             : status.phase == MatchPhase::Playing ? "MATCH IN PROGRESS"
                             : status.phase == MatchPhase::Ended   ? "MATCH COMPLETE"
                                                                   : "WAITING FOR PLAYERS";
@@ -1615,7 +1617,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         if (joined && body.half_button(508, false, "LEAVE PARTY"))
             net.party_action(PartyAction::Leave);
         if (joined && room_.owner && status.phase == MatchPhase::Ended && !room_.settings.best_of &&
-            body.half_button(508, true, "PLAY AGAIN"))
+            body.half_button(508, true, net.party().in_lobby ? "START MATCH" : "PLAY AGAIN"))
             net.party_action(PartyAction::PlayAgain);
         if (joined && room_.owner) {
             if (body.half_button(564, false, party_exit_ ? "CONFIRM EXIT" : "LEAVE TOGETHER")) {
@@ -1628,7 +1630,7 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         }
         if (body.half_button(623, false, "ROOM"))
             reset();
-        if (body.half_button(623, true, "RESUME"))
+        if (body.half_button(623, true, net.party().in_lobby ? "RESULTS" : "RESUME"))
             action = MenuAction::Resume;
     } else if (status.context == MenuContext::Match && !room_.code.empty() && status.net) {
         text(draw, body.at(0, 108), 17 * s, accent,

@@ -1,6 +1,6 @@
 # Packet format
 
-Status: **implemented** (protocol version 58, `game/shared/protocol.*`).
+Status: **implemented** (protocol version 59, `game/shared/protocol.*`).
 Update this document in the same commit as any protocol change.
 
 ## Encoding rules
@@ -79,8 +79,8 @@ Channel R = ENet reliable ordered (ch 0), U = unreliable sequenced (ch 1).
 | 53 | LibraryPage | S→C | R | on listing | ≤ 726 B | up to four shared maps |
 | 54 | LibraryResult | S→C | R | on action or listing error | 4 or 61 B | action, status and map identifier |
 | 55 | DeathRecap | S→**victim** | R | on death (M140) | 16 B | killer, source, weapon, HP dealt, HP received and killer HP |
-| 56 | PartyAction | C→S | R | on player action | 2 B | join, toggle ready, leave, leave together or play again |
-| 57 | PartyState | S→C | R | on private party changes | 3–83 B | return to lobby, member count and peer readiness |
+| 56 | PartyAction | C→S | R | on player action | 2 B | join, toggle ready, leave, leave together, rematch or open party lobby |
+| 57 | PartyState | S→C | R | on private party changes | 3–83 B | lobby state, member count and peer readiness |
 
 ### ClientHello (C→S, reliable, once)
 
@@ -438,26 +438,37 @@ numbers continue across the reset.
 If the server declines a creator's request, it sends that player the current
 `RoomInfo` without a reset.
 
-### Private parties (M141, protocol 57, reliable)
+### Private parties (M141 and M145, protocol 59, reliable)
 
-**PartyAction** carries one u8. Values are 0 to join, 1 to toggle party
-readiness, 2 to leave the party while staying in the room, 3 to return
-together to the lobby and 4 to play again. The server derives identity
-from the connection. Only the host can request the group actions, and
-party readiness is independent of competition ready-up. The host must
-belong to the party to use either group action. Play Again requires an
-ended match and reuses the current private room settings. Replacing a
-match clears party ready flags while keeping the member list.
+**PartyAction** carries one u8. The server derives the actor from the
+connection. Only private players can send actions. Spectators cannot act.
 
-**PartyState** starts with two u8 fields, a return-to-lobby flag (0 or 1)
-and a member count (0–16). Each member has a unique nonzero u32 peer ID
-from `PlayerJoined` and a u8 ready flag (0 or 1). Private players receive
-their own `PlayerJoined` too, including after a new welcome. This keeps
-party status tied to the same human when player slots move.
+| Value | Action |
+| --- | --- |
+| 0 | Join the party. |
+| 1 | Toggle party readiness independently of competition ready-up. |
+| 2 | Leave the party and stay in the room. |
+| 3 | Leave together. A host in the party sends members back to their individual menus. |
+| 4 | Rematch. A lone host or a host in the party can restart an ended match with the current settings. An unfinished series still controls map changes. |
+| 5 | Return to the connected party lobby after a single match. Only the host in the party can request this. |
 
-A roster replaces the previous list. A group departure sends the return
-flag with an empty list only to party members. An empty list with the
-flag clear leaves the recipient in the room.
+Entering the party lobby keeps the room code and roster. The server holds
+the end of intermission until the host starts a match or leaves the party.
+If any player outside the party is present, the server holds for at most
+60 cumulative seconds with such players. Ready flags clear on entry and
+on match reset. Hosting a rematch does not require social readiness.
+
+**PartyState** starts with a u8 state and a u8 member count (0–16).
+Each member has a unique nonzero u32 peer ID from `PlayerJoined` and a
+u8 ready flag (0 or 1). Private players receive their own `PlayerJoined`
+too, including after a new welcome. This keeps party status tied to the
+same human when player slots move.
+
+A roster replaces the previous list. State 0 is ordinary membership,
+including an empty party. State 1 requires an empty roster and directs
+the recipient to disconnect. State 2 requires a nonempty roster and
+shows the connected party lobby. Only party members receive 1 or 2.
+All other state values are invalid.
 
 ### CompetitionAction and CompetitionState (M96, protocol 37, reliable)
 

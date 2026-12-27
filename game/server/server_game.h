@@ -130,6 +130,11 @@ public:
     std::uint16_t intermission_ticks() const { return static_cast<std::uint16_t>(restart_ticks_); }
     void set_competition(const RoomSettingsMsg& settings);
     void hold_warmup(bool hold) { hold_warmup_ = hold; }
+    // LocalMatch uses the normal end-of-match transition on its next tick.
+    void request_local_rematch() {
+        if (phase_ == MatchPhase::Ended && !series_ && !hold_intermission_ && rotation_.empty())
+            restart_ticks_ = 1;
+    }
     void hold_intermission(bool hold) { hold_intermission_ = hold; }
     void pause_match(Team team, bool immediate = false);
     void resume_match();

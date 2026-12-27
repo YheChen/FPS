@@ -849,8 +849,8 @@ TEST_CASE("shared SHA-1 produces lowercase digest strings across block boundarie
 TEST_CASE("party actions carry an intent and no client-supplied peer", "[protocol][party]") {
     using Action = game::PartyAction;
     constexpr auto type = game::MessageType::PartyAction;
-    for (const auto action :
-         {Action::Join, Action::Ready, Action::Leave, Action::LeaveTogether, Action::PlayAgain}) {
+    for (const auto action : {Action::Join, Action::Ready, Action::Leave, Action::LeaveTogether,
+                              Action::PlayAgain, Action::ReturnToLobby}) {
         const game::PartyActionMsg msg{action};
         const auto packet = encode(msg);
         CHECK(packet.size() == 2);
@@ -859,7 +859,7 @@ TEST_CASE("party actions carry an intent and no client-supplied peer", "[protoco
         CHECK(decoded->action == action);
         check_framing(msg, type, game::read_party_action);
     }
-    CHECK_FALSE(decode(encode(game::PartyActionMsg{static_cast<Action>(5)}), type,
+    CHECK_FALSE(decode(encode(game::PartyActionMsg{static_cast<Action>(6)}), type,
                        game::read_party_action));
 }
 
@@ -873,9 +873,11 @@ TEST_CASE("party rosters preserve peer identity and ready flags", "[protocol][pa
         REQUIRE(decoded);
         CHECK(decoded->members == msg.members);
         CHECK(decoded->return_to_lobby == msg.return_to_lobby);
+        CHECK(decoded->in_lobby == msg.in_lobby);
     };
     roundtrip({});
     roundtrip({{}, true});
+    roundtrip({{{1, false}, {2, true}}, false, true});
     game::PartyStateMsg full;
     for (std::uint32_t i = 0; i < game::kMaxPlayers; ++i)
         full.members.push_back({0x80000001u + i, i % 2 != 0});
@@ -890,6 +892,8 @@ TEST_CASE("party rosters reject invalid peers, sizes and flag values", "[protoco
     rejects({{{0, true}}});
     rejects({{{7, true}, {3, false}, {7, false}}});
     rejects({{{1, true}}, true});
+    rejects({{}, false, true});
+    rejects({{{1, true}}, true, true});
     game::PartyStateMsg too_many;
     for (std::uint32_t i = 0; i <= game::kMaxPlayers; ++i)
         too_many.members.push_back({i + 1u, false});
@@ -899,7 +903,7 @@ TEST_CASE("party rosters reject invalid peers, sizes and flag values", "[protoco
     packet.back() = 2;
     CHECK_FALSE(decode(packet, type, game::read_party_state));
     packet = encode(game::PartyStateMsg{});
-    packet[1] = 2;
+    packet[1] = 3;
     CHECK_FALSE(decode(packet, type, game::read_party_state));
 }
 

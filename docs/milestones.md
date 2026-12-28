@@ -4426,3 +4426,41 @@ cases plus TLS passed.
 
 - No deletion of stored progress or restrictions on names like Smoke or
   SmokeTester. The reserved name gives a client no special privileges.
+
+## R — Split ServerGame and the client by mode ✅
+
+A change to a Search purchase used to sit in the same file as CTF
+scoring, pickup timers and sentry damage. The server now calls private
+mode hooks in [server_modes.cpp](../game/server/server_modes.cpp).
+They take the round state once at the start of a tick, apply input
+restrictions before movement and resolve objectives after combat.
+Death handling and credit for a kill stay separate so an uncredited
+death still drops a flag or tag. Joins and respawns share the spawn
+rules in [server_spawns.cpp](../game/server/server_spawns.cpp).
+
+CTF and Domination already shared the objective simulation. Keeping it
+in one place preserves bot and replay behaviour. The server now handles
+scoring and broadcasts in [server_objectives.cpp](../game/server/server_objectives.cpp).
+Search rounds and purchases, Duel, party modes, pickups and streaks
+each have a separate source file.
+
+The client cannot apply all updates immediately after polling. A map
+change can replace the world that prediction uses. A weapon update
+must precede local firing, while a movement acknowledgement must
+replay inputs after the local ticks. The frame loop keeps those calls
+in order. Session changes, reconciliation, combat effects, match feedback
+and HUD layers now live in separate files. A confirmed shot keeps its
+server hit effects without playing a predicted bang or recoil twice.
+
+**Measured results.** The server loop file went from 3,274 to 2,535 lines
+and the client entry point from 5,555 to 4,115. A 60-second CTF run on
+arena01 kept all six bots and reported 60.0 ticks/s at its final sample.
+All 1,440 server-only tests and all 1,453 desktop tests plus TLS passed
+unchanged. Both builds passed GCC checks, and the web client built.
+The hosted screenshot checks cover the same scenes on desktop and web.
+
+**Not done, deliberately**
+
+- No changes to mode rules, scoring, weapons, prediction maths or rendering.
+- No new protocol fields, replay events, settings, controls or assets.
+- No separate copy of the shared objective simulation for each mode.

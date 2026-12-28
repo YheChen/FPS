@@ -4,18 +4,74 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "engine/core/log.h"
 #include "game/client/net_client.h"
+#include "game/client/replay_session.h"
 #include "game/client/settings.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
+#include "game/shared/attachments.h"
 #include "game/shared/objectives.h"
 
 namespace game {
+
+void HordeAudio::update(NetClient* net, const ReplaySession* playback, bool paused,
+                        const MapMarkers& arena_markers, const glm::vec3& listener,
+                        const EffectAudio& sounds) {
+    const auto play_horde = [&](std::vector<ZombieSound> events, std::uint16_t round, bool cleared,
+                                const ZombieEconomy& economy) {
+        if (const auto* stinger = zombie_ambience.update(
+                round, cleared, economy, arena_markers.windows, events, arena_markers.traps))
+            sounds.play(stinger, 0.42f);
+        nearest_zombie_sounds(events, listener);
+        for (const auto& event : events)
+            sounds.play_at(event.file, event.position, event.volume, event.pitch,
+                           eng::SoundKind::Zombie, event.range);
+    };
+    if (net && net->match_mode() == MatchMode::Zombies) {
+        if (!paused && !net->paused())
+            play_horde(net->zombie_tracks().take_sounds(), net->survival().wave,
+                       net->survival().break_ticks != 0, net->economy());
+    } else if (playback && playback->replay.mode == MatchMode::Zombies) {
+        if (!paused) {
+            const auto& recorded = playback->cursor.game();
+            play_horde(replay_zombie_audio.sample(recorded.zombies(), recorded.current_tick()),
+                       recorded.zombie_round(), recorded.zombies_left() == 0, recorded.economy());
+        }
+    } else {
+        zombie_ambience = {};
+    }
+}
+
+void EffectAudio::play(const char* name, float volume, float pitch) const {
+    if (mixer)
+        mixer->play(folder / name, volume * settings.effects_volume, pitch);
+}
+
+void EffectAudio::play_at(const char* name, const glm::vec3& position, float volume, float pitch,
+                          eng::SoundKind kind, float range) const {
+    if (mixer)
+        mixer->play_at(folder / name, position, volume * settings.effects_volume, pitch, kind,
+                       range);
+}
+
+void EffectAudio::gunshot(const char* name, bool suppressed, const glm::vec3* source) const {
+    if (!mixer)
+        return;
+    const float gain = 0.9f * settings.effects_volume;
+    if (source)
+        mixer->play_at(folder / name, *source, gain, 1.0f, eng::SoundKind::Gunfire,
+                       suppressed ? kSuppressedRange : 60.0f, suppressed);
+    else
+        mixer->play(folder / name, gain, 1.0f, suppressed);
+}
+
 namespace {
 
 struct Clip {

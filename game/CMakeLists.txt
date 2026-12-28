@@ -116,6 +116,13 @@ add_library(game_server STATIC
     server/server_zombie_economy.cpp
     server/server_zombies.cpp
     server/server_modes.cpp
+    server/server_objectives.cpp
+    server/server_search.cpp
+    server/server_duel.cpp
+    server/server_party.cpp
+    server/server_spawns.cpp
+    server/server_pickups.cpp
+    server/server_streaks.cpp
     server/server_bots.cpp
     server/server_pings.cpp
     server/server_challenges.cpp
@@ -261,6 +268,21 @@ add_executable(fps_client
     client/map_editor.cpp
     client/map_editor.h
     client/main.cpp
+    client/client_mode.h
+    client/combat_effects.cpp
+    client/combat_effects.h
+    client/debug_hud.cpp
+    client/debug_hud.h
+    client/frame_hud.cpp
+    client/frame_hud.h
+    client/match_events.cpp
+    client/match_events.h
+    client/session_events.cpp
+    client/session_events.h
+    client/snapshot_reconciliation.cpp
+    client/snapshot_reconciliation.h
+    client/viewmodel.cpp
+    client/viewmodel.h
     client/character_mesh.h
     client/character_mesh.cpp
     client/zombie_renderer.cpp

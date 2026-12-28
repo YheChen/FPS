@@ -286,6 +286,11 @@ speaking the same protocol.
 - **Parser regression tests** — ten Clang targets exercise game messages,
   WebSocket input, voice, maps, replays, settings, stats, listings, glTF
   and server records. Native unit tests replay saved inputs on every OS.
+- **Match rules and feedback** — [server mode hooks](game/server/server_modes.cpp)
+  apply the rules for each tick, death, kill and spawn. The client
+  [reconciles predictions](game/client/snapshot_reconciliation.cpp),
+  [processes match events](game/client/match_events.cpp) and
+  [draws the HUD](game/client/frame_hud.cpp) in separate files.
 - **Custom binary protocol** —
   [`game/shared/protocol.cpp`](game/shared/protocol.cpp): 54 message types,
   explicit little-endian encoding, no struct memcpy, validation on every read
@@ -587,9 +592,9 @@ game/             The FPS itself (~10.5k lines)
                   hitscan, prediction, interpolation, lag compensation,
                   protocol, replay, bots, navigation grid + A*, footsteps,
                   deterministic RNG
-  client/         Render loop, HUD, menu, killcam, text and voice chat, replay viewer,
-                  connection state machine, browser WebRTC glue
-  server/         Authoritative ServerGame (a library, so it is testable),
+  client/         Render loop, snapshot reconciliation, session and combat events,
+                  HUD, menus, killcam, chat, replay viewer, browser WebRTC glue
+  server/         Authoritative ServerGame library, mode rules, spawns and rewards,
                   signalling router, persistent stats store, main loop
 
 tests/            1,453 Catch2 test cases (1,440 with client off) + a shell test suite
@@ -1359,6 +1364,12 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+The server resolves damage before it scores objectives. The client applies
+weapon updates before predicting input and reconciles movement after combat
+events. A predicted shot plays once. Its server confirmation can still add
+blood and a hit marker. The mode split keeps protocol 59, replay version 19,
+controls and command-line options unchanged.
 
 Frame timings are specific to the renderer, hardware and resolution.
 The paired runs use the same executable and input path, isolated profiles,

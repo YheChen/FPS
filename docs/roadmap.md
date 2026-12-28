@@ -99,7 +99,7 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M101 — A first-run tutorial](#m101--a-first-run-tutorial) | M | M73 |
 | [x] | [M102 — Challenges and achievements](#m102--challenges-and-achievements) | M | M81 |
 | [x] | [M103 — Heatmaps and balance reports](#m103--heatmaps-and-weapon-balance-reports) | M | — |
-| — | [R — Split ServerGame and the client by mode](#r--split-servergame-and-the-client-by-mode-on-demand) | M | on demand |
+| [x] | [R — Split ServerGame and the client by mode](#r--split-servergame-and-the-client-by-mode-on-demand) | M | on demand |
 | [x] | [M109 — Real players and guns, from a CC0 kit](#m109--real-players-and-guns-from-a-cc0-kit) | XL | — |
 | [x] | [M110 — A minimap](#m110--a-minimap) | M | M86 |
 | [x] | [M111 — Weapon attachments](#m111--weapon-attachments) | L | M83, M109 helps |
@@ -2157,9 +2157,8 @@ heatmaps to the pull request.
 
 ## R — Split ServerGame and the client by mode (on demand)
 
-Use this when agents start breaking modes they were not working on.
-`game/server/server_game.cpp` holds every mode in one class, and
-`game/client/main.cpp` is over 4,000 lines.
+Completed after M149. See the [implementation notes](milestones.md#r--split-servergame-and-the-client-by-mode-)
+for the server hooks, client frame order and checks.
 
 - **Server.** Move these out of `server_game.cpp` into their own files:
   - CTF and Domination stepping

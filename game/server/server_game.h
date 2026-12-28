@@ -18,6 +18,7 @@
 
 #include <glm/glm.hpp>
 
+#include "engine/net/byte_buffer.h"
 #include "engine/net/transport.h"
 #include "engine/physics/character_controller.h"
 #include "engine/physics/physics_world.h"
@@ -409,6 +410,26 @@ private:
     void join_player(std::uint32_t peer, const std::string& name, std::uint32_t sequence,
                      eng::IServerTransport& net, const std::string& profile,
                      const PlayerClass& choice, std::optional<Team> preserved_team = {});
+
+    // Mode hooks run in simulation order. Capture the phase gates once, before
+    // any player acts, and resolve objectives after the last damage of the tick.
+    struct ModeTick {
+        bool round_or_wave;
+        bool shopping;
+        bool frozen;
+    };
+    ModeTick begin_mode_tick(eng::IServerTransport& net);
+    void apply_mode_input(Player& player, InputCommand& command, const ModeTick& gates,
+                          eng::IServerTransport& net);
+    bool mode_uses_action(std::uint8_t id, const InputCommand& command) const;
+    void finish_mode_tick(eng::IServerTransport& net);
+    void mode_death(std::uint8_t victim_id, eng::IServerTransport& net);
+    void mode_kill(std::uint8_t killer_id, std::uint8_t victim_id, KillSource source,
+                   std::uint8_t weapon, eng::IServerTransport& net);
+    void mode_leave(std::uint8_t player_id, eng::IServerTransport& net);
+    void mode_join(Player& player, std::uint8_t slot);
+    void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
+
     void set_spawn_loadout(Player& player, std::uint8_t id);
     void restrict_loadout(Player& player) const;
     void step_objectives(eng::IServerTransport& net);
@@ -469,7 +490,7 @@ private:
     void kill_player(std::uint8_t victim_id, std::uint8_t killer_id, eng::IServerTransport& net,
                      KillSource source = KillSource::Weapon, bool headshot = false,
                      std::uint8_t weapon = kMaxWeapons);
-    void respawn_player(std::uint8_t player_id, eng::IServerTransport& net);
+    void release_bomb(std::uint8_t player_id);
     void prepare_search_player(Player& player, bool survived);
     void purchase(Player& player, BuyItem item, eng::IServerTransport& net);
     void step_search(eng::IServerTransport& net);
@@ -515,6 +536,12 @@ private:
     void end_match(eng::IServerTransport& net);
     void update_match(eng::IServerTransport& net);
     void restart_match(eng::IServerTransport& net);
+    template <typename Message>
+    static std::vector<std::uint8_t> encode(const Message& message) {
+        eng::ByteWriter writer;
+        write(writer, message);
+        return {writer.data().begin(), writer.data().end()};
+    }
     void broadcast_reliable(const std::vector<std::uint8_t>& data, eng::IServerTransport& net);
     void send_weapon_status(const Player& player, eng::IServerTransport& net);
     MatchStateMsg match_state() const;

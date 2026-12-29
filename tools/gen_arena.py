@@ -609,10 +609,10 @@ def showcase_lights(gltf):
         })
 
 
-def build_glb(texture_dir: Path, map_name: str):
+def build_glb(texture_dir: Path, map_name: str, *, layout=None, palette=None, lighting=None):
     # Not `name`: the box loop below binds that per box, and shadowing this
     # silently named the scene after the last box.
-    boxes, spawns, markers, yaws = LAYOUTS[map_name]
+    boxes, spawns, markers, yaws = layout if layout is not None else LAYOUTS[map_name]
     b = GlbBuilder()
 
     # --- textures (embedded PNG bytes) ---
@@ -621,7 +621,7 @@ def build_glb(texture_dir: Path, map_name: str):
     images, textures = [], []
     # The range only needs the two concrete finishes.
     surfaces = MATERIALS[:2] if map_name == "showcase" else MATERIALS
-    if map_name == "pool":
+    if map_name == "pool" or palette is not None:
         surfaces = []
     for _, albedo_file, normal_file, _ in surfaces:
         for texture_file in (albedo_file, normal_file):
@@ -643,7 +643,9 @@ def build_glb(texture_dir: Path, map_name: str):
         }
         for i, (name, _, _, color) in enumerate(surfaces)
     ]
-    if map_name == "pool":
+    if palette is not None:
+        palette(b, images, textures, materials)
+    elif map_name == "pool":
         pool.materials(b, images, textures, materials)
     elif map_name == "showcase":
         showcase_materials(b, images, textures, materials)
@@ -699,7 +701,7 @@ def build_glb(texture_dir: Path, map_name: str):
     for name, material, translation, scale, rotation in boxes:
         pbr = materials[material_index[material]]["pbrMetallicRoughness"]
         uv_scale = scale if "baseColorTexture" in pbr else (1, 1, 1)
-        key = (material, uv_scale) if map_name in ("showcase", "pool") else name
+        key = (material, uv_scale) if palette is not None or map_name in ("showcase", "pool") else name
         if key not in shared:
             shared[key] = add_box(name, material, uv_scale)
         node = {
@@ -743,6 +745,8 @@ def build_glb(texture_dir: Path, map_name: str):
 
     if map_name == "showcase":
         showcase_lights(gltf)
+    elif lighting is not None:
+        gltf["scenes"][0]["extras"] = {"lighting": lighting}
     elif map_name in ARENA_LIGHTING:
         gltf["scenes"][0]["extras"] = {"lighting": ARENA_LIGHTING[map_name]}
     json_bytes = bytearray(json.dumps(gltf, separators=(",", ":")).encode())

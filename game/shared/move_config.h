@@ -32,10 +32,15 @@ struct MoveConfig {
     // A little slack so a player can always stand where they fit exactly.
     float stand_clearance_epsilon = 0.05f;
 
+    // On steep banks retain the velocity along the contact plane.
+    bool surf = false;
+
     bool operator==(const MoveConfig&) const = default;
 };
 
 inline constexpr MoveConfig kMove{};
+// Holding the inward strafe can counter gravity on a 60 degree bank.
+inline constexpr MoveConfig kSurfMove{.air_accel = 10.0f, .max_air_speed = 48.0f, .surf = true};
 
 // Derive one config per match. The same conversion is used for live play,
 // prediction and playback of recorded inputs.

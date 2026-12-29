@@ -38,6 +38,7 @@
 #include "game/client/sound_cues.h"
 #include "game/client/spectator_hud.h"
 #include "game/client/streak_hud.h"
+#include "game/client/surf_practice.h"
 #include "game/client/survival_hud.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/theater_hud.h"
@@ -309,6 +310,10 @@ void FrameHud::draw_inventory(const Hotbar& hotbar, Attachment optic, float ads,
     if (visible_.flying || visible_.menu || visible_.mode == ClientMode::Replay ||
         visible_.scores || (net_ && (!net_->self_alive() || net_->combat_frozen())))
         return;
+    if (visible_.mode == ClientMode::Surf) {
+        draw_surf_practice(hints_);
+        return;
+    }
     draw_sights(optic, ads);
     if (!hardcore_) {
         auto& overlay = *ImGui::GetBackgroundDrawList();

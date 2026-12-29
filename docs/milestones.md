@@ -4466,3 +4466,24 @@ The hosted screenshot checks cover the same scenes on desktop and web.
 - No changes to mode rules, scoring, weapons, prediction maths or rendering.
 - No new protocol fields, replay events, settings, controls or assets.
 - No separate copy of the shared objective simulation for each mode.
+
+## M166 — Surf physics and practice ramps ✅
+
+Practice on two 60° banks from the lobby, desktop or web. The enclosed lab uses the
+same generated geometry for both clients. A fall or Use clears the capsule velocity
+and interpolation history before the next run.
+
+The normal controller treats a steep bank as a barrier. Surf temporarily relaxes the
+slope limit during the airborne sweep. Predicted contacts at the lip could scrub
+launch speed, so the controller resolves velocity along actual contacts at the final
+position. Normal walkability returns before the next step.
+
+**Measured results.** Both scripted runs left the bank above 9 m/s forward and landed
+across the gap at 4 m. Reconciliation replayed 20 mid-bank inputs with zero position
+error. The six existing generated arena files stayed byte-identical. All 1,445
+server-only cases and 1,458 desktop cases plus TLS passed.
+
+**Not done, deliberately**
+
+- No changes to public game modes, movement outside Surf or network messages.
+- Courses, timing and competitive races follow separately.

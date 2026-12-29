@@ -56,6 +56,25 @@ struct Screen {
     }
 };
 
+TEST_CASE("Surf touch shows movement, retry and menu with no weapon buttons", "[touch][surf]") {
+    Screen screen;
+    screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::Surf);
+    const auto& layout = screen.touch.layout;
+    REQUIRE(layout.stick_radius > 0.0f);
+    for (std::size_t i = 0; i < layout.buttons.size(); ++i) {
+        const auto button = static_cast<TouchButton>(i);
+        const bool visible = button == TouchButton::Menu || button == TouchButton::Use ||
+                             button == TouchButton::Jump || button == TouchButton::Crouch;
+        CHECK((layout.buttons[i].radius > 0.0f) == visible);
+    }
+    const auto retry = screen.center(TouchButton::Use);
+    screen.finger(1, FingerPhase::Down, retry);
+    screen.finger(1, FingerPhase::Up, retry);
+    screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::Surf);
+    CHECK(game::has_button(screen.tick(), Button::Use));
+    CHECK_FALSE(game::has_button(screen.tick(), Button::Use));
+}
+
 TEST_CASE("touch targets stay inside the display and never overlap", "[touch]") {
     for (const glm::vec2 size :
          {glm::vec2{640, 360}, glm::vec2{844, 390}, glm::vec2{1024, 768}, glm::vec2{360, 640}}) {

@@ -69,6 +69,10 @@ public:
     // integration (including gravity) is the caller's responsibility.
     void update(PhysicsWorld& world, float dt, const glm::vec3& gravity);
 
+    // Airborne slide with no stair step or ground snap. Resolve the incoming
+    // velocity against the swept contacts and leave walkability unchanged.
+    void update_sliding(PhysicsWorld& world, float dt, const glm::vec3& gravity);
+
     const CharacterConfig& config() const { return config_; }
 
 private:

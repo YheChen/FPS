@@ -27,6 +27,7 @@
 #include "game/client/mode_display.h"
 #include "game/client/net_client.h"
 #include "game/client/server_address.h"
+#include "game/client/surf_practice.h"
 #include "game/client/touch_hud.h"
 #include "game/client/ui.h"
 #include "game/client/weapon_controls.h"
@@ -1068,8 +1069,9 @@ Menu::Menu(const std::filesystem::path& assets, const Settings& preferences) {
     }
     std::sort(maps_.begin(), maps_.end());
 #endif
-    // The material showcase is for practice, never a match or room vote.
-    std::erase(maps_, "maps/showcase.glb");
+    // Neither the showcase nor the Surf ramps belong in matches or room votes.
+    std::erase_if(
+        maps_, [](const auto& path) { return path == "maps/showcase.glb" || is_surf_map(path); });
     for (const auto name : kZombieMaps)
         std::erase(maps_, name);
     if (!maps_.empty())
@@ -1541,8 +1543,10 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
 #endif
         if (body.button(349, "QUICK PLAY", Icon::Play, true))
             action = MenuAction::Join;
-        if (body.button(415, "CREATE PRIVATE MATCH", Icon::Server, false, 48))
+        if (body.half_button(415, false, "CREATE PRIVATE"))
             action = MenuAction::CreateRoom;
+        if (body.half_button(415, true, "SURF"))
+            action = MenuAction::Surf;
         if (body.half_button(471, true, "MAP LIBRARY"))
             action = MenuAction::Library;
         if (body.half_button(471, false, "JOIN WITH CODE")) {

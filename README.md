@@ -105,6 +105,10 @@ speaking the same protocol.
   Both knife attacks leave the view clear of bullet tracers.
 - **Cosmetics** — earn three weapon finishes, three emblems and three wall
   sprays at levels 2, 5 and 10. Preview every item beside Classes.
+- **Surf** — open Surf in the lobby, [play in a
+  browser](https://fps.yanzhenchen.ca/?surf=1) or run `fps_client --surf`. Sprint off
+  a coloured lane in the [Lab](docs/maps.md#surf-lab), release Forward and strafe
+  toward the rising bank. Use (E by default) returns you to the deck.
 - **Lobby** — preview maps and use Play Again for the last bot setup.
   Find recent players and rooms, invite friends to a party, mark yourself
   ready and return to the lobby together.
@@ -597,7 +601,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame library, mode rules, spawns and rewards,
                   signalling router, persistent stats store, main loop
 
-tests/            1,453 Catch2 test cases (1,440 with client off) + a shell test suite
+tests/            1,458 Catch2 test cases (1,445 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1248,8 +1252,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,453 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,440, omitting the Opus and desktop transport tests.
+**1,458 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,445, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1364,6 +1368,15 @@ Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
 ## Scope
+
+### Surf
+
+The Surf Lab is an offline, unarmed practice space. Aim down the lane and hold D on
+the right bank or A on the left. Stick users steer toward the high edge. Use, a held
+controller interaction or a fall resets the rider. Surf caps speed at 48 m/s. Other
+modes retain their original movement rules.
+
+### Other modes and systems
 
 The server resolves damage before it scores objectives. The client applies
 weapon updates before predicting input and reconciles movement after combat

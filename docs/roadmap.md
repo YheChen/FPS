@@ -156,7 +156,7 @@ priority. The earlier engine milestones can proceed independently.
 | [ ] | [M163 — Relay, a neutral flag with passing](#m163--relay-a-neutral-flag-with-passing) | L | M65 |
 | [ ] | [M164 — Canal Works, an original Relay arena](#m164--canal-works-an-original-relay-arena) | L | M153, M163 |
 | [ ] | [M165 — Race the course head to head](#m165--race-the-course-head-to-head) | L | M151, M152 |
-| [ ] | [M166 — Surf physics and practice ramps](#m166--surf-physics-and-practice-ramps) | L | M60 |
+| [x] | [M166 — Surf physics and practice ramps](#m166--surf-physics-and-practice-ramps) | L | M60 |
 | [ ] | [M167 — Skyline beginner Surf course](#m167--skyline-beginner-surf-course) | L | M166 |
 | [ ] | [M168 — Surf checkpoints and stage times](#m168--surf-checkpoints-and-stage-times) | M | M167 |
 | [ ] | [M169 — Race your Surf ghost](#m169--race-your-surf-ghost) | M | M168 |

@@ -31,6 +31,7 @@
 //   --zero-canvas  hold the canvas at zero height for the first few seconds,
 //                  recreating the startup race deliberately (CI runs both).
 //   --ui           exercise the menus and offline practice at 1280x720.
+//   --surf         load Surf through its public browser URL and check the practice frame.
 //   --measure      measure first and repeat visits to the lobby.
 //   --delay-ms N   add N ms before each HTTP response with --measure.
 //   --pwa          also verify installation, offline play and updates.
@@ -106,6 +107,11 @@ const MAP = flag('--map');
 const HORDE = flag('--horde');
 const ZOMBIE_RUN = has('--zombie-run');
 const CALLOUTS = flag('--callouts');
+const SURF = has('--surf');
+if (SURF && (HORDE || MAP || UI || has('--connect') || has('--bots') ||
+             MEASURE || ZOMBIE_RUN || CALLOUTS)) {
+    throw new Error('Use --surf on its own with --quality and optional --screenshots');
+}
 if (has('--callouts') && (!/^[a-z]+$/.test(CALLOUTS ?? '') || MAP || HORDE || ZOMBIE_RUN ||
                           UI || has('--connect') || has('--bots') || MEASURE)) {
     throw new Error('Use --callouts MODE with --quality');
@@ -752,8 +758,8 @@ async function main() {
         log(`adding ${DELAY_MS} ms before each HTTP response`);
     }
     if (has('--screenshots') &&
-        (!(UI || CONNECT || FRAME_STUDY) || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
-        throw new Error('Use --ui, --connect or --frame-study with --screenshots DIR to save captures');
+        (!(UI || CONNECT || FRAME_STUDY || SURF) || !SCREENSHOTS || SCREENSHOTS.startsWith('--'))) {
+        throw new Error('Use --surf, --ui, --connect or --frame-study with --screenshots DIR to save captures');
     }
     await checkArtifacts(ROOT);
 
@@ -847,6 +853,7 @@ async function main() {
         }
         const bots = CALLOUTS === 'duel' ? 1 : (ZOMBIE_RUN || CALLOUTS) ? 3 : Number(flag('--bots', 0));
         const page = new URL(`http://127.0.0.1:${port}/${PAGE}`);
+        if (SURF) page.searchParams.set('surf', '1');
         if (bots) page.searchParams.set('bots', String(bots));
         if (ZOMBIE_RUN) page.searchParams.set('mode', 'zombies');
         if (CALLOUTS) page.searchParams.set('mode', CALLOUTS);
@@ -1016,6 +1023,17 @@ async function main() {
                 }
                 const draws = (after.draws - before.draws) / dFrames;
                 log(`${MAP}  ${draws.toFixed(1)} draws/frame, ${(1000 / fps).toFixed(2)} ms/frame`);
+            }
+            if (SURF) {
+                if (after.ui !== 'surf' || dFrames < 1 ||
+                    !consoleLines.some(line => line.text.includes('Surf practice: maps/surf_lab.glb'))) {
+                    failures.push('Expected a running Surf practice session on the training banks');
+                }
+                if (SCREENSHOTS) {
+                    await mkdir(SCREENSHOTS, { recursive: true });
+                    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
+                    await writeFile(join(SCREENSHOTS, 'surf-lab.png'), Buffer.from(data, 'base64'));
+                }
             }
             if (CONNECT && dFrames > 0) {
                 const draws = (after.draws - before.draws) / dFrames;

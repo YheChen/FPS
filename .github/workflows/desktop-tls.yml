@@ -62,6 +62,29 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x720x24" python3 tests/client/class_smoke.py
 
+      - name: Render the Surf practice banks
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          SDL_AUDIO_DRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          FPS_USER_DATA_DIR: ${{ runner.temp }}/surf-profile
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/surf-desktop"
+          mkdir -p "$directory" "$FPS_USER_DATA_DIR"
+          xvfb-run -a ./build/game/fps_client --surf --quality low --fixed-yaw 0 \
+            --run-seconds 5 --screenshot "$directory/surf-lab.png" 2>&1 | tee "$directory/surf.log"
+          grep -F 'Surf practice: maps/surf_lab.glb' "$directory/surf.log"
+          test -s "$directory/surf-lab.png"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: surf-desktop
+          path: ${{ runner.temp }}/surf-desktop
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Verify native match audio in every mode on virtual devices
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:

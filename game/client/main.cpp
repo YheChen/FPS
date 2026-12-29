@@ -106,6 +106,7 @@
 #include "game/client/snapshot_reconciliation.h"
 #include "game/client/spectator_view.h"
 #include "game/client/streak_hud.h"
+#include "game/client/surf_practice.h"
 #include "game/client/surface_lighting.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/theater.h"
@@ -1016,7 +1017,6 @@ int main(int argc, char** argv) {
     // A small generated courtyard keeps a real scene behind the lobby
     // without making the first menu wait for an arena download.
     game::WebMaps packages;
-    game::MenuAction deferred = game::MenuAction::None;
     // Loading the lobby changes map_path before command-line actions run.
     const auto launch_map = map_path;
     bool launch_from_args = false;
@@ -1280,11 +1280,14 @@ int main(int argc, char** argv) {
         eng::log::info("Replay: '{}', {} events", map_path, playback->replay.events.size());
         return true;
     };
+    auto deferred = game::MenuAction::None;
     if (!args.error.empty()) {
         menu_error = args.error;
         eng::log::warn("{}", menu_error);
     } else if (args.editor) {
         mode = Mode::Editor;
+    } else if (args.surf) {
+        deferred = game::MenuAction::Surf;
     } else if (args.start_local_match()) {
 #if defined(__EMSCRIPTEN__)
         launch_from_args = true;
@@ -1635,9 +1638,10 @@ int main(int argc, char** argv) {
             const auto display = ImGui::GetIO().DisplaySize;
             touch.update(input, {display.x, display.y}, settings.touch_sensitivity,
                          online && game::can_choose_class(*net),
-                         online ? game::touch_kit(net->match_mode(), net->my_team(),
-                                                  net->buy_phase() && net->self_alive())
-                                : game::TouchKit::Standard);
+                         mode == Mode::Surf ? game::TouchKit::Surf
+                         : online           ? game::touch_kit(net->match_mode(), net->my_team(),
+                                                              net->buy_phase() && net->self_alive())
+                                            : game::TouchKit::Standard);
         }
         const auto touch_menu =
             touch.layout.buttons[static_cast<std::size_t>(game::TouchButton::Menu)];
@@ -1948,9 +1952,10 @@ int main(int argc, char** argv) {
 
         // The welcome can change the rules without changing maps. Bind the
         // predictor before any spawn, input or reconciliation for this match.
-        const auto movement = online     ? game::move_config(net->rules())
-                              : playback ? game::move_config(playback->replay.rules)
-                                         : game::kMove;
+        const auto movement = online               ? game::move_config(net->rules())
+                              : mode == Mode::Surf ? game::kSurfMove
+                              : playback           ? game::move_config(playback->replay.rules)
+                                                   : game::kMove;
         if (online && prediction->movement() != movement)
             prediction.emplace(world, spawn, arena_markers.traversal, movement);
 
@@ -2336,7 +2341,8 @@ int main(int argc, char** argv) {
 #endif
             }
             const bool use = game::has_button(command, game::Button::Use);
-            if (use && !practice_use) {
+            const bool interact = use && !practice_use;
+            if (interact && mode != Mode::Surf) {
                 if (const auto index = game::usable_door(arena_markers.traversal, world, player,
                                                          command, movement)) {
                     const auto bit = std::uint32_t{1} << *index;
@@ -2361,6 +2367,26 @@ int main(int argc, char** argv) {
             if (!crossing.launched && was_on_ground && !player.on_ground &&
                 player.velocity.y > 0.0f) {
                 sounds.play("jump.wav", 0.5f);
+            }
+
+            if (mode == Mode::Surf) {
+                // Discard the previous pose too. Interpolating a fall back
+                // to the start would send the camera through the whole ramp.
+                if (interact || player.position.y < arena_markers.objectives.kill_height) {
+                    player = {};
+                    player.position = spawn;
+                    previous_player = player;
+                    controller->set_position(spawn);
+                    controller->set_velocity({});
+                    controller->set_crouched(world, false);
+                    controller->refresh_ground(world);
+                    controls.reset(settings, input);
+                    smoothed_eye_height = movement.eye_height;
+                    self_footsteps = {};
+                    view_yaw = 0.0f;
+                    view_pitch = game::kSurfStartPitch;
+                }
+                continue;
             }
 
             // Fell out of the world -> count a death and respawn.
@@ -2537,7 +2563,7 @@ int main(int argc, char** argv) {
         // moving, not information about where anyone is, and at full weight
         // they would mask the steps that ARE information.
         if (!showing_highlight && !fly_mode &&
-            (mode == Mode::Offline || (online && net->self_alive()))) {
+            (mode == Mode::Offline || mode == Mode::Surf || (online && net->self_alive()))) {
             const game::FootstepEvent footfall = game::update_footsteps(
                 self_footsteps, player.position, player.velocity, player.on_ground,
                 player.crouching, game::kFootsteps, movement);
@@ -3646,12 +3672,9 @@ int main(int argc, char** argv) {
                              : std::string_view(menu_error);
             const Settings previous = settings;
             auto action = MenuAction::None;
-#if defined(__EMSCRIPTEN__)
             if (deferred != MenuAction::None)
                 action = std::exchange(deferred, MenuAction::None);
-            else
-#endif
-                if (mode == Mode::Editor) {
+            else if (mode == Mode::Editor) {
                 const auto selected = editor.draw();
                 if (selected == game::EditorAction::Back)
                     action = MenuAction::Leave;
@@ -3741,13 +3764,16 @@ int main(int argc, char** argv) {
             const auto required = [&]() -> std::string {
                 if (launch_from_args)
                     return launch_map;
+                if (action == MenuAction::Surf)
+                    return game::kSurfLab;
                 if (action == MenuAction::Bots)
                     return menu.bots().map;
                 if (action == MenuAction::Replay)
                     return theater.replay_map();
                 if (action == MenuAction::LibraryBots || action == MenuAction::TestMap ||
                     action == MenuAction::Tutorial || action == MenuAction::FiringRange ||
-                    (action == MenuAction::Practice && active_boxes))
+                    (action == MenuAction::Practice &&
+                     (active_boxes || game::is_surf_map(map_path))))
                     return "maps/arena01.glb";
                 return {};
             }();
@@ -3846,6 +3872,17 @@ int main(int argc, char** argv) {
                 } else {
                     menu_error = "Could not open the firing range.";
                 }
+            } else if (action == MenuAction::Surf) {
+                reconnect.stop_waiting();
+                if (map_path == game::kSurfLab || load_arena(game::kSurfLab)) {
+                    start_session(Mode::Surf);
+                    practice_use = false;
+                    targets.clear();
+                    desired_slot = game::kRifleSlot;
+                    view_pitch = game::kSurfStartPitch;
+                    eng::log::info("Surf practice: {}", map_path);
+                } else
+                    menu_error = "Could not open Surf practice.";
             } else if (action == MenuAction::Practice) {
                 reconnect.stop_waiting();
                 std::string practice_map = "maps/arena01.glb";
@@ -3853,7 +3890,7 @@ int main(int argc, char** argv) {
                 if (std::exchange(launch_from_args, false))
                     practice_map = launch_map;
 #endif
-                if (!active_boxes || load_arena(practice_map))
+                if ((!active_boxes && !game::is_surf_map(map_path)) || load_arena(practice_map))
                     start_session(Mode::Offline);
                 else
                     menu_error = "Could not load " + practice_map;
@@ -3980,7 +4017,7 @@ int main(int argc, char** argv) {
         const bool offer_mouse =
             !touch_enabled && !in_menu && !show_debug && !chat_open && !scores_open &&
             !showing_highlight && !args.horde_benchmark && !args.frame_study &&
-            (mode == Mode::Offline ||
+            (mode == Mode::Offline || mode == Mode::Surf ||
              (online &&
               (observing() ? spectator.free() : (net->self_alive() && !net->combat_frozen()))));
         fps_set_mouse_capture(offer_mouse);
@@ -4054,6 +4091,7 @@ int main(int argc, char** argv) {
                              : chat_open                          ? "chat"
                              : online                             ? "match"
                              : tutorial                           ? "tutorial"
+                             : mode == Mode::Surf                 ? "surf"
                              : mode == Mode::Offline              ? "practice"
                                                                   : "replay";
         fps_publish_smoke(web_frames, clock.elapsed(), web_distinct_colors, web_mean_luma, screen);

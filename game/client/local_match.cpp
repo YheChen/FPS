@@ -11,6 +11,7 @@
 #include "engine/core/time.h"
 #include "engine/net/loopback.h"
 #include "engine/net/transport.h"
+#include "game/client/surf_practice.h"
 #include "game/server/server_game.h"
 #include "game/shared/box_map.h"
 #include "game/shared/house_rules.h"
@@ -57,6 +58,10 @@ std::unique_ptr<eng::IClientTransport> LocalMatch::start(
     }
     if (!coop && (bots < 1 || bots >= kMaxPlayers)) {
         error = "Choose between 1 and " + std::to_string(kMaxPlayers - 1) + " bots";
+        return nullptr;
+    }
+    if (is_surf_map(path)) {
+        error = "Open this course from Surf in the lobby.";
         return nullptr;
     }
     if (path == "maps/showcase.glb") {

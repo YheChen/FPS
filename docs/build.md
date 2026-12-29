@@ -415,6 +415,7 @@ cmake --build --preset web --parallel
 node tools/web_smoke.mjs                  # loads it in headless Chrome
 node tools/web_smoke.mjs --zero-canvas     # ...and again, canvas starved
 node tools/web_smoke.mjs --ui --screenshots build/ui-preview
+node tools/web_smoke.mjs --surf --quality off --screenshots build/surf-preview
 node tools/web_smoke.mjs --map maps/showcase.glb  # measure practice at yaw 0
 ```
 

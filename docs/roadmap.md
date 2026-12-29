@@ -1,4 +1,4 @@
-# Roadmap (M65–M149)
+# Roadmap (M65–M174)
 
 Each milestone below is one task for a coding agent and one pull request.
 [AGENTS.md](../AGENTS.md) has the rules every task follows: branching, the
@@ -18,7 +18,8 @@ checks CI runs, protocol and determinism rules, and the docs to update.
    if the deployment stalls.
 4. Move to the next one, in table order. That isn't number order: M104–M108
    come right after M77. The table says what each milestone needs, so you can
-   skip or reorder.
+   skip or reorder. For the gameplay wave, start with Surf (M166–M174)
+   before M150–M165. Surf has its own movement rules and can ship independently.
 
 - [x] M32d — Automate server-first protocol releases with verified publication and recovery.
 - [x] M32e — Verify Vercel promotion and honor graceful shutdown during protocol upgrades.
@@ -139,6 +140,31 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M147 — Performance and visual polish](#m147--performance-and-visual-polish) | L | M105, M131 |
 | [x] | [M148 — Public leaderboard names](#m148--public-leaderboard-names) | S | M80, M81 |
 | [x] | [M149 — Keep automated checks off leaderboards](#m149--keep-automated-checks-off-leaderboards) | S | M148 |
+| [ ] | [M150 — Turn a landing into a slide](#m150--turn-a-landing-into-a-slide) | M | M60 |
+| [ ] | [M151 — Run and shoot a timed course on Pool](#m151--run-and-shoot-a-timed-course-on-pool) | M | M137 |
+| [ ] | [M152 — Race your best clean run](#m152--race-your-best-clean-run) | M | M151 |
+| [ ] | [M153 — Kick off a wall once per jump](#m153--kick-off-a-wall-once-per-jump) | L | M150 |
+| [ ] | [M154 — Prefer respawns behind cover](#m154--prefer-respawns-behind-cover) | M | R |
+| [ ] | [M155 — Switchyard, a compact original arena](#m155--switchyard-a-compact-original-arena) | L | M153, M154 |
+| [ ] | [M156 — Break a Duel stalemate with a capture](#m156--break-a-duel-stalemate-with-a-capture) | M | M117 |
+| [ ] | [M157 — Two against two with mirrored weapons](#m157--two-against-two-with-mirrored-weapons) | L | M156 |
+| [ ] | [M158 — Fire after loading one shotgun shell](#m158--fire-after-loading-one-shotgun-shell) | M | M57 |
+| [ ] | [M159 — Choose a three-round burst rifle](#m159--choose-a-three-round-burst-rifle) | M | M83 |
+| [ ] | [M160 — Kick back a live frag](#m160--kick-back-a-live-frag) | M | M55 |
+| [ ] | [M161 — Fight over a single rocket](#m161--fight-over-a-single-rocket) | M | M155 |
+| [ ] | [M162 — Bank the tags you carry](#m162--bank-the-tags-you-carry) | L | M84 |
+| [ ] | [M163 — Relay, a neutral flag with passing](#m163--relay-a-neutral-flag-with-passing) | L | M65 |
+| [ ] | [M164 — Canal Works, an original Relay arena](#m164--canal-works-an-original-relay-arena) | L | M153, M163 |
+| [ ] | [M165 — Race the course head to head](#m165--race-the-course-head-to-head) | L | M151, M152 |
+| [ ] | [M166 — Surf physics and practice ramps](#m166--surf-physics-and-practice-ramps) | L | M60 |
+| [ ] | [M167 — Skyline beginner Surf course](#m167--skyline-beginner-surf-course) | L | M166 |
+| [ ] | [M168 — Surf checkpoints and stage times](#m168--surf-checkpoints-and-stage-times) | M | M167 |
+| [ ] | [M169 — Race your Surf ghost](#m169--race-your-surf-ghost) | M | M168 |
+| [ ] | [M170 — Overdrive intermediate Surf course](#m170--overdrive-intermediate-surf-course) | L | M168 |
+| [ ] | [M171 — Multiplayer Surf races](#m171--multiplayer-surf-races) | XL | M168, M170 |
+| [ ] | [M172 — Freefall expert Surf course](#m172--freefall-expert-surf-course) | L | M171 |
+| [ ] | [M173 — Combat Surf](#m173--combat-surf) | XL | M171, M172 |
+| [ ] | [M174 — Build Surf courses in the map editor](#m174--build-surf-courses-in-the-map-editor) | XL | M168, M171 |
 
 ---
 
@@ -4230,3 +4256,324 @@ existing scores as well as future health checks and browser matches.
 
 **Verify.** Load a saved probe score, join with and without a profile,
 finish a match and check that a player named Smoke still ranks.
+
+---
+
+## M150 — Turn a landing into a slide
+
+Tap crouch just before landing at speed to slide through a corner. Holding a
+direction steers the slide slightly. Jump to leave the slide with the speed you
+carried in. An ordinary grounded sprint slide keeps its existing boost.
+
+**Verify.** — Start with a six-tick input window at 60 Hz. Compare a clean
+landing, an early press and a held crouch on flat ground, stairs and a slope. The
+clean slide should carry more speed through the turn than landing, braking and
+accelerating again. It cannot stack the sprint boost, exceed the movement caps or
+reset the existing slide cooldown. Holding jump still works.
+
+---
+
+## M151 — Run and shoot a timed course on Pool
+
+Start on the south deck, pass through the west lockers, drop into the main basin
+and finish beyond the diving board. Clear three targets along the way. A longer
+route gives easy shots. The short route makes you shoot while turning. Start the
+clock on crossing the first gate. Restart immediately with the same equipment.
+
+**Verify.** — Use the [existing Pool
+layout](https://github.com/YheChen/FPS/blob/1a7864c/docs/maps.md#pool). Verify an
+ordinary route is possible without advanced movement. Require every gate and
+target. A missed shot costs time through the need to reacquire it. Restart clears
+projectiles, reloads, broken cover and target state. Keep the course in practice.
+
+---
+
+## M152 — Race your best clean run
+
+Race a translucent recording of your fastest valid M151 run. At each gate, show
+the time gained or lost. Let the player turn the ghost off and keep the timer.
+
+**Verify.** — A faster complete run replaces the old ghost. A shortcut that skips
+a gate never does. Ghosts cannot block a shot, interact with the world or affect
+movement. Ignore recordings made with incompatible course layouts or movement
+rules.
+
+---
+
+## M153 — Kick off a wall once per jump
+
+On a fresh jump press beside a solid vertical wall, push away from it while
+retaining some sideways speed. Let players turn a missed landing into a recovery
+or cut across an exposed lane. Start on marked practice surfaces so existing
+objective maps keep their boundaries.
+
+**Verify.** — Allow one kick before landing, including at corners. Holding jump,
+brushing a ladder, clipping a doorway or facing an invisible map boundary never
+creates a kick. Verify both the ordinary and shortcut routes on the course. Old
+ghosts remain isolated by rules version.
+
+---
+
+## M154 — Prefer respawns behind cover
+
+In FFA and TDM, prefer a clear spawn outside a living opponent's line of fire when
+one exists. Within equally safe options, keep the existing distance preference and
+use deterministic tie breaking. Keep the separate objective and Duel starts.
+
+**Verify.** — Build a box arena with one far exposed start and one closer
+sheltered start. Reverse the cover and repeat. If all starts are visible or
+occupied, the player still returns promptly. Compare deaths within two seconds of
+spawning against the [current distance
+rule](https://github.com/YheChen/FPS/blob/1a7864c/game/server/server_spawns.cpp#L47-L75)
+in paired bot runs.
+
+---
+
+## M155 — Switchyard, a compact original arena
+
+Fight around a raised crossing over two intersecting freight lanes. The center
+gives a fast route and a long sightline. A low tunnel offers a protected slide. A
+marked wall kick reaches a side balcony that also has stairs. Both ends have two
+sheltered exits.
+
+**Verify.** — Support Duel, FFA and TDM. Target first sight of an opponent in
+roughly four to seven seconds on direct routes. Neither start can shoot into the
+other. Verify every route on foot, with bots and with advanced movement. Keep the
+arena enclosed, preserve required spawn capacity and generate the map and plan
+together.
+
+---
+
+## M156 — Break a Duel stalemate with a capture
+
+In the last part of a tied or unresolved Duel round, activate a small central
+capture zone. Win by eliminating the opponent or holding the zone alone for three
+consecutive seconds. Contesting stops the capture. Start as an optional Duel rule.
+
+**Verify.** — Verify one player can flush out a hiding opponent. Leaving resets
+progress. A simultaneous elimination and capture resolves once, with elimination
+first. Preserve ordinary Duel when the option is disabled. Bots must approach or
+contest the zone.
+
+---
+
+## M157 — Two against two with mirrored weapons
+
+Both teams get the same weapons for a round and one life per player. Rotate kits
+between rounds, swap ends halfway through and use the M156 capture finish. First
+team to five rounds wins. A surviving teammate can still win a one-against-two.
+
+**Verify.** — Finish matches with four people or a mixture of people and bots.
+Test the last surviving player, simultaneous deaths, spectating a teammate and
+reconnecting after elimination. Nobody receives an extra life on rejoin.
+
+---
+
+## M158 — Fire after loading one shotgun shell
+
+Reload one shell at a time. Fire as soon as a shell is available, or keep loading
+behind cover. Calibrate the full reload against the [existing six-shell
+shotgun](https://github.com/YheChen/FPS/blob/1a7864c/assets/weapons/shotgun.cfg).
+
+**Verify.** — Interrupt before, on and after a shell completes. A weapon switch
+keeps inserted shells and cancels unfinished work. Check empty reloads, extended
+magazines, faster reloads and delayed confirmations. Other guns keep their current
+reload rules.
+
+---
+
+## M159 — Choose a three-round burst rifle
+
+Offer a rifle firing option that trades automatic fire for a compact three-shot
+burst followed by a recovery pause. One trigger press commits the burst. Use the
+current rifle slot. Let players compare it with the automatic rifle on the range.
+
+**Verify.** — One or two remaining rounds produce a shortened burst. Holding fire
+never starts a second burst until release. A swap or death ends it. Every bullet
+has its own recoil, ammunition cost, predicted shot and confirmation. Compare
+close and midrange effectiveness against the standard rifle before tuning.
+
+---
+
+## M160 — Kick back a live frag
+
+Tap Use beside a loose frag to kick it in the direction you face. The original
+fuse keeps running. A cooked grenade gives the defender much less time. Give
+higher priority to planting, defusing, reviving and other existing interactions.
+
+**Verify.** — The server checks reach, visibility and timing. Allow one kick per
+grenade. Two simultaneous attempts produce a single result. Decide credit
+consistently for a returned frag, a self-kill and a teammate caught in the blast.
+Smoke and flash grenades keep their current behavior.
+
+---
+
+## M161 — Fight over a single rocket
+
+Place an exposed launcher pickup in the middle of Switchyard for an optional FFA
+or TDM ruleset. Each pickup grants exactly one rocket. Spend it on a shot or a
+rocket jump to the balcony. After use, return to the previous weapon.
+
+**Verify.** — Both sides can reach it at comparable times. The pickup resolves
+once even if two players arrive together. Ammo boxes cannot refill the temporary
+launcher. Death clears it. Preserve the original class and leave standard launcher
+loadouts unchanged outside this ruleset.
+
+---
+
+## M162 — Bank the tags you carry
+
+In a Kill Confirmed variant, collect up to five enemy tags and carry them to a
+marked deposit zone. Only deposited tags score. Death drops carried tags. The
+player must choose between a safe deposit now and taking another fight with more
+at stake.
+
+**Verify.** — Depositing requires uncontested time in the zone. Verify ownership
+after drops, disconnects, simultaneous pickups and a carrier dying on the last
+deposit tick. Bots should bank valuable loads and intercept carriers. Ordinary
+Kill Confirmed stays available.
+
+---
+
+## M163 — Relay, a neutral flag with passing
+
+Both teams contest a single core in the middle. Carry it into the opposing goal or
+pass it along a lane with Use. The carrier can use a sidearm. A teammate can catch
+a pass and an opponent can intercept it. Begin on one arena with two bases and a
+central marker.
+
+**Verify.** — At all times the core is held, in flight, loose or resetting. Score
+only when a living carrier reaches the goal. Verify contested catches,
+disconnected carriers, unreachable drops, bot passes and resets after a goal. A
+pass cannot go through solid cover.
+
+---
+
+## M164 — Canal Works, an original Relay arena
+
+Put the core on a bridge above a dry channel. A high walk gives long passing
+lanes. The low channel gives cover and two ramps back to the goals. A short
+wall-kick route offers an intercept. A slower stair route reaches the same
+position.
+
+**Verify.** — Run both directions as carrier and defender. Both sides must reach
+the opening contest at similar times. No spawn sees the opposing goal. Check bot
+navigation, dropped-core recovery and that neither advanced movement nor passing
+can escape the map.
+
+---
+
+## M165 — Race the course head to head
+
+Turn M151 into short simultaneous races for two to four players. Players share a
+starting signal, run without body blocking and shoot independent copies of the
+targets. The first valid finish wins. The server records gate times and determines
+the result.
+
+**Verify.** — Test early starts, missed targets, an exact tie, a disconnect and
+different network delays. A competitor cannot consume another player's target or
+knock them off course. A solo player can still race their M152 ghost.
+
+---
+
+## M166 — Surf physics and practice ramps
+
+Ride a steep bank by strafing toward it. Carry speed along the face, steer through
+the air and launch from the lip. Give Surf its own movement rules and a small
+enclosed practice space with an easy restart. Keep ordinary movement and modes
+unchanged.
+
+**Verify.** Exercise mirrored ramps, entry, seams, a clean exit, landing, speed
+limits and repeated runs with the same inputs. Check a normal map and the practice
+space on desktop and web.
+
+---
+
+## M167 — Skyline beginner Surf course
+
+Build an original enclosed course above a skyline with a gentle drop, wide banks
+and generous landing platforms. Teach both directions and finish with a transfer.
+Make it selectable on desktop and web.
+
+**Verify.** Prove the start, both directions, a missed landing and the finish are
+playable. Regenerate the course and plan together. Check enclosure and course
+loading.
+
+---
+
+## M168 — Surf checkpoints and stage times
+
+Show horizontal speed, elapsed time and stage splits. Activate checkpoints in
+order, recover quickly from falls and support explicit stage retry and full
+restart. Separate assisted practice from clean times.
+
+**Verify.** Test skipped gates, crossing between ticks, pauses, falls, repeated
+triggers and a clean finish. Reset all state on a new run.
+
+---
+
+## M169 — Race your Surf ghost
+
+Save the fastest clean run per course and movement version. Replay it as a
+toggleable noninteractive ghost with timing differences at each stage.
+
+**Verify.** Check faster, slower and interrupted runs, a restart, a corrupt save
+and a changed course. The ghost cannot change collision or timing.
+
+---
+
+## M170 — Overdrive intermediate Surf course
+
+Build an original enclosed course through sweeping banks, tunnels and precision
+transfers. Include stage recovery points and an opportunity to trade safety for a
+faster line.
+
+**Verify.** Validate bends and seams at speed, traversal of every stage, misses,
+retry and finish. Confirm per-course times and ghosts stay separate.
+
+---
+
+## M171 — Multiplayer Surf races
+
+Race together on Surf courses under a shared start countdown. The server validates
+movement, checkpoint order and finish times. Racers cannot block or damage one
+another. Offer rematches and keep racing separate from combat stats.
+
+**Verify.** Test two simultaneous racers, early starts, a missed gate, resets,
+ties, disconnects, late joins, lag, prediction and replay. Check native and
+browser joins.
+
+---
+
+## M172 — Freefall expert Surf course
+
+Build an original enclosed course with vertical drops, long transfers and
+difficult shortcuts. Preserve ordered gates on both the standard and faster lines.
+
+**Verify.** Complete both routes, test high-speed collisions and failed landings,
+then race on the course with two clients. Verify stage recovery, timings and
+ghosts.
+
+---
+
+## M173 — Combat Surf
+
+Add a separate armed Surf ruleset with airborne fights and continuous respawns.
+Use a loop of banks, launches, protected starts and places to land. Keep peaceful
+racing untouched.
+
+**Verify.** Verify shooting, damage, credit, falling, respawns, end conditions and
+rematches with moving players. Compare prediction and replay. Check that race
+records never include combat.
+
+---
+
+## M174 — Build Surf courses in the map editor
+
+Place angled Surf ramps, starts, ordered checkpoints, recovery positions and a
+finish in the editor. Rotate and resize ramps, test a course, save and reopen it,
+then share it through the existing map workflow.
+
+**Verify.** Round-trip a playable course, undo and redo edits, reject unsafe
+geometry and invalid gate sequences, load legacy drafts and complete a shared
+course with two players.

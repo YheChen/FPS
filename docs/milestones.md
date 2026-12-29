@@ -1,5 +1,7 @@
 # Milestone roadmap
 
+For upcoming gameplay and Surf work, see the [M150–M174 plan](roadmap.md#m150--turn-a-landing-into-a-slide).
+
 Rules: the project compiles and all tests pass at the end of every milestone.
 Each milestone ends at a runnable checkpoint. Dependencies are added in the
 milestone that first needs them, never earlier.

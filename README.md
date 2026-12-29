@@ -1674,4 +1674,6 @@ local to live matches. Highlights play once after a match ends.
 
 Accounts, skill-based matchmaking and production anti-cheat are outside the scope
 of the game. See [docs/milestones.md](docs/milestones.md) for what shipped
-and [docs/roadmap.md](docs/roadmap.md) for planned work.
+and [docs/roadmap.md](docs/roadmap.md) for planned work. The gameplay
+plan covers movement, combat and objectives in M150–M165 and a separate
+[Surf progression](docs/roadmap.md#m166--surf-physics-and-practice-ramps) in M166–M174.

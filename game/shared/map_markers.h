@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -98,6 +99,17 @@ struct PerkMachine {
     ZombiePerk perk;
 };
 
+inline constexpr std::size_t kMaxSurfGates = 32;
+inline constexpr float kSurfGateRadius = 5.0f;
+
+// A standing rider's feet can be slightly above the deck. Callers also
+// check ground contact so flying over a landing does not count.
+inline bool on_surf_gate(const glm::vec3& feet, const glm::vec3& gate) {
+    const auto d = feet - gate;
+    return d.y >= -1.0f && d.y <= 1.0f &&
+           d.x * d.x + d.z * d.z <= kSurfGateRadius * kSurfGateRadius;
+}
+
 // World-space feet positions except for interaction panels and box centres.
 // A marker at the origin is valid, so track presence explicitly. A map can
 // support a subset of the match modes.
@@ -123,6 +135,7 @@ struct MapMarkers {
     std::vector<PerkMachine> perk_machines;
     std::vector<glm::vec3> random_crates;
     std::vector<std::string> crate_rooms;  // Optional HUD label per numbered crate pad.
+    std::vector<glm::vec3> surf_gates;     // In course order. The final landing is the finish.
 };
 
 // Parse once per map. Reject malformed marker nodes independently of the

@@ -395,13 +395,18 @@ ClientArgs parse_client_args(int argc, char** argv) {
 #if defined(__EMSCRIPTEN__)
     if (const auto preset = query_param("quality"))
         quality(*preset);
-    // A plain invite targets this build's server even if the recipient has
-    // previously played on a different server.
     if (const auto surf = query_param("surf")) {
-        if (*surf == "1")
-            args.surf = true;
-        else
-            args.error = "Use ?surf=1 for Surf practice.";
+        const auto id = *surf == "1" ? kSurfCourses.front().id : *surf;
+        for (const auto& course : kSurfCourses) {
+            if (id == course.id) {
+                args.surf = true;
+                args.map = course.path;
+                explicit_map = true;
+                break;
+            }
+        }
+        if (!args.surf)
+            args.error = "Unknown Surf course. Choose a course from Surf in the lobby.";
     }
     const auto bots = query_param("bots");
     if (bots)
@@ -409,6 +414,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
     if (const auto mode = query_param("mode");
         mode && (args.surf || bots || args.bots || *mode == "zombies"))
         bot_mode(*mode);
+    // A plain invite targets this build's server even if the recipient has
+    // previously played on a different server.
     if (const auto code = query_param("watch")) {
         args.watch = *code;
         args.connect_host = kWebServer;
@@ -463,10 +470,10 @@ ClientArgs parse_client_args(int argc, char** argv) {
         if (bot_setup || args.connect_host || args.watch || args.room || args.create_private ||
             args.editor || args.replay_path || args.tutorial_capture || args.frame_study ||
             args.horde_benchmark || args.screenshot_marker ||
-            (explicit_map && args.map != kSurfLab))
+            (explicit_map && !is_surf_map(args.map)))
             args.error = "Start Surf practice separately from other maps, matches and replays.";
-        else
-            args.map = kSurfLab;
+        else if (!explicit_map)
+            args.map = kSurfCourses.front().path;
     }
 #if defined(__EMSCRIPTEN__)
     if (args.error.empty() && !args.watch && !args.bots && args.connect_host &&

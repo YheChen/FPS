@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <deque>
 #include <span>
+#include <string_view>
 
 #include "game/client/client_mode.h"
 #include "game/client/hud_bindings.h"
@@ -46,6 +47,7 @@ struct HudView {
     const eng::Camera& camera;
     const eng::PhysicsWorld& world;
     const MapMarkers& markers;
+    std::string_view map_path;
     const PlayerState& player;
     const MoveConfig& movement;
     const Loadout& loadout;

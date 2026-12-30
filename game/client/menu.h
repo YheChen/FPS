@@ -106,6 +106,8 @@ public:
     bool capturing() const { return capture_.has_value() || pad_capture_.has_value(); }
     bool back();  // true if a subpage consumed Escape
     const char* page_name(bool paused) const;
+    void select_surf(std::string_view path) { surf_map_ = path; }
+    const std::string& surf_map() const { return surf_map_; }
     const RoomSettingsMsg& bots() const { return bots_; }
     const char* room_code() const { return code_.data(); }
     void update_room(const RoomInfoMsg& info, std::string invite);
@@ -130,6 +132,7 @@ private:
         Library,
         Confirm,
         Bots,
+        Surf,
         JoinRoom,
         History,
         Preview,
@@ -141,6 +144,7 @@ private:
     enum class Feedback { Ready, Pending, Applied, Rejected, Invalid };
     enum class RoomTab { Setup, Rules, House, Team };
     Page page_ = Page::Play;
+    std::string surf_map_;
     RoomSettingsMsg bots_{"", MatchMode::Tdm, 5};
     // Allow an extra character so pasting an overlong code fails validation.
     std::array<char, kRoomCodeLength + 2> code_{};

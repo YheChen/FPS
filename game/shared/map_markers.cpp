@@ -376,6 +376,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     // Bound storage by actual node count, never by an untrusted suffix.
     std::vector<std::optional<glm::vec3>> spawns;
     std::vector<std::optional<glm::vec3>> hills;
+    std::vector<std::optional<glm::vec3>> gates;
     std::vector<Route> pads;
     std::vector<Route> teleporters;
     std::vector<Route> lifts;
@@ -388,6 +389,8 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
     for (const auto& node : nodes) {
         const std::string_view name = node.name;
         const bool is_kill_height = name == "kill_height";
+        constexpr std::string_view gate_prefix = "surf_gate_";
+        const bool gate = name.starts_with(gate_prefix);
         const bool pad = name.starts_with(pad_names.prefix);
         const bool teleport = name.starts_with(teleport_names.prefix);
         const bool lift = name.starts_with(lift_names.prefix);
@@ -409,7 +412,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         if (!name.starts_with("spawn_") && !name.starts_with("flag_") &&
             !name.starts_with("point_") && !name.starts_with("site_") &&
             !name.starts_with("pickup_") && !name.starts_with("hill_") && !pad && !teleport &&
-            !lift && !door && !ladder && !piece && !is_kill_height && !zombie) {
+            !lift && !door && !ladder && !piece && !is_kill_height && !zombie && !gate) {
             continue;
         }
         const glm::vec3 position{node.transform[3]};
@@ -478,11 +481,12 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
                 return std::nullopt;
             }
             slot = &node;
-        } else if (name.starts_with("spawn_") || name.starts_with("hill_")) {
+        } else if (name.starts_with("spawn_") || name.starts_with("hill_") || gate) {
             const bool hill = name.starts_with("hill_");
-            auto& positions = hill ? hills : spawns;
-            const auto index = index_of(name.substr(hill ? 5u : 6u));
-            if (!index || *index >= nodes.size() || (hill && *index >= kMaxHills)) {
+            auto& positions = gate ? gates : (hill ? hills : spawns);
+            const auto index = index_of(name.substr(gate ? gate_prefix.size() : (hill ? 5u : 6u)));
+            if (!index || *index >= nodes.size() || (hill && *index >= kMaxHills) ||
+                (gate && *index >= kMaxSurfGates)) {
                 error = "invalid marker index: " + node.name;
                 return std::nullopt;
             }
@@ -549,6 +553,7 @@ std::optional<MapMarkers> parse_map_markers(std::span<const eng::GltfNode> nodes
         return true;
     };
     if (!collect(spawns, markers.spawns, "missing spawn_") ||
+        !collect(gates, markers.surf_gates, "missing surf_gate_") ||
         !collect(hills, markers.objectives.hills, "missing hill_") ||
         !collect(pieces, markers.breakables, "missing breakable slot ") ||
         !collect(zombies.crates, markers.random_crates, "missing randomcrate_") ||

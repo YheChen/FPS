@@ -3,13 +3,17 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 #include "game/shared/map_geometry.h"
+#include "game/shared/map_markers.h"
 #include "game/shared/prediction.h"
 #include "tests/game/arena_markers.h"
 #include "tests/game/boxes.h"
+#include "tests/game/skyline.h"
 
 namespace {
 
@@ -134,4 +138,89 @@ TEST_CASE("Surf cannot climb a vertical wall or turn it into ground", "[movement
     CHECK(state.velocity.y < -9.0f);
     CHECK(state.velocity.z == Approx(-15.0f).margin(0.01f));
 }
+
+TEST_CASE("Skyline connects all four banks and every landing from spawn or a checkpoint",
+          "[movement][surf][skyline]") {
+    const auto course = test::load_arena("surf_skyline.glb");
+    REQUIRE(course);
+    const auto& map = course->second;
+    REQUIRE(map.surf_gates.size() == 3);
+    REQUIRE(map.spawns.size() == 1);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, course->first);
+
+    const auto run = [&](std::size_t start) {
+        CAPTURE(start);
+        game::PlayerState state;
+        state.position = start == 0 ? map.spawns.front()
+                                    : map.surf_gates[start - 1] + glm::vec3{0.0f, 0.1f, 0.0f};
+        eng::CharacterController controller{world, state.position};
+        std::array<std::uint32_t, 3> splits{};
+        std::size_t gate = start;
+        bool rode_bank = false;
+        bool transferred = false;
+        for (std::uint32_t tick = 1; tick <= 1200; ++tick) {
+            const auto command = test::skyline_line(state, tick);
+            game::advance_player(state, command, game::kTickSeconds, controller, world,
+                                 game::kSurfMove, map.traversal, tick);
+            if (state.position.y < map.objectives.kill_height)
+                break;
+            if (!state.on_ground) {
+                const auto normal = controller.ground_normal();
+                if (normal.y > 0.4f && normal.y < 0.6f) {
+                    if (gate == 2 && rode_bank && normal.x > 0.8f)
+                        transferred = true;
+                    if (gate == 1 ? normal.x > 0.8f : normal.x < -0.8f)
+                        rode_bank = true;
+                }
+                continue;
+            }
+            // A flat step between the final banks would let the player
+            // finish without a transfer.
+            if (gate == 2 && rode_bank && !transferred)
+                break;
+            if (!game::on_surf_gate(state.position, map.surf_gates[gate]))
+                continue;
+            CAPTURE(gate, tick);
+            CHECK(rode_bank);
+            rode_bank = false;
+            splits[gate] = tick;
+            if (++gate == map.surf_gates.size())
+                break;
+        }
+        CHECK(transferred);
+        CHECK(gate == map.surf_gates.size());
+        return splits;
+    };
+    const auto splits = run(0);
+    const auto repeat = run(0);
+    CHECK(repeat == splits);
+    run(1);
+    run(2);
+}
+
+TEST_CASE("Missing Skyline's first bank drops the rider below the reset height",
+          "[movement][surf][skyline]") {
+    const auto course = test::load_arena("surf_skyline.glb");
+    REQUIRE(course);
+    const auto& map = course->second;
+    REQUIRE_FALSE(map.spawns.empty());
+    REQUIRE(map.objectives.kill_height > 0.0f);
+    eng::PhysicsWorld world;
+    game::add_map_collision(world, course->first);
+    game::PlayerState state;
+    state.position = map.spawns.front();
+    eng::CharacterController controller{world, state.position};
+    for (std::uint32_t tick = 1; tick <= 240; ++tick) {
+        auto command = test::skyline_line(state, tick);
+        game::set_button(command, game::Button::Right, false);
+        game::advance_player(state, command, game::kTickSeconds, controller, world, game::kSurfMove,
+                             map.traversal, tick);
+        if (state.position.y < map.objectives.kill_height)
+            break;
+    }
+    CHECK(state.position.y < map.objectives.kill_height);
+    CHECK_FALSE(state.on_ground);
+}
+
 }  // namespace

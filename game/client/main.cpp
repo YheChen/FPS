@@ -1287,6 +1287,7 @@ int main(int argc, char** argv) {
     } else if (args.editor) {
         mode = Mode::Editor;
     } else if (args.surf) {
+        menu.select_surf(args.map);
         deferred = game::MenuAction::Surf;
     } else if (args.start_local_match()) {
 #if defined(__EMSCRIPTEN__)
@@ -3765,7 +3766,7 @@ int main(int argc, char** argv) {
                 if (launch_from_args)
                     return launch_map;
                 if (action == MenuAction::Surf)
-                    return game::kSurfLab;
+                    return menu.surf_map();
                 if (action == MenuAction::Bots)
                     return menu.bots().map;
                 if (action == MenuAction::Replay)
@@ -3874,7 +3875,7 @@ int main(int argc, char** argv) {
                 }
             } else if (action == MenuAction::Surf) {
                 reconnect.stop_waiting();
-                if (map_path == game::kSurfLab || load_arena(game::kSurfLab)) {
+                if (map_path == menu.surf_map() || load_arena(menu.surf_map())) {
                     start_session(Mode::Surf);
                     practice_use = false;
                     targets.clear();
@@ -3954,20 +3955,21 @@ int main(int argc, char** argv) {
 
         const bool scores_open =
             online && (scoreboard_held || net->match_phase() == game::MatchPhase::Ended);
-        const game::FrameHud hud{{camera, world, arena_markers, player, movement, loadout, arsenal,
-                                  view_yaw, view_pitch, open_doors, remote_render_tick, watching},
-                                 {.mode = mode,
-                                  .menu = in_menu,
-                                  .debug = show_debug,
-                                  .scores = scores_open,
-                                  .flying = fly_mode,
-                                  .highlight = showing_highlight,
-                                  .kill_cam = kill_cam_active,
-                                  .active_inputs = active_inputs},
-                                 hud_net,
-                                 {settings, touch_enabled, pad_view || pad.active},
-                                 input,
-                                 touch};
+        const game::FrameHud hud{
+            {camera, world, arena_markers, map_path, player, movement, loadout, arsenal, view_yaw,
+             view_pitch, open_doors, remote_render_tick, watching},
+            {.mode = mode,
+             .menu = in_menu,
+             .debug = show_debug,
+             .scores = scores_open,
+             .flying = fly_mode,
+             .highlight = showing_highlight,
+             .kill_cam = kill_cam_active,
+             .active_inputs = active_inputs},
+            hud_net,
+            {settings, touch_enabled, pad_view || pad.active},
+            input,
+            touch};
         hud.draw_map(minimap, spectator, match_events.ping_markers, chat_open, args);
         const auto use_command =
             recent_commands.empty() ? game::InputCommand{} : recent_commands.front();

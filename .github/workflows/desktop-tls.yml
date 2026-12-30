@@ -62,7 +62,7 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x720x24" python3 tests/client/class_smoke.py
 
-      - name: Render the Surf practice banks
+      - name: Render the Surf practice banks and courses
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:
           SDL_AUDIO_DRIVER: dummy
@@ -73,10 +73,16 @@ jobs:
           set -euo pipefail
           directory="$RUNNER_TEMP/surf-desktop"
           mkdir -p "$directory" "$FPS_USER_DATA_DIR"
-          xvfb-run -a ./build/game/fps_client --surf --quality low --fixed-yaw 0 \
-            --run-seconds 5 --screenshot "$directory/surf-lab.png" 2>&1 | tee "$directory/surf.log"
-          grep -F 'Surf practice: maps/surf_lab.glb' "$directory/surf.log"
-          test -s "$directory/surf-lab.png"
+          export ALSA_CONFIG_PATH="$directory/alsa.conf"
+          echo 'pcm.!default { type null }' > "$ALSA_CONFIG_PATH"
+          for course in lab skyline; do
+            map="maps/surf_${course}.glb"
+            stem="$directory/surf-$course"
+            xvfb-run -a ./build/game/fps_client --surf --map "$map" --quality low --fixed-yaw 0 \
+              --run-seconds 5 --screenshot "$stem.png" 2>&1 | tee "$stem.log"
+            grep -F "Surf practice: $map" "$stem.log"
+            test -s "$stem.png"
+          done
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux' && github.event_name == 'pull_request' && !cancelled()
         with:

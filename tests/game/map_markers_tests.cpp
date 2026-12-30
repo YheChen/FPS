@@ -1181,4 +1181,61 @@ TEST_CASE("editor validation checks routes with intact cover and enclosure witho
     CHECK_FALSE(game::validate_box_map(map).empty());
 }
 
+TEST_CASE("Surf starts and landings stand on safe decks inside the arena", "[markers][surf]") {
+    for (const auto* file : {"surf_lab.glb", "surf_skyline.glb"}) {
+        CAPTURE(file);
+        const auto arena = test::load_arena(file);
+        REQUIRE(arena);
+        eng::PhysicsWorld world;
+        game::add_map_collision(world, arena->first);
+        const auto& markers = arena->second;
+        REQUIRE_FALSE(markers.spawns.empty());
+        const auto check_deck = [&](glm::vec3 feet) {
+            CAPTURE(feet.x, feet.y, feet.z);
+            const auto eye = feet + glm::vec3{0.0f, 1.6f, 0.0f};
+            const auto floor = world.movement_raycast(eye, {0, -1, 0}, 2.0f);
+            REQUIRE(floor);
+            CHECK(floor->normal.y > 0.99f);
+            CHECK(floor->position.y > markers.objectives.kill_height);
+            CHECK_FALSE(world.movement_raycast(eye, {0, 1, 0}, 0.25f));
+            for (const auto direction :
+                 {glm::vec3{1, 0, 0}, glm::vec3{-1, 0, 0}, glm::vec3{0, 0, 1}, glm::vec3{0, 0, -1},
+                  glm::vec3{0, 1, 0}}) {
+                REQUIRE(world.movement_raycast(eye, direction, 1000.0f));
+            }
+        };
+        for (const auto& start : markers.spawns)
+            check_deck(start);
+        for (const auto& gate : markers.surf_gates)
+            check_deck(gate);
+    }
+}
+
+TEST_CASE("Surf landings follow marker indices and accept feet on the deck", "[markers][surf]") {
+    std::string error;
+    const auto parsed = game::parse_map_markers(
+        std::array{marker("surf_gate_1", {10, 2, -10}), marker("surf_gate_0", {0, 3, 0})}, error);
+    REQUIRE(parsed);
+    REQUIRE(parsed->surf_gates.size() == 2);
+    const auto& finish = parsed->surf_gates.back();
+    CHECK(finish == glm::vec3(10, 2, -10));
+    CHECK(game::on_surf_gate({13, 2.1f, -6}, finish));
+    CHECK_FALSE(game::on_surf_gate({14, 2.1f, -6}, finish));
+    CHECK_FALSE(game::on_surf_gate({10, 3.1f, -10}, finish));
+    CHECK_FALSE(game::on_surf_gate({10, 0, -10}, finish));
+}
+
+TEST_CASE("Surf gates reject gaps, duplicate indices and malformed markers", "[markers][surf]") {
+    std::string error;
+    for (const auto* name :
+         {"surf_gate_1", "surf_gate_x", "surf_gate_0_1", "surf_gate_-1", "surf_gate_4294967295"}) {
+        CHECK_FALSE(game::parse_map_markers(std::array{marker(name)}, error));
+    }
+    const auto first = marker("surf_gate_0");
+    CHECK_FALSE(game::parse_map_markers(std::array{first, first}, error));
+    auto mesh = first;
+    mesh.mesh = 0;
+    CHECK_FALSE(game::parse_map_markers(std::array{mesh}, error));
+}
+
 }  // namespace

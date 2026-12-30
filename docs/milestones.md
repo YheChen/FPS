@@ -4487,3 +4487,25 @@ server-only cases and 1,458 desktop cases plus TLS passed.
 
 - No changes to public game modes, movement outside Surf or network messages.
 - Courses, timing and competitive races follow separately.
+
+## M167 — Skyline beginner Surf course ✅
+
+Select Skyline from Surf on desktop or web. Four banks connect a launch deck to three
+green landing targets above a sunset city. The course shows steering hints on each
+roof and recognizes a grounded finish.
+
+A run that works from the start can still strand someone retrying from a landing. We
+aligned the landing centres with the next launch stripes and exercised both approaches
+with the same controls. A marker names each target in course order. Invalid, duplicate
+and missing indices fail map loading.
+
+**Measured results.** The reference route took about 16.6 seconds. Both intermediate
+starts reached the finish. Missing the first strafe dropped the rider below the
+recovery height. The maps and plans reproduced byte for byte. The web build passed and
+six CTF bots ran for a minute at 60 Hz. All 1,450 server-only cases and 1,463 desktop
+cases plus TLS passed.
+
+**Not done, deliberately**
+
+- Checkpoint retries, stored times and split comparisons come later.
+- The course stays out of combat rotations.

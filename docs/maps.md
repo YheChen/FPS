@@ -645,3 +645,24 @@ contain fast launches. Passing below 1 m triggers a retry.
 Start on the right. Sprint to the line, let go of Forward as you leave the
 deck, and hold Right toward the bank. Ease back toward the middle at the
 end. Mirror the inputs for the left bank. Use resets your run.
+
+## Skyline
+
+![Skyline launch decks, banks and transfer](screenshots/surf-skyline-plan.png)
+
+Choose **Surf → Skyline** in the lobby or open [Skyline in the
+browser](https://fps.yanzhenchen.ca/?surf=skyline). On desktop, use
+`fps_client --surf --map maps/surf_skyline.glb`. The course starts 74 m
+above the basin. Sprint off the first roof, release Forward and hold
+Right toward the blue bank. Coast off its end onto the next roof.
+Sprint through the landing and repeat on the left with the orange bank.
+For the last stretch, change from Right to Left as you leave the blue
+bank. Catch the orange face and coast down to the finish.
+
+Run `python3 tools/gen_surf.py` to rebuild the courses and their plans.
+Keep each numbered landing on a flat deck with space to run up to the
+next drop. Place empty nodes named `surf_gate_0`, `surf_gate_1` and so on
+at foot height, in route order. The last is the finish. There can be up
+to 32 gates. Each target extends 5 m from its centre horizontally, with
+1 m of vertical tolerance and a ground contact requirement. The city
+outside the enclosure is scenery. Falling below 5 m resets the rider.

@@ -154,6 +154,25 @@ struct Column {
         return clicked;
     }
 
+    bool course_button(float dy, const SurfCourse& course) const {
+        const auto corner = at(0, dy - 42);
+        const auto end = at(kWidth, dy + 42);
+        ImGui::SetCursorScreenPos(corner);
+        const bool clicked =
+            ImGui::InvisibleButton(course.id, {kWidth * s, 84 * s}, ImGuiButtonFlags_EnableNav);
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemFocused();
+        if (ImGui::IsItemHovered())
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        draw->AddRectFilled(corner, end, hot ? kHover : kField, 3 * s);
+        draw->AddRect(corner, end, hot ? accent : line, 3 * s);
+        draw->AddRectFilled(corner, at(4, dy + 42), hot ? accent : muted);
+        text(draw, at(20, dy - 12), 28 * s, white, course.name, kMiddle, true);
+        text(draw, at(kWidth - 54, dy - 12), 16 * s, accent, course.tier, {1, 0.5f}, true);
+        text(draw, at(20, dy + 16), 18 * s, muted, course.description, kMiddle);
+        icon(Icon::Play, kWidth - 27, dy, hot ? accent : white);
+        return clicked;
+    }
+
     // Paired actions share a row so the 720p layout also fits a phone.
     bool half_button(float dy, bool right, const char* label) const {
         const float dx = right ? 206.0f : 0.0f;
@@ -1158,6 +1177,8 @@ const char* Menu::page_name(bool paused) const {
             return "confirm";
         case Page::Bots:
             return "bots";
+        case Page::Surf:
+            return "surf-courses";
         case Page::JoinRoom:
             return "join-room";
         case Page::History:
@@ -1273,9 +1294,10 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             }
             const bool selected =
-                page_ == page || ((page_ == Page::Bots || page_ == Page::JoinRoom ||
-                                   page_ == Page::Recent || page_ == Page::Challenges) &&
-                                  page == Page::Play);
+                page_ == page ||
+                ((page_ == Page::Bots || page_ == Page::Surf || page_ == Page::JoinRoom ||
+                  page_ == Page::Recent || page_ == Page::Challenges) &&
+                 page == Page::Play);
             if (selected) {
                 const float half = width * 0.43f;
                 draw->AddRectFilledMultiColor(bar.at(center - half, 12), bar.at(center + half, 80),
@@ -1463,6 +1485,21 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
         draw_map_preview(body.at(0, 95), kWidth, s, bots_.map);
         if (body.half_button(630, false, "BACK"))
             page_ = Page::Bots;
+    } else if (page_ == Page::Surf && lobby) {
+        body.title("SURF", 132, 66);
+        text(draw, body.at(kWidth, 143), 17 * s, muted, "SOLO   /   CHOOSE A COURSE", {1, 0.5f},
+             true);
+        float row = 236;
+        for (const auto& course : kSurfCourses) {
+            if (body.course_button(row, course)) {
+                select_surf(course.path);
+                reset();
+                action = MenuAction::Surf;
+            }
+            row += 98;
+        }
+        if (body.button(row, "BACK", Icon::Back))
+            reset();
     } else if (page_ == Page::Bots && lobby) {
         if (wide)
             draw_map_preview(body.at(452, 112), detail_width, s, bots_.map);
@@ -1545,8 +1582,10 @@ MenuAction Menu::draw(const MenuStatus& status, Settings& settings, std::span<ch
             action = MenuAction::Join;
         if (body.half_button(415, false, "CREATE PRIVATE"))
             action = MenuAction::CreateRoom;
-        if (body.half_button(415, true, "SURF"))
-            action = MenuAction::Surf;
+        if (body.half_button(415, true, "SURF")) {
+            page_ = Page::Surf;
+            action = MenuAction::CancelRetry;
+        }
         if (body.half_button(471, true, "MAP LIBRARY"))
             action = MenuAction::Library;
         if (body.half_button(471, false, "JOIN WITH CODE")) {

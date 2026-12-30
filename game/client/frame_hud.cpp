@@ -311,7 +311,7 @@ void FrameHud::draw_inventory(const Hotbar& hotbar, Attachment optic, float ads,
         visible_.scores || (net_ && (!net_->self_alive() || net_->combat_frozen())))
         return;
     if (visible_.mode == ClientMode::Surf) {
-        draw_surf_practice(hints_);
+        draw_surf_practice(hints_, view_.map_path, view_.player, view_.markers);
         return;
     }
     draw_sights(optic, ads);

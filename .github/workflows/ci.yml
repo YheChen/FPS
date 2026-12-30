@@ -200,8 +200,11 @@ jobs:
       - name: Browser smoke test
         run: node tools/web_smoke.mjs
 
-      - name: Check Surf entry and the on-demand practice map
-        run: node tools/web_smoke.mjs --surf --quality off --screenshots "$RUNNER_TEMP/surf-web"
+      - name: Check Surf entry and on-demand course loading
+        run: |
+          for course in lab skyline; do
+            node tools/web_smoke.mjs --surf --course "$course" --quality off --screenshots "$RUNNER_TEMP/surf-web"
+          done
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request' && !cancelled()
         with:

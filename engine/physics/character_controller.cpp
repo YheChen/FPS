@@ -129,4 +129,29 @@ void CharacterController::update(PhysicsWorld& world, float dt, const glm::vec3&
                                      world.impl().temp_allocator);
 }
 
+void CharacterController::update_sliding(PhysicsWorld& world, float dt, const glm::vec3& gravity) {
+    world.optimize();
+    auto& body = *impl_->character;
+    // Jolt normally adds a vertical blocking plane at a steep slope. Relax
+    // that limit only for the sweep. Keep near-vertical walls blocking.
+    body.SetMaxSlopeAngle(JPH::DegreesToRadians(85.0f));
+    body.Update(dt, to_jolt(gravity), kCharacterLayers, {}, {}, {}, world.impl().temp_allocator);
+    body.SetMaxSlopeAngle(JPH::DegreesToRadians(config_.max_slope_degrees));
+
+    // Update resolves displacement but leaves the requested velocity intact.
+    // Re-query at the final position with ordinary walkability to exclude
+    // predictive edge contacts that would kick a rider back at the lip.
+    refresh_ground(world);
+    auto velocity = body.GetLinearVelocity();
+    for (const auto& contact : body.GetActiveContacts()) {
+        if (!contact.mHadCollision)
+            continue;
+        const auto normal = contact.mContactNormal;
+        const float incoming = velocity.Dot(normal);
+        if (incoming < 0.0f)
+            velocity -= incoming * normal;
+    }
+    body.SetLinearVelocity(velocity);
+}
+
 }  // namespace eng

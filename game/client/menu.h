@@ -49,6 +49,7 @@ enum class MenuAction {
     Edit,
     TestMap,
     Practice,
+    Surf,
     FiringRange,
     Tutorial,
     TutorialBots,

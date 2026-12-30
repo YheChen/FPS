@@ -42,7 +42,7 @@ struct TouchLayout {
     float stick_radius = 0.0f;
 };
 
-enum class TouchKit { Standard, GunGame, Survivor, Infected, Chamber, Shop };
+enum class TouchKit { Standard, GunGame, Survivor, Infected, Chamber, Shop, Surf };
 
 constexpr TouchKit touch_kit(MatchMode mode, Team team, bool shopping) {
     if (shopping)

@@ -93,7 +93,7 @@ struct LobbyPlan {
 inline constexpr LobbyPlan kLobbyPlans[]{
 """
     for path in sorted((ROOT / "assets/maps").glob("*.glb")):
-        if path.stem == "showcase":
+        if path.stem == "showcase" or path.stem.startswith("surf_"):
             continue
         width, height, runs = plan(path)
         result += f'    {{"maps/{path.name}", {width}, {height},\n'

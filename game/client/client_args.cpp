@@ -6,6 +6,7 @@
 #include "engine/core/log.h"
 #include "game/client/mode_display.h"
 #include "game/client/server_address.h"
+#include "game/client/surf_practice.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/objectives.h"
 #include "game/shared/protocol.h"
@@ -151,7 +152,9 @@ ClientArgs parse_client_args(int argc, char** argv) {
         else
             eng::log::warn("Choose off, low or high for graphics quality");
     };
+    bool bot_setup = false;
     const auto bot_mode = [&](std::string_view value) {
+        bot_setup = true;
         if (const auto mode = match_mode_from_name(value))
             args.bot_mode = *mode;
         else
@@ -159,6 +162,7 @@ ClientArgs parse_client_args(int argc, char** argv) {
     };
     bool invalid_bots = false;
     const auto bot_count = [&](std::string_view value) {
+        bot_setup = true;
         int count = 0;
         const auto result = std::from_chars(value.data(), value.data() + value.size(), count);
         invalid_bots = result.ec != std::errc{} || result.ptr != value.data() + value.size() ||
@@ -182,6 +186,8 @@ ClientArgs parse_client_args(int argc, char** argv) {
                     args.run_seconds = seconds;
                 }
             }
+        } else if (arg == "--surf") {
+            args.surf = true;
         } else if (arg == "--editor") {
             args.editor = true;
         } else if (arg == "--bots") {
@@ -391,10 +397,17 @@ ClientArgs parse_client_args(int argc, char** argv) {
         quality(*preset);
     // A plain invite targets this build's server even if the recipient has
     // previously played on a different server.
+    if (const auto surf = query_param("surf")) {
+        if (*surf == "1")
+            args.surf = true;
+        else
+            args.error = "Use ?surf=1 for Surf practice.";
+    }
     const auto bots = query_param("bots");
     if (bots)
         bot_count(*bots);
-    if (const auto mode = query_param("mode"); mode && (bots || args.bots || *mode == "zombies"))
+    if (const auto mode = query_param("mode");
+        mode && (args.surf || bots || args.bots || *mode == "zombies"))
         bot_mode(*mode);
     if (const auto code = query_param("watch")) {
         args.watch = *code;
@@ -446,6 +459,15 @@ ClientArgs parse_client_args(int argc, char** argv) {
         args.error = "Choose either --room or --create-private.";
     if ((args.room || args.create_private) && (args.bots || args.replay_path))
         args.error = "Private rooms cannot start an offline match or replay.";
+    if (args.surf) {
+        if (bot_setup || args.connect_host || args.watch || args.room || args.create_private ||
+            args.editor || args.replay_path || args.tutorial_capture || args.frame_study ||
+            args.horde_benchmark || args.screenshot_marker ||
+            (explicit_map && args.map != kSurfLab))
+            args.error = "Start Surf practice separately from other maps, matches and replays.";
+        else
+            args.map = kSurfLab;
+    }
 #if defined(__EMSCRIPTEN__)
     if (args.error.empty() && !args.watch && !args.bots && args.connect_host &&
         *args.connect_host != kWebServer && valid_server_address(*args.connect_host, args.port) &&

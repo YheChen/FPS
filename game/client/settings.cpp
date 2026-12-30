@@ -16,6 +16,7 @@
 #include <variant>
 
 #include "game/client/hud_colours.h"
+#include "game/client/surf_practice.h"
 #include "game/shared/attachments.h"
 #include "game/shared/bot.h"
 #include "game/shared/house_presets.h"
@@ -233,7 +234,7 @@ bool valid_local_match(const SavedBotMatch& local) {
     if (path.size() <= 9 || path.size() > 128 || !path.starts_with("maps/") ||
         !path.ends_with(".glb") ||
         path.substr(5, path.size() - 9).find_first_not_of(stems) != std::string_view::npos ||
-        path == "maps/showcase.glb" || local.mode > kLastMatchMode ||
+        path == "maps/showcase.glb" || is_surf_map(path) || local.mode > kLastMatchMode ||
         local.skill > static_cast<std::uint8_t>(BotSkill::Deadly))
         return false;
 

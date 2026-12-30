@@ -39,6 +39,12 @@ TouchLayout touch_layout(glm::vec2 display, TouchKit kit) {
     // when the player hides or resizes the map.
     const float row = display.x > display.y ? 0.36f : 0.22f;
     place(TouchButton::Menu, 0.06f, row);
+    place(TouchButton::Crouch, 0.84f, 0.72f);
+    place(TouchButton::Jump, 0.945f, 0.69f);
+    if (kit == TouchKit::Surf) {
+        place(TouchButton::Use, 0.915f, 0.32f);
+        return layout;
+    }
     place(TouchButton::Scoreboard, 0.16f, row);
     if (kit == TouchKit::Standard)
         place(TouchButton::Streak, 0.26f, row);
@@ -52,8 +58,6 @@ TouchLayout touch_layout(glm::vec2 display, TouchKit kit) {
     if (kit != TouchKit::Infected && kit != TouchKit::Chamber)
         place(TouchButton::Reload, 0.72f, 0.50f);
     place(TouchButton::Fire, 0.86f, 0.49f, 0.09f);
-    place(TouchButton::Crouch, 0.84f, 0.72f);
-    place(TouchButton::Jump, 0.945f, 0.69f);
     return layout;
 }
 

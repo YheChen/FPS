@@ -181,6 +181,13 @@ void slide(glm::vec2& horizontal, const glm::vec3& feet, float dt, const MoveCon
     }
 }
 
+// Gravity can turn a long fall into horizontal speed at the next bank.
+// Bound the entire incoming velocity before the collision redirects it.
+glm::vec3 surf_velocity(glm::vec3 velocity, float limit) {
+    const float speed = glm::length(velocity);
+    return speed > limit ? velocity * (limit / speed) : velocity;
+}
+
 // Test the feet after moving, including the tick we land. Apply at most
 // one trigger, even if one exit sits directly on another entrance.
 TraversalEvent traverse(PlayerState& state, const Traversal& traversal,
@@ -364,14 +371,20 @@ TraversalEvent advance_player(PlayerState& state, const InputCommand& command, f
     }
 
     const glm::vec3 velocity{horizontal.x, vertical, horizontal.y};
+    const glm::vec3 gravity{0.0f, -config.gravity, 0.0f};
 
     // Sync the collision proxy to the authoritative state, then step it.
     // refresh_ground makes the step a pure function of (position, velocity):
     // without it, prediction replay would see stale internal contact state.
     controller.set_position(state.position);
-    controller.set_velocity(velocity);
-    controller.refresh_ground(world);
-    controller.update(world, dt, {0.0f, -config.gravity, 0.0f});
+    if (config.surf && airborne) {
+        controller.set_velocity(surf_velocity(velocity, speed_limit));
+        controller.update_sliding(world, dt, gravity);
+    } else {
+        controller.set_velocity(velocity);
+        controller.refresh_ground(world);
+        controller.update(world, dt, gravity);
+    }
 
     state.position = controller.position();
     state.velocity = controller.velocity();

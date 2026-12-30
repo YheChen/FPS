@@ -631,3 +631,17 @@ Try a local match with
 `./build/debug/game/fps_client --map maps/pool.glb --mode domination --bots 7`.
 For online rooms include `maps/pool.glb:domination` in the server's
 `--maps` list.
+
+## Surf Lab
+
+![Top view and bank cross section](screenshots/surf-lab-plan.png)
+
+Run `python3 tools/gen_surf.py` to regenerate the practice space and its
+plan together. Two mirrored 60° banks face the central channel. A flat
+deck at 20.5 m gives you a run-up. The green stripes on the lower deck
+mark the landing. The walls and ceiling continue above the parapets to
+contain fast launches. Passing below 1 m triggers a retry.
+
+Start on the right. Sprint to the line, let go of Forward as you leave the
+deck, and hold Right toward the bank. Ease back toward the middle at the
+end. Mirror the inputs for the left bank. Use resets your run.

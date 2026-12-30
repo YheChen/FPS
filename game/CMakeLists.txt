@@ -269,6 +269,8 @@ add_executable(fps_client
     client/map_editor.h
     client/main.cpp
     client/client_mode.h
+    client/surf_practice.h
+    client/surf_practice.cpp
     client/combat_effects.cpp
     client/combat_effects.h
     client/debug_hud.cpp

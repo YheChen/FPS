@@ -200,6 +200,16 @@ jobs:
       - name: Browser smoke test
         run: node tools/web_smoke.mjs
 
+      - name: Check Surf entry and the on-demand practice map
+        run: node tools/web_smoke.mjs --surf --quality off --screenshots "$RUNNER_TEMP/surf-web"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: surf-web
+          path: ${{ runner.temp }}/surf-web
+          if-no-files-found: error
+          retention-days: 14
+
       # Same client, but booted against a 0-height canvas on purpose. A plain
       # headless load lays the canvas out before the module starts and so never
       # reproduces the startup race that broke the web client once already.

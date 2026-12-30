@@ -1367,6 +1367,15 @@ under [CC0](tools/kits/kenney-pirate-kit/License.txt).
 Pool adapts a supplied overhead layout. Its geometry and textures are
 generated in this repository.
 
+## License
+
+This project's own code and generated assets are released under the
+[MIT License](LICENSE). Third-party files keep their own licences: the CC0
+kits listed under [Credits](#credits), the Barlow fonts under the
+[SIL Open Font License](assets/ui/OFL.txt), and
+[glad](third_party/glad/LICENSE-APACHE.txt). The lobby artwork,
+`assets/ui/lobby.jpg`, is not covered by the MIT License.
+
 ## Scope
 
 ### Surf

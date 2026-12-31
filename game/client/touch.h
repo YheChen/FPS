@@ -42,7 +42,7 @@ struct TouchLayout {
     float stick_radius = 0.0f;
 };
 
-enum class TouchKit { Standard, GunGame, Survivor, Infected, Chamber, Shop, Surf };
+enum class TouchKit { Standard, GunGame, Survivor, Infected, Chamber, Shop, Surf, SurfCourse };
 
 constexpr TouchKit touch_kit(MatchMode mode, Team team, bool shopping) {
     if (shopping)
@@ -69,6 +69,7 @@ public:
     void apply(InputCommand& command);
     bool held(TouchButton button) const;
     bool ranking_drag() const;
+    bool timed_surf() const { return kit_ == TouchKit::SurfCourse; }
 
     TouchLayout layout;
     glm::vec2 look{};  // this frame's yaw and pitch delta in radians

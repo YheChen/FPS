@@ -11,6 +11,8 @@
 #include "game/client/control_preferences.h"
 #include "game/client/hud_layout.h"
 #include "game/client/settings.h"
+#include "game/client/surf_controls.h"
+#include "game/shared/surf_run.h"
 #include "game/shared/weapon.h"
 
 namespace {
@@ -73,6 +75,71 @@ TEST_CASE("Surf touch shows movement, retry and menu with no weapon buttons", "[
     screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::Surf);
     CHECK(game::has_button(screen.tick(), Button::Use));
     CHECK_FALSE(game::has_button(screen.tick(), Button::Use));
+}
+
+TEST_CASE("timed Surf offers independent one-shot stage and restart taps", "[touch][surf]") {
+    using game::SurfAction;
+    Screen screen;
+    game::SurfControls actions;
+    const auto frame = [&] {
+        screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::SurfCourse);
+        screen.input.begin_frame();
+    };
+    frame();
+    REQUIRE(screen.touch.timed_surf());
+    const auto retry = screen.center(TouchButton::Reload);
+    const auto restart = screen.center(TouchButton::Use);
+    CHECK(glm::distance(retry, restart) > 0.13f * screen.display.y);
+
+    screen.finger(1, FingerPhase::Down, retry);
+    frame();
+    CHECK(actions.consume(screen.tick(), true) == SurfAction::Retry);
+    CHECK(actions.consume(screen.tick(), true) == SurfAction::None);
+    screen.finger(1, FingerPhase::Up, retry);
+    screen.finger(2, FingerPhase::Down, restart);
+    screen.finger(2, FingerPhase::Up, restart);
+    frame();
+    frame();  // Still waiting for a simulation tick.
+    CHECK(actions.consume(screen.tick(), true) == SurfAction::Restart);
+    CHECK(actions.consume(screen.tick(), true) == SurfAction::None);
+
+    screen.finger(3, FingerPhase::Down, retry);
+    frame();
+    screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::Surf);
+    CHECK_FALSE(screen.touch.timed_surf());
+    CHECK_FALSE(game::has_button(screen.tick(), Button::Reload));
+}
+
+TEST_CASE("Surf keyboard taps survive between ticks and clear on pause", "[input][surf]") {
+    using game::SurfAction;
+    game::SurfControls actions;
+    auto settings = game::parse_settings("bind.reload=P");
+    eng::InputState input;
+    const auto tap = [&](eng::Key key) {
+        input.apply_key(key, true);
+        input.apply_key(key, false);
+        actions.update(settings, input, true, false);
+        input.begin_frame();
+    };
+    tap(eng::Key::P);
+    actions.update(settings, input, true, false);
+    CHECK(actions.consume({}, true) == SurfAction::Retry);
+    CHECK(actions.consume({}, true) == SurfAction::None);
+    tap(eng::Key::P);
+    CHECK(actions.consume({}, false) == SurfAction::None);
+    tap(eng::Key::P);
+    tap(eng::Key::E);
+    CHECK(actions.consume({}, true) == SurfAction::Restart);
+    tap(eng::Key::E);
+    actions.update(settings, input, false, false);
+    CHECK(actions.consume({}, true) == SurfAction::None);
+
+    settings.bindings[static_cast<std::size_t>(game::Action::Use)] = eng::MouseButton::Left;
+    input.apply_mouse_button(eng::MouseButton::Left, true);
+    actions.update(settings, input, true, false);
+    CHECK(actions.consume({}, true) == SurfAction::None);
+    actions.update(settings, input, true, true);
+    CHECK(actions.consume({}, true) == SurfAction::Restart);
 }
 
 TEST_CASE("touch targets stay inside the display and never overlap", "[touch]") {

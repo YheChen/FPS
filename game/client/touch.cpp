@@ -41,8 +41,10 @@ TouchLayout touch_layout(glm::vec2 display, TouchKit kit) {
     place(TouchButton::Menu, 0.06f, row);
     place(TouchButton::Crouch, 0.84f, 0.72f);
     place(TouchButton::Jump, 0.945f, 0.69f);
-    if (kit == TouchKit::Surf) {
+    if (kit == TouchKit::Surf || kit == TouchKit::SurfCourse) {
         place(TouchButton::Use, 0.915f, 0.32f);
+        if (kit == TouchKit::SurfCourse)
+            place(TouchButton::Reload, 0.915f, 0.48f);
         return layout;
     }
     place(TouchButton::Scoreboard, 0.16f, row);

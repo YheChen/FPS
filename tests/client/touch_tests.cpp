@@ -110,6 +110,34 @@ TEST_CASE("timed Surf offers independent one-shot stage and restart taps", "[tou
     CHECK_FALSE(game::has_button(screen.tick(), Button::Reload));
 }
 
+TEST_CASE("Surf ghost toggles once per tap without requesting a restart", "[input][touch][surf]") {
+    Screen screen;
+    game::SurfControls actions;
+    const auto frame = [&] {
+        screen.touch.update(screen.input, screen.display, 1.0f, false, TouchKit::SurfCourse);
+        actions.update(screen.settings, screen.input, true, false);
+        screen.input.begin_frame();
+    };
+    frame();
+    const auto ghost = screen.center(TouchButton::Grenade);
+    screen.finger(1, FingerPhase::Down, ghost);
+    frame();
+    const auto command = screen.tick();
+    CHECK(actions.toggle_ghost(command));
+    CHECK(actions.consume(command, true) == game::SurfAction::None);
+    CHECK_FALSE(actions.toggle_ghost(screen.tick()));
+    screen.finger(1, FingerPhase::Up, ghost);
+    frame();
+    CHECK_FALSE(actions.toggle_ghost(screen.tick()));
+
+    screen.input.apply_key(eng::Key::G, true);
+    screen.input.apply_key(eng::Key::G, false);
+    frame();
+    frame();
+    CHECK(actions.toggle_ghost(screen.tick()));
+    CHECK_FALSE(actions.toggle_ghost(screen.tick()));
+}
+
 TEST_CASE("Surf keyboard taps survive between ticks and clear on pause", "[input][surf]") {
     using game::SurfAction;
     game::SurfControls actions;

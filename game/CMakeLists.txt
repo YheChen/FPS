@@ -29,6 +29,8 @@ add_library(game_shared STATIC
     shared/zombie_economy.h
     shared/zombies.cpp
     shared/zombies.h
+    shared/surf_ghost.cpp
+    shared/surf_ghost.h
     shared/surf_run.cpp
     shared/surf_run.h
     shared/surface.cpp
@@ -201,6 +203,8 @@ if(FPS_BUILD_CLIENT OR FPS_BUILD_TESTS OR FPS_BUILD_FUZZERS)
         client/control_preferences.h
         client/announcer.cpp
         client/announcer.h
+        client/surf_records.cpp
+        client/surf_records.h
         client/settings.cpp
         client/settings.h
         client/server_address.cpp
@@ -271,6 +275,8 @@ add_executable(fps_client
     client/map_editor.h
     client/main.cpp
     client/client_mode.h
+    client/surf_ghost_renderer.cpp
+    client/surf_ghost_renderer.h
     client/surf_practice.h
     client/surf_practice.cpp
     client/combat_effects.cpp

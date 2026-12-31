@@ -73,6 +73,10 @@ inline void draw_touch_button(ImDrawList& draw, TouchButton button, ImVec2 cente
                      timed_surf ? "RESTART" : "USE", {0.5f, 0.5f}, true);
             break;
         case TouchButton::Grenade:
+            if (timed_surf) {
+                ui::text(&draw, center, 6 * unit, color, "GHOST", {0.5f, 0.5f}, true);
+                break;
+            }
             draw.AddCircleFilled(p(-1, 2), 3.8f * unit, color);
             line(-2, -3, 1, -3);
             line(-1, -3, -1, -5);

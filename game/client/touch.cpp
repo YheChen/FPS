@@ -43,8 +43,10 @@ TouchLayout touch_layout(glm::vec2 display, TouchKit kit) {
     place(TouchButton::Jump, 0.945f, 0.69f);
     if (kit == TouchKit::Surf || kit == TouchKit::SurfCourse) {
         place(TouchButton::Use, 0.915f, 0.32f);
-        if (kit == TouchKit::SurfCourse)
+        if (kit == TouchKit::SurfCourse) {
             place(TouchButton::Reload, 0.915f, 0.48f);
+            place(TouchButton::Grenade, 0.16f, row);
+        }
         return layout;
     }
     place(TouchButton::Scoreboard, 0.16f, row);

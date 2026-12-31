@@ -159,7 +159,7 @@ priority. The earlier engine milestones can proceed independently.
 | [x] | [M166 — Surf physics and practice ramps](#m166--surf-physics-and-practice-ramps) | L | M60 |
 | [x] | [M167 — Skyline beginner Surf course](#m167--skyline-beginner-surf-course) | L | M166 |
 | [x] | [M168 — Surf checkpoints and stage times](#m168--surf-checkpoints-and-stage-times) | M | M167 |
-| [ ] | [M169 — Race your Surf ghost](#m169--race-your-surf-ghost) | M | M168 |
+| [x] | [M169 — Race your Surf ghost](#m169--race-your-surf-ghost) | M | M168 |
 | [ ] | [M170 — Overdrive intermediate Surf course](#m170--overdrive-intermediate-surf-course) | L | M168 |
 | [ ] | [M171 — Multiplayer Surf races](#m171--multiplayer-surf-races) | XL | M168, M170 |
 | [ ] | [M172 — Freefall expert Surf course](#m172--freefall-expert-surf-course) | L | M171 |

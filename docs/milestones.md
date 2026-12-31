@@ -4530,3 +4530,26 @@ check. All 1,459 server-only cases and 1,472 desktop cases plus TLS passed.
 
 - Personal records and ghosts come in M169.
 - Other players and race starts come in M171.
+
+## M169 — Race your Surf ghost ✅
+
+A translucent rider follows your best clean line. The HUD compares cumulative arrivals
+with the previous best through the finish. Hiding the ghost leaves the timing
+comparison active. Native profiles publish a file atomically and browser profiles use
+local storage.
+
+Replacing the target on the finish tick would erase the difference the rider just
+earned. Playback changes opponents on restart. Runs use a bounded cosmetic trace with
+interpolated positions and headings. Blocked storage leaves the new best available in
+the current session. A changed course or movement version uses a separate record.
+
+**Measured results.** The tests reloaded a real Skyline finish in a new client profile
+and reproduced all splits. The ten-minute limit fits 6,001 poses. Malformed files,
+partial runs, assistance and ties cannot replace a personal best. Desktop, web and a
+minute of six-bot CTF passed. All 1,467 server-only cases and 1,482 desktop cases plus
+TLS passed.
+
+**Not done, deliberately**
+
+- No account sync or global leaderboard.
+- A ghost has no collisions or game inputs. The match replay format is unchanged.

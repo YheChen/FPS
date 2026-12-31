@@ -677,3 +677,19 @@ marks the run **assisted** and restores the time at the previous gate.
 Use **E** to start a fresh clean attempt. The equivalent controller inputs
 are tap and hold on Interact. Touch has separate stage and restart buttons.
 Surf Lab is untimed.
+
+### Racing a personal best
+
+Finish a timed course without falling or retrying a stage. On the next
+run a ghost follows your fastest clean line. Use the grenade control to
+hide or show it. A negative split difference means you reached that gate
+sooner. Toggle the ghost off if you want just the timing comparison.
+
+The browser keeps each best in local storage. Desktop saves one
+`fps_surf_*.ghost` file per course revision and movement version in the
+client's user data folder. Changing a course's path or contents starts a
+new record. For a Surf physics or timing change, increment
+`kSurfMovementVersion` in `game/shared/surf_ghost.h`. The ghost records
+positions and headings ten times a second for up to ten minutes. Times
+still use simulation ticks. A rider can pass through the ghost, which
+has no controller and never sends network messages.

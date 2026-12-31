@@ -107,7 +107,9 @@
 #include "game/client/spectator_view.h"
 #include "game/client/streak_hud.h"
 #include "game/client/surf_controls.h"
+#include "game/client/surf_ghost_renderer.h"
 #include "game/client/surf_practice.h"
+#include "game/client/surf_records.h"
 #include "game/client/surface_lighting.h"
 #include "game/client/tactical_effects.h"
 #include "game/client/theater.h"
@@ -878,6 +880,8 @@ int main(int argc, char** argv) {
     bool practice_use = false;
     game::SurfRun surf_run;
     game::SurfControls surf_controls;
+    game::SurfRecords surf_records;
+    std::optional<game::SurfGhostRenderer> surf_ghost;
     std::uint32_t open_doors = 0;
     std::uint32_t map_tick = 0;
     const auto sync_scenery = [&](std::uint32_t mask, std::uint32_t tick, bool reset) {
@@ -2321,10 +2325,12 @@ int main(int argc, char** argv) {
             game::InputCommand command =
                 make_command(input, settings, view_yaw, view_pitch, input_sequence++, desired_slot);
             weapon_buttons.apply(command);
-            // Surf buffers both keyboard actions separately. Only pad and touch
-            // contribute Use or Reload to the merged Surf command below.
-            if (mode == Mode::Surf)
+            // Surf buffers keyboard actions separately. Only pad and touch
+            // contribute these buttons to the merged Surf command below.
+            if (mode == Mode::Surf) {
                 game::set_button(command, game::Button::Use, false);
+                game::set_button(command, game::Button::Grenade, false);
+            }
             game::set_button(command, game::Button::Reload,
                              mode != Mode::Surf && reload_requested && !reload_consumed);
             pad.apply(command);
@@ -2385,8 +2391,10 @@ int main(int argc, char** argv) {
             }
 
             if (mode == Mode::Surf) {
-                const auto action =
-                    surf_controls.consume(command, !arena_markers.surf_gates.empty());
+                const bool timed = !arena_markers.surf_gates.empty();
+                if (timed && surf_controls.toggle_ghost(command))
+                    surf_records.toggle();
+                const auto action = surf_controls.consume(command, timed);
                 if (const auto recovery = game::advance_surf_run(surf_run, arena_markers, spawn,
                                                                  previous_player, player, action)) {
                     // Snap both poses so a retry never interpolates through the course.
@@ -2403,6 +2411,7 @@ int main(int argc, char** argv) {
                     view_yaw = 0.0f;
                     view_pitch = game::kSurfStartPitch;
                 }
+                surf_records.tick(surf_run, player, view_yaw);
                 continue;
             }
 
@@ -3511,6 +3520,11 @@ int main(int argc, char** argv) {
                       glm::normalize(arena->lighting.sun_direction), sky_params);
             ++draw_calls;
 
+            if (mode == Mode::Surf && surf_ghost)
+                draw_calls += surf_ghost->draw(surf_records, surf_run.elapsed_ticks,
+                                               static_cast<float>(step.alpha()), view_projection,
+                                               camera.position, player.position, *character_mesh,
+                                               append_character_pose, *joint_texture);
             if (mode != Mode::Editor)
                 draw_calls += map_renderer.glass(*lit_shader, white, flat_normal);
             if (!showing_highlight && decals.sprays().alive() != 0) {
@@ -3895,6 +3909,9 @@ int main(int argc, char** argv) {
                     start_session(Mode::Surf);
                     surf_run = {};
                     surf_controls = {};
+                    surf_records.begin(*assets_root / map_path, map_path, arena_markers);
+                    if (!arena_markers.surf_gates.empty() && !surf_ghost)
+                        surf_ghost = game::SurfGhostRenderer::create(kSkinningGlsl);
                     practice_use = false;
                     targets.clear();
                     desired_slot = game::kRifleSlot;
@@ -3974,8 +3991,8 @@ int main(int argc, char** argv) {
         const bool scores_open =
             online && (scoreboard_held || net->match_phase() == game::MatchPhase::Ended);
         const game::FrameHud hud{
-            {camera, world, arena_markers, map_path, surf_run, player, movement, loadout, arsenal,
-             view_yaw, view_pitch, open_doors, remote_render_tick, watching},
+            {camera, world, arena_markers, map_path, surf_run, surf_records, player, movement,
+             loadout, arsenal, view_yaw, view_pitch, open_doors, remote_render_tick, watching},
             {.mode = mode,
              .menu = in_menu,
              .debug = show_debug,

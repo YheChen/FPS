@@ -9,6 +9,7 @@ namespace game {
 struct HudBindings;
 struct MapMarkers;
 struct PlayerState;
+class SurfRecords;
 struct SurfRun;
 
 struct SurfCourse {
@@ -46,6 +47,7 @@ constexpr bool is_surf_map(std::string_view path) {
 }
 
 void draw_surf_practice(const HudBindings& hints, std::string_view map_path,
-                        const PlayerState& player, const MapMarkers& markers, const SurfRun& run);
+                        const PlayerState& player, const MapMarkers& markers, const SurfRun& run,
+                        const SurfRecords& records);
 
 }  // namespace game

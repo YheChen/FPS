@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -20,6 +22,8 @@ public:
     bool write_settings(std::string_view text);
     std::optional<std::string> read_map(int slot) const;
     bool write_map(int slot, std::string_view json) const;
+    std::optional<std::string> read_surf(std::uint64_t id, std::size_t limit) const;
+    bool write_surf(std::uint64_t id, std::string_view bytes) const;
 
 private:
     std::filesystem::path directory_;

@@ -100,6 +100,7 @@ add_executable(engine_tests
     game/player_movement_tests.cpp
     game/surf_tests.cpp
     game/surf_run_tests.cpp
+    game/surf_ghost_tests.cpp
     game/surf_course_tests.cpp
     game/prediction_tests.cpp
     game/replay_tests.cpp
@@ -170,7 +171,8 @@ endif()
 if(FPS_BUILD_CLIENT)
     target_sources(engine_tests PRIVATE client/voice_codec_tests.cpp)
     if(NOT EMSCRIPTEN)
-        target_sources(engine_tests PRIVATE net/native_websocket_tests.cpp client/user_data_tests.cpp)
+        target_sources(engine_tests PRIVATE net/native_websocket_tests.cpp client/user_data_tests.cpp
+            client/surf_records_tests.cpp)
         target_link_libraries(engine_tests PRIVATE desktop_transport)
         add_executable(tls_probe net/tls_probe.cpp)
         target_link_libraries(tls_probe PRIVATE fps::game_shared desktop_transport)

@@ -27,10 +27,19 @@ public:
             return (mouse_ready || std::holds_alternative<eng::Key>(key)) &&
                    settings.pressed(input, action);
         };
+        if (pressed(Action::Grenade))
+            toggle_pending_ = true;
         if (pressed(Action::Use))
             pending_ = SurfAction::Restart;
         else if (pending_ == SurfAction::None && pressed(Action::Reload))
             pending_ = SurfAction::Retry;
+    }
+
+    bool toggle_ghost(const InputCommand& command) {
+        const bool held = has_button(command, Button::Grenade);
+        const bool pressed = held && !toggle_down_;
+        toggle_down_ = held;
+        return std::exchange(toggle_pending_, false) || pressed;
     }
 
     SurfAction consume(const InputCommand& command, bool timed) {
@@ -50,6 +59,8 @@ public:
 
 private:
     SurfAction pending_ = SurfAction::None;
+    bool toggle_pending_ = false;
+    bool toggle_down_ = false;
     bool restart_down_ = false;
     bool retry_down_ = false;
 };

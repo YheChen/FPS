@@ -11,9 +11,11 @@
 
 #include "game/client/hud_bindings.h"
 #include "game/client/settings.h"
+#include "game/client/surf_records.h"
 #include "game/client/ui.h"
 #include "game/shared/map_markers.h"
 #include "game/shared/player_movement.h"
+#include "game/shared/surf_ghost.h"
 #include "game/shared/surf_run.h"
 
 namespace game {
@@ -49,13 +51,14 @@ std::string clock_text(std::uint32_t ticks) {
 // Keep the clock and the speed in fixed positions as the values change.
 // Show the active stage beside the last few banked times on longer courses.
 void draw_clock(ImDrawList& draw, ImVec2 display, const SurfCourse& course, const SurfRun& run,
-                std::size_t stages, std::string_view speed) {
+                std::size_t stages, std::string_view speed, const SurfRecords& records) {
+    const auto* best = records.best();
     constexpr float width = 510;
-    const float s = std::min({ui::scale(), display.x * 0.94f / width, display.y / 480.0f});
+    const float s = std::min({ui::scale(), display.x * 0.94f / width, display.y / 520.0f});
     const auto at = [&](float x, float y) {
         return ImVec2{display.x * 0.5f + (x - width * 0.5f) * s, (y + 12) * s};
     };
-    draw.AddRectFilled(at(0, 0), at(width, 88), ui::panel, 4 * s);
+    draw.AddRectFilled(at(0, 0), at(width, best ? 106.0f : 88.0f), ui::panel, 4 * s);
     const auto status = run.assisted ? "ASSISTED" : "CLEAN";
     const auto stage =
         run.finished ? std::format("FINISH   /   {}", status)
@@ -64,7 +67,12 @@ void draw_clock(ImDrawList& draw, ImVec2 display, const SurfCourse& course, cons
     ui::text(&draw, at(15, 38), 16 * s, run.assisted ? kOrange : kGreen, stage, {0, 0.5f}, true);
     ui::text(&draw, at(width * 0.5f, 26), 34 * s, ui::white, clock_text(run.elapsed_ticks), kMiddle,
              true);
-    ui::text(&draw, at(width - 15, 26), 26 * s, kBlue, speed, {1, 0.5f}, true);
+    ui::text(&draw, at(width - 15, 17), 24 * s, kBlue, speed, {1, 0.5f}, true);
+    const auto personal = records.new_best() ? (records.saved() ? "NEW BEST" : "SESSION BEST")
+                          : best ? std::format("BEST   {}", clock_text(best->elapsed_ticks))
+                                 : "NO BEST YET";
+    ui::text(&draw, at(width - 15, 39), 16 * s, records.new_best() ? kGreen : ui::muted, personal,
+             {1, 0.5f}, true);
 
     const auto count = std::min<std::size_t>(stages, 4);
     const auto visible = std::min(run.next_gate + 1, stages);
@@ -82,21 +90,40 @@ void draw_clock(ImDrawList& draw, ImVec2 display, const SurfCourse& course, cons
         draw.AddRectFilled(at(x + 3, 54), at(x + cell - 3, 56),
                            complete || current ? color : ui::line);
         ui::text(&draw, at(x + cell * 0.5f, 71), 17 * s, color, label, kMiddle, true);
+        if (!best || i >= best->splits.size())
+            continue;
+        // Compare arrivals at the same gate, including earlier stages.
+        // A new record replaces this reference only on the next run.
+        const auto delta = surf_split_delta(run, *best, i);
+        const auto comparison = delta ? std::format("{:+.3f} s VS BEST", *delta / kTickRate)
+                                      : std::format("BEST   {}", clock_text(best->splits[i]));
+        const auto tint = !delta || *delta == 0 ? ui::muted : *delta < 0 ? kGreen : kOrange;
+        ui::text(&draw, at(x + cell * 0.5f, 91), 15 * s, tint, comparison, kMiddle, true);
     }
 }
 
-std::string controls_text(const HudBindings& hints) {
+std::string controls_text(const HudBindings& hints, bool visible) {
+    const auto status = visible ? "ON" : "OFF";
     if (hints.touch)
-        return "STAGE to retry     /     RESTART for a clean run";
+        return std::format("STAGE to retry     /     RESTART     /     GHOST {}", status);
+    const auto ghost = hints.control(Action::Grenade, PadAction::Grenade, "");
     if (hints.controller)
-        return std::format("TAP {}   RETRY STAGE       /       HOLD {}   RESTART", hints.use(),
-                           hints.use());
-    return std::format("{}   RETRY STAGE       /       {}   RESTART", hints.key(Action::Reload),
-                       hints.use());
+        return std::format(
+            "TAP {}   RETRY STAGE     /     HOLD {}   RESTART     /     {}   GHOST {}", hints.use(),
+            hints.use(), ghost, status);
+    return std::format("{}   RETRY STAGE     /     {}   RESTART     /     {}   GHOST {}",
+                       hints.key(Action::Reload), hints.use(), ghost, status);
 }
 
 std::string course_tip(const HudBindings& hints, const SurfCourse& course,
-                       const PlayerState& player, const MapMarkers& markers, const SurfRun& run) {
+                       const PlayerState& player, const MapMarkers& markers, const SurfRun& run,
+                       const SurfRecords& records) {
+    if (records.new_best())
+        return records.saved() ? "Personal best saved. Restart to race your ghost!"
+                               : "Personal best! Storage unavailable. Kept for this session.";
+    if (run.finished && !run.assisted && run.elapsed_ticks > kMaxSurfGhostTicks)
+        return std::format("Clean finish. Ghost recording stops at {}.",
+                           clock_text(kMaxSurfGhostTicks));
     if (run.finished)
         return run.assisted ? "Practice complete. Restart to try for a clean time."
                             : "Clean finish! Race again or practice the last stage.";
@@ -114,7 +141,8 @@ std::string course_tip(const HudBindings& hints, const SurfCourse& course,
 }  // namespace
 
 void draw_surf_practice(const HudBindings& hints, std::string_view map_path,
-                        const PlayerState& player, const MapMarkers& markers, const SurfRun& run) {
+                        const PlayerState& player, const MapMarkers& markers, const SurfRun& run,
+                        const SurfRecords& records) {
     const auto display = ImGui::GetIO().DisplaySize;
     const auto* course = surf_course(map_path);
     if (!course || display.x <= 0 || display.y <= 0)
@@ -124,14 +152,14 @@ void draw_surf_practice(const HudBindings& hints, std::string_view map_path,
     const bool lab = markers.surf_gates.empty();
     const auto speed = std::format("{:.1f} m/s", surf_speed(player));
     if (!lab)
-        draw_clock(*draw, display, *course, run, markers.surf_gates.size(), speed);
+        draw_clock(*draw, display, *course, run, markers.surf_gates.size(), speed, records);
 
     const auto header =
         lab ? std::format("{}     /     {}     /     {}{} TO RETRY", course->name, speed,
                           hints.controller && !hints.touch ? "HOLD " : "", hints.use())
-            : controls_text(hints);
+            : controls_text(hints, records.visible());
     const auto tip =
-        lab ? launch_tip(hints, true) : course_tip(hints, *course, player, markers, run);
+        lab ? launch_tip(hints, true) : course_tip(hints, *course, player, markers, run, records);
 
     const bool legend = !lab && !run.finished;
     const bool stick = hints.touch || hints.controller;

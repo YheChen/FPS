@@ -1,6 +1,7 @@
 #include "game/client/user_data.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -32,6 +33,12 @@ fs::path map_file(const fs::path& directory, int slot) {
     if (directory.empty() || slot < 1 || slot > 8)
         return {};
     return directory / std::format("fps_map_{}.json", slot);
+}
+
+fs::path surf_file(const fs::path& directory, std::uint64_t id) {
+    if (directory.empty())
+        return {};
+    return directory / std::format("fps_surf_{:016x}.ghost", id);
 }
 
 fs::file_type kind(const fs::path& path) {
@@ -180,6 +187,14 @@ std::optional<std::string> UserData::read_map(int slot) const {
 
 bool UserData::write_map(int slot, std::string_view json) const {
     return !json.empty() && json.size() <= kBoxMapBytes && publish(map_path(slot), json, true);
+}
+
+std::optional<std::string> UserData::read_surf(std::uint64_t id, std::size_t limit) const {
+    return read_bounded(surf_file(directory_, id), limit);
+}
+
+bool UserData::write_surf(std::uint64_t id, std::string_view bytes) const {
+    return !bytes.empty() && publish(surf_file(directory_, id), bytes, true);
 }
 
 }  // namespace game

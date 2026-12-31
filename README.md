@@ -114,6 +114,8 @@ speaking the same protocol.
   banks, land on green and switch sides in midair for the final transfer.
 - **Surf times** — see your speed, total time and stage splits. Retry a stage with R
   or start fresh with E. Only a clean run counts as a personal time.
+- **Surf ghosts** — race your fastest clean line, compare times at each gate and
+  toggle the ghost with G. Personal bests stay on this device.
 - **Lobby** — preview maps and use Play Again for the last bot setup.
   Find recent players and rooms, invite friends to a party, mark yourself
   ready and return to the lobby together.
@@ -606,7 +608,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame library, mode rules, spawns and rewards,
                   signalling router, persistent stats store, main loop
 
-tests/            1,472 Catch2 test cases (1,459 with client off) + a shell test suite
+tests/            1,482 Catch2 test cases (1,467 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1257,8 +1259,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,472 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,459, omitting the Opus and desktop transport tests.
+**1,482 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,467, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1390,6 +1392,12 @@ or stage retry returns you to the last earned pad and marks your time assisted. 
 Reload to retry or Use to restart. Tap Interact on a controller for a stage and hold
 it for a restart. Touch has Stage and Restart buttons. [Timing
 details](docs/maps.md#timing-a-run).
+
+Timed Surf courses save clean runs up to ten minutes. The grenade control (G or RB by
+default) or the Ghost touch button hides the rider while leaving split comparisons
+visible. A negative difference means you are ahead. [Record
+storage](docs/maps.md#racing-a-personal-best) depends on the course file and movement
+version.
 
 ### Other modes and systems
 

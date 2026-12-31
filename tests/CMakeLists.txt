@@ -99,6 +99,8 @@ add_executable(engine_tests
     game/player_color_tests.cpp
     game/player_movement_tests.cpp
     game/surf_tests.cpp
+    game/surf_run_tests.cpp
+    game/surf_course_tests.cpp
     game/prediction_tests.cpp
     game/replay_tests.cpp
     game/house_rules_tests.cpp

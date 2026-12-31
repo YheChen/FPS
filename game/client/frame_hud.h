@@ -36,6 +36,7 @@ struct PlayerState;
 class ReplaySession;
 struct ShopControls;
 class SpectatorView;
+struct SurfRun;
 class Theater;
 struct TouchCircle;
 class TouchInput;
@@ -48,6 +49,7 @@ struct HudView {
     const eng::PhysicsWorld& world;
     const MapMarkers& markers;
     std::string_view map_path;
+    const SurfRun& surf_run;
     const PlayerState& player;
     const MoveConfig& movement;
     const Loadout& loadout;

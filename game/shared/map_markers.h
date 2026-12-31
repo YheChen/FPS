@@ -101,12 +101,13 @@ struct PerkMachine {
 
 inline constexpr std::size_t kMaxSurfGates = 32;
 inline constexpr float kSurfGateRadius = 5.0f;
+inline constexpr float kSurfGateHalfHeight = 1.0f;
 
 // A standing rider's feet can be slightly above the deck. Callers also
 // check ground contact so flying over a landing does not count.
 inline bool on_surf_gate(const glm::vec3& feet, const glm::vec3& gate) {
     const auto d = feet - gate;
-    return d.y >= -1.0f && d.y <= 1.0f &&
+    return d.y >= -kSurfGateHalfHeight && d.y <= kSurfGateHalfHeight &&
            d.x * d.x + d.z * d.z <= kSurfGateRadius * kSurfGateRadius;
 }
 

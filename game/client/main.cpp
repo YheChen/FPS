@@ -106,6 +106,7 @@
 #include "game/client/snapshot_reconciliation.h"
 #include "game/client/spectator_view.h"
 #include "game/client/streak_hud.h"
+#include "game/client/surf_controls.h"
 #include "game/client/surf_practice.h"
 #include "game/client/surface_lighting.h"
 #include "game/client/tactical_effects.h"
@@ -153,6 +154,7 @@
 #include "game/shared/rocket.h"
 #include "game/shared/search.h"
 #include "game/shared/shot_prediction.h"
+#include "game/shared/surf_run.h"
 #include "game/shared/surface.h"
 #include "game/shared/weapon.h"
 #include "game/shared/zombie_economy.h"
@@ -874,6 +876,8 @@ int main(int argc, char** argv) {
     game::DoorCollision doors;
     game::MovingScenery scenery;
     bool practice_use = false;
+    game::SurfRun surf_run;
+    game::SurfControls surf_controls;
     std::uint32_t open_doors = 0;
     std::uint32_t map_tick = 0;
     const auto sync_scenery = [&](std::uint32_t mask, std::uint32_t tick, bool reset) {
@@ -1639,10 +1643,12 @@ int main(int argc, char** argv) {
             const auto display = ImGui::GetIO().DisplaySize;
             touch.update(input, {display.x, display.y}, settings.touch_sensitivity,
                          online && game::can_choose_class(*net),
-                         mode == Mode::Surf ? game::TouchKit::Surf
-                         : online           ? game::touch_kit(net->match_mode(), net->my_team(),
-                                                              net->buy_phase() && net->self_alive())
-                                            : game::TouchKit::Standard);
+                         mode == Mode::Surf
+                             ? (arena_markers.surf_gates.empty() ? game::TouchKit::Surf
+                                                                 : game::TouchKit::SurfCourse)
+                         : online ? game::touch_kit(net->match_mode(), net->my_team(),
+                                                    net->buy_phase() && net->self_alive())
+                                  : game::TouchKit::Standard);
         }
         const auto touch_menu =
             touch.layout.buttons[static_cast<std::size_t>(game::TouchButton::Menu)];
@@ -1883,7 +1889,8 @@ int main(int argc, char** argv) {
 
         const bool was_connecting = connecting();
         const bool was_member = online && net->in_party();
-        const bool paused = session_menu && (!online || local.active());
+        const bool paused =
+            (session_menu && (!online || local.active())) || (mode == Mode::Surf && blocked);
         if (online && !paused) {
             net->set_simulation(sim_config);
             if (local.active())
@@ -2006,6 +2013,8 @@ int main(int argc, char** argv) {
             controls.reset(settings, input);
             touch.aim = false;
         }
+        if (mode == Mode::Surf)
+            surf_controls.update(settings, input, active_inputs, mouse_ready);
         weapon_buttons.update(settings, input, mouse_ready && active_inputs);
         const auto apply_preferences = [&](game::InputCommand& command) {
             if (active_inputs) {
@@ -2312,7 +2321,12 @@ int main(int argc, char** argv) {
             game::InputCommand command =
                 make_command(input, settings, view_yaw, view_pitch, input_sequence++, desired_slot);
             weapon_buttons.apply(command);
-            game::set_button(command, game::Button::Reload, reload_requested && !reload_consumed);
+            // Surf buffers both keyboard actions separately. Only pad and touch
+            // contribute Use or Reload to the merged Surf command below.
+            if (mode == Mode::Surf)
+                game::set_button(command, game::Button::Use, false);
+            game::set_button(command, game::Button::Reload,
+                             mode != Mode::Surf && reload_requested && !reload_consumed);
             pad.apply(command);
             touch.apply(command);
             apply_preferences(command);
@@ -2371,13 +2385,15 @@ int main(int argc, char** argv) {
             }
 
             if (mode == Mode::Surf) {
-                // Discard the previous pose too. Interpolating a fall back
-                // to the start would send the camera through the whole ramp.
-                if (interact || player.position.y < arena_markers.objectives.kill_height) {
+                const auto action =
+                    surf_controls.consume(command, !arena_markers.surf_gates.empty());
+                if (const auto recovery = game::advance_surf_run(surf_run, arena_markers, spawn,
+                                                                 previous_player, player, action)) {
+                    // Snap both poses so a retry never interpolates through the course.
                     player = {};
-                    player.position = spawn;
+                    player.position = *recovery;
                     previous_player = player;
-                    controller->set_position(spawn);
+                    controller->set_position(*recovery);
                     controller->set_velocity({});
                     controller->set_crouched(world, false);
                     controller->refresh_ground(world);
@@ -3877,6 +3893,8 @@ int main(int argc, char** argv) {
                 reconnect.stop_waiting();
                 if (map_path == menu.surf_map() || load_arena(menu.surf_map())) {
                     start_session(Mode::Surf);
+                    surf_run = {};
+                    surf_controls = {};
                     practice_use = false;
                     targets.clear();
                     desired_slot = game::kRifleSlot;
@@ -3956,8 +3974,8 @@ int main(int argc, char** argv) {
         const bool scores_open =
             online && (scoreboard_held || net->match_phase() == game::MatchPhase::Ended);
         const game::FrameHud hud{
-            {camera, world, arena_markers, map_path, player, movement, loadout, arsenal, view_yaw,
-             view_pitch, open_doors, remote_render_tick, watching},
+            {camera, world, arena_markers, map_path, surf_run, player, movement, loadout, arsenal,
+             view_yaw, view_pitch, open_doors, remote_render_tick, watching},
             {.mode = mode,
              .menu = in_menu,
              .debug = show_debug,

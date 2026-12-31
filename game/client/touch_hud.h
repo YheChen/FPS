@@ -13,7 +13,7 @@ namespace game {
 // Draw each control directly over the circle used by the input mapper. The same
 // glyphs double as a key on the touch version of the Controls page.
 inline void draw_touch_button(ImDrawList& draw, TouchButton button, ImVec2 center, float radius,
-                              bool active, bool knife = false) {
+                              bool active, bool knife = false, bool timed_surf = false) {
     const bool fire = button == TouchButton::Fire;
     const ImU32 color = active ? ui::ink : fire ? ui::accent : ui::white;
     const ImU32 edge = active || fire ? ui::accent : IM_COL32(228, 238, 255, 150);
@@ -60,12 +60,17 @@ inline void draw_touch_button(ImDrawList& draw, TouchButton button, ImVec2 cente
             break;
         }
         case TouchButton::Reload:
+            if (timed_surf) {
+                ui::text(&draw, center, 6 * unit, color, "STAGE", {0.5f, 0.5f}, true);
+                break;
+            }
             draw.PathArcTo(center, 4.3f * unit, 0.2f, 5.5f, 24);
             draw.PathStroke(color, 0, stroke);
             draw.AddTriangleFilled(p(1, -2), p(4, -5), p(5, -1), color);
             break;
         case TouchButton::Use:
-            ui::text(&draw, center, 8 * unit, color, "USE", {0.5f, 0.5f}, true);
+            ui::text(&draw, center, (timed_surf ? 5.0f : 8.0f) * unit, color,
+                     timed_surf ? "RESTART" : "USE", {0.5f, 0.5f}, true);
             break;
         case TouchButton::Grenade:
             draw.AddCircleFilled(p(-1, 2), 3.8f * unit, color);
@@ -134,7 +139,7 @@ inline void draw_touch_hud(const TouchInput& touch) {
         const bool active =
             button == TouchButton::Aim && !touch.knife ? touch.aim : touch.held(button);
         draw_touch_button(draw, button, {hit.center.x, hit.center.y}, hit.radius, active,
-                          touch.knife);
+                          touch.knife, touch.timed_surf());
     }
 }
 

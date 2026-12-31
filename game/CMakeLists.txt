@@ -29,6 +29,8 @@ add_library(game_shared STATIC
     shared/zombie_economy.h
     shared/zombies.cpp
     shared/zombies.h
+    shared/surf_run.cpp
+    shared/surf_run.h
     shared/surface.cpp
     shared/surface.h
     shared/health.h

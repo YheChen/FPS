@@ -4509,3 +4509,24 @@ cases plus TLS passed.
 
 - Checkpoint retries, stored times and split comparisons come later.
 - The course stays out of combat rotations.
+
+## M168 — Surf checkpoints and stage times ✅
+
+The Surf clock counts movement ticks and freezes at the finish. The HUD shows
+horizontal speed, elapsed time and individual splits. Pausing, losing focus and
+waiting at spawn cost no time. Lab stays untimed.
+
+Looking only at the end of a step can miss a crossing at the edge of a pad. A grounded
+sweep checks the segment against the next target and rejects flyovers. Recovery
+rewinds to that split and keeps the assisted label until a full restart. Keyboard taps
+between simulation ticks are buffered.
+
+**Measured results.** The simulated rider waited 90 ticks for free, completed Skyline
+cleanly, recovered after missing the second bank and retried the airborne transfer.
+Touch and held input tests passed. Web compiled and six bots completed the live server
+check. All 1,459 server-only cases and 1,472 desktop cases plus TLS passed.
+
+**Not done, deliberately**
+
+- Personal records and ghosts come in M169.
+- Other players and race starts come in M171.

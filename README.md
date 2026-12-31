@@ -112,6 +112,8 @@ speaking the same protocol.
 - **Skyline** — choose the beginner course in Surf or [play
   Skyline](https://fps.yanzhenchen.ca/?surf=skyline). Follow the blue and orange
   banks, land on green and switch sides in midair for the final transfer.
+- **Surf times** — see your speed, total time and stage splits. Retry a stage with R
+  or start fresh with E. Only a clean run counts as a personal time.
 - **Lobby** — preview maps and use Play Again for the last bot setup.
   Find recent players and rooms, invite friends to a party, mark yourself
   ready and return to the lobby together.
@@ -604,7 +606,7 @@ game/             The FPS itself (~10.5k lines)
   server/         Authoritative ServerGame library, mode rules, spawns and rewards,
                   signalling router, persistent stats store, main loop
 
-tests/            1,463 Catch2 test cases (1,450 with client off) + a shell test suite
+tests/            1,472 Catch2 test cases (1,459 with client off) + a shell test suite
                   for the deploy script's decision table
 tools/            Asset generators (maps, character, weapons, textures,
                   sounds, icon), browser smoke test, protocol probe,
@@ -1255,8 +1257,8 @@ configure with `-DFPS_BUILD_FUZZERS=ON` under Clang and build the
 `fuzzers` target. The **Parser checks** workflow saves failing samples
 and logs for conversion into permanent regression tests.
 
-**1,463 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
-build runs 1,450, omitting the Opus and desktop transport tests.
+**1,472 Catch2 test cases** in [`tests/`](tests) run under `ctest`. A headless
+build runs 1,459, omitting the Opus and desktop transport tests.
 On Unix, CTest also runs a local certificate check with Python and OpenSSL. Coverage includes
 voice routing, jitter and packet loss, protocol round-trips, malformed
 packets, `ByteReader` error handling, prediction and reconciliation,
@@ -1382,6 +1384,12 @@ modes retain their original movement rules.
 Skyline adds three roof-to-roof stages. Start it with `fps_client --surf --map
 maps/surf_skyline.glb`. Use the [course plan](docs/maps.md#skyline) to practice the
 drop, reverse bank and transfer. The Surf menu offers both Skyline and the Lab.
+
+On a timed course, move or jump to start the clock. Land on the pads in order. A fall
+or stage retry returns you to the last earned pad and marks your time assisted. Press
+Reload to retry or Use to restart. Tap Interact on a controller for a stage and hold
+it for a restart. Touch has Stage and Restart buttons. [Timing
+details](docs/maps.md#timing-a-run).
 
 ### Other modes and systems
 

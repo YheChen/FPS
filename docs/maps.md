@@ -666,3 +666,14 @@ at foot height, in route order. The last is the finish. There can be up
 to 32 gates. Each target extends 5 m from its centre horizontally, with
 1 m of vertical tolerance and a ground contact requirement. The city
 outside the enclosure is scenery. Falling below 5 m resets the rider.
+
+### Timing a run
+
+The first move or jump starts the clock. Touch each green pad in order
+and stay on the deck until the next stage appears. Pausing stops the
+clock. A fall returns you to the last pad you reached. Use **R** to retry
+that stage, including the final transfer after a finish. Either recovery
+marks the run **assisted** and restores the time at the previous gate.
+Use **E** to start a fresh clean attempt. The equivalent controller inputs
+are tap and hold on Interact. Touch has separate stage and restart buttons.
+Surf Lab is untimed.
